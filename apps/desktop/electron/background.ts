@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, nativeImage, Notification, powerSaveBlocker, Tray, type NativeImage } from "electron";
+import { app, autoUpdater, BrowserWindow, Menu, nativeImage, Notification, powerSaveBlocker, Tray, type NativeImage } from "electron";
 
 /**
  * Working on while the window is closed, for a phone that goes on using this computer. The window
@@ -11,6 +11,7 @@ export function createBackground(deps: { window: () => BrowserWindow | null; ico
   let told = false;
   let tray: Tray | null = null;
   let blocker = -1;
+  const mac = process.platform === "darwin";
   const say = (ko: string, en: string): string => (deps.locale() === "ko" ? ko : en);
 
   function show(): void {
@@ -34,6 +35,15 @@ export function createBackground(deps: { window: () => BrowserWindow | null; ico
   }
 
   app.on("before-quit", () => { quitting = true; });
+  // macOS closes the windows for an update before it asks the app to quit.
+  if (mac) autoUpdater.on("before-quit-for-update", () => { quitting = true; });
+
+  function hide(w: BrowserWindow): void {
+    if (!w.isFullScreen()) return w.hide();
+    // Hiding a full screen window on macOS leaves an empty black space behind.
+    w.once("leave-full-screen", () => w.hide());
+    w.setFullScreen(false);
+  }
 
   const api = {
     show,
@@ -44,20 +54,23 @@ export function createBackground(deps: { window: () => BrowserWindow | null; ico
         tray?.destroy();
         tray = null;
         const w = deps.window();
-        if (w && !w.isDestroyed() && !w.isVisible()) show(); // never leave it running without a way to reach it
+        if (!mac && w && !w.isDestroyed() && !w.isVisible()) show(); // never leave it running without a way to reach it
       }
       api.tasksChanged();
     },
     watch(w: BrowserWindow): void {
       w.on("close", (e) => {
-        if (!keep || quitting) return;
+        // A closed window does not end a macOS app, so its terminals and AI sessions go on as well.
+        if (quitting || !(keep || mac)) return;
         e.preventDefault();
-        ensureTray();
+        if (keep) ensureTray();
         w.webContents.setBackgroundThrottling(false);
-        w.hide();
-        if (!told && Notification.isSupported()) {
+        hide(w);
+        if (keep && !told && Notification.isSupported()) {
           told = true;
-          const n = new Notification({ title: app.getName(), body: say("창을 닫아도 휴대폰 연결을 위해 계속 실행합니다. 완전히 끄려면 작업 표시줄의 트레이 아이콘에서 종료하세요.", "Still running for your phone. To quit, use the icon in the tray."), silent: true });
+          const n = new Notification({ title: app.getName(), body: mac
+              ? say("창을 닫아도 휴대폰 연결을 위해 계속 실행합니다. 완전히 끄려면 메뉴 막대의 아이콘에서 종료하거나 ⌘Q를 누르세요.", "Still running for your phone. To quit, use the menu bar icon or press ⌘Q.")
+              : say("창을 닫아도 휴대폰 연결을 위해 계속 실행합니다. 완전히 끄려면 작업 표시줄의 트레이 아이콘에서 종료하세요.", "Still running for your phone. To quit, use the icon in the tray."), silent: true });
           n.on("click", show);
           n.show();
         }

@@ -4255,6 +4255,7 @@ app.whenReady().then(async () => {
 
   app.on("activate", () => {
     if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    else background.show(); // hidden, not gone: see background.ts
   });
 });
 

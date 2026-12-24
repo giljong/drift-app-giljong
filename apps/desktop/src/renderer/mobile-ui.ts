@@ -44,7 +44,7 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
           : !x.addresses.length ? `<p class="sp-note">${esc(t("mb.noAddress"))}</p>` : asked ? "" : `<div class="sp-actions"><button type="button" class="tk-btn" data-do="add">${icons.phone(13)} ${esc(t("mb.add"))}</button></div>`}
         ${x.addresses.length ? `<p class="tk-hint">${esc(t("mb.addresses", { list: x.addresses.map((a) => `${a}:${x.port}`).join(", ") }))}</p>` : ""}
       </section>
-      <section>${check("data-background", x.background, t("mb.background"), t("mb.background.hint"))}${check("data-awake", x.awake, t("mb.awake"))}</section>` : ""}
+      <section>${check("data-background", x.background, t("mb.background"), t(/Mac/i.test(navigator.platform) ? "mb.background.hint.mac" : "mb.background.hint"))}${check("data-awake", x.awake, t("mb.awake"))}</section>` : ""}
       ${x.log.length ? `<details><summary><h3>${esc(t("mb.log"))}</h3></summary><ul class="sp-list">${x.log.map((l) => `<li class="sp-row"><b>${esc(what(l.what))}${l.task ? ` ${esc(l.task.split(":")[0]!)}` : ""}</b><small>${esc(l.device)} · ${esc(clockTime(l.at))}${l.ok || l.what === "refused" ? "" : ` · ${esc(t("mb.log.failed"))}`}</small></li>`).join("")}</ul></details>` : ""}`;
     window.clearTimeout(timer);
     // A code past its time goes from the screen by itself.
