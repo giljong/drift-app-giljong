@@ -30,7 +30,7 @@ Apple Silicon, macOS 13 이상입니다.
 
 AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor CLI의 설치와 로그인 상태를 앱이 확인합니다. 로그인은 각 도구가 직접 처리하며 Drift는 그 내용을 보지 않습니다.
 
-휴대폰에서도 쓰려면 `Drift-Mobile-<버전>.apk`를 설치합니다. 방법은 [휴대폰 앱 설명](../../apps/mobile/README.md)에 있습니다.
+휴대폰에서도 쓰려면 `Drift-Mobile-<버전>.apk`를 설치합니다. 삼성 휴대폰에서 설치가 막히면 `설정 → 보안 및 개인정보 보호 → 보안 위험 자동 차단`을 설치하는 동안만 끄고, 끝나면 다시 켜세요. 방법은 [휴대폰 앱 설명](../../apps/mobile/README.md)에 있습니다.
 
 ## 기존 Drift의 데이터 가져오기
 

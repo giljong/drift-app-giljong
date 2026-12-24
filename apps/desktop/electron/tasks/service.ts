@@ -421,6 +421,7 @@ export function createTaskService(deps: Deps) {
     });
     if (!answer) return null;
     const reply = (decision: object) => ({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
+    if (answer.stop) return reply({ behavior: "deny", message: "The user stopped this task.", interrupt: true });
     if (question) {
       const text = answer.pick === undefined ? (answer.message ?? "") : (question.options[answer.pick]?.label ?? "");
       return reply({ behavior: "allow", updatedInput: { ...input, answers: { [asked]: text } } });

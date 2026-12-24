@@ -518,6 +518,23 @@ describe("user control", () => {
     expect(h.w.sent.map((s) => s.taskId).sort()).toEqual(["T1.1", "T1.2"]);
   });
 
+  it("pause refuses an open prompt, so the next message cannot answer it", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    const reply = h.e.askApproval(h.w.cards[id]!, { tool: "Bash", detail: "rm x", risks: [] });
+    h.e.pause(id);
+    expect(await reply).toEqual({ allow: false, stop: true });
+    expect(h.w.interrupted).toEqual([id]);
+    h.e.resume(id);
+    await h.settle();
+    expect(h.w.sent.map((s) => s.taskId)).toEqual([id]);
+    // A prompt only the terminal shows (Codex) is left the same way.
+    await h.sig(id, "attention");
+    h.e.pause(id);
+    expect(h.w.interrupted).toEqual([id, id]);
+  });
+
   it("cancel is final: late reports are refused and nothing restarts", async () => {
     const h = world();
     const id = await h.start();

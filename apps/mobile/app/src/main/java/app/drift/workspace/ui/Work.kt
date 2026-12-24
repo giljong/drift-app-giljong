@@ -206,7 +206,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
         if (openTask != null) Text(listOf(d.task, where).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.clickable(onClick = openTask).padding(vertical = 2.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (d.line.isNotEmpty() && d.line != d.text) Text(d.line, style = MaterialTheme.typography.bodyMedium)
         if (d.text.isNotEmpty()) Markdown(d.text)
-        if (d.code.isNotEmpty()) Code(d.code)
+        if (d.code.isNotEmpty()) Code(d.code, wrap = true) // all of it is in view before the user allows it
         if (d.risks.isNotEmpty()) Text(d.risks, color = toneColor("bad"), style = MaterialTheme.typography.bodySmall)
         for (f in d.facts) Column { Hint(f.getOrElse(0) { "" }); Text(f.getOrElse(1) { "" }, style = MaterialTheme.typography.bodySmall) }
         if (d.consent.isNotEmpty()) Text(d.consent, color = toneColor("need"), style = MaterialTheme.typography.bodySmall)

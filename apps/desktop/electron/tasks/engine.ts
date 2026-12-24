@@ -113,7 +113,8 @@ export type SessionSignal =
   | { type: "session-id"; id: string };
 
 /** What the user said to a CLI's permission prompt or its own question. */
-export type ApprovalAnswer = { allow: boolean; message?: string; pick?: number };
+/** `stop`: the user stopped the task instead of answering, so the turn ends too. */
+export type ApprovalAnswer = { allow: boolean; message?: string; pick?: number; stop?: true };
 
 export type DecisionInputs = { option?: string; text?: string };
 
@@ -1609,6 +1610,19 @@ export function createTaskEngine(deps: EngineDeps) {
     }
   }
 
+  /**
+   * End the turn a session is in. A prompt left open would swallow the next
+   * message, or take it for an answer, so it is refused first.
+   */
+  function stopTurn(cardId: string): void {
+    for (const [id, a] of approvals) {
+      if (a.cardId !== cardId) continue;
+      approvals.delete(id);
+      a.resolve({ allow: false, stop: true });
+    }
+    deps.interrupt(cardId);
+  }
+
   function answerApproval(id: string, answer: ApprovalAnswer, by: string): Result {
     const a = approvals.get(id);
     const t = a && get(a.taskId);
@@ -1823,7 +1837,7 @@ export function createTaskEngine(deps: EngineDeps) {
     gates.set(root.id, (gates.get(root.id) ?? 0) + 1);
     for (const q of family(root.id).filter((x) => isQaRole(x.role) && !isSettled(x.status))) {
       const s = cur(q);
-      if (q.status === "running" || q.status === "waiting") if (s && live(q)) deps.interrupt(s.cardId);
+      if (q.status === "running" || q.status === "waiting") if (s && live(q)) stopTurn(s.cardId);
       q.status = "cancelled";
       q.finishedAt = now();
       log(q, "status:cancelled");
@@ -1848,8 +1862,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (isSettled(x.status) || x.status === "paused") continue;
       if (x.id !== t.id && x.status === "queued") continue; // held by the paused root
       const s = cur(x);
-      if (s) dropApprovals(s.cardId);
-      if (s && (x.session === "working" || x.session === "starting")) deps.interrupt(s.cardId);
+      if (s && ["working", "starting", "attention"].includes(x.session)) stopTurn(s.cardId);
       markResting(x);
       if (live(x)) x.session = "idle";
       clearTimer(`start:${x.id}`);

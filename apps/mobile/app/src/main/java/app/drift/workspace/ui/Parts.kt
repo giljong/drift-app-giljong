@@ -163,10 +163,10 @@ fun Fold(title: String, open: Boolean, key: String = title, small: Boolean = fal
 }
 
 @Composable
-fun Code(text: String) = SelectionContainer {
+fun Code(text: String, wrap: Boolean = false) = SelectionContainer {
     Text(
         text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainerHigh).horizontalScroll(rememberScrollState()).padding(10.dp),
+        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainerHigh).then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())).padding(10.dp),
     )
 }
 
