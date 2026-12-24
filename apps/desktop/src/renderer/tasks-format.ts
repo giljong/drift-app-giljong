@@ -142,7 +142,13 @@ export function decisionLine(d: Decision): string {
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
   if (d.kind === "result") return t("task.dec.resultLine");
-  return known(`task.reason.${d.reason}`) || d.text.split("\n")[0] || t(`task.status.${d.reason}`);
+  return known(`task.reason.${d.reason}`) || known(`task.reason.${d.text}`) || d.text.split("\n")[0] || t(`task.status.${d.reason}`);
+}
+
+/** The longer text below the line; "" when the line says it all. */
+export function decisionBody(d: Decision): string {
+  if (d.kind === "stuck") return known(`task.reason.${d.text}`) ? "" : d.text;
+  return d.kind === "question" || d.kind === "origin" || d.kind === "qa" || (d.kind === "approval" && d.tool) ? d.text : "";
 }
 
 export const decisionTitle = (d: Decision): string =>

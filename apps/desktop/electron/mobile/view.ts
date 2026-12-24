@@ -11,7 +11,7 @@ import {
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
-  agentName, clockTime, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, reasonText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+  agentName, clockTime, decisionBody, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, reasonText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
@@ -54,11 +54,11 @@ const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : 
 export function decisionView(d: Decision): DecisionView {
   const facts: Array<[string, string]> = [];
   for (const [k, v] of [["background", d.background], ["why", d.why], ["impact", d.impact]] as const) if (v) facts.push([t(`task.dec.${k}`), v]);
-  const long = d.kind === "question" || d.kind === "stuck" || d.kind === "origin" || (d.kind === "qa" && d.text) || (d.kind === "approval" && d.tool);
   return {
     id: d.id, kind: d.kind, taskId: d.taskId, rootId: d.rootId, title: decisionTitle(d), task: d.taskTitle, at: d.at,
-    line: plain(decisionLine(d)),
-    text: long ? d.text : "",
+    // A question is shown whole; its first line again would only repeat it.
+    line: d.kind === "question" ? "" : plain(decisionLine(d)),
+    text: decisionBody(d),
     code: d.tool?.detail ?? "",
     risks: (d.tool?.risks ?? []).map((r) => t(`task.dec.risk.${r}`)).join(" · "),
     facts,
@@ -260,7 +260,7 @@ export function createView(state: () => TasksState) {
       const missing = [...new Set(u.missing.map((m) => t(`task.use.missing.${m.why}`, { agent: agentName(m.agent as "claude") })))];
       return [
         { id: "limits", title: t("task.use.limits"), open: true, blocks: limits.length
-          ? [{ t: "rows", items: limits.flatMap(({ p, a }) => a!.windows!.map((w) => ({ title: `${p.label} · ${w.name}`, side: `${Math.max(0, Math.round(100 - w.usedPercent))}%`, ...(w.resetsAt ? { sub: t("task.hold.reset", { time: clockTime(w.resetsAt) }) } : {}) }))) }]
+          ? [{ t: "rows", items: limits.flatMap(({ p, a }) => a!.windows!.map((w) => ({ title: `${p.label} · ${w.name}`, side: `${Math.max(0, Math.round(100 - w.usedPercent))}%`, ...(w.resetsAt ? { sub: t("phone.reset", { time: clockTime(w.resetsAt) }) } : {}) }))) }]
           : [{ t: "hint", text: t("task.use.limitsNone") }] },
         { id: "tokens", title: `${t("task.use.tokens")} · ${t("task.use.period.30")}`, open: true, blocks: [
           { t: "facts", rows: [[t("task.use.tokens"), compact(rows.reduce((n, r) => n + totalTokens(r), 0))], ...(usd > 0 ? [[t("task.use.estimate"), `≈ $${usd.toFixed(2)}`] as [string, string]] : [])] },

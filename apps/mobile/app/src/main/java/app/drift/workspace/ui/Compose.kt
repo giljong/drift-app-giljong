@@ -1,0 +1,107 @@
+package app.drift.workspace.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import app.drift.workspace.DriftApp
+import app.drift.workspace.PcView
+import app.drift.workspace.R
+import app.drift.workspace.link.Conn
+import app.drift.workspace.link.LinkError
+import app.drift.workspace.team.TeamTask
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
+
+/** A new task, kept while the user looks something up elsewhere. Text and files of other apps land here, too. */
+class Draft { var text by mutableStateOf(""); var files by mutableStateOf(emptyList<File>()) }
+
+/** `space` and `team`: a task of the team that one of the own AIs is to take. */
+@Composable
+fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team: TeamTask?, done: (String) -> Unit, open: (String) -> Unit) {
+    if (pcs.isEmpty()) return NoPc(open)
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val last = remember { app.saved.value.settings }
+    var pcId by rememberSaveable { mutableStateOf(pcs.find { it.pc.id == last.lastPc && it.state.conn == Conn.Online }?.pc?.id ?: pcs.firstOrNull { it.state.conn == Conn.Online }?.pc?.id ?: pcs.first().pc.id) }
+    val p = pcs.find { it.pc.id == pcId } ?: pcs.first()
+    val snap = p.state.snapshot
+    var folder by rememberSaveable(pcId) { mutableStateOf(last.lastFolder) }
+    var profile by rememberSaveable(pcId) { mutableStateOf(last.lastProfile) }
+    val folderNow = snap.folders.find { it.path == folder }
+    val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile }
+    var words by rememberSaveable { mutableStateOf("") }
+    val text = if (team == null) draft.text else words
+    fun type(s: String) { if (team == null) draft.text = s else words = s }
+    var busy by remember { mutableStateOf(false) }
+    var takeOver by remember { mutableStateOf(false) }
+    val online = p.state.conn == Conn.Online
+
+    fun start(over: Boolean) {
+        busy = true
+        scope.attempt(c, { busy = false }) {
+            val args = buildMap<String, JsonElement> {
+                put("goal", JsonPrimitive(text.trim()))
+                folderNow?.let { put("folder", JsonPrimitive(it.path)) }
+                profileNow?.let { put("profileId", JsonPrimitive(it.id)) }
+                put("files", p.link.uploadAll(draft.files))
+                if (team != null) put("team", JsonObject(mapOf("workspaceId" to JsonPrimitive(space), "taskId" to JsonPrimitive(team.id), "userId" to JsonPrimitive(app.saved.value.team?.user?.id.orEmpty()))))
+                if (over) put("takeOver", JsonPrimitive(true))
+            }
+            try {
+                val r = p.link.command("create", args)
+                app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile) }
+                draft.files = emptyList()
+                type("")
+                done("task/${p.pc.id}/${(r["id"] as JsonPrimitive).content}")
+            } catch (e: LinkError) {
+                if (e.code == "busy" && team != null && !over) takeOver = true else throw e
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        if (team != null) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
+        OutlinedTextField(text, ::type, Modifier.fillMaxWidth().heightIn(min = if (team == null) 160.dp else 90.dp), label = { Text(stringResource(if (team == null) R.string.new_goal else R.string.new_more)) }, trailingIcon = { MicButton { type(joinText(text, it)) } })
+        FileChips(draft.files) { draft.files -= it }
+        Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; Hint(stringResource(R.string.attach_sub)) }
+        if (pcs.size == 1) { Field(R.string.new_pc) { Text(p.pc.name) } } else Field(R.string.new_pc) { Picker("${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { it.pc.id to it.pc.name }) { pcId = it } }
+        Field(R.string.new_folder) {
+            val none = stringResource(R.string.new_folder_none)
+            Picker(folderNow?.name ?: none, listOf("" to none) + snap.folders.map { it.path to "${it.name}\n${it.path.takeLast(60)}" }) { folder = it }
+        }
+        Field(R.string.new_ai) { Picker(profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { it.id to it.label }) { profile = it } }
+        Hint(stringResource(R.string.new_policy))
+        Button({ start(false) }, Modifier.fillMaxWidth(), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
+        if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))
+    }
+    if (takeOver) Confirm(stringResource(R.string.err_busy), stringResource(R.string.takeover_sub), stringResource(R.string.takeover), onNo = { takeOver = false }) { start(true) }
+}
+
+@Composable
+fun Field(label: Int, content: @Composable () -> Unit) = Column { Hint(stringResource(label)); content() }

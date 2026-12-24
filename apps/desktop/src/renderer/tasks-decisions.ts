@@ -3,11 +3,11 @@ import type { TasksBridge } from "../../electron/preload";
 import type { Decision, DecisionOption } from "../shared/decisions.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { clockTime, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
+import { clockTime, decisionBody, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: string } = {}): string {
-  const long = d.kind === "question" || d.kind === "stuck" || d.kind === "origin" || (d.kind === "qa" && d.text);
+  const long = decisionBody(d);
   const written = d.options.some((x) => x.detail || (x.label && !x.id.startsWith("handoff:")));
   const button = (x: DecisionOption): string =>
     `<button type="button" class="tk-btn ${x.recommended || x.tone === "primary" ? "primary" : x.tone === "danger" ? "danger" : "ghost"}" data-pick="${esc(x.id)}">${esc(optionText(d, x))}</button>`;
@@ -18,7 +18,7 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
   const body =
     d.kind === "approval" && d.tool
       ? `${d.text ? `<p>${esc(d.text)}</p>` : ""}<pre class="tk-dec-tool">${esc(d.tool.detail)}</pre>`
-      : `${d.kind === "question" ? "" : `<p>${esc(decisionLine(d))}</p>`}${long && d.kind !== "origin" ? `<div class="msg-body md">${renderMarkdown(d.text)}</div>` : ""}${d.kind === "origin" && d.reason === "changed" ? `<details class="tk-more"><summary>${esc(t("task.origin.newText"))}</summary><div class="msg-body md">${renderMarkdown(d.text)}</div></details>` : ""}`;
+      : `${d.kind === "question" ? "" : `<p>${esc(decisionLine(d))}</p>`}${long && d.kind !== "origin" ? `<div class="msg-body md">${renderMarkdown(long)}</div>` : ""}${d.kind === "origin" && d.reason === "changed" ? `<details class="tk-more"><summary>${esc(t("task.origin.newText"))}</summary><div class="msg-body md">${renderMarkdown(d.text)}</div></details>` : ""}`;
   return `
     <article class="tk-dec tk-dec-${d.kind}" data-decision="${esc(d.id)}">
       <header><b>${esc(decisionTitle(d))}</b>

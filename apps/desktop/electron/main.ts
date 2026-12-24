@@ -4177,10 +4177,14 @@ app.whenReady().then(async () => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("mobile:changed", view);
     },
     settings: (s) => background.set({ keep: s.on && s.background, awake: s.on && s.awake }),
-    teamRequest: (workspaceId, taskId) => {
-      const copy = teamService?.view().workspaces.find((w) => w.id === workspaceId);
+    teamRequest: (workspaceId, taskId, userId) => {
+      const team = teamService?.view();
+      const copy = team?.workspaces.find((w) => w.id === workspaceId);
       const x = copy?.tasks.find((k) => k.id === taskId);
-      return copy && x ? { goal: requestOf(x), origin: originOf(copy, x, randomUUID()) } : null;
+      if (!copy || !x) return { error: "team_unknown" };
+      // The team would see the task taken by somebody other than the person holding the phone.
+      if (team?.user?.id !== userId) return { error: "team_account" };
+      return { goal: requestOf(x), origin: originOf(copy, x, randomUUID()) };
     },
   });
   mobileService.registerIpc(ipcMain);

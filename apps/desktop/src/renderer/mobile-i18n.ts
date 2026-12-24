@@ -47,6 +47,7 @@ export const mobileEn: Record<string, string> = {
   "phone.alert.done": "Task finished",
   "phone.alert.failed": "Task failed",
   "phone.alert.handoff": "Another AI took over",
+  "phone.reset": "Resets {time}",
 };
 
 export const mobileKo: Record<string, string> = {
@@ -97,4 +98,5 @@ export const mobileKo: Record<string, string> = {
   "phone.alert.done": "업무가 끝났습니다",
   "phone.alert.failed": "업무가 실패했습니다",
   "phone.alert.handoff": "다른 AI가 이어서 작업합니다",
+  "phone.reset": "{time}에 초기화",
 };

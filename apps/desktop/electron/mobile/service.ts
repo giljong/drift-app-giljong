@@ -28,8 +28,8 @@ export type MobileDeps = {
   changed: (v: MobileView) => void;
   /** Background work and staying awake follow from these settings. */
   settings: (s: { on: boolean; background: boolean; awake: boolean }) => void;
-  /** A team task as this computer knows it; a phone only names it. */
-  teamRequest: (workspaceId: string, taskId: string) => { goal: string; origin: TaskOrigin } | null;
+  /** A team task as this computer knows it; a phone only names it. `userId`: who the phone is signed in as. */
+  teamRequest: (workspaceId: string, taskId: string, userId: string) => { goal: string; origin: TaskOrigin } | { error: string };
 };
 
 /** Real networks first, then VPN, then the adapters of virtual machines. */
@@ -102,9 +102,9 @@ export function createMobileService(deps: MobileDeps) {
         const folder = str(args.folder, 1000);
         if (folder && !folders(s.tasks).some((f) => f.path === folder)) return { error: "no_folder" };
         const profileId = str(args.profileId, 80);
-        const team = args.team as { workspaceId?: unknown; taskId?: unknown } | undefined;
-        const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80)) : null;
-        if (team && !req) return { error: "team_unknown" };
+        const team = args.team as { workspaceId?: unknown; taskId?: unknown; userId?: unknown } | undefined;
+        const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
+        if (req && "error" in req) return req;
         const goal = [req?.goal, str(args.goal).trim()].filter(Boolean).join("\n\n");
         return deps.tasks.begin(
           { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}) },

@@ -312,6 +312,13 @@ describe("what a phone sees", () => {
     expect(shownFiles([x]).has(".env")).toBe(false);
   });
 
+  it("says why a task stopped in words, not in codes", () => {
+    const d = (text: string): Decision => ({ id: "T-1:stuck:blocked:1", kind: "stuck", taskId: "T-1", rootId: "T-1", taskTitle: "One", at: 1, text, reason: "blocked", options: [{ id: "retry" }] });
+    expect(decisionView(d("no_report")).line).not.toContain("no_report");
+    expect(decisionView(d("no_report")).text).toBe("");
+    expect(decisionView(d("No access to the folder")).text).toBe("No access to the folder");
+  });
+
   it("never offers what only the terminal can answer", () => {
     const d: Decision = { id: "T-1:approval:1", kind: "approval", taskId: "T-1", rootId: "T-1", taskTitle: "One", at: 1, text: "", reason: "tool", options: [{ id: "session" }, { id: "allow", tone: "primary" }], terminalOnly: true };
     const v = decisionView(d);

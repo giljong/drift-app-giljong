@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Plain http is only used for a team server inside the own network; cleanServerUrl() in team/Team.kt
+     refuses every other address, because this file cannot name address ranges. The link to a computer
+     is always TLS. Certificates an organisation has installed on the phone count for its server. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors><certificates src="system" /><certificates src="user" /></trust-anchors>
+    </base-config>
+</network-security-config>

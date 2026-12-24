@@ -1,0 +1,186 @@
+package app.drift.workspace.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.drift.workspace.PcView
+import app.drift.workspace.R
+import app.drift.workspace.link.Conn
+import app.drift.workspace.link.Decision
+import app.drift.workspace.link.TaskRow
+import kotlinx.serialization.json.JsonPrimitive
+
+@Composable
+fun connText(p: PcView): String = when (p.state.conn) {
+    Conn.Online -> stringResource(R.string.conn_online)
+    Conn.Connecting -> stringResource(R.string.conn_connecting)
+    Conn.Offline -> if (p.state.since > 0) stringResource(R.string.conn_offline_since, clock(p.state.since)) else stringResource(R.string.conn_offline)
+    Conn.Removed -> stringResource(R.string.conn_removed)
+    Conn.Outdated -> stringResource(R.string.conn_outdated)
+}
+
+@Composable
+fun Dot(conn: Conn) = Surface(Modifier.size(8.dp), CircleShape, toneColor(when (conn) { Conn.Online -> "ok"; Conn.Connecting -> "need"; else -> "bad" })) {}
+
+/** Says it whenever what is on screen may be old. */
+@Composable
+fun StaleNote(p: PcView) {
+    if (p.state.conn != Conn.Online) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { Dot(p.state.conn); Hint("${p.pc.name} · ${connText(p)}") }
+}
+
+@Composable
+fun NoPc(open: (String) -> Unit) = Column(Modifier.fillMaxSize().padding(28.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
+    Text(stringResource(R.string.welcome), style = MaterialTheme.typography.headlineSmall)
+    Text(stringResource(R.string.welcome_sub), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Button({ open("pair") }) { Text(stringResource(R.string.add_pc)) }
+}
+
+@Composable
+fun TaskList(pcs: List<PcView>, selected: String, open: (String) -> Unit) {
+    if (pcs.isEmpty()) return NoPc(open)
+    var only by rememberSaveable { mutableStateOf("") }
+    var archived by rememberSaveable { mutableStateOf(false) }
+    val shown = pcs.filter { only.isEmpty() || it.pc.id == only }.ifEmpty { pcs }
+    val rows = shown.flatMap { p -> p.state.snapshot.rows.map { p to it } }.sortedByDescending { it.second.updatedAt }
+    val live = rows.filter { !it.second.finished && !it.second.archived }
+    val done = rows.filter { it.second.finished && it.second.archived == archived }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (pcs.size > 1) item("filter") {
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                FilterChip(only.isEmpty(), { only = "" }, { Text(stringResource(R.string.all_pcs)) })
+                for (p in pcs) FilterChip(only == p.pc.id, { only = p.pc.id }, { Text(p.pc.name) }, leadingIcon = { Dot(p.state.conn) })
+            }
+        }
+        for (p in shown) if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
+        if (rows.isEmpty()) item("empty") { Hint(stringResource(R.string.no_tasks), Modifier.padding(vertical = 24.dp)) }
+        if (live.isNotEmpty()) item("live") { Text(stringResource(R.string.group_live), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp)) }
+        items(live, { "${it.first.pc.id}/${it.second.id}" }) { (p, x) -> TaskCard(p, x, pcs.size > 1, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
+        if (rows.any { it.second.finished }) item("done") {
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                TextButton({ archived = !archived }) { Text(stringResource(if (archived) R.string.group_done else R.string.group_archived)) }
+            }
+        }
+        items(done, { "${it.first.pc.id}/${it.second.id}" }) { (p, x) -> TaskCard(p, x, pcs.size > 1, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
+    }
+}
+
+@Composable
+private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, selected: Boolean, open: () -> Unit) = Surface(
+    open, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+) {
+    Column(Modifier.padding(14.dp), Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+            Text(x.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            PillView(x.status)
+        }
+        if (x.note.isNotEmpty()) Text(x.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (x.total > 0 && !x.finished) LinearProgressIndicator({ x.done / x.total.toFloat() }, Modifier.fillMaxWidth(), drawStopIndicator = {})
+        val count = if (x.total > 0) stringResource(R.string.subtasks, x.done, x.total) else ""
+        val wait = if (x.waiting > 0) stringResource(R.string.waiting_n, x.waiting) else ""
+        Text(listOf(wait, x.who, count, x.team, x.project, if (withPc) p.pc.name else "", clock(x.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun DecisionList(pcs: List<PcView>, open: (String) -> Unit) {
+    if (pcs.isEmpty()) return NoPc(open)
+    val all = pcs.flatMap { p -> p.state.snapshot.decisions.map { p to it } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (p in pcs) if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
+        if (all.isEmpty()) item("none") { Hint(stringResource(if (pcs.any { it.state.conn == Conn.Online }) R.string.no_decisions else R.string.unknown_decisions), Modifier.padding(vertical = 24.dp)) }
+        items(all, { "${it.first.pc.id}/${it.second.id}" }) { (p, d) -> DecisionCard(p, d, if (pcs.size > 1) p.pc.name else "") { open("task/${p.pc.id}/${d.taskId}") } }
+    }
+}
+
+/** One thing the user decides. Only a connected computer takes an answer, and it takes one. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Unit)?) {
+    val c = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember(d.id) { mutableStateOf(false) }
+    var words by rememberSaveable(d.id) { mutableStateOf("") }
+    val may = p.state.conn == Conn.Online && p.pc.level != "view" && !busy
+    fun answer(option: String?) {
+        busy = true
+        scope.attempt(c, { busy = false }) {
+            p.link.command("decide", buildMap {
+                put("id", JsonPrimitive(d.id))
+                if (option != null) put("option", JsonPrimitive(option))
+                if (words.isNotBlank()) put("text", JsonPrimitive(words.trim()))
+            })
+        }
+    }
+    Panel {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(d.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = toneColor("need"))
+            Hint(clock(d.at))
+        }
+        if (openTask != null) Text(listOf(d.task, where).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.clickable(onClick = openTask).padding(vertical = 2.dp), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (d.line.isNotEmpty() && d.line != d.text) Text(d.line, style = MaterialTheme.typography.bodyMedium)
+        if (d.text.isNotEmpty()) Markdown(d.text)
+        if (d.code.isNotEmpty()) Code(d.code)
+        if (d.risks.isNotEmpty()) Text(d.risks, color = toneColor("bad"), style = MaterialTheme.typography.bodySmall)
+        for (f in d.facts) Column { Hint(f.getOrElse(0) { "" }); Text(f.getOrElse(1) { "" }, style = MaterialTheme.typography.bodySmall) }
+        if (d.consent.isNotEmpty()) Text(d.consent, color = toneColor("need"), style = MaterialTheme.typography.bodySmall)
+        if (d.write.isNotEmpty()) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth(), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val main = d.options.find { it.tone == "primary" } ?: d.options.find { it.recommended }
+            for (o in d.options) {
+                val text = @Composable { Text(o.label + if (o.recommended) " ★" else "") }
+                val m = if (o.recommended) stringResource(R.string.recommended, o.label).let { s -> Modifier.semantics { contentDescription = s } } else Modifier
+                if (o === main) Button({ answer(o.id) }, m, enabled = may) { text() }
+                else if (o.tone == "danger") OutlinedButton({ answer(o.id) }, m, enabled = may) { Text(o.label, color = if (may) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
+                else FilledTonalButton({ answer(o.id) }, m, enabled = may) { text() }
+            }
+            if (words.isNotBlank() && d.kind != "approval") Button({ answer(null) }, enabled = may) { Text(stringResource(R.string.send)) }
+        }
+        for (o in d.options) if (o.detail.isNotEmpty()) Hint("${o.label}: ${o.detail}")
+        if (d.note.isNotEmpty()) Hint(d.note)
+        if (p.state.conn != Conn.Online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level == "view") Hint(stringResource(R.string.err_level))
+    }
+}
+
+@Composable
+fun Loading() = Box(Modifier.fillMaxWidth().padding(24.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
