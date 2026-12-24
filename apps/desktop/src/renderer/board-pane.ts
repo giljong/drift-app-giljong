@@ -9624,7 +9624,9 @@ export function createBoardPane(
       const hits = (x: number, y: number): boolean =>
         cards.some((c) => {
           const r = cardRect(c);
-          return x < r.x + r.w + 16 && r.x < x + TASK_W + 16 && y < r.y + r.h + 16 && r.y < y + rowH;
+          // A task made a moment ago has no session chip yet; its place below the card is taken.
+          const h = c.kind === "task" ? r.h + 8 + CHIP_H : r.h;
+          return x < r.x + r.w + 16 && r.x < x + TASK_W + 16 && y < r.y + h + 16 && r.y < y + rowH;
         });
       const center = viewportWorldCenter();
       let x = parent ? parent.x + parent.w + 120 : center.x - TASK_W / 2;
