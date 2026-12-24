@@ -12,6 +12,8 @@ import { Notification, app, net, powerMonitor, safeStorage } from "electron";
 import { io, type Socket } from "socket.io-client";
 import { runClaudePrint } from "../claude-print";
 
+import { requestText, type RequestList } from "../../src/shared/task-origin";
+
 export const INBOX_CHANNELS = ["aos", "ios", "web", "back"] as const;
 export type InboxChannel = (typeof INBOX_CHANNELS)[number];
 const isChannel = (c: unknown): c is InboxChannel => INBOX_CHANNELS.includes(c as InboxChannel);
@@ -83,6 +85,8 @@ export type InboxState = {
   server: { source: "env" | "saved" | "none"; url: string | null; tokenSaved: boolean; version: string | null };
   prefs: InboxPrefs;
   entries: InboxEntry[];
+  /** The name others see for what is done here. */
+  me: string;
   presence: InboxPerson[];
   loading: boolean;
   listError: string | null;
@@ -100,6 +104,9 @@ export function createInboxService(opts: {
   dataDir: string;
   appVersion: string;
   send: (channel: string, payload: unknown) => void;
+  /** 목록이나 처리 기록을 새로 읽었을 때 (개인 업무가 원본 지시서의 변화를 안다) */
+  onEntries?: (list: RequestList) => void;
+  isReviewer?: (cardId: string) => boolean;
   listClaudeSessions: () => InboxSession[];
   writeToTab: (tabId: string, data: string) => boolean;
 }) {
@@ -229,7 +236,7 @@ export function createInboxService(opts: {
   const snapshot = (): InboxState => ({
     conn, connError,
     server: { source: serverSource, url: runtime.url, tokenSaved, version: runtime.version },
-    prefs, entries, presence, loading, listError, checkedAt,
+    prefs, me: myName(), entries, presence, loading, listError, checkedAt,
     qa: qaItems, qaError, sent,
   });
   const pushState = () => {
@@ -339,6 +346,7 @@ export function createInboxService(opts: {
       if (r?.channel && r?.name) {
         handled.set(`${r.channel}/${r.name}`, { channel: r.channel, name: r.name, by: String(r.by || "?"), how: String(r.how || ""), at: Number(r.at) || Date.now() });
         applyHandled();
+        tellEntries();
         pushState();
       }
     });
@@ -419,6 +427,15 @@ export function createInboxService(opts: {
       if (r && r.at >= at - 1000) return { by: r.by, how: r.how, at: r.at };
     }
     return null;
+  }
+  /** 이번에 오류 없이 읽은 채널 */
+  let readable: string[] = [];
+  function tellEntries() {
+    if (!checkedAt) return;
+    opts.onEntries?.({
+      requests: entries.map((e) => ({ id: e.id, at: e.at, text: requestText(e.parts), handled: e.handled?.how === "run" ? e.handled : null })),
+      channels: readable, me: myName(), keepMs: KEEP_MS,
+    });
   }
   function applyHandled() {
     for (const e of sent) e.handled = handledOf(e.parts, e.at);
@@ -569,6 +586,9 @@ export function createInboxService(opts: {
       writeJSON(readFile, [...readKeys]);
       listError = errors.length && !entries.length ? errors[0] : null;
       checkedAt = Date.now();
+      // 본문을 못 읽은 지시서가 있으면 "없어졌다"고 보지 않는다
+      readable = errors.length ? [] : prefs.channels.filter((c) => listed.has(c));
+      tellEntries();
       notifyNew();
     } finally {
       loading = false;
@@ -725,7 +745,7 @@ export function createInboxService(opts: {
   }
 
   function sessions() {
-    return opts.listClaudeSessions().map((s) => ({ cardId: s.cardId, title: s.title, cwd: s.cwd, status: s.status }));
+    return opts.listClaudeSessions().filter((s) => !opts.isReviewer?.(s.cardId)).map((s) => ({ cardId: s.cardId, title: s.title, cwd: s.cwd, status: s.status }));
   }
 
   async function upload(req: { channels: string[]; name: string; text: string; to?: string[] }) {

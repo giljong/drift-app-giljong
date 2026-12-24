@@ -131,6 +131,12 @@ function codexFilesOf(s: TaskSession): string[] {
   return [];
 }
 
+/** Log files of a session on this computer, its own first. Empty: none can be read. */
+export function sessionFiles(s: TaskSession): string[] {
+  if (s.agent === "gemini" || s.remote || !s.sessionId) return [];
+  return s.agent === "codex" ? codexFilesOf(s) : claudeFiles(s);
+}
+
 export function dayOf(at: number): string {
   const d = new Date(at);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -171,7 +177,7 @@ export function createUsageReader() {
       if (usd > 0) out.estimatedUsd[t.id] = usd;
       for (const s of t.sessions) {
         const why = s.agent === "gemini" ? "unsupported" : s.remote ? "remote" : null;
-        const files = why || !s.sessionId ? [] : s.agent === "codex" ? codexFilesOf(s) : claudeFiles(s);
+        const files = sessionFiles(s);
         if (!files.length) {
           out.missing.push({ taskId: t.id, agent: s.agent, why: why ?? "no_file" });
           continue;
@@ -201,7 +207,7 @@ export function createUsageReader() {
                 project: root.projectDir,
                 agent: s.agent,
                 model: e.model,
-                profileId: t.profileId,
+                profileId: s.profileId ?? t.profileId,
                 role: t.role,
                 phase,
                 input: e.input,

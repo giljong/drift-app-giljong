@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { gitOut } from "../electron/git-worker";
-import { changedFiles, changedLines, takeSnapshot } from "../electron/tasks/git-tree";
+import { changeDetails, changedFiles, gitPlace, parseDiffLines, takeSnapshot, testedFiles } from "../electron/tasks/git-tree";
 
 const dirs: string[] = [];
 let dir = "";
@@ -49,7 +49,16 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     put("src/new.js", "1\n2\n");
     const after = await takeSnapshot(dir);
     expect(await changedFiles(dir, before, after)).toEqual(["a.txt", "src/new.js", "한글 이름.txt"].sort());
-    expect(await changedLines(dir, before, ["a.txt"])).toBe(1);
+    const details = await changeDetails(dir, before, ["a.txt", "src/new.js", "한글 이름.txt", "mine.txt"]);
+    expect(details).toMatchObject([
+      { path: "a.txt", added: ["two"], removed: [] },
+      { path: "src/new.js", added: ["1", "2", ""], removed: [] },
+      { path: "한글 이름.txt", added: ["y"], removed: ["x"] },
+      { path: "mine.txt" },
+    ]);
+    // Dirty before the task: whose lines these are is unknown, so nothing is claimed.
+    expect(details[3]!.added).toBeUndefined();
+    expect(await gitPlace(dir)).toMatchObject({ dirty: 4 });
   });
 
   it("sees work the AI committed, but not older edits it only swept into the commit", async () => {
@@ -74,6 +83,29 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     const after = await takeSnapshot(dir);
     expect(before.git).toBe(false);
     expect(await changedFiles(dir, before, after)).toEqual(["b.txt"]);
-    expect(await changedLines(dir, before, ["b.txt"])).toBeUndefined();
+    const [d] = await changeDetails(dir, before, ["b.txt"]);
+    expect(d).toEqual({ path: "b.txt", text: "new" });
+    expect(await gitPlace(dir)).toBeNull();
   });
+
+  it("finds which files the tests mention", async () => {
+    git("init", "-q");
+    put("src/limits.ts", "x");
+    put("src/other.ts", "x");
+    put("test/limits.test.ts", 'import { MAX } from "../src/limits";');
+    expect(await testedFiles(dir, ["src/limits.ts", "src/other.ts"])).toEqual(["src/limits.ts"]);
+  });
+});
+
+it("parseDiffLines keeps lines that look like headers, deletions and binaries apart", () => {
+  const d = parseDiffLines(
+    [
+      "diff --git a/a.sql b/a.sql", "--- a/a.sql", "+++ b/a.sql", "@@ -1 +1 @@", "--- old", "+++ new", "\\ No newline at end of file",
+      "diff --git a/gone.ts b/gone.ts", "deleted file mode 100644", "--- a/gone.ts", "+++ /dev/null", "@@ -1 +0,0 @@", "-x",
+      "diff --git a/p.png b/p.png", "Binary files a/p.png and b/p.png differ", "",
+    ].join("\n")
+  );
+  expect(d.get("a.sql")).toMatchObject({ added: ["++ new"], removed: ["-- old"] });
+  expect(d.get("gone.ts")).toMatchObject({ removed: ["x"] });
+  expect(d.get("p.png")).toMatchObject({ binary: true });
 });

@@ -5,11 +5,15 @@
  *
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
+import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
 import {
   MAX_AI_MESSAGES,
+  accountKey,
+  accountUse,
   aggregateQa,
   canMove,
   childrenResultText,
+  combinedReport,
   cleanText,
   decideStarts,
   defectsText,
@@ -21,9 +25,10 @@ import {
   NUDGE_TEXT,
   normalizePolicy,
   parseDelegation,
+  missedLanguage,
   parseQaReport,
   parseReport,
-  planQa,
+  pickSuccessor,
   planRecheck,
   profileFor,
   qaBrief,
@@ -32,6 +37,7 @@ import {
   sameDefects,
   titleFromGoal,
   workerBrief,
+  type AccountState,
   type AgentProfile,
   type LocalVerify,
   type QaKind,
@@ -39,15 +45,21 @@ import {
   type QaVerdict,
   type Task,
   type TaskAgent,
+  type TaskHandoff,
   type TaskMessage,
   type TaskOrigin,
   type TaskPolicy,
   type TaskReport,
+  type TaskSession,
   type TaskSettings,
   type TaskStatus,
   type TreeSnapshot,
+  type TurnError,
   type WaitReason,
+  type Worker,
 } from "../../src/shared/task-core";
+import { originNews, type RequestList } from "../../src/shared/task-origin";
+import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
 export type LaunchSpec = {
   taskId: string;
@@ -81,9 +93,13 @@ export type SessionSignal =
   | { type: "attention"; text?: string }
   | { type: "idle" }
   | { type: "closed" }
+  /** The turn ended because the CLI got an error instead of an answer. */
+  | { type: "error"; error: TurnError }
   | { type: "session-id"; id: string };
 
-export type EngineState = { seq: number; tasks: Task[] };
+export type EngineState = { seq: number; tasks: Task[]; accounts?: Record<string, AccountState> };
+
+export type TaskNotice = "done" | "needsUser" | "failed" | "handoff" | "origin";
 
 export type EngineDeps = {
   settings: () => TaskSettings;
@@ -97,9 +113,18 @@ export type EngineDeps = {
   send: (cardId: string, text: string) => boolean;
   pressEnter: (cardId: string) => void;
   interrupt: (cardId: string) => void;
+  /** End a session for good: its process and everything it started. */
+  close: (cardId: string) => void;
+  /** Error that ended the last turn, for CLIs without a hook that says so. */
+  turnError?: (session: TaskSession) => Promise<TurnError | null>;
+  /** The last things a session said and ran, read from its log. */
+  sessionTail?: (session: TaskSession) => Promise<string>;
+  gitPlace?: (cwd: string) => Promise<HandoffFacts["git"]>;
   snapshot: (cwd: string) => Promise<TreeSnapshot>;
   changedFiles: (cwd: string, from: TreeSnapshot, to: TreeSnapshot) => Promise<string[]>;
-  changedLines: (cwd: string, from: TreeSnapshot, files: string[]) => Promise<number | undefined>;
+  changeDetails: (cwd: string, from: TreeSnapshot, files: string[]) => Promise<FileChange[]>;
+  /** Which of these files the project's tests mention. */
+  testedFiles: (cwd: string, files: string[]) => Promise<string[]>;
   verify: (cwd: string) => Promise<LocalVerify>;
   addWorktree: (repo: string, branch: string) => Promise<{ path: string } | { error: string }>;
   /** Existing folder for a task's evidence and scratch files. */
@@ -108,7 +133,7 @@ export type EngineDeps = {
   /** User-facing notice (OS notification / toast). */
   /** The profile's CLI is installed / reachable. */
   usable?: (profile: AgentProfile) => boolean;
-  notify: (task: Task, kind: "done" | "needsUser" | "failed") => void;
+  notify: (task: Task, kind: TaskNotice) => void;
   newId: () => string;
   now?: () => number;
 };
@@ -117,7 +142,13 @@ const START_TIMEOUT_MS = 25_000;
 const SUBMIT_CHECK_MS = 8_000;
 const TURN_END_MS = 1_500;
 const MAX_EVENTS = 200;
+/** After the reset time the service names, so the first request is not early. */
+const RESET_SLACK_MS = 30_000;
+const TRANSIENT_WAIT_MS = 60_000;
+const MAX_TRANSIENT = 2;
 const MAX_FINISHED_ROOTS = 200;
+
+const CONTINUE_TEXT = "[Drift] The last turn was cut off by the service, not by you. Check where you left off and continue; do not repeat finished work.";
 
 export type CreateInput = {
   goal: string;
@@ -138,7 +169,19 @@ export function createTaskEngine(deps: EngineDeps) {
   const now = deps.now ?? Date.now;
   const loaded = deps.load();
   let seq = loaded.seq;
-  const tasks = new Map<string, Task>(loaded.tasks.map((t) => [t.id, t]));
+  const tasks = new Map<string, Task>(
+    // Fields added since the state was written.
+    loaded.tasks.map((t) => [t.id, { ...t, handoffs: t.handoffs ?? [], addenda: t.addenda ?? [] }])
+  );
+  const accounts: Record<string, AccountState> = loaded.accounts ?? {};
+  /** Turns in a row that ended in a passing error, per task. */
+  const hiccups = new Map<string, number>();
+  /** Tasks whose AI is being replaced right now. */
+  const switching = new Set<string>();
+  /** Cards whose CLI may show a limit or login menu: a typed message could answer it. */
+  /** Cards whose session has given a sign of life since it was opened. */
+  const heard = new Set<string>();
+  const stuck = new Set<string>();
   const byCard = new Map<string, string>();
   const tokens = new Map<string, string>();
   const launches = new Map<string, LaunchSpec>();
@@ -161,10 +204,12 @@ export function createTaskEngine(deps: EngineDeps) {
       flushQueued = false;
       const ids = [...dirty];
       dirty.clear();
-      deps.save({ seq, tasks: [...tasks.values()] });
+      deps.save(state());
       deps.changed(ids);
     });
   }
+
+  const state = (): EngineState => ({ seq, tasks: [...tasks.values()], accounts });
 
   function log(t: Task, type: string, text = ""): void {
     t.events.push({ at: now(), type, text: text.slice(0, 500) });
@@ -179,7 +224,11 @@ export function createTaskEngine(deps: EngineDeps) {
     family(root.id).filter((t) => t.id !== root.id && !isQaRole(t.role));
   const qaTask = (root: Task, kind: QaKind): Task | undefined =>
     family(root.id).find((t) => t.role === qaRole(kind));
-  const cur = (t: Task) => t.sessions.at(-1);
+  /** The session that works on the task; none after it was given up or handed over. */
+  const cur = (t: Task): TaskSession | undefined => {
+    const s = t.sessions.at(-1);
+    return s && !s.dead && !s.endedAt ? s : undefined;
+  };
   const live = (t: Task): boolean => t.session !== "none" && t.session !== "closed";
 
   function setTimer(key: string, ms: number, fn: () => void): void {
@@ -203,6 +252,10 @@ export function createTaskEngine(deps: EngineDeps) {
     t.status = to;
     t.statusReason = reason;
     t.waitingFor = to === "waiting" ? waitingFor : undefined;
+    if (to !== "waiting" || (waitingFor !== "limit" && waitingFor !== "account")) {
+      delete t.hold;
+      clearTimer(`hold:${t.id}`);
+    }
     if (to === "running" && !t.startedAt) t.startedAt = now();
     if (isFinished(to)) t.finishedAt = now();
     else delete t.finishedAt;
@@ -236,6 +289,8 @@ export function createTaskEngine(deps: EngineDeps) {
       status: "queued",
       session: "none",
       sessions: [],
+      handoffs: [],
+      addenda: [],
       questions: [],
       outbox: [],
       nudges: 0,
@@ -279,11 +334,17 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Send queued messages once the session can take them. Never types over a prompt. */
   async function deliver(t: Task): Promise<void> {
     if (!hasPending(t) || t.status === "paused" || t.status === "cancelled" || t.status === "queued") return;
+    // Out of quota or handing over: the messages wait for whoever continues.
+    if (t.hold || switching.has(t.id)) return;
     if (t.session === "working" || t.session === "attention" || t.session === "starting") return;
     if (t.session === "idle") {
       const s = cur(t);
       const text = takePending(t);
-      if (s && deps.send(s.cardId, text)) {
+      if (s && stuck.delete(s.cardId)) {
+        // Same conversation, new process.
+        t.session = "closed";
+        deps.close(s.cardId);
+      } else if (s && deps.send(s.cardId, text)) {
         t.nudges = 0;
         markWorking(t);
         resumeAfterInput(t);
@@ -339,20 +400,44 @@ export function createTaskEngine(deps: EngineDeps) {
     return workerBrief(t, { inputs, userText: get(t.rootId)?.goal });
   }
 
-  async function openSession(t: Task, extra = ""): Promise<void> {
+  const profileOf = (t: Task): AgentProfile => {
     const settings = deps.settings();
-    const profile =
-      settings.profiles.find((p) => p.id === t.profileId) ?? profileFor(settings, t.role, { agent: t.agent });
-    const prev = cur(t);
+    const own = settings.profiles.find((p) => p.id === t.profileId);
+    return own && own.agent === t.agent ? own : profileFor(settings, t.role, { agent: t.agent });
+  };
+  const workerOf = (t: Task): Worker => ({ profileId: t.profileId, agent: t.agent, ...(t.model ? { model: t.model } : {}) });
+
+  /** The conversation this account already has about the task. Others cannot be opened with it. */
+  const ownSession = (t: Task, profile: AgentProfile): TaskSession | undefined =>
+    [...t.sessions].reverse().find((s) => s.sessionId && !s.dead && accountKey(s) === accountKey(profile));
+
+  async function openSession(t: Task, extra = ""): Promise<void> {
+    const profile = profileOf(t);
+    const open = cur(t);
+    // The profile's account was changed in the settings: that login does not know the conversation.
+    if (open && accountKey(open) !== accountKey(profile)) endSession(t);
     // Continue the same conversation when it exists: resuming is far cheaper than briefing again.
-    const resume = prev?.sessionId && !prev.dead && prev.agent === t.agent ? prev.sessionId : "";
-    const prompt = resume ? extra : [startPrompt(t), extra].filter(Boolean).join("\n\n---\n\n");
-    const cardId = (prev && !prev.dead ? prev.cardId : "") || `task-${t.id}-${deps.newId().slice(0, 8)}`;
-    if (!resume || !prev) {
+    const prev = ownSession(t, profile);
+    const resume = prev?.sessionId ?? "";
+    const handoff = t.handoffs.at(-1);
+    const note = handoff && !handoff.delivered ? handoff.note : "";
+    const prompt = [resume ? "" : startPrompt(t), note, extra].filter(Boolean).join("\n\n---\n\n");
+    const cardId = prev?.cardId || cur(t)?.cardId || `task-${t.id}-${deps.newId().slice(0, 8)}`;
+    if (prev) {
+      // Last in the list = the one at work.
+      t.sessions = [...t.sessions.filter((s) => s !== prev), prev];
+      delete prev.endedAt;
+    } else if (cur(t)) {
+      // Opened before, but it never named its conversation.
+      t.sessions.pop();
+    }
+    if (handoff) handoff.resumed = handoff.delivered ? handoff.resumed : Boolean(resume);
+    if (!prev) {
       t.sessions.push({
         cardId,
         sessionId: "",
         agent: t.agent,
+        profileId: profile.id,
         ...(profile.configDir ? { configDir: profile.configDir } : {}),
         ...(t.model ? { model: t.model } : {}),
         ...(profile.runtime.kind === "ssh" ? { remote: true } : {}),
@@ -366,6 +451,7 @@ export function createTaskEngine(deps: EngineDeps) {
       t.nudges = 0;
     }
     prepareLaunch(t, profile, resume, prompt, cardId);
+    heard.delete(cardId);
     log(t, "session:open", profile.label);
     if (prompt) {
       setTimer(`start:${t.id}`, START_TIMEOUT_MS, () => {
@@ -381,13 +467,35 @@ export function createTaskEngine(deps: EngineDeps) {
       agent: t.agent,
       sessionId: resume,
     });
-    if ("error" in r) {
+    if (cur(t)?.cardId !== cardId) return;
+    // Heard from it already? Then the window was only slow to answer.
+    if ("error" in r && !heard.has(cardId)) {
       clearTimer(`start:${t.id}`);
       t.session = "closed";
       launches.delete(cardId);
       log(t, "session:error", r.error);
       fail(t, r.error);
+    } else if (note && handoff) {
+      handoff.delivered = true;
+      touch(t);
     }
+  }
+
+  /** End the current session so that it can never act on this task again. */
+  function endSession(t: Task): void {
+    clearTimer(`start:${t.id}`);
+    clearTimer(`turn:${t.id}`);
+    for (const [tok, id] of tokens) if (id === t.id) tokens.delete(tok);
+    markResting(t);
+    const s = cur(t);
+    if (!s) return;
+    s.endedAt = now();
+    t.session = "closed";
+    launches.delete(s.cardId);
+    costSeen.delete(s.cardId);
+    log(t, "session:ended");
+    // An open CLI continues by itself when its limit resets; a closed one cannot.
+    deps.close(s.cardId);
   }
 
   function prepareLaunch(t: Task, profile: AgentProfile, resume: string, prompt: string, cardId: string): LaunchSpec {
@@ -415,7 +523,7 @@ export function createTaskEngine(deps: EngineDeps) {
 
   /** Called when a task's card opens its PTY (also when the board restores it). */
   function launchFor(cardId: string): LaunchSpec | null {
-    const t = get(byCard.get(cardId) ?? "") ?? [...tasks.values()].find((x) => cur(x)?.cardId === cardId);
+    const t = [...tasks.values()].find((x) => cur(x)?.cardId === cardId);
     if (!t) return null;
     byCard.set(cardId, t.id);
     const ready = launches.get(cardId);
@@ -424,10 +532,9 @@ export function createTaskEngine(deps: EngineDeps) {
       return ready;
     }
     // Board restore: reopen the conversation, send nothing.
-    const settings = deps.settings();
-    const profile =
-      settings.profiles.find((p) => p.id === t.profileId) ?? profileFor(settings, t.role, { agent: t.agent });
-    const spec = prepareLaunch(t, profile, cur(t)?.sessionId ?? "", "", cardId);
+    const profile = profileOf(t);
+    const s = cur(t)!;
+    const spec = prepareLaunch(t, { ...profile, configDir: s.configDir }, s.sessionId, "", cardId);
     launches.delete(cardId);
     t.session = "starting";
     touch(t);
@@ -464,6 +571,15 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     clearTimer(`start:${t.id}`);
+    if (s.type === "closed") heard.delete(cardId);
+    else heard.add(cardId);
+    if (s.type === "error") {
+      clearTimer(`turn:${t.id}`);
+      markResting(t);
+      t.session = "idle";
+      void turnFailed(t, s.error);
+      return;
+    }
     if (s.type === "working") {
       clearTimer(`turn:${t.id}`);
       if (t.session === "working") return;
@@ -477,6 +593,8 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     if (s.type === "attention") {
+      // The CLI's own limit menu is not a question for this task.
+      if (t.hold) return;
       if (t.session !== "attention") onAttention(t, s.text || "prompt");
       return;
     }
@@ -522,6 +640,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (hasPending(t)) return deliver(t);
     if (t.status === "done" && t.role === "lead") return checkStale(t);
     if (t.status !== "running") return;
+    const s = cur(t);
+    const error = s && (await deps.turnError?.(s).catch(() => null));
+    if (t.session !== "idle" || t.status !== "running") return;
+    if (error) return turnFailed(t, error);
+    hiccups.delete(t.id);
     const open = t.questions.filter((q) => !q.answer);
     if (open.some((q) => q.to === "user")) {
       move(t, "waiting", open.find((q) => q.to === "user")!.text, "question");
@@ -535,6 +658,7 @@ export function createTaskEngine(deps: EngineDeps) {
       move(t, "delegated");
       return;
     }
+    if (t.role === "lead" && tellLead(t)) return;
     if (t.nudges < 1) {
       t.outbox.push({ id: deps.newId(), from: "drift", kind: "nudge", text: NUDGE_TEXT, at: now() });
       log(t, "nudge");
@@ -547,15 +671,225 @@ export function createTaskEngine(deps: EngineDeps) {
     settled(t);
   }
 
-  /** The user kept working in a finished session: the QA verdict may no longer hold. */
-  async function checkStale(root: Task): Promise<void> {
-    const last = root.qa.at(-1);
-    if (!last?.fingerprint || root.qaStale) return;
-    const fp = fingerprintOf(await deps.snapshot(root.projectDir));
-    if (fp !== last.fingerprint && root.status === "done") {
-      root.qaStale = true;
-      log(root, "qa:stale");
+  // ── a turn that broke off ─────────────────────────────────────────────
+
+  async function turnFailed(t: Task, error: TurnError): Promise<void> {
+    if (isFinished(t.status) || t.status === "paused" || t.hold) return;
+    log(t, `error:${error.kind}`, error.text);
+    const profile = profileOf(t);
+    const s = cur(t);
+    if (s && error.kind !== "transient") stuck.add(s.cardId);
+    if (error.kind === "transient") {
+      const n = (hiccups.get(t.id) ?? 0) + 1;
+      hiccups.set(t.id, n);
+      if (n <= MAX_TRANSIENT) {
+        // The CLI gave up after its own retries; one message continues the same conversation.
+        t.statusReason = "hiccup";
+        touch(t);
+        setTimer(`hold:${t.id}`, TRANSIENT_WAIT_MS * n, () => {
+          if (t.session !== "idle" || !["running", "waiting"].includes(t.status)) return;
+          post(t, "drift", "note", CONTINUE_TEXT);
+        });
+        return;
+      }
     }
+    const key = accountKey(profile);
+    accounts[key] = {
+      ...accounts[key],
+      at: now(),
+      ...(error.kind === "limit" && error.resetsAt ? { limitedUntil: error.resetsAt } : {}),
+      // Unknown reset time or a refused login: not used by itself until it works again.
+      ...(error.kind !== "limit" || !error.resetsAt ? { broken: error.text.slice(0, 200) || error.kind } : {}),
+    };
+    await outOfReach(t, error);
+  }
+
+  /** The task's account cannot go on: do what the user chose for this case. */
+  async function outOfReach(t: Task, error: TurnError): Promise<void> {
+    const mode = t.policy.handoff;
+    const why = error.kind === "limit" ? "limit" : "account";
+    if (mode === "auto") {
+      const next = pickSuccessor(deps.settings(), profileOf(t), accounts, now(), (p) => deps.usable?.(p) ?? true);
+      if (next) {
+        await handOver(t, next, "policy", why);
+        return;
+      }
+      log(t, "handoff:none");
+    }
+    const auto = mode !== "ask" && why === "limit" && Boolean(error.resetsAt);
+    move(t, "waiting", error.text, why);
+    t.hold = { text: error.text, ...(error.resetsAt ? { resetsAt: error.resetsAt } : {}), ...(auto ? { auto: true } : {}) };
+    touch(t);
+    armHold(t);
+  }
+
+  function armHold(t: Task): void {
+    const h = t.hold;
+    if (!h?.auto || !h.resetsAt) return;
+    setTimer(`hold:${t.id}`, Math.max(0, h.resetsAt - now()) + RESET_SLACK_MS, () => void continueHeld(t));
+  }
+
+  /** Go on with the same account after a limit or an account problem. */
+  async function continueHeld(t: Task): Promise<void> {
+    if (t.status !== "waiting" || !t.hold) return;
+    const a = accounts[accountKey(profileOf(t))];
+    delete a?.limitedUntil;
+    delete a?.broken;
+    if (a?.windows) a.windows = a.windows.filter((w) => w.resetsAt && w.resetsAt > now() && w.usedPercent < 100);
+    log(t, "hold:continue");
+    if (!t.sessions.length) {
+      move(t, "queued");
+      await tick();
+      return;
+    }
+    move(t, "running");
+    post(t, "drift", "note", CONTINUE_TEXT);
+  }
+
+  // ── handover ──────────────────────────────────────────────────────────
+
+  function assign(t: Task, to: AgentProfile): void {
+    t.profileId = to.id;
+    t.agent = to.agent;
+    if (to.model) t.model = to.model;
+    else delete t.model;
+  }
+
+  async function handOver(t: Task, to: AgentProfile, by: TaskHandoff["by"], reason: TaskHandoff["reason"]): Promise<void> {
+    if (switching.has(t.id)) return;
+    switching.add(t.id);
+    const from = workerOf(t);
+    const fromLabel = profileOf(t).label;
+    // Decided before anything is awaited: what the task was doing.
+    const wasActive = ["running", "waiting", "failed", "blocked"].includes(t.status);
+    const old = t.sessions.at(-1);
+    const root = rootOf(t);
+    try {
+      // First of all: from here on the old session can neither write nor report.
+      endSession(t);
+      const seen = ownSession(t, to);
+      const [tail, place, snap] = await Promise.all([
+        old ? deps.sessionTail?.(old).catch(() => "") : "",
+        deps.gitPlace?.(t.cwd).catch(() => null),
+        deps.snapshot(root.projectDir).catch(() => null),
+      ]);
+      const base = root.baseline;
+      const files = base && snap ? await deps.changedFiles(root.projectDir, base, snap).catch(() => []) : [];
+      const note = handoffNote(t, {
+        reason,
+        fromLabel,
+        git: place ?? null,
+        files,
+        usersFiles: base?.git ? Object.keys(base.files).filter((f) => !files.includes(f)) : [],
+        children: t.role === "lead" ? workChildren(t) : [],
+        root,
+        ...(tail ? { tail } : {}),
+        ...(seen ? { returning: true } : {}),
+        ...(isQaRole(t.role) ? { evidenceDir: deps.taskDir(t.id) } : {}),
+      });
+      assign(t, to);
+      const next: TaskHandoff = { at: now(), by, reason, from, to: workerOf(t), files, note };
+      const last = t.handoffs.at(-1);
+      // The one before never started: its note is replaced, not lost.
+      if (last && !last.delivered) t.handoffs[t.handoffs.length - 1] = { ...next, from: last.from };
+      else t.handoffs.push(next);
+      hiccups.delete(t.id);
+      log(t, `handoff:${reason}`, `${fromLabel} → ${to.label}`);
+      if (by === "policy" && t.id === root.id) deps.notify(t, "handoff");
+    } finally {
+      switching.delete(t.id);
+    }
+    if (t.status === "cancelled") return;
+    if (isQaRole(t.role) && root.status !== "checking") return;
+    if (t.status === "paused") {
+      resume(t.id);
+      return;
+    }
+    // Finished, waiting for subtasks or being reviewed: the next message opens the new session.
+    if (!wasActive) return;
+    t.report = undefined;
+    t.nudges = 0;
+    if (t.status === "failed" || t.status === "blocked") reviveDependents(t);
+    move(t, "running");
+    await openSession(t, takePending(t));
+  }
+
+  /** Subtasks that only failed because this one did get another chance too. */
+  function reviveDependents(t: Task): void {
+    for (const c of family(t.rootId)) {
+      if (c.status === "blocked" && c.statusReason === `dependency:${t.id}`) move(c, "queued");
+    }
+  }
+
+  /** The user gives the task to another AI or account, at any point of the work. */
+  function handoff(id: string, profileId: string): Result {
+    const t = get(id);
+    const to = deps.settings().profiles.find((p) => p.id === profileId);
+    if (!t || !to) return { error: "not_found" };
+    if (t.status === "cancelled") return { error: "cancelled" };
+    if (!(deps.usable?.(to) ?? true)) return { error: "not_usable" };
+    if (switching.has(id)) return { error: "busy" };
+    const parent = t.parentId ? get(t.parentId) : undefined;
+    if (parent && isFinished(parent.status)) return { error: "parent_finished" };
+    if (isQaRole(t.role) && rootOf(t).status !== "checking") return { error: "review_closed" };
+    // Asked for by name, so what went wrong there earlier is the user's call.
+    delete accounts[accountKey(to)]?.broken;
+    if (!t.sessions.length) {
+      assign(t, to);
+      log(t, "profile", to.label);
+      if (t.status === "waiting") move(t, "queued");
+      void tick();
+      return { ok: true };
+    }
+    const why = t.waitingFor === "limit" ? "limit" : t.waitingFor === "account" ? "account" : t.status === "failed" || t.statusReason === "session_closed" ? "failed" : "user";
+    void handOver(t, to, "user", why);
+    return { ok: true };
+  }
+
+  /** Wait for the reset instead of handing over, for this task only. */
+  function waitForReset(id: string): Result {
+    const t = get(id);
+    if (!t?.hold) return { error: "not_found" };
+    if (!t.hold.resetsAt) return { error: "no_reset_time" };
+    t.hold.auto = true;
+    log(t, "hold:wait");
+    armHold(t);
+    return { ok: true };
+  }
+
+  /** Plan use a CLI reported about the account behind a profile or session. */
+  function noteAccount(who: Pick<AgentProfile, "agent" | "configDir">, windows: NonNullable<AccountState["windows"]>): void {
+    if (!windows.length) return;
+    const key = accountKey(who);
+    const prev = accounts[key];
+    // Numbers prove that the login answers; a limit stays until its own reset time.
+    const { broken: _gone, ...rest } = prev ?? { at: 0 };
+    accounts[key] = { ...rest, windows, at: now() };
+  }
+
+  // ── is the verdict still about these files? ───────────────────────────
+
+  /** Files the last QA round looked at that are different now. */
+  async function movedSince(root: Task): Promise<string[]> {
+    if (!root.reviewed) return [];
+    const snap = await deps.snapshot(root.projectDir);
+    return deps.changedFiles(root.projectDir, root.reviewed, snap);
+  }
+
+  /** The user kept working in a finished session: the QA verdict may no longer hold. */
+  async function checkStale(root: Task, onlyOwn = false): Promise<void> {
+    if (root.status !== "done" || root.qaStale || !root.qa.at(-1)?.verdict) return;
+    const own = new Set(root.qa.flatMap((r) => r.files));
+    const moved = (await movedSince(root).catch(() => [])).filter((f) => !onlyOwn || own.has(f));
+    if (!moved.length || root.status !== "done" || root.qaStale) return;
+    root.qaStale = true;
+    log(root, "qa:stale", moved.slice(0, 10).join(", "));
+  }
+
+  /** Asked when the user looks at a finished task: other people and tools change files too. */
+  async function checkCurrent(id: string): Promise<void> {
+    const root = get(id);
+    if (root?.role === "lead") await checkStale(root, true);
   }
 
   function fail(t: Task, reason: string): void {
@@ -627,6 +961,17 @@ export function createTaskEngine(deps: EngineDeps) {
       }
       if (t.status !== "queued") return;
     }
+    // Known to be out of quota: a session would only be refused.
+    const use = accountUse(accounts[accountKey(profileOf(t))], now());
+    if (use.state === "out" && use.resetsAt) {
+      const next =
+        t.policy.handoff === "auto" && !t.sessions.length
+          ? pickSuccessor(deps.settings(), profileOf(t), accounts, now(), (p) => deps.usable?.(p) ?? true)
+          : undefined;
+      if (!next) return outOfReach(t, { kind: "limit", text: "", resetsAt: use.resetsAt });
+      assign(t, next);
+      log(t, "profile", next.label);
+    }
     await openSession(t, takePending(t));
   }
 
@@ -635,17 +980,34 @@ export function createTaskEngine(deps: EngineDeps) {
     void tick();
     if (isQaRole(t.role) || t.role === "lead" || !t.parentId) return;
     const lead = get(t.parentId);
-    if (!lead || isFinished(lead.status)) return;
+    if (lead && !isFinished(lead.status)) tellLead(lead);
+  }
+
+  /** True when the lead (or Drift for it) goes on from its subtasks' results. */
+  function tellLead(lead: Task): boolean {
     const children = workChildren(lead);
-    if (children.some((c) => !isSettled(c.status))) return;
+    if (children.some((c) => !isSettled(c.status))) return false;
     const news = children.filter((c) => !c.events.some((e) => e.type === "result:sent" && e.at >= (c.finishedAt ?? c.updatedAt)));
-    if (!news.length || !news.some((c) => c.id === t.id)) return;
+    if (!news.length) return false;
+    const complete = lead.autoFinish && !hasPending(lead) && children.every((c) => (c.status === "done" && c.report && !c.worktree) || c.status === "cancelled");
+    if (complete && children.some((c) => c.status === "done")) {
+      // Its turn is about to end; turnEnded() comes back here.
+      if (lead.status === "running" && lead.session === "working") return false;
+      if (lead.status === "delegated" || lead.status === "running") {
+        for (const c of news) c.events.push({ at: now(), type: "result:sent", text: "" });
+        lead.report = combinedReport(children.filter((c) => c.status === "done"), now());
+        log(lead, "reported", "auto");
+        void runGate(lead);
+        return true;
+      }
+    }
     for (const c of news) c.events.push({ at: now(), type: "result:sent", text: "" });
     if (news.every((c) => c.status === "cancelled")) {
       post(lead, "drift", "result", "[Drift] The user cancelled the subtasks. Continue without them and finish with task_report.");
-      return;
+      return true;
     }
     post(lead, "drift", "result", childrenResultText(news));
+    return true;
   }
 
   // ── QA gate ───────────────────────────────────────────────────────────
@@ -657,36 +1019,43 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!move(root, "checking", "verify")) return;
     delete root.qaStale;
     const prev = root.qa.at(-1);
+    const goal = [root.goal, ...root.doneCriteria, ...root.addenda.map((a) => a.text)].join("\n");
     let files: string[];
-    let lines: number | undefined;
+    let changes: FileChange[];
+    let tested: string[] = [];
     let snap: TreeSnapshot;
     let verify: LocalVerify = { status: "skipped", summary: "" };
     try {
       snap = await deps.snapshot(root.projectDir);
       const base = root.baseline ?? snap;
       files = await deps.changedFiles(root.projectDir, base, snap);
-      lines = await deps.changedLines(root.projectDir, base, files);
+      changes = await deps.changeDetails(root.projectDir, base, files);
       if (stale()) return;
-      const first = planQa({ policy: root.policy.qa === "off" ? "auto" : root.policy.qa, files });
       // Free of tokens, so it runs whenever code changed — even with QA off.
-      if (first.kinds.includes("func")) verify = await deps.verify(root.projectDir);
+      if (needsChecks(changes)) verify = await deps.verify(root.projectDir);
+      if (stale()) return;
+      // Only looked up when the answer decides.
+      const ask = { policy: root.policy.qa, changes, verify: verify.status, goal };
+      if (planQa(ask).kinds.length && !planQa({ ...ask, tested: files }).kinds.length) {
+        tested = await deps.testedFiles(root.projectDir, files);
+      }
     } catch (err) {
       if (!stale()) move(root, "waiting", `gate: ${err instanceof Error ? err.message : String(err)}`, "decision");
       return;
     }
     if (stale()) return;
-    const plan = planQa({ policy: root.policy.qa, files, lines, verify: verify.status });
+    const plan = planQa({ policy: root.policy.qa, changes, verify: verify.status, tested, goal });
     const recheck = prev?.verdict && prev.verdict !== "skipped" && prev.kinds.length > 0;
     let kinds = plan.kinds;
     let carried: QaKind[] = [];
     let roundFiles = files;
     if (recheck && root.policy.qa !== "off") {
-      const before = prev!.fingerprint ? snapshots.get(root.id) : undefined;
-      // The tree itself is not kept across a restart; its fingerprint is.
+      const before = root.reviewed;
       roundFiles =
         prev!.fingerprint === fingerprintOf(snap) ? [] : before ? await deps.changedFiles(root.projectDir, before, snap) : files;
+      const since = before ? await deps.changeDetails(root.projectDir, before, roundFiles) : changes;
       if (stale()) return;
-      ({ kinds, carried } = planRecheck(prev!, roundFiles, root.policy.qa));
+      ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa));
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds;
       carried = carried.filter((k) => !kinds.includes(k));
     }
@@ -696,12 +1065,13 @@ export function createTaskEngine(deps: EngineDeps) {
       carried,
       reason: recheck ? "recheck" : plan.reason,
       files: roundFiles,
+      ...(plan.risks.length ? { risks: plan.risks } : {}),
       verify,
       results: Object.fromEntries(carried.flatMap((k) => (prev?.results[k] ? [[k, prev.results[k]!]] : []))),
       startedAt: now(),
       fingerprint: fingerprintOf(snap),
     };
-    snapshots.set(root.id, snap);
+    root.reviewed = snap;
     root.qa.push(round);
     if (!kinds.length) {
       round.finishedAt = now();
@@ -721,17 +1091,16 @@ export function createTaskEngine(deps: EngineDeps) {
     void tick();
   }
 
-  /** Tree each root's last QA round looked at (rebuilt after a restart by re-running the gate). */
-  const snapshots = new Map<string, TreeSnapshot>();
-
   async function startReviewer(root: Task, kind: QaKind, round: QaRound, prev?: QaRound): Promise<void> {
     const old = qaTask(root, kind);
-    if (old && cur(old)?.sessionId && !cur(old)!.dead) {
+    // Pictures of an earlier state prove nothing about this one.
+    if (old) evidence.delete(old.id);
+    if (old && cur(old)?.sessionId) {
       old.report = undefined;
       delete old.finishedAt;
       old.status = "running";
       old.statusReason = undefined;
-      post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind]));
+      post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind], root.addenda.filter((a) => a.at > (prev?.startedAt ?? 0)).map((a) => a.text)));
       return;
     }
     const settings = deps.settings();
@@ -743,6 +1112,8 @@ export function createTaskEngine(deps: EngineDeps) {
       kind,
       goal: root.goal,
       doneCriteria: root.doneCriteria,
+      addenda: root.addenda.map((a) => a.text),
+      risks: round.risks,
       report: root.report!,
       files: round.files,
       verify: round.verify,
@@ -791,6 +1162,14 @@ export function createTaskEngine(deps: EngineDeps) {
     void finishRound(root);
   }
 
+  /** Reports sent back once for a fault plain code can see. The second one counts as it is. */
+  const sentBack = new Set<string>();
+  function sendBack(key: string): boolean {
+    if (sentBack.has(key)) return false;
+    sentBack.add(key);
+    return true;
+  }
+
   const evidence = new Map<string, string[]>();
   const evidenceOf = (t: Task): string[] => evidence.get(t.id) ?? [];
 
@@ -803,7 +1182,7 @@ export function createTaskEngine(deps: EngineDeps) {
     try {
       const snap = await deps.snapshot(root.projectDir);
       if (gates.get(root.id) !== run || root.status !== "checking" || round.verdict) return;
-      const before = snapshots.get(root.id);
+      const before = root.reviewed;
       // New untracked files are leftovers of running things; edits to files that
       // were part of the reviewed state are not.
       const edited =
@@ -848,7 +1227,10 @@ export function createTaskEngine(deps: EngineDeps) {
 
   function sendDefects(root: Task, round: QaRound): void {
     move(root, "running", "fixing");
-    post(root, "drift", "defects", defectsText(round));
+    // A lead that was not woken for the results has not seen them yet.
+    const unseen = root.autoFinish ? `[Drift] Your subtasks delivered this:\n${root.report?.summary ?? ""}\n\n` : "";
+    delete root.autoFinish;
+    post(root, "drift", "defects", unseen + defectsText(round));
   }
 
   function settledRoot(root: Task): void {
@@ -921,10 +1303,12 @@ export function createTaskEngine(deps: EngineDeps) {
           profileFor(settings, it.role, { profileId: it.profileId, agent: it.agent })
         );
       }
+      if (a.finish === true) t.autoFinish = true;
+      else delete t.autoFinish;
       log(t, "delegated", [...ids.values()].join(", "));
       void tick();
       const made = parsed.items.map((it) => `${ids.get(it.key)} ${it.title}`).join("; ");
-      return { text: `Created: ${made}. End your turn now; Drift wakes you once with all results.` };
+      return { text: `Created: ${made}. End your turn now; ${t.autoFinish ? "Drift closes the task from their reports, and wakes you only if something fails." : "Drift wakes you once with all results."}` };
     }
 
     if (name === "task_report") {
@@ -933,6 +1317,8 @@ export function createTaskEngine(deps: EngineDeps) {
       if (t.status !== "running" && t.status !== "waiting") return { error: `Cannot report now (task is ${t.status}).` };
       const r = parseReport(a, now());
       if ("error" in r) return r;
+      const lang = missedLanguage(rootOf(t).goal, r.summary);
+      if (lang && sendBack(`${t.id}:${t.sessions.length}`)) return { error: `Not recorded: the user reads this. Send the same report again in ${lang}.` };
       return acceptReport(t, r);
     }
 
@@ -946,6 +1332,22 @@ export function createTaskEngine(deps: EngineDeps) {
       }
       const r = parseQaReport(a, now());
       if ("error" in r) return r;
+      const lang = missedLanguage(root.goal, r.summary);
+      const unseen = kind === "ui" && (r.verdict === "pass" || r.verdict === "fail") && !evidenceOf(t).length;
+      const onlyLow = r.verdict === "fail" && r.defects.length > 0 && r.defects.every((d) => d.severity === "low");
+      if ((lang || unseen || onlyLow) && sendBack(`${t.id}:${round.n}`)) {
+        return {
+          error: `Not recorded. ${[
+            unseen && "You have not looked at the screen: no screenshot was taken in this round. Open it, use it and take one, then report what you saw. If it cannot be opened, report unverified with the reason.",
+            onlyLow && "Low defects alone are a pass with remarks: keep them listed and report pass, or raise the severity of the one that matters.",
+            lang && `Write the report in ${lang}: the user reads it.`,
+          ].filter(Boolean).join(" ")}`,
+        };
+      }
+      if (unseen && r.verdict === "pass") {
+        r.verdict = "unverified";
+        r.adjusted = "no_screen";
+      }
       r.evidence = [...new Set([...r.evidence, ...evidenceOf(t)])];
       round.results[kind] = r;
       move(t, "done");
@@ -1012,6 +1414,7 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   async function acceptReport(t: Task, r: TaskReport): Promise<{ text: string } | { error: string }> {
+    delete t.autoFinish;
     if (t.role === "lead" && r.outcome === "done") {
       const open = workChildren(t).filter((c) => !isSettled(c.status));
       if (open.length) {
@@ -1070,6 +1473,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const t = newTask(
       {
         id: `T${++seq}`,
+        uid: deps.newId(),
         role: "lead",
         title: cleanText(input.title, 80) || titleFromGoal(goal),
         goal,
@@ -1078,7 +1482,7 @@ export function createTaskEngine(deps: EngineDeps) {
         policy,
         relatedIds: (input.relatedIds ?? []).filter((id) => tasks.has(id)),
         ...(input.worktree ? { workspace: "worktree" as const } : {}),
-        ...(input.origin ? { origin: input.origin } : {}),
+        ...(input.origin ? { origin: { ...input.origin, takenAt: now() } } : {}),
       },
       profile
     );
@@ -1087,7 +1491,7 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** Extra instruction, or an answer to an open question. */
-  function instruct(id: string, raw: string): Result {
+  function instruct(id: string, raw: string, fromTeam = false): Result {
     const t = get(id);
     const text = cleanText(raw, 20_000);
     if (!t) return { error: "not_found" };
@@ -1098,7 +1502,10 @@ export function createTaskEngine(deps: EngineDeps) {
         q.answeredAt = now();
       }
     }
-    log(t, "user", text);
+    log(t, fromTeam ? "origin:told" : "user", fromTeam ? "" : text);
+    t.addenda.push({ at: now(), text });
+    if (t.addenda.length > 30) t.addenda.shift();
+    delete t.autoFinish;
     if (t.status === "cancelled") move(t, "running");
     if (t.status === "checking" && t.role === "lead") {
       // The result is changing under the reviewers: stop paying for this round.
@@ -1107,7 +1514,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (t.status === "paused") move(t, "running");
     if (isFinished(t.status) || t.status === "blocked") reopen(t);
-    post(t, "user", "instruction", text);
+    post(t, "user", "instruction", fromTeam ? `The team changed the request. It now reads:\n\n${text}` : text);
     return { ok: true };
   }
 
@@ -1166,6 +1573,10 @@ export function createTaskEngine(deps: EngineDeps) {
   function resume(id: string): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
+    if (t.hold) {
+      void continueHeld(t);
+      return { ok: true };
+    }
     if (t.status !== "paused") return { error: "not_paused" };
     const targets = t.role === "lead" ? [t, ...family(t.id).filter((x) => x.id !== t.id && x.status === "paused")] : [t];
     for (const x of targets) {
@@ -1203,12 +1614,13 @@ export function createTaskEngine(deps: EngineDeps) {
     const targets = t.role === "lead" ? family(t.id) : [t];
     for (const x of targets) {
       if (isFinished(x.status)) continue;
+      // Servers and shells it started end with it. The conversation can still be reopened.
       const s = cur(x);
-      if (s && (x.session === "working" || x.session === "attention" || x.session === "starting")) {
-        deps.interrupt(s.cardId);
-      }
       markResting(x);
-      if (live(x)) x.session = "idle";
+      if (s && live(x)) {
+        x.session = "closed";
+        deps.close(s.cardId);
+      }
       clearTimer(`start:${x.id}`);
       clearTimer(`turn:${x.id}`);
       for (const m of x.outbox) if (!m.sentAt) m.sentAt = now();
@@ -1243,18 +1655,15 @@ export function createTaskEngine(deps: EngineDeps) {
     t.report = undefined;
     t.nudges = 0;
     log(t, "retry");
-    if (cur(t)?.sessionId) {
+    if (t.sessions.some((s) => s.sessionId && !s.dead)) {
       move(t, "running");
       post(t, "drift", "note", "[Drift] The user asked you to try this task again. Look at why it stopped, then finish it and report.");
     } else {
-      if (t.sessions.length) t.sessions = t.sessions.filter((s) => s.sessionId);
+      t.sessions = t.sessions.filter((s) => s.sessionId);
       move(t, "queued");
       void tick();
     }
-    // Subtasks that only failed because this one did get another chance too.
-    for (const c of family(t.rootId)) {
-      if (c.status === "blocked" && c.statusReason === `dependency:${t.id}`) move(c, "queued");
-    }
+    reviveDependents(t);
     return { ok: true };
   }
 
@@ -1332,6 +1741,32 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  /** The team's inbox was read: did a request change after it was taken over? */
+  function syncOrigins(list: RequestList): void {
+    for (const root of tasks.values()) {
+      if (!root.origin || root.archived || root.status === "cancelled") continue;
+      const news = originNews(root.origin, list, now(), !isFinished(root.status));
+      if (!news) continue;
+      root.origin.change = news;
+      log(root, `origin:${news.kind}`, news.kind === "taken" ? news.by : "");
+      deps.notify(root, "origin");
+    }
+  }
+
+  /** The user has dealt with the news. `tell`: the AI gets the new wording. */
+  function originSeen(id: string, tell: boolean): Result {
+    const root = get(id);
+    const o = root?.origin;
+    if (!root || !o?.change) return { error: "not_found" };
+    const c = o.change;
+    if (c.kind === "changed") o.text = c.text;
+    else o.seen = c.kind === "taken" ? `taken:${c.by}` : c.kind;
+    delete o.change;
+    touch(root);
+    if (tell && c.kind === "changed") return instruct(id, c.text, true);
+    return { ok: true };
+  }
+
   /** Reopen a task's session card without telling the AI anything. */
   async function showSession(id: string): Promise<Result<{ cardId: string }>> {
     const t = get(id);
@@ -1361,6 +1796,8 @@ export function createTaskEngine(deps: EngineDeps) {
       delete t.workingSince;
     }
     for (const s of t.sessions) byCard.set(s.cardId, t.id);
+    // The user chose to wait: that choice outlives the restart.
+    armHold(t);
     const active =
       ["queued", "running", "delegated", "checking"].includes(t.status) ||
       (t.status === "waiting" && (t.waitingFor === "approval" || t.waitingFor === "peer"));
@@ -1395,6 +1832,13 @@ export function createTaskEngine(deps: EngineDeps) {
     archive,
     takeProposal,
     markShared,
+    handoff,
+    waitForReset,
+    noteAccount,
+    checkCurrent,
+    syncOrigins,
+    originSeen,
+    accounts: (): Record<string, AccountState> => accounts,
     showSession,
     signal,
     launchFor,
@@ -1407,7 +1851,7 @@ export function createTaskEngine(deps: EngineDeps) {
     dispose(): void {
       for (const h of timers.values()) clearTimeout(h);
       timers.clear();
-      deps.save({ seq, tasks: [...tasks.values()] });
+      deps.save(state());
     },
   };
 }

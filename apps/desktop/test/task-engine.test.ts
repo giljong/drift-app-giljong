@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskEngine, type EngineState, type OpenRequest } from "../electron/tasks/engine";
-import { normalizeSettings, type LocalVerify, type TreeSnapshot } from "../src/shared/task-core";
+import { normalizeSettings, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 /** The engine with a fake board, working tree and AI sessions. */
 function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerify } = {}) {
@@ -12,9 +12,15 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
     interrupted: [] as string[],
     notices: [] as string[],
     tree: { git: true, head: "h", files: {} } as TreeSnapshot,
-    lines: undefined as number | undefined,
+    /** File → its difference, when the test cares what changed. */
+    diffs: {} as Record<string, { added: string[]; removed: string[] }>,
+    tested: [] as string[],
+    closed: [] as string[],
+    turnError: null as TurnError | null,
     saved: { seq: 0, tasks: [] } as EngineState,
     openError: "",
+    /** Holds back the window's answer to "open". */
+    openAnswer: null as Promise<{ error: string }> | null,
     tokens: {} as Record<string, string>,
     cards: {} as Record<string, string>,
     verify: o.verify ?? ({ status: "passed", summary: "ok" } as LocalVerify),
@@ -31,6 +37,7 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
       w.tokens[r.taskId] = spec.token;
       w.cards[r.taskId] = r.cardId;
       (w.prompts[r.taskId] ??= []).push(spec.prompt);
+      if (w.openAnswer) return w.openAnswer;
       return { ok: true };
     },
     send: (cardId, text) => {
@@ -42,7 +49,12 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
     snapshot: async () => structuredClone(w.tree),
     changedFiles: async (_c, a, b) =>
       [...new Set([...Object.keys(a.files), ...Object.keys(b.files)])].filter((f) => a.files[f] !== b.files[f]),
-    changedLines: async () => w.lines,
+    changeDetails: async (_c, _from, files) => files.map((path) => ({ path, ...w.diffs[path] })),
+    testedFiles: async () => w.tested,
+    close: (cardId) => { w.closed.push(cardId); e.signal(cardId, { type: "closed" }); },
+    turnError: async () => w.turnError,
+    sessionTail: async (s) => `last words of ${s.agent}`,
+    gitPlace: async () => ({ root: "/p", branch: "main", head: "abc", dirty: 2 }),
     verify: async () => w.verify,
     addWorktree: async (_r, branch) => ({ path: `/wt/${branch}` }),
     taskDir: (id) => `/data/${id}`,
@@ -76,10 +88,17 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
       if ("error" in r) throw new Error(r.error);
       return r.id;
     },
-    report: (id: string, o: object = {}) => h.call(id, "task_report", { summary: `done ${id}`, ...o }),
-    pass: (id: string) => h.call(id, "qa_report", { verdict: "pass", summary: "ok", cases: [{ name: "main", result: "pass" }] }),
-    failQa: (id: string, title = "Broken") =>
-      h.call(id, "qa_report", { verdict: "fail", summary: "bad", defects: [{ title, severity: "high", steps: "1", expected: "a", actual: "b" }] }),
+    report: (id: string, o: object = {}) => h.call(id, "task_report", { summary: `완료 done ${id}`, ...o }),
+    /** The reviewer looked at the page: Drift saved a picture. */
+    look: (id: string) => e.addEvidence(w.tokens[id]!, `/data/${id}/screen.png`),
+    pass: (id: string, o: object = {}) => {
+      if (id.endsWith(".Q2")) h.look(id);
+      return h.call(id, "qa_report", { verdict: "pass", summary: "정상 ok", cases: [{ name: "main", result: "pass" }], ...o });
+    },
+    failQa: (id: string, title = "Broken") => {
+      if (id.endsWith(".Q2")) h.look(id);
+      return h.call(id, "qa_report", { verdict: "fail", summary: "결함 bad", defects: [{ title, severity: "high", steps: "1", expected: "a", actual: "b" }] });
+    },
   };
   return h;
 }
@@ -88,6 +107,83 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 const plan = (...tasks: object[]) => ({ tasks: tasks.map((t, i) => ({ goal: `part ${i}`, done_criteria: ["ok"], scope: [`d${i}`], ...t })) });
+
+describe("reports plain code can see through", () => {
+  const review = async () => {
+    const h = world();
+    h.w.diffs = { "src/view.html": { added: ["<button>go</button>"], removed: [] } };
+    const id = await h.start("버튼을 추가해줘");
+    await h.work(id);
+    h.w.tree.files["src/view.html"] = "2";
+    await h.report(id);
+    await h.settle();
+    return { h, id, q: `${id}.Q2` };
+  };
+
+  it("a screen review without a picture is sent back once, then counts as not verified", async () => {
+    const { h, id, q } = await review();
+    const claim = { verdict: "pass", summary: "화면 정상", cases: [{ name: "버튼", result: "pass" }] };
+    expect(await h.call(q, "qa_report", claim)).toMatchObject({ error: expect.stringContaining("no screenshot") });
+    expect(h.t(id).status).toBe("checking");
+    await h.call(q, "qa_report", claim);
+    expect(h.t(id).qa.at(-1)!.results.ui).toMatchObject({ verdict: "unverified", adjusted: "no_screen" });
+  });
+
+  it("a picture of the last round does not prove this one", async () => {
+    const { h, id, q } = await review();
+    await h.failQa(q);
+    if (h.t(id).qa[0]!.kinds.includes("func")) await h.pass(`${id}.Q1`);
+    h.w.tree.files["src/view.html"] = "3";
+    await h.report(id);
+    await h.settle();
+    expect(h.t(id).qa).toHaveLength(2);
+    expect(await h.call(q, "qa_report", { verdict: "pass", summary: "정상", cases: [{ name: "x", result: "pass" }] })).toMatchObject({
+      error: expect.stringContaining("no screenshot"),
+    });
+  });
+
+  it("asks once for the user's language, and takes the second report as it is", async () => {
+    const h = world();
+    const id = await h.start("설명해줘");
+    await h.work(id);
+    expect(await h.report(id, { summary: "It adds numbers." })).toMatchObject({ error: expect.stringContaining("Korean") });
+    expect(h.t(id).status).toBe("running");
+    await h.report(id, { summary: "It adds numbers." });
+    expect(h.t(id).status).toBe("done");
+  });
+
+  it("a fail over low defects alone goes back to the reviewer, who decides", async () => {
+    const { h, id, q } = await review();
+    h.look(q);
+    const low = { title: "아주 드문 입력", severity: "low", steps: "1", expected: "a", actual: "b" };
+    expect(await h.call(q, "qa_report", { verdict: "fail", summary: "사소한 문제", defects: [low] })).toMatchObject({ error: expect.stringContaining("Low defects") });
+    await h.pass(q, { cases: [{ name: "x", result: "pass" }, { name: "드묾", result: "fail" }], defects: [low] });
+    expect(h.t(id).qa[0]!.results.ui).toMatchObject({ verdict: "pass", defects: [{ severity: "low" }] });
+  });
+});
+
+describe("opening a session", () => {
+  const late = () => new Promise<{ error: string }>((r) => setTimeout(() => r({ error: "no answer" }), 45_000));
+
+  it("keeps a task whose session works although the window never answered", async () => {
+    const h = world();
+    h.w.openAnswer = late();
+    const id = await h.start();
+    await h.work(id);
+    await h.settle(45_000);
+    expect(h.t(id)).toMatchObject({ status: "running", session: "working" });
+    await h.report(id);
+    expect(h.t(id).status).toBe("done");
+  });
+
+  it("fails a task whose session never showed up", async () => {
+    const h = world();
+    h.w.openAnswer = late();
+    const id = await h.start();
+    await h.settle(45_000);
+    expect(h.t(id)).toMatchObject({ status: "failed", session: "closed", statusReason: "no answer" });
+  });
+});
 
 describe("simple task", () => {
   it("one session, no subtasks, no QA when nothing changed", async () => {
@@ -479,5 +575,373 @@ describe("restart", () => {
     await b.pass("T1.Q1");
     expect(b.t(id).status).toBe("done");
     expect((await b.start())).toBe("T2"); // ids go on
+  });
+});
+
+// ── handover ─────────────────────────────────────────────────────────────
+
+const TEAM = {
+  profiles: [
+    { id: "claude", label: "A", agent: "claude" },
+    { id: "claude-b", label: "B", agent: "claude", configDir: "/acc/b" },
+    { id: "codex", label: "Codex", agent: "codex" },
+  ],
+  handoffTo: ["claude-b", "codex"],
+};
+const withMode = (handoff: string, extra: object = {}) => ({ ...TEAM, ...extra, policy: { handoff } });
+const limit = (h: ReturnType<typeof world>, id: string, inMs?: number) =>
+  h.e.signal(h.w.cards[id]!, { type: "error", error: { kind: "limit", text: "limit reached", ...(inMs ? { resetsAt: Date.now() + inMs } : {}) } });
+
+describe("handover", () => {
+  it("moves a running task to another account: same task, old session ended, no old conversation", async () => {
+    const h = world({ settings: TEAM });
+    const id = await h.start("Build it");
+    await h.work(id);
+    h.w.tree = { ...h.w.tree, files: { "src/half.ts": "1" } };
+    h.e.instruct(id, "Keep the API stable");
+    const oldToken = h.w.tokens[id]!;
+    const oldCard = h.w.cards[id]!;
+    expect(h.e.handoff(id, "claude-b")).toEqual({ ok: true });
+    await h.settle();
+
+    expect(h.w.closed).toEqual([oldCard]);
+    expect(h.w.cards[id]).not.toBe(oldCard);
+    expect(h.w.opened.at(-1)).toMatchObject({ taskId: id, sessionId: "" });
+    const t = h.t(id);
+    expect(t).toMatchObject({ id, status: "running", profileId: "claude-b", goal: "Build it" });
+    expect(t.sessions).toMatchObject([{ profileId: "claude", endedAt: expect.any(Number) }, { profileId: "claude-b", configDir: "/acc/b" }]);
+    expect(t.handoffs).toMatchObject([{ by: "user", reason: "user", from: { profileId: "claude" }, to: { profileId: "claude-b" }, files: ["src/half.ts"], delivered: true }]);
+    const prompt = h.w.prompts[id]!.at(-1)!;
+    for (const s of ["Build it", "taking over", "src/half.ts", "Keep the API stable", "branch main", "last words of claude", "Never discard"]) expect(prompt).toContain(s);
+
+    // The old session comes back to life: it can neither report nor move the task.
+    expect(await h.e.callTool(oldToken, "task_report", { summary: "old" })).toHaveProperty("error");
+    h.e.signal(oldCard, { type: "working" });
+    h.e.signal(oldCard, { type: "closed" });
+    expect(h.e.launchFor(oldCard)).toBeNull();
+    expect(h.t(id)).toMatchObject({ status: "running", session: "starting" });
+    await h.work(id);
+    await h.report(id);
+    expect(h.t(id).report?.summary).toBe(`완료 done ${id}`);
+  });
+
+  it("goes back to the first account's own conversation, with what happened since", async () => {
+    const h = world({ settings: TEAM });
+    const id = await h.start();
+    await h.work(id);
+    h.e.handoff(id, "codex");
+    await h.settle();
+    h.e.signal(h.w.cards[id]!, { type: "session-id", id: "sid-codex" });
+    await h.sig(id, "working");
+    h.e.handoff(id, "claude");
+    await h.settle();
+    expect(h.w.opened.at(-1)).toMatchObject({ agent: "claude", sessionId: `sid-${id}` });
+    expect(h.w.prompts[id]!.at(-1)).toContain("taking over again");
+    expect(h.w.prompts[id]!.at(-1)).not.toContain("You lead this task");
+    expect(h.t(id).sessions.map((s) => s.agent)).toEqual(["codex", "claude"]);
+    expect(h.t(id).handoffs.at(-1)).toMatchObject({ resumed: true });
+  });
+
+  it("hands a subtask over without touching the others", async () => {
+    const h = world({ settings: TEAM });
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_delegate", plan({}, {}));
+    await h.endTurn(id);
+    await h.work("T1.1");
+    await h.work("T1.2");
+    h.e.handoff("T1.1", "codex");
+    await h.settle();
+    expect(h.t("T1.1")).toMatchObject({ agent: "codex", status: "running" });
+    expect(h.t("T1.2")).toMatchObject({ agent: "claude", handoffs: [], session: "working" });
+    await h.report("T1.2");
+    await h.work("T1.1");
+    await h.report("T1.1");
+    expect(h.w.sent.filter((m) => m.taskId === id)).toHaveLength(1);
+  });
+
+  it("a new AI that cannot start leaves the task and its note for the next try", async () => {
+    const h = world({ settings: TEAM });
+    const id = await h.start();
+    await h.work(id);
+    h.w.openError = "no window";
+    h.e.handoff(id, "codex");
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "failed", handoffs: [{ to: { profileId: "codex" } }] });
+    expect(h.t(id).handoffs[0]!.delivered).toBeUndefined();
+    h.w.openError = "";
+    h.e.handoff(id, "claude-b");
+    await h.settle();
+    expect(h.t(id).handoffs).toMatchObject([{ from: { profileId: "claude" }, to: { profileId: "claude-b" }, delivered: true }]);
+    expect(h.t(id).status).toBe("running");
+  });
+
+  it("a finished lead changes hands quietly; the next instruction opens the new AI", async () => {
+    const h = world({ settings: TEAM });
+    const id = await h.start();
+    await h.work(id);
+    await h.report(id);
+    const n = h.w.opened.length;
+    h.e.handoff(id, "codex");
+    await h.settle();
+    expect(h.w.opened).toHaveLength(n);
+    expect(h.t(id).status).toBe("done");
+    h.e.instruct(id, "One more thing");
+    await h.settle();
+    expect(h.w.prompts[id]!.at(-1)).toContain("taking over");
+    expect(h.w.prompts[id]!.at(-1)).toContain("One more thing");
+  });
+});
+
+describe("usage limit", () => {
+  it("ask: stops, keeps new instructions for whoever continues, and types nothing into the old session", async () => {
+    const h = world({ settings: withMode("ask") });
+    const id = await h.start();
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "limit", hold: { text: "limit reached", resetsAt: expect.any(Number) } });
+    expect(h.w.notices.at(-1)).toBe("T1:needsUser");
+    h.e.instruct(id, "Also do B");
+    await h.settle(7_200_000);
+    expect(h.w.sent).toEqual([]);
+    expect(h.t(id).status).toBe("waiting");
+    h.e.handoff(id, "codex");
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "running", agent: "codex", handoffs: [{ reason: "limit", by: "user" }] });
+    expect(h.w.prompts[id]!.at(-1)).toContain("Also do B");
+  });
+
+  it("wait: continues the same conversation in a new process after the reset", async () => {
+    const h = world({ settings: withMode("wait") });
+    const id = await h.start();
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    expect(h.t(id).hold?.auto).toBe(true);
+    expect(h.w.notices).toEqual(["T1:needsUser"]);
+    await h.settle(3_590_000);
+    expect(h.w.opened).toHaveLength(1);
+    await h.settle(60_000);
+    expect(h.w.closed).toHaveLength(1);
+    expect(h.w.opened.at(-1)).toMatchObject({ sessionId: `sid-${id}` });
+    expect(h.w.prompts[id]!.at(-1)).toContain("Check where you left off");
+    expect(h.t(id)).toMatchObject({ status: "running", handoffs: [] });
+    expect(h.t(id).hold).toBeUndefined();
+  });
+
+  it("the choice to wait survives a restart", async () => {
+    const h = world({ settings: withMode("wait") });
+    const id = await h.start();
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    const again = world({ settings: withMode("wait"), state: h.w.saved });
+    h.e.dispose();
+    await again.settle(3_700_000);
+    expect(again.w.opened).toMatchObject([{ taskId: id, sessionId: `sid-${id}` }]);
+  });
+
+  it("auto: only profiles the user listed, in order, and never back to an account that is out", async () => {
+    const h = world({ settings: withMode("auto") });
+    const id = await h.start();
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ profileId: "claude-b", status: "running", handoffs: [{ by: "policy", reason: "limit" }] });
+    expect(h.w.notices).toEqual(["T1:handoff"]);
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    expect(h.t(id).profileId).toBe("codex");
+    await h.work(id);
+    limit(h, id, 1_800_000);
+    await h.settle();
+    // Everyone is out: wait for this one's reset.
+    expect(h.t(id)).toMatchObject({ profileId: "codex", status: "waiting", hold: { auto: true } });
+    expect(h.t(id).handoffs).toHaveLength(2);
+  });
+
+  it("auto without a listed substitute does not pick one", async () => {
+    const h = world({ settings: withMode("auto", { handoffTo: [] }) });
+    const id = await h.start();
+    await h.work(id);
+    limit(h, id);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ profileId: "claude", status: "waiting", waitingFor: "limit" });
+    expect(h.t(id).hold).toEqual({ text: "limit reached" });
+    expect(h.e.waitForReset(id)).toEqual({ error: "no_reset_time" });
+  });
+
+  it("does not open a session for an account known to be out", async () => {
+    const h = world({ settings: withMode("ask") });
+    h.e.noteAccount({ agent: "claude" }, [{ name: "5h", usedPercent: 100, resetsAt: Date.now() + 1_000_000 }]);
+    const id = await h.start();
+    expect(h.w.opened).toEqual([]);
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "limit" });
+    h.e.handoff(id, "codex");
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "running", agent: "codex", handoffs: [] });
+  });
+
+  it("reads Codex's limit from its log instead of asking it for a report", async () => {
+    const h = world({ settings: withMode("ask") });
+    const id = await h.start("x", { profileId: "codex" });
+    await h.work(id);
+    h.w.turnError = { kind: "limit", text: "usage limit" };
+    await h.endTurn(id);
+    expect(h.w.sent).toEqual([]);
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "limit" });
+  });
+
+  it("a passing error is retried twice in the same session, then the user is asked", async () => {
+    const h = world({ settings: withMode("ask") });
+    const id = await h.start();
+    await h.work(id);
+    const hiccup = async (ms: number) => {
+      h.e.signal(h.w.cards[id]!, { type: "error", error: { kind: "transient", text: "overloaded" } });
+      await h.settle(ms);
+      await h.sig(id, "working");
+    };
+    await hiccup(61_000);
+    await hiccup(121_000);
+    expect(h.w.sent).toHaveLength(2);
+    h.e.signal(h.w.cards[id]!, { type: "error", error: { kind: "transient", text: "overloaded" } });
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "account" });
+  });
+
+  it("a reviewer that runs out is replaced; the review goes on", async () => {
+    const h = world({ settings: withMode("auto") });
+    const id = await h.start();
+    await h.work(id);
+    h.w.tree = { ...h.w.tree, files: { "a.ts": "1" } };
+    await h.report(id);
+    await h.work("T1.Q1");
+    limit(h, "T1.Q1", 3_600_000);
+    await h.settle();
+    expect(h.t("T1.Q1")).toMatchObject({ profileId: "claude-b", status: "running" });
+    expect(h.w.prompts["T1.Q1"]!.at(-1)).toContain("Evidence folder");
+    await h.work("T1.Q1");
+    await h.pass("T1.Q1");
+    expect(h.t(id)).toMatchObject({ status: "done", qa: [{ verdict: "pass" }] });
+  });
+});
+
+describe("fewer turns, fewer leftovers", () => {
+  it("finish: closes the task from the subtasks' reports without waking the lead", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_delegate", { ...plan({}, {}), finish: true });
+    await h.endTurn(id);
+    await h.work("T1.1");
+    await h.work("T1.2");
+    h.w.tree = { ...h.w.tree, files: { "a.ts": "1" } };
+    await h.report("T1.1");
+    await h.report("T1.2");
+    expect(h.w.sent).toEqual([]);
+    expect(h.t(id)).toMatchObject({ status: "checking", report: { summary: expect.stringContaining("done T1.2") } });
+    await h.work("T1.Q1");
+    await h.failQa("T1.Q1");
+    // Now it is needed, and learns what its subtasks did.
+    expect(h.w.sent.at(-1)).toMatchObject({ taskId: id, text: expect.stringContaining("done T1.1") });
+    expect(h.w.sent.at(-1)!.text).toContain("Broken");
+  });
+
+  it("finish: a failed subtask wakes the lead as usual", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_delegate", { ...plan({}), finish: true });
+    await h.endTurn(id);
+    await h.work("T1.1");
+    await h.report("T1.1", { outcome: "failed" });
+    expect(h.w.sent.at(-1)).toMatchObject({ taskId: id, text: expect.stringContaining("failed") });
+  });
+
+  it("cancelling ends the processes of the whole task", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_delegate", plan({}));
+    await h.work("T1.1");
+    h.e.cancel(id);
+    await h.settle();
+    expect(h.w.closed.sort()).toEqual([h.w.cards[id], h.w.cards["T1.1"]].sort());
+    expect(h.t("T1.1").status).toBe("cancelled");
+  });
+
+  it("reviewers hear what the user asked for later", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    h.e.instruct(id, "Sort descending");
+    await h.settle();
+    h.w.tree = { ...h.w.tree, files: { "a.ts": "1" } };
+    await h.report(id);
+    expect(h.w.prompts["T1.Q1"]![0]).toContain("Sort descending");
+  });
+
+  it("a verdict is only about the files it saw, also after a restart", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    h.w.tree = { ...h.w.tree, files: { "a.ts": "1" } };
+    await h.report(id);
+    await h.work("T1.Q1");
+    await h.pass("T1.Q1");
+    const again = world({ state: h.w.saved });
+    again.w.tree = { ...h.w.tree, files: { "a.ts": "1", "other.ts": "9" } };
+    await again.e.checkCurrent(id);
+    expect(again.t(id).qaStale).toBeUndefined();
+    again.w.tree = { ...h.w.tree, files: { "a.ts": "2" } };
+    await again.e.checkCurrent(id);
+    expect(again.t(id).qaStale).toBe(true);
+  });
+});
+
+describe("team request behind a task", () => {
+  const origin = { kind: "inbox" as const, entryId: "f:web/a.md", channel: "web", title: "A", from: "kim", text: "Do A", at: 0 };
+  const list = (o: object = {}) => ({ requests: [{ id: "f:web/a.md", at: 1, text: "Do A", ...o }], channels: ["web"], me: "me", keepMs: 3 * 86_400_000 });
+
+  it("tells when it is rewritten, taken by someone else or withdrawn, once each", async () => {
+    const h = world();
+    const id = await h.start("Do A", { origin: { ...origin, at: Date.now() } });
+    await h.work(id);
+    h.e.syncOrigins(list());
+    h.e.syncOrigins(list({ handled: { by: "me", at: Date.now() + 5 } }));
+    expect(h.t(id).origin?.change).toBeUndefined();
+
+    h.e.syncOrigins(list({ text: "Do B" }));
+    h.e.syncOrigins(list({ text: "Do B" }));
+    expect(h.t(id).origin?.change).toMatchObject({ kind: "changed", text: "Do B" });
+    expect(h.w.notices.filter((n) => n.endsWith(":origin"))).toHaveLength(1);
+    // Nothing reaches the AI until the user says so.
+    expect(h.t(id).addenda).toEqual([]);
+    h.e.originSeen(id, true);
+    expect(h.t(id).addenda[0]!.text).toContain("Do B");
+    h.e.syncOrigins(list({ text: "Do B" }));
+    expect(h.t(id).origin?.change).toBeUndefined();
+
+    const taken = list({ text: "Do B", handled: { by: "lee", at: Date.now() + 5 } });
+    h.e.syncOrigins(taken);
+    expect(h.t(id).origin?.change).toMatchObject({ kind: "taken", by: "lee" });
+    h.e.originSeen(id, false);
+    h.e.syncOrigins(taken);
+    expect(h.t(id).origin?.change).toBeUndefined();
+
+    h.e.syncOrigins({ ...list(), requests: [] });
+    expect(h.t(id).origin?.change).toMatchObject({ kind: "withdrawn" });
+  });
+
+  it("a request that expired, or a channel that was not read, is not a withdrawal", async () => {
+    const h = world();
+    const old = await h.start("x", { origin: { ...origin, at: Date.now() - 3 * 86_400_000 } });
+    h.e.syncOrigins({ ...list(), requests: [] });
+    expect(h.t(old).origin?.change).toBeUndefined();
+    const id = await h.start("x", { origin: { ...origin, at: Date.now() } });
+    h.e.syncOrigins({ ...list(), requests: [], channels: [] });
+    expect(h.t(id).origin?.change).toBeUndefined();
   });
 });

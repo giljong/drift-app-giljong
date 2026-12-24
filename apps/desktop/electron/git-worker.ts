@@ -8,10 +8,10 @@ import { Worker } from "node:worker_threads";
 const SOURCE = `
 const { parentPort } = require("node:worker_threads");
 const { execFile } = require("node:child_process");
-parentPort.on("message", ({ id, args, input, maxBuffer }) => {
+parentPort.on("message", ({ id, file, args, input, maxBuffer }) => {
   const done = (out) => parentPort.postMessage({ id, out });
   try {
-    const child = execFile("git", args, { windowsHide: true, maxBuffer }, (err, out) => done(err ? null : String(out ?? "")));
+    const child = execFile(file, args, { windowsHide: true, maxBuffer }, (err, out) => done(err ? null : String(out ?? "")));
     if (child.stdin) {
       child.stdin.on("error", () => {});
       if (input !== undefined) child.stdin.end(input);
@@ -53,6 +53,17 @@ export function gitOut(cwd: string, args: string[], opts: { input?: string; maxB
     waiting.set(id, resolve);
     const w = getWorker();
     w.ref();
-    w.postMessage({ id, args: ["-C", cwd, ...args], input: opts.input, maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024 });
+    w.postMessage({ id, file: "git", args: ["-C", cwd, ...args], input: opts.input, maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024 });
+  });
+}
+
+/** Windows: ends a process with all its descendants, also those without a console. */
+export function killTree(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const id = ++seq;
+    waiting.set(id, resolve);
+    const w = getWorker();
+    w.ref();
+    w.postMessage({ id, file: "taskkill", args: ["/PID", String(pid), "/T", "/F"], maxBuffer: 1024 * 1024 });
   });
 }

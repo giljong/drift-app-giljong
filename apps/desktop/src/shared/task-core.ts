@@ -6,6 +6,9 @@
  * scheduling cost no tokens. An AI is only asked to do the actual work.
  */
 
+import { classify, type FileChange, type RiskArea } from "./qa-plan";
+import { RESULT_MARK } from "./task-origin";
+
 export type TaskAgent = "claude" | "codex" | "gemini";
 export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini"];
 
@@ -49,7 +52,16 @@ export const TASK_PERMISSIONS: readonly TaskPermission[] = ["cli", "ask", "edits
 
 export type QaPolicy = "auto" | "always" | "off";
 
+/**
+ * When the account of a working AI runs out or stops working:
+ * `ask` stop and tell the user, `wait` continue when the limit resets,
+ * `auto` hand over to the first free profile the user allowed.
+ */
+export type HandoffMode = "ask" | "wait" | "auto";
+export const HANDOFF_MODES: readonly HandoffMode[] = ["ask", "wait", "auto"];
+
 export type TaskPolicy = {
+  handoff: HandoffMode;
   qa: QaPolicy;
   /** Send QA defects back to the lead without asking. */
   autoFix: boolean;
@@ -65,11 +77,14 @@ export type TaskSettings = {
   roles: Partial<Record<TaskRole, string>>;
   defaultProfileId: string;
   policy: TaskPolicy;
+  /** Profiles work may be handed to without asking, best first. Nothing else is ever used. */
+  handoffTo: string[];
   /** AI sessions working at the same time, over all tasks. */
   maxParallel: number;
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
+  handoff: "ask",
   qa: "auto",
   autoFix: true,
   maxFixRounds: 2,
@@ -105,18 +120,42 @@ export type WaitReason =
   /** The AI asked another AI and waits. */
   | "peer"
   /** QA could not conclude or keeps failing. */
-  | "decision";
+  | "decision"
+  /** The account's usage limit is reached: see `hold`. */
+  | "limit"
+  /** The account or service refuses to work (login, billing, repeated errors). */
+  | "account";
+
+/** How a CLI's turn ended when it was not by finishing. */
+export type TurnError = {
+  kind: "limit" | "account" | "transient";
+  /** The service's own words. */
+  text: string;
+  /** Epoch ms, only when the CLI named it. */
+  resetsAt?: number;
+};
+
+export type TaskHold = {
+  text: string;
+  /** Epoch ms. */
+  resetsAt?: number;
+  /** Drift continues by itself at `resetsAt`. */
+  auto?: boolean;
+};
 
 export type TaskSession = {
   cardId: string;
   sessionId: string;
   agent: TaskAgent;
+  /** Missing on sessions from before handovers existed: the task's own profile. */
+  profileId?: string;
   configDir?: string;
   model?: string;
   remote?: boolean;
   /** Given up on (kept for usage): the next start opens a new conversation. */
   dead?: boolean;
   startedAt: number;
+  endedAt?: number;
   /** API-price equivalent the CLI reported so far (Claude statusline). */
   costUsd?: number;
 };
@@ -167,6 +206,7 @@ export type QaRound = {
   carried: QaKind[];
   reason: string;
   files: string[];
+  risks?: RiskArea[];
   verify?: LocalVerify;
   results: Partial<Record<QaKind, QaReport>>;
   verdict?: QaVerdict | "skipped";
@@ -200,6 +240,26 @@ export type TaskMessage = {
 
 export type TaskEvent = { at: number; type: string; text: string };
 
+/** Who works: which profile, AI and model. */
+export type Worker = { profileId: string; agent: TaskAgent; model?: string };
+
+/** The task went on with another AI, account, model or session. */
+export type TaskHandoff = {
+  at: number;
+  by: "user" | "policy";
+  reason: "user" | "limit" | "account" | "failed";
+  from: Worker;
+  to: Worker;
+  /** Files changed by then, measured from the folder. */
+  files: string[];
+  /** What the next AI was told. Stays on this computer. */
+  note: string;
+  /** Went back to a conversation that account already had. */
+  resumed?: boolean;
+  /** The next AI got the note. */
+  delivered?: boolean;
+};
+
 export type TaskProposal = { id: string; title: string; reason: string; at: number; taken?: boolean };
 
 /** Where a team task came from (inbox entry) and what was shared back. */
@@ -212,10 +272,28 @@ export type TaskOrigin = {
   /** Channel the result goes to. */
   replyTo?: string;
   shared?: { at: number; channel: string; name: string };
+  /** The request as it was taken over, to notice when the team changes it. */
+  text?: string;
+  /** When the request was sent, and when it became this task. */
+  at?: number;
+  takenAt?: number;
+  /** News the user has already put aside. */
+  seen?: string;
+  /** Something happened to the team's request that the user has not dealt with. */
+  change?: OriginChange;
 };
+
+export type OriginChange =
+  | { kind: "changed"; at: number; text: string }
+  /** Removed by the team before it expired. */
+  | { kind: "withdrawn"; at: number }
+  /** Someone else took it on. */
+  | { kind: "taken"; at: number; by: string };
 
 export type Task = {
   id: string;
+  /** Root only: the same everywhere, unlike `id`, which counts up per computer. */
+  uid?: string;
   rootId: string;
   parentId?: string;
   role: TaskRole;
@@ -239,9 +317,13 @@ export type Task = {
   status: TaskStatus;
   statusReason?: string;
   waitingFor?: WaitReason;
+  hold?: TaskHold;
   session: SessionState;
   /** Latest last. */
   sessions: TaskSession[];
+  handoffs: TaskHandoff[];
+  /** What the user asked for after the start (also read by reviewers). */
+  addenda: Array<{ at: number; text: string }>;
   report?: TaskReport;
   questions: TaskQuestion[];
   outbox: TaskMessage[];
@@ -258,6 +340,10 @@ export type Task = {
   workingSince?: number;
   /** Root only: tree at the start, to tell this task's changes from older ones. */
   baseline?: TreeSnapshot;
+  /** Root only: tree the last QA round looked at. */
+  reviewed?: TreeSnapshot;
+  /** Root only: the lead wants no turn to combine finished subtasks. */
+  autoFinish?: boolean;
   createdAt: number;
   updatedAt: number;
   startedAt?: number;
@@ -286,16 +372,16 @@ export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blo
 export const holdsSlot = (t: Pick<Task, "status" | "waitingFor">): boolean =>
   t.status === "running" || (t.status === "waiting" && t.waitingFor === "approval");
 
-export const needsUser = (t: Pick<Task, "status" | "waitingFor">): boolean =>
-  (t.status === "waiting" && t.waitingFor !== "peer") ||
+export const needsUser = (t: Pick<Task, "status" | "waitingFor" | "hold">): boolean =>
+  (t.status === "waiting" && t.waitingFor !== "peer" && !t.hold?.auto) ||
   t.status === "blocked" ||
   t.status === "failed";
 
 const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
-  queued: ["running", "blocked", "paused", "cancelled"],
+  queued: ["running", "waiting", "blocked", "paused", "cancelled"],
   running: ["delegated", "waiting", "checking", "paused", "blocked", "failed", "done", "cancelled"],
-  delegated: ["running", "waiting", "paused", "blocked", "failed", "cancelled"],
-  waiting: ["running", "delegated", "checking", "paused", "blocked", "failed", "done", "cancelled"],
+  delegated: ["running", "waiting", "checking", "paused", "blocked", "failed", "cancelled"],
+  waiting: ["queued", "running", "delegated", "checking", "paused", "blocked", "failed", "done", "cancelled"],
   checking: ["running", "waiting", "paused", "failed", "done", "cancelled"],
   paused: ["queued", "running", "delegated", "checking", "done", "blocked", "cancelled"],
   blocked: ["queued", "running", "waiting", "done", "failed", "cancelled"],
@@ -480,7 +566,9 @@ export function parseQaReport(raw: unknown, now: number): QaReport | { error: st
     at: now,
   };
   if (verdict === "pass") {
-    if (defects.some((d) => d.severity !== "low") || cases.some((c) => c.result === "fail")) {
+    // A low defect the reviewer listed and still passed is a remark, not a reason for another round.
+    const failed = cases.filter((c) => c.result === "fail").length;
+    if (defects.some((d) => d.severity !== "low") || failed > defects.length) {
       report.verdict = "fail";
       report.adjusted = "pass_with_defects";
       if (!defects.length) {
@@ -502,53 +590,9 @@ export function parseQaReport(raw: unknown, now: number): QaReport | { error: st
   return report;
 }
 
-// ── QA planning ─────────────────────────────────────────────────────────
-
-const DOC_RE = /(^|\/)(license|changelog|readme|authors|notice)(\.[^/]*)?$|\.(md|mdx|txt|rst|adoc|csv|log)$/i;
-const UI_RE = /\.(html?|css|scss|sass|less|styl|vue|svelte|astro|tsx|jsx|svg|xaml|qml|storyboard|xib)$/i;
-const ASSET_RE = /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp[34]|pdf)$/i;
-/** Written by tools, not the task: never decide QA on them. */
-const GENERATED_RE = /(^|\/)(node_modules|dist|build|out|coverage|\.next|\.cache|__pycache__|target)\//i;
-const CODE_RE =
-  /\.(ts|js|mjs|cjs|mts|cts|py|rb|go|rs|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|php|lua|sh|bash|ps1|bat|sql|dart|ex|exs|scala|vue|svelte|astro|tsx|jsx|html?)$/i;
+// ── QA rounds ───────────────────────────────────────────────────────────
 
 const slash = (p: string): string => p.replace(/\\/g, "/");
-
-export type QaPlan = { kinds: QaKind[]; reason: string };
-
-/**
- * Which independent checks this change needs. Reasons are i18n keys
- * (`task.qaWhy.<reason>`) so the user always sees why QA ran or did not.
- */
-export function planQa(input: {
-  policy: QaPolicy;
-  files: string[];
-  /** Added + removed lines, when known. */
-  lines?: number;
-  verify?: LocalVerify["status"];
-}): QaPlan {
-  const files = input.files.map(slash).filter((f) => !GENERATED_RE.test(f));
-  if (input.policy === "off") return { kinds: [], reason: "off" };
-  if (!files.length) return { kinds: [], reason: "noChanges" };
-  const ui = files.filter((f) => UI_RE.test(f));
-  const logic = files.filter((f) => CODE_RE.test(f) && !/\.(css|scss|sass|less)$/i.test(f));
-  const other = files.filter((f) => !DOC_RE.test(f) && !ASSET_RE.test(f) && !UI_RE.test(f));
-  if (input.policy === "always") {
-    return { kinds: ui.length ? ["func", "ui"] : ["func"], reason: "always" };
-  }
-  if (files.every((f) => DOC_RE.test(f))) return { kinds: [], reason: "docsOnly" };
-  const failed = input.verify === "failed" || input.verify === "error";
-  // A reworded label, a constant. Two files or a dozen lines can already be a
-  // feature that does not work, and code counts only with passing checks.
-  const tiny = files.length === 1 && input.lines !== undefined && input.lines <= 6 && (!logic.length || input.verify === "passed");
-  if (tiny && !failed) return { kinds: [], reason: "tiny" };
-  const kinds: QaKind[] = [];
-  // Config and data files (json, yaml, toml…) change behaviour too.
-  if (logic.length || other.length || failed) kinds.push("func");
-  if (ui.length) kinds.push("ui");
-  if (!kinds.length) return { kinds: [], reason: "assetsOnly" };
-  return { kinds, reason: kinds.length === 2 ? "codeAndUi" : kinds[0] === "ui" ? "uiOnly" : "codeOnly" };
-}
 
 /**
  * QA after a fix: repeat what did not pass, plus what the fix itself touches.
@@ -556,12 +600,14 @@ export function planQa(input: {
  */
 export function planRecheck(
   last: QaRound,
-  changedSince: string[],
+  /** Files changed since that round. */
+  changedSince: FileChange[],
   policy: QaPolicy
 ): { kinds: QaKind[]; carried: QaKind[] } {
   const covered = [...new Set([...last.kinds, ...last.carried])];
   const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
-  const touched = planQa({ policy: policy === "off" ? "off" : "always", files: changedSince }).kinds;
+  const files = changedSince.map(classify);
+  const touched = policy === "off" ? [] : (["func", "ui"] as const).filter((k) => files.some((f) => f.kinds.includes(k)));
   const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));
   for (const k of touched) if (!kinds.includes(k) && !covered.includes(k)) kinds.push(k);
   return { kinds, carried: covered.filter((k) => !kinds.includes(k)) };
@@ -689,6 +735,50 @@ export function profileFor(
   return fallback;
 }
 
+// ── accounts ────────────────────────────────────────────────────────────
+
+/** What is known about one login. Only facts a CLI reported; no guesses. */
+export type AccountState = {
+  /** Epoch ms the limit resets; the account is not used before that. */
+  limitedUntil?: number;
+  /** Refused to work (login, billing) until the user looks at it. */
+  broken?: string;
+  /** Plan windows as last reported. `resetsAt` in epoch ms. */
+  windows?: Array<{ name: string; usedPercent: number; resetsAt?: number }>;
+  at: number;
+};
+
+/** Profiles with the same CLI and login share one plan, whatever their model. */
+export const accountKey = (p: Pick<AgentProfile, "agent" | "configDir">): string =>
+  `${p.agent}|${slash(p.configDir ?? "").replace(/\/+$/, "").toLowerCase()}`;
+
+export function accountUse(a: AccountState | undefined, now: number): { state: "free" | "low" | "out" | "unknown"; left?: number; resetsAt?: number } {
+  if (!a) return { state: "unknown" };
+  if (a.broken) return { state: "out" };
+  if (a.limitedUntil && a.limitedUntil > now) return { state: "out", resetsAt: a.limitedUntil };
+  const live = (a.windows ?? []).filter((w) => !w.resetsAt || w.resetsAt > now);
+  if (!live.length) return { state: "unknown" };
+  const worst = live.reduce((x, y) => (y.usedPercent > x.usedPercent ? y : x));
+  const left = Math.max(0, 100 - worst.usedPercent);
+  return { state: left <= 0 ? "out" : left <= 5 ? "low" : "free", left, ...(worst.resetsAt ? { resetsAt: worst.resetsAt } : {}) };
+}
+
+/** Next profile for `auto`: only what the user listed, in that order, on a login that can work. */
+export function pickSuccessor(
+  settings: TaskSettings,
+  from: Pick<AgentProfile, "agent" | "configDir">,
+  accounts: Record<string, AccountState>,
+  now: number,
+  usable: (p: AgentProfile) => boolean
+): AgentProfile | undefined {
+  const open = settings.handoffTo
+    .map((id) => settings.profiles.find((p) => p.id === id))
+    .filter((p): p is AgentProfile => Boolean(p) && accountKey(p!) !== accountKey(from) && usable(p!))
+    .map((p) => ({ p, use: accountUse(accounts[accountKey(p)], now).state }))
+    .filter((x) => x.use !== "out");
+  return (open.find((x) => x.use !== "low") ?? open[0])?.p;
+}
+
 export function builtinProfiles(): AgentProfile[] {
   return [
     { id: "claude", label: "Claude Code", agent: "claude", runtime: { kind: "local" } },
@@ -732,6 +822,7 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     roles,
     defaultProfileId: has(o.defaultProfileId) ? o.defaultProfileId : profiles[0]!.id,
     policy: normalizePolicy(o.policy),
+    handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),
   };
 }
@@ -739,6 +830,7 @@ export function normalizeSettings(raw: unknown): TaskSettings {
 export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
+    handoff: HANDOFF_MODES.find((m) => m === o.handoff) ?? base.handoff,
     qa: o.qa === "auto" || o.qa === "always" || o.qa === "off" ? o.qa : base.qa,
     autoFix: typeof o.autoFix === "boolean" ? o.autoFix : base.autoFix,
     maxFixRounds: clampInt(o.maxFixRounds, 0, 5, base.maxFixRounds),
@@ -850,9 +942,21 @@ export function phaseAt(role: TaskRole, at: number, rounds: QaRound[]): UsagePha
 const bullets = (items: string[]): string => items.map((x) => `- ${x}`).join("\n");
 const section = (name: string, items: string[]): string => (items.length ? `\n\n## ${name}\n${bullets(items)}` : "");
 
+const LANGUAGES: Array<[string, RegExp]> = [
+  ["Korean", /[\uac00-\ud7a3]/],
+  ["Japanese", /[\u3040-\u30ff]/],
+];
+const languageOf = (text: string): string => LANGUAGES.find(([, chars]) => chars.test(text))?.[0] ?? "";
+
+/** The language a text should have been written in, when it plainly was not. */
+export function missedLanguage(userText: string, text: string): string {
+  const [lang, chars] = LANGUAGES.find(([, c]) => c.test(userText)) ?? [];
+  return lang && chars && !chars.test(text) ? lang : "";
+}
+
 /** Naming the language works where "the user's language" is overlooked. */
 export function languageRule(userText: string): string {
-  const lang = /[\uac00-\ud7a3]/.test(userText) ? "Korean" : /[\u3040-\u30ff]/.test(userText) ? "Japanese" : "";
+  const lang = languageOf(userText);
   const what = "every title, summary, question, check, case and defect";
   return lang ? `Write ${what} in ${lang}: the user reads them.` : `Write ${what} in the language the user wrote the goal in.`;
 }
@@ -881,6 +985,7 @@ export function leadBrief(t: Task, ctx: BriefContext = {}): string {
           "Default to doing it yourself. Delegate with task_delegate only when parts are truly independent, or another role clearly helps; every subtask costs a whole AI session. If the user asked for parts to go to other AIs, delegate those parts as asked.",
           `Give each subtask, in the user's language, a self-contained goal, scope (files it may change), materials (paths to read) and done_criteria: it does not see this conversation. Independent subtasks go in one call and run in parallel.${team ? ` Profiles: ${team}.` : ""}`,
           "After delegating, END YOUR TURN. Drift wakes you once with all results. Never poll or wait in a loop.",
+          "Nothing left for you once the subtasks are done (no integration, no merge)? Pass finish: true with task_delegate: Drift then closes the task from their reports without waking you.",
         ];
   return `[Drift task ${t.id}] You lead this task.
 
@@ -935,6 +1040,9 @@ export type QaBriefInput = {
   kind: QaKind;
   goal: string;
   doneCriteria: string[];
+  /** What the user asked for after the start. */
+  addenda?: string[];
+  risks?: RiskArea[];
   report: TaskReport;
   files: string[];
   verify?: LocalVerify;
@@ -944,19 +1052,28 @@ export type QaBriefInput = {
   web: boolean;
 };
 
+const RISK_WORDS: Record<RiskArea, string> = {
+  access: "who may do what (login, permissions)",
+  secrets: "secrets or tokens",
+  money: "money or prices",
+  data: "stored data or its format",
+  delete: "deleting or overwriting",
+  release: "dependencies, build or environment",
+};
+
 export function qaBrief(id: string, q: QaBriefInput): string {
   const ui = q.kind === "ui";
   return `[Drift QA ${id}] You are the independent ${ui ? "screen" : "functional"} reviewer. You did not write this change.
 
 ## What was asked
-${q.goal}${section("Done when", q.doneCriteria)}
+${q.goal}${section("Done when", q.doneCriteria)}${section("Asked later (newer wins)", q.addenda ?? [])}
 
 ## What the implementer says
 ${q.report.summary}${section("Changed files", q.files.slice(0, 60))}${
     q.verify && q.verify.status !== "skipped"
       ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
       : ""
-  }
+  }${q.risks?.length ? `\n\nThis change touches: ${q.risks.map((r) => RISK_WORDS[r]).join(", ")}. Look there first.` : ""}
 
 ## Your job
 ${bullets(
@@ -964,7 +1081,7 @@ ${bullets(
     ? [
         "Judge the real rendered screen, not the source: open it, use it, look at screenshots. Check the asked behaviour, layout, text, error and empty states, and a narrow width where it matters.",
         q.web
-          ? "Use the drift web_* tools (web_open first; it opens your own isolated browser card). web_screenshot images are saved as evidence automatically."
+          ? "Use the drift web_* tools (web_open first; it opens your own isolated browser). web_screenshot images are saved as evidence automatically."
           : `Use whatever browser automation this session has. Save screenshots in ${q.evidenceDir}.`,
         "If the screen cannot be opened here, the verdict is unverified with the reason. Reading CSS is not a screen check.",
       ]
@@ -980,7 +1097,7 @@ ${bullets([
   `Another reviewer may be running at the same time. If you start a server use port ${q.port}, use your own test data, and stop what you started.`,
   "Finish with qa_report: verdict pass / fail / unverified / error, the cases you executed with evidence, and for each defect steps, expected, actual, evidence and likely cause.",
   "pass needs executed cases. Could not test something: list it in unverified. Tooling broke: verdict error.",
-  "Style opinions are not defects.",
+  "Style opinions are not defects. Severity low: real, but no user of this change would meet it or mind. Low ones alone still pass.",
   languageRule(q.goal),
 ])}`;
 }
@@ -1000,6 +1117,20 @@ export function childrenResultText(children: Task[]): string {
   return `[Drift] All subtasks have settled.\n\n${part}\n\nIntegrate the results, then finish with task_report.`;
 }
 
+/** The lead's report when it asked not to be woken: its subtasks' reports, unchanged. */
+export function combinedReport(children: Task[], now: number): TaskReport {
+  const all = (pick: (r: TaskReport) => string[]): string[] => [...new Set(children.flatMap((c) => (c.report ? pick(c.report) : [])))];
+  return {
+    outcome: "done",
+    summary: children.map((c) => `${c.title}: ${c.report?.summary ?? ""}`).join("\n\n"),
+    changedFiles: all((r) => r.changedFiles),
+    artifacts: all((r) => r.artifacts),
+    checks: all((r) => r.checks),
+    unverified: all((r) => r.unverified),
+    at: now,
+  };
+}
+
 export function defectsText(round: QaRound): string {
   const items = roundDefects(round)
     .map(
@@ -1010,24 +1141,39 @@ export function defectsText(round: QaRound): string {
   return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}\n\nFix them, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the code.`;
 }
 
-export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined): string {
+export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined, addenda: string[] = []): string {
   const defects = (prev?.defects ?? []).map((d) => d.title);
-  return `[Drift] ${round.files.length ? "The implementer changed the code after your last report. Check it again." : "The code is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
+  return `[Drift] ${round.files.length ? "The implementer changed the code after your last report. Check it again." : "The code is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
 }
 
 export const NUDGE_TEXT =
   "[Drift] Your turn ended but this task has no report. If you are finished, call task_report (reviewers: qa_report) now. If you need something, use task_ask. Otherwise continue.";
 
+/** Where an unfinished team request stands. */
+function progressText(root: Task): string {
+  const state: Record<TaskStatus, string> = {
+    queued: "대기", running: "진행 중", delegated: "진행 중", waiting: "확인 대기", checking: "검수 중",
+    paused: "일시 중지", blocked: "막힘", failed: "실패", cancelled: "취소", done: "완료",
+  };
+  return `# ${root.title}\n\n- 상태: ${state[root.status]}\n`;
+}
+
 /** Result the user may send back to the team: no prompts, sessions or usage. */
 export function shareText(root: Task): string {
+  const mark = root.uid ? `\n${RESULT_MARK}${root.uid} -->\n` : "";
+  return resultText(root) + mark;
+}
+
+function resultText(root: Task): string {
   const r = root.report;
   const last = root.qa.at(-1);
+  if (!r) return progressText(root);
   const lines = [`# ${root.title}`, "", r?.summary ?? ""];
   if (r?.changedFiles.length) lines.push("", "## 변경 파일", ...r.changedFiles.map((f) => `- ${f}`));
   if (r?.artifacts.length) lines.push("", "## 산출물", ...r.artifacts.map((f) => `- ${f}`));
   if (last?.verdict) {
     const label = { pass: "통과", fail: "실패", unverified: "미검증", error: "검수 오류", skipped: "생략" }[last.verdict];
-    lines.push("", "## 검수", `- 결과: ${label}`);
+    lines.push("", "## 검수", `- 결과: ${label}${root.qaStale ? " (검수 뒤에 파일이 더 바뀌어 다시 확인이 필요합니다)" : ""}`);
     for (const k of ["func", "ui"] as const) {
       const q = last.results[k];
       if (q) lines.push(`- ${k === "func" ? "기능" : "화면"}: ${q.summary}`);

@@ -8,25 +8,28 @@ import path from "node:path";
 import {
   normalizeSettings,
   shareText,
+  type AccountState,
   type AgentProfile,
   type LocalVerify,
   type Task,
   type TaskAgent,
   type TaskSettings,
+  isQaRole,
 } from "../../src/shared/task-core";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree } from "../claude-projects";
-import { createTaskEngine, type EngineState, type OpenRequest, type SessionSignal } from "./engine";
-import { changedFiles, changedLines, takeSnapshot } from "./git-tree";
+import { createTaskEngine, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
+import { changeDetails, changedFiles, gitPlace, takeSnapshot, testedFiles } from "./git-tree";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
+import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
 import { createUsageReader, type TaskUsage } from "./usage";
 
-/** What the renderer sees: everything but the tree baseline (can be large). */
-export type TaskView = Omit<Task, "baseline">;
+/** What the renderer sees: everything but the file lists of the trees (can be large). */
+export type TaskView = Omit<Task, "baseline" | "reviewed">;
 
 export type TaskAction =
-  | "pause" | "resume" | "cancel" | "retry" | "start" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session";
+  | "pause" | "resume" | "cancel" | "retry" | "start" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell";
 
 export type TaskOpenRequest = OpenRequest & { reqId: string };
 
@@ -35,6 +38,8 @@ export type TasksState = {
   settings: TaskSettings;
   /** Installed CLIs on this computer. */
   agents: Record<TaskAgent, boolean>;
+  /** What the CLIs reported about each login (accountKey). */
+  accounts: Record<string, AccountState>;
 };
 
 export type TaskEvidence =
@@ -46,13 +51,17 @@ type Deps = {
   dataDir: () => string;
   send: (channel: string, payload: unknown) => boolean;
   writeToCard: (cardId: string, data: string) => boolean;
+  /** End a card's terminal with everything that runs in it. */
+  closeCard: (cardId: string) => void;
   verify: (cwd: string) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
   agentInstalled: (agent: TaskAgent) => boolean;
-  notify: (task: Task, kind: "done" | "needsUser" | "failed") => void;
+  notify: (task: Task, kind: TaskNotice) => void;
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
 };
+
+type PlanWindow = { usedPercent: number; resetsAt?: number };
 
 /** PTY input that a TUI takes as one paste, then submits. */
 const pasteOf = (text: string): string => `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`;
@@ -111,7 +120,7 @@ export function createTaskService(deps: Deps) {
   }
 
   const view = (t: Task): TaskView => {
-    const { baseline: _omit, ...rest } = t;
+    const { baseline: _omit, reviewed: _omit2, ...rest } = t;
     return rest;
   };
 
@@ -135,6 +144,7 @@ export function createTaskService(deps: Deps) {
     changed: (rootIds) => {
       deps.send("tasks:changed", {
         roots: rootIds.map((id) => ({ id, tasks: engine.family(id).map(view) })),
+        accounts: engine.accounts(),
       });
     },
     open: (req) =>
@@ -162,8 +172,19 @@ export function createTaskService(deps: Deps) {
     pressEnter: (cardId) => void deps.writeToCard(cardId, "\r"),
     interrupt: (cardId) => void deps.writeToCard(cardId, "\x1b"),
     snapshot: takeSnapshot,
+    close: deps.closeCard,
+    // Claude says it in a hook (onHook); Codex only in its log.
+    turnError: async (s) => {
+      if (s.agent !== "codex") return null;
+      const end = await codexTurnEnd(s);
+      engine.noteAccount(s, end.windows.map((w) => ({ name: `${w.windowMinutes}m`, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) })));
+      return end.error;
+    },
+    sessionTail,
+    gitPlace,
     changedFiles,
-    changedLines,
+    changeDetails,
+    testedFiles,
     verify: deps.verify,
     addWorktree: (repo, branch) => addWorktree(repo, branch),
     taskDir,
@@ -211,9 +232,21 @@ export function createTaskService(deps: Deps) {
     };
   }
 
-  function onHook(cardId: string, status: ClaudeAgentStatus, event: string, agentSessionId?: string): void {
-    if (!engine.taskByCard(cardId)) return;
+  function onHook(cardId: string, status: ClaudeAgentStatus, event: string, agentSessionId?: string, raw?: unknown): void {
+    const task = engine.taskByCard(cardId);
+    if (!task) return;
     if (agentSessionId) engine.signal(cardId, { type: "session-id", id: agentSessionId });
+    if (event === "StopFailure") {
+      const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+      const error = String(o.error ?? "unknown");
+      const text = [o.error_details, o.last_assistant_message, error].map((x) => (typeof x === "string" ? x.trim() : "")).find(Boolean)!.slice(0, 300);
+      const kind = claudeErrorKind(error);
+      const session = task.sessions.at(-1);
+      void (kind === "limit" && session ? claudeLimitReset(session) : Promise.resolve(undefined)).then((resetsAt) =>
+        engine.signal(cardId, { type: "error", error: { kind, text, ...(resetsAt ? { resetsAt } : {}) } })
+      );
+      return;
+    }
     const s: SessionSignal =
       event === "SessionStart"
         ? { type: "idle" }
@@ -274,6 +307,10 @@ export function createTaskService(deps: Deps) {
       case "archive": return engine.archive(id, true);
       case "unarchive": return engine.archive(id, false);
       case "session": return engine.showSession(id);
+      case "wait": return engine.waitForReset(id);
+      case "check": return engine.checkCurrent(id).then(() => ({ ok: true }));
+      case "origin-seen": return engine.originSeen(id, false);
+      case "origin-tell": return engine.originSeen(id, true);
       default: return { error: "unknown_action" };
     }
   }
@@ -329,6 +366,7 @@ export function createTaskService(deps: Deps) {
       tasks: engine.list().map(view),
       settings,
       agents: agentsInstalled(),
+      accounts: engine.accounts(),
     }));
     ipc.handle("tasks:create", (_e, input) => {
       const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
@@ -337,6 +375,7 @@ export function createTaskService(deps: Deps) {
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
     ipc.handle("tasks:instruct", (_e, p: { id: string; text: string }) => engine.instruct(String(p?.id ?? ""), String(p?.text ?? "")));
+    ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string }) => engine.handoff(String(p?.id ?? ""), String(p?.profileId ?? "")));
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
@@ -374,8 +413,17 @@ export function createTaskService(deps: Deps) {
     onHook,
     rpc,
     signal: engine.signal,
+    syncOrigins: engine.syncOrigins,
     noteCost: engine.noteCost,
+    /** Plan use a Claude statusline showed: of a task's account, or of the default one. */
+    noteClaudeUse(cardId: string, u: { fiveHour?: PlanWindow; sevenDay?: PlanWindow }): void {
+      const s = engine.taskByCard(cardId)?.sessions.at(-1);
+      const row = (name: string, w?: PlanWindow) => (w ? [{ name, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) }] : []);
+      engine.noteAccount({ agent: "claude", configDir: s?.configDir }, [...row("5h", u.fiveHour), ...row("7d", u.sevenDay)]);
+    },
     isTaskCard: (cardId: string): boolean => Boolean(engine.taskByCard(cardId)),
+    /** A session that checks someone else's work: nothing else may be put into it. */
+    isReviewer: (cardId: string): boolean => isQaRole(engine.taskByCard(cardId)?.role ?? "lead"),
     sessionOf: (cardId: string) => engine.taskByCard(cardId)?.session,
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {

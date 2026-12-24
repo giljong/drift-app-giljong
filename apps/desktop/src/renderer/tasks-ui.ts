@@ -6,6 +6,8 @@
 import "./tasks.css";
 import type { TaskAction, TasksState, TaskView } from "../../electron/tasks/service";
 import {
+  accountKey,
+  accountUse,
   isFinished,
   isQaRole,
   isSettled,
@@ -14,6 +16,7 @@ import {
   type QaKind,
   type QaRound,
   type Task,
+  type TaskHandoff,
   type TaskOrigin,
   type TaskPolicy,
   type TaskSettings,
@@ -21,10 +24,10 @@ import {
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { askFsConfirm } from "./files-tree.js";
-import { getLocale, t } from "./i18n.js";
+import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, elapsed, esc, plain, reasonText, shortPath, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, clockTime, elapsed, esc, plain, reasonText, shortPath, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 import { openShareSheet } from "./tasks-share.js";
 import { mountUsageView } from "./tasks-usage.js";
 import { showToast } from "./toast.js";
@@ -67,6 +70,8 @@ export type TasksUiDeps = {
   showSessionCard: (cardId: string) => void;
   /** Close a session card nobody is looking at (its task has ended). */
   retireSession: (cardId: string) => void;
+  /** Take a card away whose session was handed over: its process is gone for good. */
+  endSession: (cardId: string) => void;
   /** The engine knows this session's turn is over. */
   settleSession: (cardId: string) => void;
   board: {
@@ -87,6 +92,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const tasks = new Map<string, TaskView>();
   let settings: TaskSettings | null = null;
   let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true };
+  let accounts: TasksState["accounts"] = {};
   let sel: string | null = null;
   let view: "task" | "usage" = "task";
   let drawerOpen = false;
@@ -114,8 +120,27 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const children = (rootId: string): TaskView[] => family(rootId).filter((x) => x.id !== rootId);
   const asTask = (x: TaskView): Task => x as Task;
   const familyNeedsUser = (root: TaskView): boolean => !root.archived && family(root.id).some((x) => needsUser(x) && !(x.id !== root.id && isFinished(root.status)));
-  const profileLabel = (x: TaskView): string =>
-    settings?.profiles.find((p) => p.id === x.profileId)?.label ?? agentName(x.agent);
+  const labelOf = (w: { profileId: string; agent: Task["agent"] }): string =>
+    settings?.profiles.find((p) => p.id === w.profileId)?.label ?? agentName(w.agent);
+  const profileLabel = (x: TaskView): string => labelOf(x);
+
+  /** What is known about a profile's plan, in a few words. Nothing when nothing is known. */
+  function useText(p: { agent: Task["agent"]; configDir?: string }): string {
+    const u = accountUse(accounts[accountKey(p)], Date.now());
+    if (u.state === "out") return u.resetsAt ? t("task.use.out", { time: clockTime(u.resetsAt) }) : t("task.use.broken");
+    return u.left === undefined ? "" : t("task.use.left", { n: String(Math.round(u.left)) });
+  }
+
+  /** "Change AI": every profile that can run here, with what is left of its plan. */
+  function handoffSelect(x: TaskView, primary = false): string {
+    const root = tasks.get(x.rootId);
+    const closed = x.status === "cancelled" || root?.archived || (x.id !== x.rootId && (!root || isFinished(root.status))) || (isQaRole(x.role) && root?.status !== "checking");
+    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && p.runtime.kind === "local" && agents[p.agent]);
+    if (closed || !others.length) return "";
+    return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
+      <option value="">${esc(t("task.act.handoff"))}</option>
+      ${others.map((p) => `<option value="${esc(p.id)}">${esc([p.label, p.model, useText(p)].filter(Boolean).join(" · "))}</option>`).join("")}</select>`;
+  }
 
   // ── list + composer ───────────────────────────────────────────────────
 
@@ -185,6 +210,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     q("[data-options-body]").innerHTML = `
       ${select("qa", ["auto", "always", "off"], p)}
       ${select("delegation", ["auto", "off"], p)}
+      ${select("handoff", ["ask", "wait", "auto"], p)}
       ${select("permission", ["cli", "ask", "edits", "auto"], p)}
       <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
       <label class="tk-check"><input type="checkbox" data-opt-fix ${policy.autoFix ?? p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
@@ -355,11 +381,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const tone = (label: string, cls: string): string => `<span class="tk-pill tk-${cls}">${esc(label)}</span>`;
 
   function needHtml(x: TaskView): string {
-    const mine = needsUser(x) || x.status === "paused" || (x.status === "queued" && x.statusReason === "files");
+    const mine = needsUser(x) || x.hold || x.status === "paused" || (x.status === "queued" && x.statusReason === "files");
     if (!mine || (x.id !== x.rootId && isFinished(tasks.get(x.rootId)?.status ?? "done"))) return "";
     const ask = x.waitingFor === "question" ? x.questions.filter((k) => k.to === "user" && !k.answer) : [];
     const actions =
-      x.status === "paused"
+      x.hold
+        ? `${handoffSelect(x, true)}${x.hold.resetsAt && !x.hold.auto && x.hold.resetsAt > Date.now() ? btn("wait") : ""}${btn("resume", "ghost", t("task.act.tryNow"))}`
+        : x.status === "paused"
         ? btn("resume", "primary")
         : x.status === "queued"
           ? btn("start", "primary")
@@ -395,6 +423,41 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <span class="tk-member-side"><span class="tk-tone-${shownStatus(x).tone}">${esc(shownStatus(x).text)}</span><small>${esc(taskClock(asTask(x)))}</small></span>
       </button>`;
     return `<div class="tk-members">${kids.map(line).join("")}</div>`;
+  }
+
+  /** The team's request is no longer what this task was made from. */
+  function originHtml(x: TaskView): string {
+    const c = x.origin?.change;
+    if (!c) return "";
+    const actions =
+      c.kind === "changed"
+        ? btn("origin-tell", "primary") + btn("origin-seen", "ghost", t("task.act.originKeep"))
+        : (isFinished(x.status) ? "" : btn("cancel")) + btn("origin-seen", "ghost", t("task.act.originKeep"));
+    return `
+      <div class="tk-need tk-need-need" role="status">
+        <b>${esc(t(`task.origin.${c.kind}`, { by: c.kind === "taken" ? c.by : "" }))}</b>
+        ${c.kind === "changed" ? `<details class="tk-more" data-key="origin:${esc(x.id)}"${toggled.get(`origin:${x.id}`) ? " open" : ""}><summary>${esc(t("task.origin.newText"))}</summary><div class="msg-body md">${renderMarkdown(c.text)}</div></details>` : ""}
+        <div class="tk-actions">${actions}</div>
+      </div>`;
+  }
+
+  /** Who worked, from when to when, why it changed, and how far each one got. */
+  function workersHtml(x: TaskView): string {
+    if (!x.handoffs.length) return "";
+    const line = (label: string, from: number, to: number | undefined, h?: TaskHandoff, i = 0): string => `
+      <li>
+        <div class="tk-worker"><i class="tk-dot tk-${to === undefined ? shownStatus(x).tone : "rest"}"></i><b>${esc(label)}</b><small>${esc(clockTime(from))} – ${to === undefined ? "" : esc(clockTime(to))}</small></div>
+        ${h ? `<p>${esc(t(`task.handoff.${h.by === "policy" ? "auto" : "user"}`, { why: t(`task.handoff.why.${h.reason}`) }))} · ${esc(t("task.handoff.files", { n: String(h.files.length) }))}${h.delivered ? "" : ` · ${esc(t("task.handoff.pending"))}`}</p>
+        <details class="tk-more" data-key="note:${esc(x.id)}:${i}"${toggled.get(`note:${x.id}:${i}`) ? " open" : ""}><summary>${esc(t("task.handoff.note"))}</summary><pre>${esc(h.note)}</pre></details>` : ""}
+      </li>`;
+    const name = (w: TaskHandoff["from"]): string => [labelOf(w), w.model].filter(Boolean).join(" · ");
+    let since = x.startedAt ?? x.createdAt;
+    const rows = x.handoffs.map((h, i) => {
+      const row = line(name(h.from), since, h.at, h, i);
+      since = h.at;
+      return row;
+    });
+    return `<ol class="tk-workers">${rows.join("")}${line(name(x), since, isFinished(x.status) ? x.finishedAt : undefined)}</ol>`;
   }
 
   function evidenceHtml(taskId: string, files: string[]): string {
@@ -435,7 +498,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const kinds = [...r.carried, ...r.kinds];
     return `
       <div class="tk-round">
-        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc(t(`task.qaWhy.${r.reason}`))}</small></div>
+        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small></div>
         ${r.verify && r.verify.status !== "skipped" ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(t(r.verify.status === "passed" ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), r.verify.status === "passed" ? "ok" : "bad")}</div><p>${esc(r.verify.summary)}</p>${r.verify.detail && r.verify.status !== "passed" ? `<pre>${esc(r.verify.detail)}</pre>` : ""}</div>` : ""}
         ${kinds.map(kind).join("")}
       </div>`;
@@ -481,15 +544,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const o = x.origin;
     const qs = x.questions.filter((k) => k.answer && k.answer !== "-");
     return `
+      ${originHtml(x)}
       ${needHtml(x)}
-      ${isRoot ? family(x.id).filter((c) => c.id !== x.id && c.status === "waiting" && c.waitingFor !== "peer").map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
+      ${isRoot ? family(x.id).filter((c) => c.id !== x.id && c.status === "waiting" && c.waitingFor !== "peer" && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
       ${section(t("task.sec.result"), resultHtml(x))}
+      ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
       ${isRoot ? section(t("task.sec.qa"), qaHtml(x)) : ""}
       ${isQaRole(x.role) && root.qa.length ? section(t("task.sec.qa"), roundHtml(root, { ...root.qa.at(-1)!, kinds: [x.role === "qa-func" ? "func" : "ui"], carried: [], verify: undefined }, true)) : ""}
-      ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.report && x.status === "done" ? `<div class="tk-actions">${btn("share", o.shared ? "ghost" : "primary")}</div>` : ""}`) : ""}
+      ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
       ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
-      ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}`, `goal:${x.id}`, !x.report)}
+      ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
       ${qs.length ? section(t("task.sec.questions"), qs.map((k) => `<div class="tk-qna"><p>${esc(k.text)}</p><p>${esc(k.answer!)}</p></div>`).join(""), `qs:${x.id}`, false) : ""}
       ${section(
         t("task.sec.details"),
@@ -508,8 +573,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${section(t("task.sec.activity"), `<ol class="tk-events">${events.map((e) => `<li><time>${esc(when(e.at))}</time><span>${esc(e.text)}</span></li>`).join("")}</ol>`, `act:${x.id}`, false)}`;
   }
 
-  const when = (at: number): string =>
-    new Date(at).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const when = clockTime;
 
   function headHtml(x: TaskView): string {
     const root = tasks.get(x.rootId);
@@ -529,6 +593,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-actions">
         ${x.sessions.length ? btn("session") : ""}
         ${canStop ? btn("pause") : ""}
+        ${x.hold ? "" : handoffSelect(x)}
         ${isRoot && x.report && (x.status === "done" || x.status === "waiting") && x.waitingFor !== "decision" ? btn("recheck") : ""}
         ${x.status === "cancelled" ? btn("retry") : ""}
         ${btn("board")}
@@ -651,6 +716,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       close();
     }
   }
+
+  async function handoff(id: string, profileId: string): Promise<void> {
+    const p = settings?.profiles.find((k) => k.id === profileId);
+    const x = tasks.get(id);
+    if (!p || !x) return;
+    const ok =
+      !x.sessions.length ||
+      (await askFsConfirm({ title: t("task.act.handoff"), body: t("task.handoff.confirm", { name: p.label }), okLabel: t("task.handoff.ok"), cancelLabel: t("files.dialogCancel") }));
+    const r = ok ? await api.handoff(id, profileId) : null;
+    if (r && "error" in r) showToast(t("task.act.failed"), "error", { detail: r.error });
+    renderDrawer();
+  }
+  deps.stageHost.addEventListener("change", (e) => {
+    const el = e.target as HTMLSelectElement;
+    if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
+  });
 
   function dropCards(rootId: string): void {
     for (const k of family(rootId)) {
@@ -806,7 +887,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   // ── events ────────────────────────────────────────────────────────────
 
-  function apply(p: { roots: Array<{ id: string; tasks: TaskView[] }> }): void {
+  function apply(p: { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: TasksState["accounts"] }): void {
+    accounts = p.accounts;
     for (const r of p.roots) {
       const before = tasks.get(r.id)?.status;
       for (const id of family(r.id).map((x) => x.id)) if (!r.tasks.some((x) => x.id === id)) tasks.delete(id);
@@ -816,6 +898,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const root = tasks.get(r.id);
       // Escape ends a CLI's turn without telling anyone; the card would spin on.
       for (const x of r.tasks) if (x.session === "idle") for (const s of x.sessions) deps.settleSession(s.cardId);
+      for (const x of r.tasks) for (const s of x.sessions) if (s.endedAt) deps.endSession(s.cardId);
       if (root?.archived) dropCards(r.id);
       // Idle CLIs hold a lot of memory; a click reopens the conversation.
       else if (root && before && !isFinished(before) && isFinished(root.status)) {
@@ -830,7 +913,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     usageView.invalidate();
     renderList();
-    if (view === "task") renderDrawer();
+    // A redraw would close the list of AIs under the user's hand.
+    if (view === "task" && !document.activeElement?.matches("[data-handoff]")) renderDrawer();
     deps.onChange();
   }
 
@@ -843,6 +927,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     deps.onOpenDrawer();
     renderDrawer(true);
     renderList();
+    // Others change files too: is the verdict still about what is there?
+    const root = tasks.get(tasks.get(taskId)!.rootId);
+    if (root?.status === "done" && root.qa.length && !root.qaStale) void api.act("check", root.id);
   }
   function close(): void {
     drawerOpen = false;
@@ -869,6 +956,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const ready = api.state().then((s) => {
     settings = s.settings;
     agents = s.agents;
+    accounts = s.accounts;
     for (const x of s.tasks) {
       tasks.set(x.id, x);
       known.add(x.id);
@@ -887,6 +975,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       void api.state().then((s) => {
         agents = s.agents;
         settings = s.settings;
+        accounts = s.accounts;
         renderComposer();
       });
     },
@@ -909,10 +998,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const x = [...tasks.values()].find((k) => k.sessions.some((s) => s.cardId === cardId));
       // Not a task's session, or the lead of unfinished work: as before.
       if (!x) return !cardId.startsWith("task-");
-      return x.role === "lead" && !isFinished(x.status);
+      // A session that was handed over never comes back by itself.
+      const s = x.sessions.at(-1);
+      return x.role === "lead" && !isFinished(x.status) && s?.cardId === cardId && !s.endedAt && !x.hold;
     },
     linkedTo(entryId) {
-      const x = roots().find((r) => r.origin?.entryId === entryId);
+      const x = roots().find((r) => r.origin?.entryId === entryId && r.status !== "cancelled");
       return x ? { id: x.id, status: statusText(asTask(x)) } : null;
     },
     settings: () => settings,

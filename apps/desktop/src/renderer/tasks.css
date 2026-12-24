@@ -426,3 +426,16 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tk-profile .tk-field { flex: 1 1 110px; }
 .tk-profile small { flex: 1 0 100%; }
 .tk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+
+/* Change AI: a native list, so it works with the keyboard */
+.tk-handoff { width: auto; max-width: 130px; padding-right: 8px; border: 1px solid transparent; border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: inherit; font: inherit; font-size: 0.76rem; cursor: pointer; }
+.tk-handoff:hover { background: rgba(255, 255, 255, 0.09); }
+.tk-handoff option { color: #e8e8ea; background: #232326; }
+.tk-workers { margin: 0; padding: 0; list-style: none; }
+.tk-workers li { padding: 6px 0; }
+.tk-workers li + li { border-top: 1px solid var(--line); }
+.tk-worker { display: flex; align-items: center; gap: 7px; }
+.tk-worker small { margin-left: auto; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.tk-workers p { margin: 3px 0 0 15px; color: var(--text-2); font-size: 0.75rem; }
+.tk-workers details { margin-left: 15px; }
+.tk-workers pre { max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.6875rem; }

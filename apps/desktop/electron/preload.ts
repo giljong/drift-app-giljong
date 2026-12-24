@@ -1031,6 +1031,8 @@ export type TasksBridge = {
   create: (input: CreateInput) => Promise<{ ok: true; id: string } | { error: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
   instruct: (id: string, text: string) => Promise<{ ok: true } | { error: string }>;
+  /** Give the task to another profile; it goes on from where it stands. */
+  handoff: (id: string, profileId: string) => Promise<{ ok: true } | { error: string }>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
   saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
   usage: () => Promise<TaskUsage>;
@@ -1038,7 +1040,7 @@ export type TasksBridge = {
   reveal: (id: string, file: string) => Promise<boolean>;
   sharePreview: (id: string) => Promise<string>;
   share: (input: { id: string; channel: string; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
-  onChanged: (cb: (p: { roots: Array<{ id: string; tasks: TaskView[] }> }) => void) => () => void;
+  onChanged: (cb: (p: { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: TasksState["accounts"] }) => void) => () => void;
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
   opened: (reqId: string, error?: string) => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
@@ -1642,6 +1644,7 @@ const api: DesktopApi = {
     create: (input) => ipcRenderer.invoke("tasks:create", input),
     act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
     instruct: (id, text) => ipcRenderer.invoke("tasks:instruct", { id, text }),
+    handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
     usage: () => ipcRenderer.invoke("tasks:usage"),

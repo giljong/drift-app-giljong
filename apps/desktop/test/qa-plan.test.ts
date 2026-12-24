@@ -1,0 +1,77 @@
+import { describe, expect, it } from "vitest";
+import { asksForCheck, classify, planQa, type FileChange, type QaInput } from "../src/shared/qa-plan";
+
+const ch = (path: string, removed: string[], added: string[], text?: string): FileChange => ({ path, removed, added, ...(text ? { text } : {}) });
+const plan = (changes: FileChange[], extra: Partial<QaInput> = {}) => planQa({ policy: "auto", changes, verify: "passed", ...extra });
+const DOM = `const search = document.querySelector("#search");`;
+
+describe("small changes that can break something are checked", () => {
+  it.each([
+    ["one operator", ch("src/rank.py", ["  if a > b:"], ["  if a >= b:"]), ["func"]],
+    ["a statement turned into a comment", ch("src/app.js", ['  search.value = "";'], ["  /* cleared */;"], DOM), ["ui"]],
+    ["code switched off by a comment around it", ch("src/a.ts", [], ["/*", "*/"]), ["func"]],
+    ["code commented out", ch("src/a.ts", ["  save(x);"], ["  // save(x);"]), ["func"]],
+    ["a permission check", ch("src/auth.ts", ["  if (!user.admin) return;"], ["  if (!user) return;"]), ["func"]],
+    ["a lint directive", ch("src/a.ts", [], ["// @ts-ignore"]), ["func"]],
+    ["indentation in Python", ch("a.py", ["    return x"], ["  return x"]), ["func"]],
+    ["a stylesheet value", ch("a.css", ["  display: block;"], ["  display: none;"]), ["ui"]],
+    ["a config value", ch("config.json", ['  "retries": 3'], ['  "retries": 0']), ["func"]],
+    ["one attribute", ch("index.html", ['<button id="a">Go</button>'], ['<button id="b">Go</button>']), ["ui"]],
+  ] as const)("%s", (_n, c, kinds) => {
+    expect(plan([c]).kinds).toEqual(kinds);
+  });
+
+  it("a changed value with a risk is checked even when tests passed over it", () => {
+    const c = ch("src/session.ts", ["const TOKEN_TTL = 60;"], ["const TOKEN_TTL = 6000;"]);
+    expect(plan([c], { tested: ["src/session.ts"] })).toMatchObject({ kinds: ["func"] });
+    expect(plan([c], { tested: ["src/session.ts"] }).risks).toContain("secrets");
+  });
+});
+
+describe("changes that cannot break anything are not", () => {
+  it.each([
+    ["documents", ch("docs/a.md", ["old"], ["new"]), "docsOnly"],
+    ["comments", ch("src/a.ts", ["// old", ""], ["// new", "/**", " * More words.", " */"]), "noBehaviour"],
+    ["spacing", ch("src/a.ts", ["if(a){"], ["  if(a){"]), "noBehaviour"],
+    ["editor settings", ch(".gitignore", [], ["dist"]), "noBehaviour"],
+    ["words on a page", ch("index.html", ["  <h1>Board</h1>"], ["  <h1>Today's board</h1>"]), "textOnly"],
+    ["tests that Drift ran", ch("test/a.test.ts", [], ["it('x', () => {})"]), "testsOnly"],
+    ["generated files", ch("dist/a.js", ["a"], ["b"]), "noChanges"],
+  ])("%s", (_n, c, reason) => {
+    expect(plan([c])).toMatchObject({ kinds: [], reason });
+  });
+
+  it("a value covered by passing tests, but not one nobody tests", () => {
+    const c = ch("src/limits.ts", ["export const MAX = 10;"], ["export const MAX = 20;"]);
+    expect(plan([c], { tested: ["src/limits.ts"] })).toMatchObject({ kinds: [], reason: "valuesTested" });
+    expect(plan([c]).kinds).toEqual(["func"]);
+    expect(plan([c], { tested: ["src/limits.ts"], verify: "skipped" }).kinds).toEqual(["func"]);
+  });
+
+  it("the number of lines does not matter", () => {
+    const many = Array.from({ length: 400 }, (_, i) => `// line ${i}`);
+    expect(plan([ch("src/a.ts", [], many)]).kinds).toEqual([]);
+  });
+});
+
+describe("which reviewer", () => {
+  it("screen code needs one, both when work behind the screen changed too", () => {
+    expect(plan([ch("src/app.js", [], ['reset.addEventListener("click", clear);'], DOM)]).kinds).toEqual(["ui"]);
+    expect(plan([ch("src/app.js", [], ["const rows = await fetch(url);"], DOM)]).kinds).toEqual(["func", "ui"]);
+    expect(plan([ch("src/a.css", [], ["a{}"]), ch("src/calc.ts", [], ["return a + b;"])]).kinds).toEqual(["func", "ui"]);
+  });
+  it("an unknown difference counts as behaviour", () => {
+    expect(classify({ path: "src/a.ts" })).toMatchObject({ weight: "behaviour", kinds: ["func"] });
+    expect(plan([{ path: "src/View.tsx" }]).kinds).toEqual(["func", "ui"]);
+  });
+  it("failing checks bring a functional reviewer whatever changed", () => {
+    expect(plan([ch("README.md", [], ["x"])], { verify: "failed" })).toMatchObject({ kinds: ["func"], reason: "checksFailed" });
+  });
+  it("the user's own wish counts, and the policy wins", () => {
+    const c = ch("index.html", ["<h1>A</h1>"], ["<h1>B</h1>"]);
+    expect(plan([c], { goal: "제목을 바꾸고 화면도 검수해줘" })).toMatchObject({ kinds: ["ui"], reason: "asked" });
+    expect(asksForCheck("파일을 확인한 다음 README를 작성해")).toBe(false);
+    expect(plan([c], { policy: "always" }).kinds).toEqual(["func", "ui"]);
+    expect(plan([ch("a.ts", [], ["x()"])], { policy: "off" })).toMatchObject({ kinds: [], reason: "off" });
+  });
+});

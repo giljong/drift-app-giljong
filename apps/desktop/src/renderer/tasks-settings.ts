@@ -1,14 +1,21 @@
 /** Settings › AI team: profiles (tool + account + model), roles, defaults. */
 import type { TasksBridge } from "../../electron/preload";
-import { TASK_AGENTS, TASK_ROLES, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { accountKey, accountUse, HANDOFF_MODES, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { agentName, esc } from "./tasks-format.js";
+import { agentName, clockTime, esc } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
   let s: TaskSettings | null = null;
   let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true };
+  let accounts: Record<string, AccountState> = {};
+
+  function useHtml(p: AgentProfile): string {
+    const u = accountUse(accounts[accountKey(p)], Date.now());
+    const text = u.state === "out" ? (u.resetsAt ? t("task.use.out", { time: clockTime(u.resetsAt) }) : t("task.use.broken")) : u.left === undefined ? "" : t("task.use.left", { n: String(Math.round(u.left)) });
+    return text ? `<small class="${u.state === "out" ? "tk-warn" : "tk-hint"}">${esc(text)}</small>` : "";
+  }
 
   const options = (values: Array<[string, string]>, now: string): string =>
     values.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
@@ -30,6 +37,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
         <label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" ${p.agent === "gemini" ? "disabled" : ""} /></label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
+        ${useHtml(p)}
         ${installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
       </div>`;
   }
@@ -38,7 +46,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     if (!s) return;
     const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
     const p = s.policy;
-    const sel = (name: "qa" | "delegation" | "permission", values: string[]): string =>
+    const sel = (name: "qa" | "delegation" | "permission" | "handoff", values: string[]): string =>
       `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
     host.innerHTML = `
       <div class="tk-settings">
@@ -50,6 +58,12 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <div class="tk-grid">
           <label class="tk-field"><span>${esc(t("task.set.default"))}</span><select data-default>${options(profiles, s.defaultProfileId)}</select></label>
           ${TASK_ROLES.map((r) => `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-role="${r}">${options([["", t("task.set.useDefault")], ...profiles], s!.roles[r] ?? "")}</select></label>`).join("")}
+        </div>
+        <h3>${esc(t("task.set.handoff"))}</h3>
+        <p class="tk-hint">${esc(t("task.set.handoffHint"))}</p>
+        <div class="tk-grid">
+          ${sel("handoff", [...HANDOFF_MODES])}
+          ${s.profiles.slice(0, Math.min(3, s.profiles.length - 1)).map((_p, i) => `<label class="tk-field"><span>${esc(t("task.set.substitute", { n: String(i + 1) }))}</span><select data-to="${i}">${options([["", t("task.set.none")], ...profiles], s!.handoffTo[i] ?? "")}</select></label>`).join("")}
         </div>
         <h3>${esc(t("task.set.policy"))}</h3>
         <div class="tk-grid">
@@ -77,6 +91,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       if (el.value) roles[el.dataset.role as TaskRole] = el.value;
       else delete roles[el.dataset.role as TaskRole];
       s = { ...s, roles };
+    } else if (el.dataset.to) {
+      const to = [...host.querySelectorAll<HTMLSelectElement>("[data-to]")].map((x) => x.value).filter(Boolean);
+      s = { ...s, handoffTo: [...new Set(to)] };
     } else if (el.dataset.policy) s = { ...s, policy: { ...s.policy, [el.dataset.policy]: el.value } };
     else if (el.matches("[data-rounds]")) s = { ...s, policy: { ...s.policy, maxFixRounds: Number(el.value) } };
     else if (el.matches("[data-parallel]")) s = { ...s, maxParallel: Number(el.value) };
@@ -103,6 +120,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       const st = await api.state();
       s = st.settings;
       installed = st.agents;
+      accounts = st.accounts;
       render();
     },
   };

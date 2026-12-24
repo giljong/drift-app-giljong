@@ -4265,10 +4265,7 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
       if (type === "list") {
         result = board.listWebCardsForAi();
       } else if (type === "open") {
-        result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId, payload?.isolated === true);
-      } else if (type === "resize") {
-        board.resizeWebForAi(String(payload?.cardId || ""), Number(payload?.width), Number(payload?.height));
-        result = { ok: true };
+        result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId);
       } else if (type === "paint") {
         await board.paintWebForAi(String(payload?.cardId || ""), payload?.on === true);
         result = { ok: true };
@@ -4730,6 +4727,10 @@ tasksUi = mountTasksUi({
   settleSession: (cardId) => {
     const card = board.findCard(cardId);
     if (card?.kind === "claude" && card.agentStatus === "running") board.updateClaude(cardId, { agentStatus: "idle" });
+  },
+  endSession: (cardId) => {
+    const card = board.findCard(cardId);
+    if (card?.kind === "claude") void closeTab(card.tabId, { force: true });
   },
   retireSession: (cardId) => {
     const card = board.findCard(cardId);
@@ -6012,7 +6013,15 @@ async function deleteMeetingById(id: string): Promise<void> {
 
 async function waitFrames(n: number): Promise<void> {
   for (let i = 0; i < n; i++) {
-    await new Promise<void>((r) => requestAnimationFrame(() => r()));
+    // A minimized or covered window draws no frames: go on without one then.
+    await new Promise<void>((r) => {
+      const timer = setTimeout(done, 200);
+      function done(): void {
+        clearTimeout(timer);
+        r();
+      }
+      requestAnimationFrame(done);
+    });
   }
 }
 
@@ -6738,7 +6747,8 @@ function shellQuote(filePath: string): string {
   if (win) {
     // PowerShell: single-quoted string; double embedded quotes.
     if (/^[A-Za-z0-9_.:\\/@%+=,-]+$/.test(filePath)) return filePath;
-    return `'${filePath.replace(/'/g, "''")}'`;
+    // PowerShell also ends the string at ‘ ’ ‚ ‛.
+    return `'${filePath.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
   }
   if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(filePath)) return filePath;
   return `'${filePath.replace(/'/g, `'\\''`)}'`;

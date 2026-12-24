@@ -56,6 +56,7 @@ const TASK_DELEGATE: ToolDef = {
           ["goal", "done_criteria"]
         ),
       },
+      finish: { type: "boolean", description: "Nothing left to integrate: close the task from the subtasks' reports, without another turn of yours" },
     },
     ["tasks"]
   ),
@@ -110,7 +111,7 @@ const QA_REPORT: ToolDef = {
 
 /** Drift's board browser (electron/web-ai.ts), limited to the reviewer's own card. */
 const WEB_TOOLS: ToolDef[] = [
-  { name: "web_open", description: "Open a http(s) URL in your own isolated browser card.", inputSchema: obj({ url: str() }, ["url"]) },
+  { name: "web_open", description: "Open a http(s) URL in your own isolated browser (off screen, 1280x800).", inputSchema: obj({ url: str() }, ["url"]) },
   { name: "web_snapshot", description: "Interactive elements (with ref) and visible text of the page.", inputSchema: obj({}) },
   { name: "web_screenshot", description: "Picture of the page; saved as evidence.", inputSchema: obj({}) },
   { name: "web_viewport", description: "Resize the page, e.g. 390 wide for a phone.", inputSchema: obj({ width: { type: "number" }, height: { type: "number" } }, ["width"]) },

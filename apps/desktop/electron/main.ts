@@ -97,6 +97,7 @@ import {
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
+import { createQaBrowsers } from "./qa-browser";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
 import { createScreenAi } from "./screen-ai";
@@ -160,6 +161,7 @@ import { resolveIndentConfig } from "./editor-config";
 import { readBranchPrs } from "./git-prs";
 import { createPotomonService, registerPotomonIpc } from "./potomon/service";
 import { createInboxService, registerInboxIpc, type InboxService } from "./inbox/service";
+import { killTree } from "./git-worker";
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
@@ -360,6 +362,7 @@ const desktopAi = createDesktopAi({
     return dirs.filter(Boolean);
   },
 });
+const qaBrowsers = createQaBrowsers();
 const webAi = createWebAi({
   ask: (type, payload, timeoutMs = 8000) => {
     const win = mainWindow;
@@ -382,9 +385,7 @@ const webAi = createWebAi({
   tell: (type, payload) => {
     mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
   },
-  keepAwake: (on) => {
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(!on);
-  },
+  qa: qaBrowsers,
 });
 
 function ensureClaudeHost(): ClaudeHost {
@@ -399,7 +400,7 @@ function ensureClaudeHost(): ClaudeHost {
       mainWindow?.webContents.send("claude:hook", payload);
       // Task sessions: the task engine decides what is worth telling the user.
       if (taskService?.isTaskCard(payload.cardId)) {
-        taskService.onHook(payload.cardId, payload.status, payload.event, payload.agentSessionId);
+        taskService.onHook(payload.cardId, payload.status, payload.event, payload.agentSessionId, payload.raw);
         return;
       }
       nextSteps.onHook(payload);
@@ -423,6 +424,7 @@ function ensureClaudeHost(): ClaudeHost {
       }
       mainWindow?.webContents.send("claude:usage", payload);
       if (payload.costUsd) taskService?.noteCost(payload.cardId, payload.costUsd);
+      if (payload.fiveHour || payload.sevenDay) taskService?.noteClaudeUse(payload.cardId, payload);
       // A resumed session sends no hook until its next turn; its statusline does.
       if (taskService?.sessionOf(payload.cardId) === "starting") {
         taskService.signal(payload.cardId, { type: "idle" });
@@ -463,6 +465,32 @@ function ensureClaudeHost(): ClaudeHost {
       flowMcp ? flowMcp.handle(fromCardId, tool, args) : { error: "Flows are not ready yet" },
   });
   return claudeHost;
+}
+
+/**
+ * A task's AI may have started servers that have no console of their own; on
+ * Windows those outlive the terminal unless the whole tree is ended.
+ */
+function endProcesses(tab: Tab): void {
+  const backend = tab.backend;
+  tab.backend = null;
+  const pid = backend && "pid" in backend ? backend.pid : 0;
+  if (process.platform === "win32" && pid) void killTree(pid).then(() => backend?.dispose());
+  else void backend?.dispose();
+}
+
+/** The engine ends a task's session: the process stops now, the card says so. */
+function closeTaskCard(cardId: string): void {
+  qaBrowsers.close(cardId);
+  const tabId = claudeSessions.get(cardId)?.tabId;
+  const tab = tabId ? tabs.get(tabId) : undefined;
+  if (!tabId || !tab) return;
+  tab.unsub?.();
+  tab.unsubExit?.();
+  endProcesses(tab);
+  tabs.delete(tabId);
+  mainWindow?.webContents.send("term:data", { tabId, data: "\r\n\x1b[90m[session ended by Drift]\x1b[0m\r\n" });
+  unregisterClaudeByTab(tabId);
 }
 
 function unregisterClaudeByTab(tabId: string): void {
@@ -1210,6 +1238,8 @@ function createWindow(): void {
   automationsRendererReady = false;
   mainWindow.on("closed", () => {
     automationsRendererReady = false;
+    // Hidden windows would keep the app from ending with its last visible one.
+    qaBrowsers.closeAll();
   });
 
   // Cmd/Ctrl+R and F5 still fire as browser reload even without the menu item.
@@ -1261,7 +1291,8 @@ function disposeAllTabs(): void {
   for (const [tabId, tab] of tabs) {
     tab.unsub?.();
     tab.unsubExit?.();
-    void tab.backend?.dispose();
+    if (taskService?.isTaskCard(claudeTabToCard.get(tabId) ?? "")) endProcesses(tab);
+    else void tab.backend?.dispose();
     unregisterClaudeByTab(tabId);
   }
   tabs.clear();
@@ -2409,7 +2440,8 @@ function registerIpc(): void {
     if (!tab) return;
     tab.unsub?.();
     tab.unsubExit?.();
-    await tab.backend?.dispose();
+    if (taskService?.isTaskCard(claudeTabToCard.get(tabId) ?? "")) endProcesses(tab);
+    else await tab.backend?.dispose();
     tabs.delete(tabId);
     remoteMetricsCache.delete(tabId);
     unregisterClaudeByTab(tabId);
@@ -3993,6 +4025,8 @@ app.whenReady().then(async () => {
     appVersion: app.getVersion(),
     send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
     listClaudeSessions: () => [...claudeSessions.values()],
+    onEntries: (list) => taskService?.syncOrigins(list),
+    isReviewer: (cardId) => taskService?.isReviewer(cardId) ?? false,
     writeToTab: (tabId, data) => {
       const tab = tabs.get(tabId);
       if (!tab?.backend) return false;
@@ -4028,6 +4062,7 @@ app.whenReady().then(async () => {
       tab.backend.write(data);
       return true;
     },
+    closeCard: closeTaskCard,
     verify: runChecks,
     webTool: (cardId, tool, args) => webAi.handleTool(cardId, tool, args, { isolated: true }),
     agentInstalled: (agent) =>
@@ -4070,7 +4105,7 @@ app.whenReady().then(async () => {
   });
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 });
 

@@ -9,6 +9,8 @@ import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
 import { t } from "./i18n.js";
 import type { TaskOrigin } from "../shared/task-core.js";
+import { isTaskResult, requestText } from "../shared/task-origin.js";
+import { askFsConfirm } from "./files-tree.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
@@ -28,6 +30,7 @@ type State = {
   connError: string | null;
   server: { source: "env" | "saved" | "none"; url: string | null; tokenSaved: boolean; version: string | null };
   prefs: { name: string; channels: Channel[]; prefix: string; notify: boolean; badge: boolean; hidden: boolean; answerFolders: Array<{ cwd: string; channel: Channel }>; lastCwdByChannel: Partial<Record<Channel, string>> };
+  me: string;
   entries: Entry[];
   presence: Person[];
   loading: boolean;
@@ -542,11 +545,16 @@ export function mountInboxPane(opts: {
       const b = (ev.target as HTMLElement).closest("button");
       if (!b) return;
       if (b.dataset.ibTask) return opts.openTask(b.dataset.ibTask);
-      opts.delegate({
-        goal: e.parts.map((p) => p.text.replace(/^---[\s\S]*?---\s*/, "").trim()).join("\n\n"),
+      const goal = requestText(e.parts);
+      const start = () => opts.delegate({
+        goal,
         cwd: e.chs.map((c) => st?.prefs.lastCwdByChannel[c]).find(Boolean),
-        origin: { kind: "inbox", entryId: e.id, channel: e.chs.join(", "), title: e.title, from: e.from, ...(e.chs[0] ? { replyTo: e.chs[0] } : {}) },
+        origin: { kind: "inbox", entryId: e.id, channel: e.chs.join(", "), title: e.title, from: e.from, text: goal, at: e.at, ...(e.chs[0] ? { replyTo: e.chs[0] } : {}) },
       });
+      // 다른 사람이 이미 실행했으면 같은 일을 두 번 하지 않게 먼저 묻는다
+      const by = e.handled?.how === "run" && e.handled.by !== st?.me ? e.handled.by : "";
+      if (!by) return start();
+      void askFsConfirm({ title: t("inbox.takenTitle"), body: t("inbox.takenConfirm", { by }), okLabel: t("inbox.delegate"), cancelLabel: t("files.dialogCancel") }).then((ok) => { if (ok) start(); });
     };
     (stageEl.querySelector("[data-ib-copy]") as HTMLButtonElement).onclick = () =>
       void copyText(e.parts.map((p) => p.text.trim()).join("\n\n")).then((ok) =>
@@ -554,6 +562,9 @@ export function mountInboxPane(opts: {
   }
 
   function linkedHtml(entryId: string): string {
+    const e = st?.entries.find((x) => x.id === entryId);
+    // 업무 결과 보고는 새로 맡길 일이 아니다
+    if (e?.parts.some((p) => isTaskResult(p.text))) return "";
     const x = opts.linkedTask(entryId);
     return x
       ? `<button type="button" class="ib-put" data-ib-task="${esc(x.id)}" title="${esc(t("inbox.linkedOpen"))}">${icons.bot(13)}${esc(t("inbox.linked", { status: x.status }))}</button>`

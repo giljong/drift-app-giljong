@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import { claudeErrorKind, lastSteps, parseClaudeLimit, parseCodexTurnError } from "../electron/tasks/session-log";
+import { maskSecrets } from "../src/shared/task-handoff";
+import { accountUse, normalizeSettings, pickSuccessor } from "../src/shared/task-core";
+
+const lines = (...rows: object[]) => rows.map((r) => JSON.stringify(r)).join("\n");
+const ev = (payload: object) => ({ type: "event_msg", payload });
+
+describe("Claude", () => {
+  const row = { type: "assistant", isApiErrorMessage: true, error: "rate_limit", quotaLimits: { status: "rejected", resetsAt: 1_800_000_000 } };
+  it("finds the reset time of a limit that is still the last word", () => {
+    expect(parseClaudeLimit(lines({ type: "user" }, row, { type: "system" }))).toBe(1_800_000_000_000);
+    expect(parseClaudeLimit(lines(row, { type: "assistant", message: {} }))).toBeUndefined();
+    expect(parseClaudeLimit(lines({ ...row, quotaLimits: undefined }))).toBeUndefined();
+  });
+  it("sorts the hook's error names", () => {
+    expect(["rate_limit", "billing_error", "server_error", "unknown"].map(claudeErrorKind)).toEqual(["limit", "account", "transient", "transient"]);
+  });
+  it("lists its last words and steps, without Drift's own tools", () => {
+    const text = lines({
+      type: "assistant",
+      message: { content: [{ type: "text", text: "Adding the filter." }, { type: "tool_use", name: "Edit", input: { file_path: "src/a.ts" } }, { type: "tool_use", name: "mcp__drift_tasks__task_get", input: {} }] },
+    });
+    expect(lastSteps(text, false)).toBe("Adding the filter.\n[Edit] src/a.ts");
+  });
+});
+
+describe("Codex", () => {
+  const start = ev({ type: "task_started" });
+  const use = (used: number, reached: string | null = null) =>
+    ev({ type: "token_count", rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: 1_800_000_000 }, rate_limit_reached_type: reached } });
+  it("knows a limit error, with the reset time of the full window", () => {
+    const t = lines(start, use(100), ev({ type: "error", message: "You've hit your usage limit.", codex_error_info: "usage_limit_exceeded" }));
+    expect(parseCodexTurnError(t)).toMatchObject({ kind: "limit", resetsAt: 1_800_000_000_000 });
+    expect(parseCodexTurnError(lines(start, use(40), ev({ type: "error", message: "401 unauthorized" })))).toMatchObject({ kind: "account" });
+    expect(parseCodexTurnError(lines(start, ev({ type: "error", message: "stream disconnected" })))).toMatchObject({ kind: "transient" });
+  });
+  it("is quiet about turns that ended well, recovered, or are older", () => {
+    const done = ev({ type: "task_complete", last_agent_message: "Done" });
+    expect(parseCodexTurnError(lines(start, use(100), done))).toBeNull();
+    expect(parseCodexTurnError(lines(start, ev({ type: "error", message: "x" }), start, use(3), done))).toBeNull();
+    expect(parseCodexTurnError(lines(start, ev({ type: "stream_error", message: "x" }), ev({ type: "agent_message" }), done))).toBeNull();
+  });
+});
+
+describe("accounts", () => {
+  it("reports only what is known", () => {
+    expect(accountUse(undefined, 0)).toEqual({ state: "unknown" });
+    expect(accountUse({ at: 0, windows: [{ name: "5h", usedPercent: 97, resetsAt: 50 }, { name: "7d", usedPercent: 10, resetsAt: 900 }] }, 10)).toEqual({ state: "low", left: 3, resetsAt: 50 });
+    // The full window has passed: what is used now is not known from it.
+    expect(accountUse({ at: 0, windows: [{ name: "5h", usedPercent: 100, resetsAt: 50 }] }, 60)).toEqual({ state: "unknown" });
+  });
+  it("profiles with the same login are not substitutes for each other", () => {
+    const s = normalizeSettings({
+      profiles: [{ id: "opus", label: "o", agent: "claude", model: "opus" }, { id: "b", label: "b", agent: "claude", configDir: "C:\\acc\\b" }, { id: "b2", label: "b2", agent: "claude", configDir: "c:/ACC/b/", model: "haiku" }],
+      handoffTo: ["opus", "b2", "ghost"],
+    });
+    expect(s.handoffTo).toEqual(["opus", "b2"]);
+    const pick = (from: { agent: "claude"; configDir?: string }) => pickSuccessor(s, from, {}, 0, () => true)?.id;
+    expect(pick({ agent: "claude" })).toBe("b2");
+    expect(pick({ agent: "claude", configDir: "C:/acc/b" })).toBe("opus");
+  });
+});
+
+it("maskSecrets hides keys but keeps ordinary words", () => {
+  const s = maskSecrets('API_KEY=abcdef123456 "password": "hunter22" Bearer abcdefghijklmnop sk-ant-abcdefghijklmnopqrst the token count is 5');
+  expect(s).not.toMatch(/abcdef|hunter22/);
+  expect(s).toContain("the token count is 5");
+});

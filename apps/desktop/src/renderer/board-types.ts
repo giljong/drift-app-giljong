@@ -231,8 +231,6 @@ export type WebCard = BoardCardBase & {
   zoom?: number;
   /** Claude may drive this page (MCP web_* tools). Reset to off on restore. */
   aiAllowed?: boolean;
-  /** A QA reviewer's own browser: separate in-memory profile, not restored. */
-  isolated?: boolean;
 };
 
 /**

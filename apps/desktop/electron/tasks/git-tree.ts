@@ -5,6 +5,7 @@
  */
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import type { FileChange } from "../../src/shared/qa-plan";
 import { changedBetween, type TreeSnapshot } from "../../src/shared/task-core";
 import { parsePorcelain } from "../git-changes";
 import { gitOut } from "../git-worker";
@@ -100,29 +101,86 @@ export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnap
   return [...out].sort();
 }
 
-/** Added + removed lines, or undefined when it cannot be told apart from older edits. */
-export async function changedLines(cwd: string, from: TreeSnapshot, files: string[]): Promise<number | undefined> {
-  if (!from.git || !from.head || !files.length || files.length > 50) return undefined;
-  if (files.some((f) => from.files[f])) return undefined;
-  const root = (await gitRootOf(cwd)) ?? cwd;
-  const out = await git(root, ["diff", "--numstat", "-z", "--no-renames", from.head, "--", ...files]);
-  if (out === null) return undefined;
-  let total = 0;
-  const seen = new Set<string>();
-  for (const row of out.split("\0")) {
-    const m = row.match(/^(\d+|-)\t(\d+|-)\t([\s\S]+)$/);
-    if (!m) continue;
-    seen.add(m[3]!);
-    if (m[1] === "-") return undefined; // binary
-    total += Number(m[1]) + Number(m[2]);
-  }
-  for (const f of files) {
-    if (seen.has(f)) continue;
-    try {
-      total += (await readFile(path.join(root, f), "utf8")).split("\n").length;
-    } catch {
-      /* gone and never committed */
+const MAX_DETAIL_FILES = 200;
+const MAX_TEXT = 200_000;
+
+/** Added and removed lines per file of a `git diff -U0`. */
+export function parseDiffLines(diff: string): Map<string, { added: string[]; removed: string[]; binary: boolean }> {
+  const out = new Map<string, { added: string[]; removed: string[]; binary: boolean }>();
+  // -z is not available for patches; quoted names are turned off by the caller.
+  for (const part of diff.split(/^diff --git /m).slice(1)) {
+    const lines = part.split("\n");
+    const cut = lines.findIndex((l) => l.startsWith("@@"));
+    const head = cut < 0 ? lines : lines.slice(0, cut);
+    const nameOf = (mark: string): string | undefined => {
+      const l = head.find((x) => x.startsWith(mark))?.slice(mark.length).replace(/\t$/, "");
+      return l && l !== "/dev/null" ? l.slice(2) : undefined;
+    };
+    const name = nameOf("+++ ") ?? nameOf("--- ") ?? head[0]!.slice(2, 2 + (head[0]!.length - 5) / 2);
+    const rec = { added: [] as string[], removed: [] as string[], binary: head.some((l) => /^(Binary files|GIT binary)/.test(l)) };
+    for (const l of cut < 0 ? [] : lines.slice(cut)) {
+      if (l.startsWith("+")) rec.added.push(l.slice(1).replace(/\r$/, ""));
+      else if (l.startsWith("-")) rec.removed.push(l.slice(1).replace(/\r$/, ""));
     }
+    out.set(name, rec);
   }
-  return total;
+  return out;
+}
+
+/** What changed in each file, for deciding which checks it needs (qa-plan.ts). */
+export async function changeDetails(cwd: string, from: TreeSnapshot, files: string[]): Promise<FileChange[]> {
+  if (files.length > MAX_DETAIL_FILES) return files.map((path) => ({ path }));
+  const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
+  const textOf = async (f: string): Promise<string | undefined> => {
+    try {
+      const file = path.join(root, f);
+      if ((await stat(file)).size > 4 * MAX_TEXT) return undefined;
+      const text = await readFile(file, "utf8");
+      return text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
+    } catch {
+      return undefined;
+    }
+  };
+  // Dirty before the task: git cannot tell its edits from the older ones.
+  const clean = from.git && from.head ? files.filter((f) => !from.files[f]) : [];
+  const diff = clean.length
+    ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", from.head, "--", ...clean])
+    : null;
+  const parsed = diff === null ? null : parseDiffLines(diff);
+  return Promise.all(
+    files.map(async (f): Promise<FileChange> => {
+      const text = await textOf(f);
+      const base: FileChange = { path: f, ...(text === undefined ? {} : { text }) };
+      if (!parsed || !clean.includes(f)) return base;
+      const d = parsed.get(f);
+      if (d) return d.binary ? base : { ...base, added: d.added, removed: d.removed };
+      // Not in the diff: a new file git does not track yet.
+      return text === undefined ? base : { ...base, added: text.split(/\r?\n/), removed: [] };
+    })
+  );
+}
+
+/** Which of these files the project's tests mention by name. */
+export async function testedFiles(cwd: string, files: string[]): Promise<string[]> {
+  const root = await gitRootOf(cwd);
+  const names = [...new Set(files.map((f) => path.posix.basename(f).replace(/\.[^.]+$/, "")))].filter((n) => n.length > 1);
+  if (!root || !names.length || names.length > 50) return [];
+  const out = await git(root, [
+    "grep", "--untracked", "-hoFw", ...names.flatMap((n) => ["-e", n]), "--",
+    ":(glob)**/test/**", ":(glob)**/tests/**", ":(glob)**/__tests__/**", ":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.*",
+  ]);
+  const found = new Set((out ?? "").split(/\r?\n/));
+  return files.filter((f) => found.has(path.posix.basename(f).replace(/\.[^.]+$/, "")));
+}
+
+/** Where the work stands in git, for whoever takes it over. */
+export async function gitPlace(cwd: string): Promise<{ root: string; branch: string; head: string; dirty: number } | null> {
+  const root = await gitRootOf(cwd);
+  if (!root) return null;
+  const [branch, head, status] = await Promise.all([
+    git(root, ["branch", "--show-current"]),
+    git(root, ["rev-parse", "--short", "--verify", "--quiet", "HEAD"]),
+    git(root, ["status", "--porcelain=v1", "-z", "-uall"]),
+  ]);
+  return { root, branch: branch?.trim() ?? "", head: head?.trim() ?? "", dirty: parsePorcelain(status ?? "").length };
 }

@@ -640,12 +640,8 @@ export type BoardPane = {
   openWebForAi: (
     url: string,
     sourceCardId: string | undefined,
-    cardId?: string,
-    /** QA reviewer: own card and browser profile, never the user's. */
-    isolated?: boolean
+    cardId?: string
   ) => { cardId?: string; needsPermission?: boolean; error?: string };
-  /** Give a reviewer's page this inner size. */
-  resizeWebForAi: (cardId: string, width: number, height: number) => void;
   /** Have an off-screen web card drawn (unseen) while its picture is taken. */
   paintWebForAi: (cardId: string, on: boolean) => Promise<void>;
   /** Card of a personal AI task (created once per task). */
@@ -5940,10 +5936,7 @@ export function createBoardPane(
       </div>
       <div class="board-web-progress" aria-hidden="true"></div>
       <div class="board-card-body board-web-body">
-        <webview class="board-web-view" ${
-          // A reviewer gets its own cookies and storage, gone when the card closes.
-          card.isolated ? `partition="drift-qa-${card.id}"` : `partition="persist:drift-web" allowpopups`
-        }></webview>
+        <webview class="board-web-view" partition="persist:drift-web" allowpopups></webview>
         <div class="board-web-ai-overlay" hidden>
           <button type="button" class="board-web-ai-stop">${t("board.webAi.stop")}</button>
         </div>
@@ -9564,29 +9557,7 @@ export function createBoardPane(
           };
         });
     },
-    openWebForAi(url, sourceCardId, cardId, isolated) {
-      if (isolated && !cardId) {
-        const source = cards.find((c) => c.id === sourceCardId);
-        const at = source ? freeSpotBeside(source, WEB_W, WEB_H) : cascadeOrigin(WEB_W, WEB_H);
-        const card: WebCard = {
-          id: uid("web"),
-          kind: "web",
-          url,
-          title: webTitleFromUrl(url),
-          ...at,
-          w: WEB_W,
-          h: WEB_H,
-          z: nextZ(),
-          sourceCardId,
-          isolated: true,
-        };
-        clampCardInWorld(card);
-        cards = [...cards, card];
-        mountCard(card);
-        syncEmpty();
-        webAiHooks.get(card.id)?.setAllowed(true);
-        return { cardId: card.id };
-      }
+    openWebForAi(url, sourceCardId, cardId) {
       if (cardId) {
         const existing = cards.find(
           (c): c is WebCard => c.kind === "web" && c.id === cardId
@@ -9626,16 +9597,6 @@ export function createBoardPane(
       el.style.opacity = "0";
       el.style.pointerEvents = "none";
       await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-    },
-    resizeWebForAi(cardId, width, height) {
-      const card = cards.find((c): c is WebCard => c.kind === "web" && c.id === cardId && Boolean(c.isolated));
-      const view = cardEls.get(cardId)?.querySelector<HTMLElement>(".board-web-view");
-      if (!card || !view) return;
-      // The page must see exactly this size, so add the card's own chrome.
-      card.w = width + (card.w - view.clientWidth);
-      card.h = height + (card.h - view.clientHeight);
-      layoutCard(card);
-      markMinimapDirty();
     },
     addTask(input) {
       const existing = cards.find((c): c is TaskCard => c.kind === "task" && c.taskId === input.taskId);
@@ -9921,7 +9882,7 @@ export function createBoardPane(
           continue;
         }
         if (raw.kind === "web") {
-          if (!raw.url?.trim() || raw.isolated) continue;
+          if (!raw.url?.trim()) continue;
           const card: WebCard = {
             ...raw,
             kind: "web",

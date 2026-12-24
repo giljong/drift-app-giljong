@@ -1,6 +1,6 @@
 /** Task state → short labels and colours, shared by cards, list and drawer. */
 import type { Task, TaskAgent } from "../shared/task-core.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 
 export const esc = (s: string): string =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -10,7 +10,7 @@ export const agentName = (a: TaskAgent): string => ({ claude: "Claude Code", cod
 export type Tone = "work" | "review" | "need" | "bad" | "ok" | "rest";
 
 /** `need` = the user has to act; the only colour that asks for attention. */
-export function statusTone(x: Pick<Task, "status" | "waitingFor">): Tone {
+export function statusTone(x: Pick<Task, "status" | "waitingFor" | "hold">): Tone {
   switch (x.status) {
     case "running":
     case "delegated":
@@ -18,7 +18,7 @@ export function statusTone(x: Pick<Task, "status" | "waitingFor">): Tone {
     case "checking":
       return "review";
     case "waiting":
-      return x.waitingFor === "peer" ? "rest" : "need";
+      return x.waitingFor === "peer" || x.hold?.auto ? "rest" : "need";
     case "failed":
     case "blocked":
       return "bad";
@@ -29,7 +29,8 @@ export function statusTone(x: Pick<Task, "status" | "waitingFor">): Tone {
   }
 }
 
-export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason">): string {
+export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason" | "hold">): string {
+  if (x.hold?.auto) return t("task.wait.reset");
   if (x.statusReason === "attention:start" || x.statusReason === "attention:submit") return t("task.wait.session");
   return x.status === "waiting" ? t(`task.wait.${x.waitingFor ?? "approval"}`) : t(`task.status.${x.status}`);
 }
@@ -42,7 +43,12 @@ export function verdictTone(v: string): Tone {
 }
 
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
-export function reasonText(x: Pick<Task, "status" | "statusReason" | "role">): string {
+export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold">): string {
+  if (x.status === "waiting" && x.waitingFor === "limit") {
+    const at = x.hold?.resetsAt;
+    return at ? t(x.hold?.auto ? "task.hold.auto" : "task.hold.reset", { time: clockTime(at) }) : t("task.hold.unknown");
+  }
+  if (x.status === "waiting" && x.waitingFor === "account") return t("task.hold.account", { text: x.hold?.text ?? "" });
   const r = x.statusReason;
   if (!r) return "";
   if (r.startsWith("dependency:")) return t("task.reason.dependency", { id: r.slice(11) });
@@ -54,6 +60,9 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role">): s
   const s = /^[\w]+$/.test(r) ? t(key) : key;
   return s === key ? r : s;
 }
+
+export const clockTime = (at: number): string =>
+  new Date(at).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /** One-line previews: an AI's Markdown marks are noise there. */
 export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/`+|\*\*/g, "");

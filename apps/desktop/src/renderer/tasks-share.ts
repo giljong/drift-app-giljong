@@ -29,7 +29,8 @@ export async function openShareSheet(task: TaskView, done: () => void): Promise<
   const q = <T extends HTMLElement>(s: string): T => back.querySelector<T>(s)!;
   const name = q<HTMLInputElement>("[data-name]");
   const area = q<HTMLTextAreaElement>("[data-text]");
-  name.value = `${task.title} 결과`;
+  // One file per task: sending again updates it, and two people's results don't collide.
+  name.value = task.origin?.shared?.name ?? `${task.title} 결과 ${(task.uid ?? task.id).slice(0, 4)}`;
   area.value = text;
   const close = () => {
     back.remove();

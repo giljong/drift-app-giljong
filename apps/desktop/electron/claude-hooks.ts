@@ -14,6 +14,7 @@ export function mapHookToStatus(eventName: string): ClaudeAgentStatus {
   if (e.includes("notification") || e.includes("permission") || e.includes("elicitation") || e.includes("needs_input")) {
     return "waiting";
   }
+  if (e === "stopfailure") return "error";
   // AfterAgent: Gemini CLI's end of turn.
   if (e === "stop" || e === "sessionend" || e === "afteragent") return "done";
   if (e === "subagentstart" || e === "userpromptsubmit" || e === "sessionstart" || e === "pretooluse") {

@@ -827,6 +827,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
                 "mcp__drift__send_to_session",
               ],
             },
+        // After a usage limit Drift decides (wait, hand over, ask): two of them continuing would double the work.
+        ...(task ? { autoContinueAtUsageLimit: false } : {}),
         statusLine: {
           type: "command",
           command: statuslineCommand(cardId),
@@ -845,6 +847,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           SessionStart: [{ hooks: hook }],
           UserPromptSubmit: [{ hooks: hook }],
           Stop: [{ hooks: hook }],
+          // Instead of Stop when the turn ends in an API error (usage limit, login, overload).
+          StopFailure: [{ hooks: hook }],
           Notification: [
             {
               matcher: "permission_prompt|elicitation_dialog|agent_needs_input",

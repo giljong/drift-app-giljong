@@ -11,7 +11,6 @@ import {
   parseDelegation,
   parseQaReport,
   phaseAt,
-  planQa,
   planRecheck,
   profileFor,
   sameDefects,
@@ -25,7 +24,7 @@ import {
 const task = (o: Partial<Task>): Task => ({
   id: "T1", rootId: "T1", role: "lead", title: "t", goal: "g", doneCriteria: [], scope: [], materials: [],
   cwd: "/p", projectDir: "/p", workspace: "shared", dependsOn: [], relatedIds: [], profileId: "claude",
-  agent: "claude", status: "queued", session: "none", sessions: [], questions: [], outbox: [], nudges: 0,
+  agent: "claude", status: "queued", session: "none", sessions: [], handoffs: [], addenda: [], questions: [], outbox: [], nudges: 0,
   policy: DEFAULT_POLICY, qa: [], proposals: [], events: [], activeMs: 0, createdAt: 0, updatedAt: 0, ...o,
 });
 const report = (o: Partial<QaReport>): QaReport => ({
@@ -36,38 +35,11 @@ const round = (o: Partial<QaRound>): QaRound => ({
 });
 const defect = (title: string) => ({ title, severity: "high" as const, steps: "", expected: "", actual: "" });
 
-describe("planQa", () => {
-  const plan = (files: string[], o = {}) => planQa({ policy: "auto", files, ...o });
-  it("runs only the checks the change needs, and says why", () => {
-    expect(plan([])).toEqual({ kinds: [], reason: "noChanges" });
-    expect(plan(["README.md", "docs/a.txt"])).toEqual({ kinds: [], reason: "docsOnly" });
-    expect(plan(["src/a.ts"])).toEqual({ kinds: ["func"], reason: "codeOnly" });
-    expect(plan(["a.css"])).toEqual({ kinds: ["ui"], reason: "uiOnly" });
-    expect(plan(["src/App.tsx", "src/api.ts"]).kinds).toEqual(["func", "ui"]);
-    expect(plan(["config.json"]).kinds).toEqual(["func"]);
-    expect(plan(["dist/a.js", "node_modules/x/i.js"])).toEqual({ kinds: [], reason: "noChanges" });
-    expect(plan(["logo.png"])).toEqual({ kinds: [], reason: "assetsOnly" });
-  });
-  it("skips a tiny change, unless the project's own checks fail", () => {
-    expect(plan(["src/a.ts"], { lines: 3, verify: "passed" }).reason).toBe("tiny");
-    expect(plan(["src/a.ts"], { lines: 3 }).kinds).toEqual(["func"]);
-    // A dead button: a few lines in two files, project checks green.
-    expect(plan(["index.html", "src/app.js"], { lines: 6, verify: "passed" }).kinds).toEqual(["func", "ui"]);
-    expect(plan(["src/a.ts"], { lines: 3, verify: "failed" }).kinds).toEqual(["func"]);
-    expect(plan(["src/a.ts"], { lines: 80 }).kinds).toEqual(["func"]);
-  });
-  it("follows the policy", () => {
-    expect(planQa({ policy: "off", files: ["a.ts"] })).toEqual({ kinds: [], reason: "off" });
-    expect(planQa({ policy: "always", files: ["a.ts"], lines: 1 }).kinds).toEqual(["func"]);
-    expect(planQa({ policy: "always", files: [] }).kinds).toEqual([]);
-  });
-});
-
 describe("planRecheck", () => {
   it("repeats the failed kind and carries an untouched pass over", () => {
     const last = round({ results: { func: report({ verdict: "fail" }), ui: report({}) } });
-    expect(planRecheck(last, ["src/a.py"], "auto")).toEqual({ kinds: ["func"], carried: ["ui"] });
-    expect(planRecheck(last, ["src/a.css"], "auto").kinds.sort()).toEqual(["func", "ui"]);
+    expect(planRecheck(last, [{ path: "src/a.py" }], "auto")).toEqual({ kinds: ["func"], carried: ["ui"] });
+    expect(planRecheck(last, [{ path: "src/a.css" }], "auto").kinds.sort()).toEqual(["func", "ui"]);
   });
 });
 
