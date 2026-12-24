@@ -17,6 +17,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { localShellEnv } from "@drift/host-local";
 import {
   buildVerifySummary,
   changedSinceSnapshot,
@@ -159,7 +160,8 @@ function runShellCommand(
     let timedOut = false;
     let settled = false;
     const env = {
-      ...process.env,
+      // An app opened from Finder has a bare PATH; checks need the one the user's terminal has.
+      ...localShellEnv(),
       CI: "1",
       FORCE_COLOR: "0",
       NO_COLOR: "1",

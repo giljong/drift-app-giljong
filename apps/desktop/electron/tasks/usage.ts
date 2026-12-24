@@ -4,7 +4,7 @@
  * split by task, role, phase, model and account. CLIs without token records
  * (Gemini today) are listed as not collected instead of guessed.
  */
-import { createReadStream, existsSync, readdirSync } from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -117,19 +117,52 @@ function claudeFiles(s: TaskSession): string[] {
   return out;
 }
 
-function codexFilesOf(s: TaskSession): string[] {
+/** Codex logs written around a session's start. Day folders around it are enough; a file never moves. */
+function codexLogsNear(s: TaskSession): string[] {
   const root = path.join(s.configDir ? expand(s.configDir) : process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
-  if (!existsSync(root)) return [];
-  const want = `${s.sessionId}.jsonl`;
-  // Day folders around the start are enough; the file never moves.
-  for (const shift of [0, -1, 1]) {
+  return [0, -1, 1].flatMap((shift) => {
     const d = new Date(s.startedAt + shift * 86_400_000);
     const dir = path.join(root, String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
-    if (!existsSync(dir)) continue;
-    const hit = readdirSync(dir).find((f) => f.endsWith(want));
-    if (hit) return [path.join(dir, hit)];
+    return existsSync(dir) ? readdirSync(dir).map((f) => path.join(dir, f)) : [];
+  });
+}
+
+function codexFilesOf(s: TaskSession): string[] {
+  const hit = codexLogsNear(s).find((f) => f.endsWith(`${s.sessionId}.jsonl`));
+  return hit ? [hit] : [];
+}
+
+const HEAD_BYTES = 1024 * 1024;
+const CLOCK_SLACK_MS = 2000;
+
+/**
+ * The conversation a Codex session started, read from Codex's own logs. Codex
+ * only tells Drift its id with its first Drift tool call; when the app or the
+ * CLI ends before that, this is the only way back to the conversation.
+ */
+export function findCodexSession(s: TaskSession, cwd: string, taskId: string): string {
+  if (s.agent !== "codex" || s.remote) return "";
+  // How the briefs in shared/task-core.ts begin.
+  const briefed = ["task", "subtask", "QA"].map((k) => `"text":"[Drift ${k} ${taskId}]`);
+  const buf = Buffer.alloc(HEAD_BYTES);
+  for (const file of codexLogsNear(s)) {
+    try {
+      const fd = openSync(file, "r");
+      let head: string;
+      try {
+        head = buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
+      } finally {
+        closeSync(fd);
+      }
+      const meta = rec(rec(JSON.parse(head.slice(0, head.indexOf("\n")))).payload);
+      const at = Date.parse(String(meta.timestamp ?? ""));
+      if (!(at >= s.startedAt - CLOCK_SLACK_MS) || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
+      if (typeof meta.id === "string" && briefed.some((x) => head.includes(x))) return meta.id;
+    } catch {
+      /* not a log Drift can read */
+    }
   }
-  return [];
+  return "";
 }
 
 /** Log files of a session on this computer, its own first. Empty: none can be read. */

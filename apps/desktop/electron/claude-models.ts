@@ -73,7 +73,7 @@ export function queryClaudeCliModels(
 ): Promise<{ models: ClaudeCliModel[]; cliVersion?: string } | null> {
   const cli = detectClaudeCli();
   if (!cli.ok) return Promise.resolve(null);
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
 
   return new Promise((resolve) => {
     let settled = false;

@@ -37,7 +37,7 @@ import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail, conversation, type Step } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
-import { createUsageReader, type TaskUsage } from "./usage";
+import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
 export type TaskView = Omit<Task, "baseline" | "reviewed">;
@@ -285,6 +285,7 @@ export function createTaskService(deps: Deps) {
       engine.noteAccount(s, end.windows.map((w) => ({ name: `${w.windowMinutes}m`, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) })));
       return end.error;
     },
+    findSession: findCodexSession,
     sessionTail,
     gitPlace,
     changedFiles,

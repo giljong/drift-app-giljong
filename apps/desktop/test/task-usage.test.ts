@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { createUsageReader, parseClaudeLines, parseCodexLines } from "../electron/tasks/usage";
+import { createUsageReader, findCodexSession, parseClaudeLines, parseCodexLines } from "../electron/tasks/usage";
 import type { Task } from "../src/shared/task-core";
 
 const claude = (id: string, at: string, output: number, model = "claude-x") =>
@@ -53,5 +53,35 @@ describe("createUsageReader", () => {
       { taskId: "T1.1", agent: "gemini", why: "unsupported" },
       { taskId: "T1.1", agent: "claude", why: "no_file" },
     ]);
+  });
+});
+
+describe("findCodexSession", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "drift-codex-"));
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  const startedAt = new Date(2026, 0, 2, 12).getTime();
+  const log = (id: string, o: { cwd?: string; at?: number; text: string }) => {
+    const dir = path.join(home, "sessions", "2026", "01", "02");
+    mkdirSync(dir, { recursive: true });
+    const rows = [
+      { type: "session_meta", payload: { id, cwd: o.cwd ?? "/p", timestamp: new Date(o.at ?? startedAt + 500).toISOString() } },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: o.text }] } },
+    ];
+    writeFileSync(path.join(dir, `rollout-x-${id}.jsonl`), rows.map((r) => JSON.stringify(r)).join("\n"));
+  };
+  const s = { cardId: "c", startedAt, agent: "codex", sessionId: "", profileId: "codex", configDir: home } as const;
+
+  it("finds the conversation Drift briefed for this task, and no other", () => {
+    log("other-task", { text: "[Drift task T51] You lead this task.\n" });
+    log("other-folder", { cwd: "/q", text: "[Drift task T5] You lead this task.\n" });
+    log("earlier-run", { at: startedAt - 60_000, text: "[Drift task T5] You lead this task.\n" });
+    log("typed-by-user", { text: "What is [Drift task T5]?" });
+    expect(findCodexSession(s, "/p", "T5")).toBe("");
+    log("mine", { text: "[Drift task T5] You lead this task.\n\n## Goal" });
+    log("reviewer", { text: "[Drift QA T5.Q1] You are the independent functional reviewer." });
+    expect(findCodexSession(s, "/p", "T5")).toBe("mine");
+    expect(findCodexSession(s, "/p", "T5.Q1")).toBe("reviewer");
+    expect(findCodexSession({ ...s, agent: "claude" }, "/p", "T5")).toBe("");
+    expect(findCodexSession({ ...s, remote: true }, "/p", "T5")).toBe("");
   });
 });

@@ -137,6 +137,8 @@ export type EngineDeps = {
   close: (cardId: string) => void;
   /** Error that ended the last turn, for CLIs without a hook that says so. */
   turnError?: (session: TaskSession) => Promise<TurnError | null>;
+  /** Id of the conversation a session started, when the CLI never told it. "" = unknown. */
+  findSession?: (session: TaskSession, cwd: string, taskId: string) => string;
   /** The last things a session said and ran, read from its log. */
   sessionTail?: (session: TaskSession) => Promise<string>;
   gitPlace?: (cwd: string) => Promise<HandoffFacts["git"]>;
@@ -480,7 +482,13 @@ export function createTaskEngine(deps: EngineDeps) {
   const ownSession = (t: Task, profile: AgentProfile): TaskSession | undefined =>
     [...t.sessions].reverse().find((s) => s.sessionId && !s.dead && accountKey(s) === accountKey(profile));
 
+  /** A session cut off before it named its conversation can still be continued. */
+  function nameSessions(t: Task): void {
+    for (const s of t.sessions) if (!s.sessionId && !s.dead) s.sessionId = deps.findSession?.(s, t.cwd, t.id) ?? "";
+  }
+
   async function openSession(t: Task, extra = ""): Promise<void> {
+    nameSessions(t);
     const profile = profileOf(t);
     const open = cur(t);
     // The profile's account was changed in the settings: that login does not know the conversation.
@@ -604,6 +612,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     // Board restore: reopen the conversation, send nothing.
     const profile = profileOf(t);
+    nameSessions(t);
     const s = cur(t)!;
     const spec = prepareLaunch(t, { ...profile, configDir: s.configDir }, s.sessionId, "", cardId);
     launches.delete(cardId);
@@ -1941,6 +1950,7 @@ export function createTaskEngine(deps: EngineDeps) {
     t.report = undefined;
     t.nudges = 0;
     log(t, "retry");
+    nameSessions(t);
     if (t.sessions.some((s) => s.sessionId && !s.dead)) {
       move(t, "running");
       post(t, "drift", "note", "[Drift] The user asked you to try this task again. Look at why it stopped, then finish it and report.");

@@ -196,7 +196,7 @@ export function resolveAgentDesktop(
   }
 
   if (opts.usePathLookup !== false) {
-    const shellEnv = { ...localShellEnv(), ...env } as Record<string, string>;
+    const shellEnv = { ...localShellEnv(), ...opts.env } as Record<string, string>;
     const found = whichOnPath(shellEnv, platform);
     if (found) {
       searched.push(found);
@@ -246,7 +246,7 @@ export function runAgentDesktop(
   opts: { timeoutMs?: number; stdin?: string; env?: NodeJS.ProcessEnv } = {}
 ): Promise<RunAgentDesktopResult> {
   const timeoutMs = opts.timeoutMs ?? 30_000;
-  const env = { ...localShellEnv(), ...(opts.env ?? process.env) };
+  const env = { ...localShellEnv(), ...opts.env };
   const isWindowsScript = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
   const comspec = process.env.ComSpec || "cmd.exe";
   const command = isWindowsScript ? comspec : bin;

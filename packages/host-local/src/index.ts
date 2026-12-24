@@ -137,7 +137,8 @@ function resolveLoginPath(): string | null {
         PATH: "/usr/bin:/bin:/usr/sbin:/sbin",
       },
     });
-    const pathOut = (result.stdout || "").trim();
+    // ~/.zshrc may print something first.
+    const pathOut = (result.stdout || "").trim().split("\n").pop()!.trim();
     cachedLoginPath = result.status === 0 && pathOut ? scrubPathValue(pathOut) : null;
   } catch {
     cachedLoginPath = null;
@@ -214,7 +215,8 @@ function cleanEnv(): Record<string, string> {
 
 /**
  * Env for spawning/detecting user CLI tools (e.g. `claude`) from a Dock-launched
- * Electron app — same PATH Terminal/iTerm would see after ~/.zshrc.
+ * Electron app — same PATH Terminal/iTerm would see after ~/.zshrc. It already
+ * holds process.env; spreading that over it puts the bare PATH back.
  */
 export function localShellEnv(): Record<string, string> {
   return cleanEnv();

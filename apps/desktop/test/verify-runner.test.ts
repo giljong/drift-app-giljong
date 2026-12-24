@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { forgetLoginPath } from "@drift/host-local";
 import { registerVerifyIpc } from "../electron/verify-runner";
 
 type Handler = (e: unknown, payload?: unknown) => Promise<any>;
@@ -232,4 +233,31 @@ describe("verify-runner: review fixes", () => {
     expect(edited.status).toBe("passed");
     expect(edited.changedFiles).toEqual(["old.ts"]);
   }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("verify-runner: PATH of an app opened from Finder", () => {
+  it("finds tools only the user's shell knows, even when the shell prints a greeting", async () => {
+    const dir = tempDir();
+    const bin = tempDir();
+    initRepo(dir);
+    const script = (name: string, body: string) => {
+      writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`);
+      chmodSync(path.join(bin, name), 0o755);
+    };
+    script("only-in-shell", "exit 0");
+    script("shell", `echo "Welcome back"; echo "${bin}:/usr/bin:/bin"`);
+    const before = { PATH: process.env.PATH, SHELL: process.env.SHELL };
+    process.env.PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
+    process.env.SHELL = path.join(bin, "shell");
+    forgetLoginPath();
+    try {
+      const { call } = setup(tempDir());
+      await call("verify:set-config", { cwd: dir, commands: ["only-in-shell"], autoRetry: false });
+      const run = await call("verify:run", { cwd: dir, trigger: "manual" });
+      expect(run.status).toBe("passed");
+    } finally {
+      Object.assign(process.env, before);
+      forgetLoginPath();
+    }
+  });
 });

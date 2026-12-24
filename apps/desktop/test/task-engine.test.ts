@@ -19,6 +19,8 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
     turnError: null as TurnError | null,
     saved: { seq: 0, tasks: [] } as EngineState,
     openError: "",
+    /** The conversation the CLI's own log knows. */
+    found: "",
     /** Holds back the window's answer to "open". */
     openAnswer: null as Promise<{ error: string }> | null,
     tokens: {} as Record<string, string>,
@@ -54,6 +56,7 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
     testedFiles: async () => w.tested,
     close: (cardId) => { w.closed.push(cardId); e.signal(cardId, { type: "closed" }); },
     turnError: async () => w.turnError,
+    findSession: () => w.found,
     sessionTail: async (s) => `last words of ${s.agent}`,
     gitPlace: async () => ({ root: "/p", branch: "main", head: "abc", dirty: 2 }),
     verify: async () => w.verify,
@@ -538,6 +541,19 @@ describe("user control", () => {
     await h.settle();
     expect(h.w.opened.at(-1)).toMatchObject({ sessionId: "sid-T1", cardId: h.w.opened[0]!.cardId });
     expect(h.w.prompts[id]!.at(-1)).not.toContain("## Goal"); // no second briefing
+  });
+
+  it("continues a conversation that was cut off before the CLI named it", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.sig(id, "working");
+    await h.sig(id, "closed");
+    expect(h.t(id).sessions[0]!.sessionId).toBe("");
+    h.w.found = "from-log";
+    h.e.resume(id);
+    await h.settle();
+    expect(h.w.opened.at(-1)).toMatchObject({ sessionId: "from-log", cardId: h.w.opened[0]!.cardId });
+    expect(h.w.prompts[id]!.at(-1)).not.toContain("## Goal");
   });
 
   it("a session that never starts asks for the user", async () => {

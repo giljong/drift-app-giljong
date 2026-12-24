@@ -35,7 +35,7 @@ export async function runClaudePrint(opts: {
   const timeoutMs = opts.timeoutMs ?? 180_000;
   // Dock-launched Electron has a thin PATH; match Terminal so `claude`
   // finds node + auth helpers the same way interactive sessions do.
-  const env = { ...localShellEnv(), ...process.env };
+  const env = localShellEnv();
 
   return new Promise((resolve) => {
     const child = spawn(

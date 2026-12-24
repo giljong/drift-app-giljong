@@ -4170,7 +4170,7 @@ app.whenReady().then(async () => {
         : detectAgentCli(agent, localShellEnv()).ok,
     signedOut: async (agent) => {
       const cli = findTool(agent);
-      return cli !== null && (await loginOf(agent, cli, { ...localShellEnv(), ...process.env })) === "out";
+      return cli !== null && (await loginOf(agent, cli, localShellEnv())) === "out";
     },
     notify: (task, kind) => {
       notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind });
@@ -4245,7 +4245,7 @@ app.whenReady().then(async () => {
     },
     forgetPath: forgetLoginPath,
     toolsChanged: () => taskService?.toolsChanged(),
-    env: () => ({ ...localShellEnv(), ...process.env }),
+    env: localShellEnv,
     secretsAvailable: () => secrets.available(),
     workFolder: () => path.join(app.getPath("documents"), "Drift"),
     team: teamService,
