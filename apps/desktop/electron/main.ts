@@ -84,6 +84,10 @@ import { createClaudeModelStore } from "./claude-models";
 import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
+import { edition, originalDataDir } from "./edition";
+import { createLog } from "./support/log";
+import { createSupport } from "./support/service";
+import type { TaskAgent } from "../src/shared/task-core";
 import {
   defaultSshIdentity,
   generateSshIdentity,
@@ -1038,7 +1042,7 @@ function buildApplicationMenu(): void {
     ...(isMac
       ? [
           {
-            label: "Drift",
+            label: edition.name,
             submenu: [
               { role: "about" as const },
               { type: "separator" as const },
@@ -1060,7 +1064,7 @@ function buildApplicationMenu(): void {
         ]
       : [
           {
-            label: "Drift",
+            label: edition.name,
             submenu: [
               {
                 label: "Settings…",
@@ -1207,7 +1211,7 @@ function createWindow(): void {
     height: 800,
     minWidth: 960,
     minHeight: 600,
-    title: "Drift",
+    title: edition.name,
     backgroundColor: chromeBg,
     show: false,
     ...(icon ? { icon } : {}),
@@ -1284,7 +1288,8 @@ function createWindow(): void {
     automationsRendererReady = false;
     disposeAllTabs();
   });
-  mainWindow.webContents.on("render-process-gone", () => {
+  mainWindow.webContents.on("render-process-gone", (_e, d) => {
+    appLog.add("window", `closed unexpectedly: ${d.reason} (${d.exitCode})`);
     disposeAllTabs();
   });
 
@@ -1294,6 +1299,8 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
+  // The page is called "Drift"; the window keeps the name of this build.
+  mainWindow.on("page-title-updated", (e) => e.preventDefault());
 }
 
 /** Tear down every PTY tab (renderer reload or window close). */
@@ -3950,11 +3957,22 @@ function registerIpc(): void {
   });
 }
 
-app.setName("Drift");
+app.setName(edition.name);
+if (edition.custom && !app.commandLine.hasSwitch("user-data-dir")) app.setPath("userData", path.join(app.getPath("appData"), edition.folder));
 if (process.platform === "win32") {
   // Needed for correct taskbar grouping / notifications on Windows.
-  app.setAppUserModelId("app.drift.desktop");
+  app.setAppUserModelId(edition.appId);
 }
+const appLog = createLog(() => path.join(dataDir(), "logs"));
+// Two copies on the same data would run every AI task twice and overwrite each other's files.
+const firstCopy = app.requestSingleInstanceLock();
+if (!firstCopy) app.exit(0);
+app.on("second-instance", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
 
 function configureWinOpenSsh(): void {
   if (process.platform !== "win32") return;
@@ -3978,12 +3996,14 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 app.whenReady().then(async () => {
+  if (!firstCopy) return;
+  appLog.add("start", `${edition.name} ${app.getVersion()} on ${process.platform} ${os.release()}`);
   const icon = loadAppIcon();
   const iconPath = existsSync(brandAsset("icon.png"))
     ? brandAsset("icon.png")
     : undefined;
   app.setAboutPanelOptions({
-    applicationName: "Drift",
+    applicationName: edition.name,
     applicationVersion: app.getVersion(),
     copyright: "Drift",
     ...(iconPath ? { iconPath } : {}),
@@ -4129,6 +4149,40 @@ app.whenReady().then(async () => {
     openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
+  const findTool = (agent: TaskAgent): string | null => {
+    const r = agent === "claude" ? ensureClaudeHost().detectClaudeCli() : detectAgentCli(agent, localShellEnv());
+    return r.ok ? r.path : null;
+  };
+  const support = createSupport({
+    dataDir,
+    edition,
+    originalDir: originalDataDir(),
+    version: app.getVersion(),
+    os: `${process.platform} ${os.release()} ${process.arch}`,
+    locale: () => appSettings.locale,
+    log: appLog,
+    findTool,
+    env: () => ({ ...localShellEnv(), ...process.env }),
+    secretsAvailable: () => secrets.available(),
+    workFolder: () => path.join(app.getPath("documents"), "Drift"),
+    team: teamService,
+    taskCounts: () => taskService?.counts() ?? {},
+    capture: async () => {
+      const image = await mainWindow?.webContents.capturePage();
+      return image && !image.isEmpty() ? image.toPNG() : null;
+    },
+    savePath: async (name) => {
+      const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: path.join(app.getPath("downloads"), path.basename(name)) });
+      return r.canceled || !r.filePath ? null : r.filePath;
+    },
+    reveal: (file) => shell.showItemInFolder(file),
+    openLicenses: () => void shell.openPath(path.join(process.resourcesPath, "THIRD-PARTY-NOTICES.txt")),
+    relaunch: () => {
+      app.relaunch();
+      app.exit(0);
+    },
+  });
+  support.registerIpc(ipcMain);
   registerAutomations();
   registerPotomonIpc(
     ipcMain,
@@ -4138,6 +4192,7 @@ app.whenReady().then(async () => {
       send: (channel, payload) => mainWindow?.webContents.send(channel, payload),
       // 수신함이 같은 서버에 붙어 있으면 그 소켓을 같이 쓴다(접속자 목록에 한 번만)
       shared: inboxService.shared,
+      fetch: (...a) => (support.allowed("creatures") ? fetch(...a) : Promise.reject(new Error("turned off in settings"))),
     })
   );
   try {
@@ -4147,7 +4202,7 @@ app.whenReady().then(async () => {
   }
   buildApplicationMenu();
   createWindow();
-  initAutoUpdater(() => mainWindow);
+  initAutoUpdater(() => mainWindow, { allowed: () => support.allowed("updates"), onError: (err) => appLog.add("update", err) });
   void maybeRunScheduledJournalBackup();
   void watchJournal(() => {
     for (const win of BrowserWindow.getAllWindows()) {
@@ -4197,6 +4252,8 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+process.on("unhandledRejection", (err) => appLog.add("main", err));
 process.on("uncaughtException", (err) => {
+  appLog.add("main", err);
   dialog.showErrorBox("Drift error", err.message);
 });

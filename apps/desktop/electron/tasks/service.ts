@@ -32,7 +32,7 @@ import { connectionState, normalizeConnections, paysPerCall, type Connection, ty
 import { createAiRelay, type MonthUse } from "../ai-relay";
 import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
-import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
+import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail, conversation, type Step } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
 import { createUsageReader, type TaskUsage } from "./usage";
 
@@ -535,6 +535,43 @@ export function createTaskService(deps: Deps) {
     return engine.create({ ...input, cwd: path.resolve(cwd), attachments });
   }
 
+  /** A new task; one made from a team task first tells the team who takes it. */
+  async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
+    const ref = input.origin?.team;
+    if (!ref) return newTask(input, incoming);
+    const lead = settings.profiles.find((p) => p.id === (input.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
+    const name = lead ? AGENT_NAMES[lead] : "AI";
+    const claimed = await deps.team.claim(ref, name, takeOver);
+    if ("error" in claimed) return claimed;
+    const r = newTask(input, incoming);
+    if ("error" in r) deps.team.release(ref, name);
+    return r;
+  }
+
+  /** Only what the user saw and confirmed leaves this computer. */
+  async function share(p: { id: string; channel: string; name: string; text: string; files?: string[] }): Promise<{ ok: true } | { error: string }> {
+    const t = engine.get(String(p.id));
+    const o = t?.origin;
+    if (t && o?.team) {
+      const list = (p.files ?? []).map((f) => outputPath(t.id, String(f)));
+      if (list.some((f) => !f)) return { error: "file" };
+      const r = deps.team.change({ workspaceId: o.team.workspaceId, kind: "result", taskId: o.team.taskId, text: String(p.text), files: list as string[], agent: AGENT_NAMES[t.agent] });
+      return "error" in r ? r : engine.markShared(t.id, { at: Date.now(), channel: o.channel, name: "" });
+    }
+    const r = await deps.upload({ channels: [String(p.channel)], name: String(p.name), text: String(p.text) });
+    if ("error" in r) return r;
+    return engine.markShared(p.id, { at: Date.now(), channel: p.channel, name: p.name });
+  }
+
+  const state = (): TasksState => ({
+    tasks: engine.list().map(view),
+    settings,
+    services: services(),
+    agents: agentsInstalled(),
+    accounts: engine.accounts(),
+    decisions: engine.decisions(),
+  });
+
   /** More instructions, with files when there are some. */
   function instruct(id: string, text: string, incoming: IncomingFile[] = []): { ok: true } | { error: string } {
     const t = engine.get(id);
@@ -585,26 +622,11 @@ export function createTaskService(deps: Deps) {
   }
 
   function registerIpc(ipc: IpcMain): void {
-    ipc.handle("tasks:state", (): TasksState => ({
-      tasks: engine.list().map(view),
-      settings,
-      services: services(),
-      agents: agentsInstalled(),
-      accounts: engine.accounts(),
-      decisions: engine.decisions(),
-    }));
+    ipc.handle("tasks:state", state);
     const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
-    ipc.handle("tasks:create", async (_e, input: NewTaskInput) => {
+    ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
       const { files: list, takeOver, ...rest } = input ?? {};
-      const ref = rest.origin?.team;
-      if (!ref) return newTask(rest, paths(list));
-      const lead = settings.profiles.find((p) => p.id === (rest.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
-      const name = lead ? AGENT_NAMES[lead] : "AI";
-      const claimed = await deps.team.claim(ref, name, takeOver === true);
-      if ("error" in claimed) return claimed;
-      const r = newTask(rest, paths(list));
-      if ("error" in r) deps.team.release(ref, name);
-      return r;
+      return begin(rest, paths(list), takeOver === true);
     });
     ipc.handle("tasks:decide", (_e, p: { id: string; option?: string; text?: string }) =>
       engine.decide(String(p?.id ?? ""), { ...(p?.option === undefined ? {} : { option: String(p.option) }), ...(p?.text ? { text: String(p.text) } : {}) })
@@ -656,26 +678,31 @@ export function createTaskService(deps: Deps) {
       const t = engine.get(String(id));
       return t ? shareText(t) : "";
     });
-    // Only what the user saw and confirmed in the preview leaves this computer.
-    ipc.handle("tasks:share", async (_e, p: { id: string; channel: string; name: string; text: string; files?: string[] }) => {
-      const t = engine.get(String(p.id));
-      const o = t?.origin;
-      if (t && o?.team) {
-        const files = (p.files ?? []).map((f) => outputPath(t.id, String(f)));
-        if (files.some((f) => !f)) return { error: "file" };
-        const r = deps.team.change({ workspaceId: o.team.workspaceId, kind: "result", taskId: o.team.taskId, text: String(p.text), files: files as string[], agent: AGENT_NAMES[t.agent] });
-        return "error" in r ? r : engine.markShared(t.id, { at: Date.now(), channel: o.channel, name: "" });
-      }
-      const r = await deps.upload({ channels: [String(p.channel)], name: String(p.name), text: String(p.text) });
-      if ("error" in r) return r;
-      return engine.markShared(p.id, { at: Date.now(), channel: p.channel, name: p.name });
-    });
+    ipc.handle("tasks:share", (_e, p: Parameters<typeof share>[0]) => share(p));
     ipc.on("tasks:opened", (_e, p: { reqId: string; error?: string }) => {
       opening.get(p?.reqId)?.(p.error ? { error: p.error } : { ok: true });
     });
   }
 
+  /** The same work from another client than the window: what a phone may do is decided in electron/mobile. */
+  const client = {
+    state,
+    begin,
+    instruct,
+    act,
+    share,
+    shareText: (id: string): string => { const t = engine.get(id); return t ? shareText(t) : ""; },
+    decide: engine.decide,
+    handoff: engine.handoff,
+    takeProposal: engine.takeProposal,
+    /** A file of the task by the name its AI gave it; nothing else of this computer. */
+    file: evidencePath,
+    usage: (): Promise<TaskUsage> => usage.collect(engine.list()),
+    conversation: (id: string): Promise<Step[]> => { const s = engine.get(id)?.sessions.at(-1); return s ? conversation(s) : Promise.resolve([]); },
+  };
+
   return {
+    client,
     registerIpc,
     launchFor,
     aiRelay: relay.handle,
@@ -691,6 +718,12 @@ export function createTaskService(deps: Deps) {
       const s = engine.taskByCard(cardId)?.sessions.at(-1);
       const row = (name: string, w?: PlanWindow) => (w ? [{ name, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) }] : []);
       engine.noteAccount({ agent: "claude", configDir: s?.configDir }, [...row("5h", u.fiveHour), ...row("7d", u.sevenDay)]);
+    },
+    /** How many tasks are in which state; for diagnostics. */
+    counts(): Record<string, number> {
+      const n: Record<string, number> = {};
+      for (const t of engine.list()) n[t.status] = (n[t.status] ?? 0) + 1;
+      return n;
     },
     isTaskCard: (cardId: string): boolean => Boolean(engine.taskByCard(cardId)),
     /** A session that checks someone else's work: nothing else may be put into it. */

@@ -3,32 +3,8 @@ import type { TasksBridge } from "../../electron/preload";
 import type { Decision, DecisionOption } from "../shared/decisions.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { clockTime, esc } from "./tasks-format.js";
+import { clockTime, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
-
-const known = (key: string, vars?: Record<string, string>): string => {
-  const s = t(key, vars);
-  return s === key ? "" : s;
-};
-
-function optionText(d: Decision, o: DecisionOption): string {
-  if (o.id.startsWith("handoff:")) return t("task.dec.handoff", { name: o.label ?? "" });
-  if (o.label) return o.label;
-  if (d.kind === "result" && o.id === "accept") return t("task.dec.confirm");
-  if (o.id === "resume") return t("task.act.tryNow");
-  if (o.id === "origin-seen") return t("task.act.originKeep");
-  return known(`task.dec.${o.id}`) || t(`task.act.${o.id}`);
-}
-
-/** What it is about, in one line: list rows and notifications. */
-export function decisionLine(d: Decision): string {
-  if (d.kind === "approval") return d.tool ? `${d.tool.name}: ${d.tool.detail.split("\n")[0]}` : t(`task.reason.${d.reason === "start" || d.reason === "submit" ? d.reason : "prompt"}`);
-  if (d.kind === "question") return d.text.split("\n")[0]!;
-  if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
-  if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
-  if (d.kind === "result") return t("task.dec.resultLine");
-  return known(`task.reason.${d.reason}`) || d.text.split("\n")[0] || t(`task.status.${d.reason}`);
-}
 
 export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: string } = {}): string {
   const long = d.kind === "question" || d.kind === "stuck" || d.kind === "origin" || (d.kind === "qa" && d.text);
@@ -45,7 +21,7 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
       : `${d.kind === "question" ? "" : `<p>${esc(decisionLine(d))}</p>`}${long && d.kind !== "origin" ? `<div class="msg-body md">${renderMarkdown(d.text)}</div>` : ""}${d.kind === "origin" && d.reason === "changed" ? `<details class="tk-more"><summary>${esc(t("task.origin.newText"))}</summary><div class="msg-body md">${renderMarkdown(d.text)}</div></details>` : ""}`;
   return `
     <article class="tk-dec tk-dec-${d.kind}" data-decision="${esc(d.id)}">
-      <header><b>${esc(d.kind === "approval" && d.tool ? t("task.dec.kind.approvalOf", { tool: d.tool.name }) : t(`task.dec.kind.${d.kind}`))}</b>
+      <header><b>${esc(decisionTitle(d))}</b>
         ${o.showTask ? `<button type="button" class="tk-link" data-open="${esc(d.taskId)}">${esc(d.taskTitle)}</button>` : ""}
         <time>${esc(clockTime(d.at))}</time></header>
       ${body}

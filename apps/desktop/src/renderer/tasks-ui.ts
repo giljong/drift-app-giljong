@@ -31,8 +31,8 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, clockTime, elapsed, esc, plain, reasonText, shortPath, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
-import { decisionHtml, decisionLine, wireDecisions } from "./tasks-decisions.js";
+import { agentName, clockTime, decisionLine, elapsed, esc, eventText, plain, reasonText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
 import { openShareSheet } from "./tasks-share.js";
@@ -42,7 +42,8 @@ import { showToast } from "./toast.js";
 const FOLDER_KEY = "drift.tasks.folder";
 const WIDTH_KEY = "drift.tasks.drawerWidth";
 
-export type TaskSeed = { goal: string; cwd?: string; origin?: TaskOrigin };
+/** `cwd` "-": a new folder for this task. */
+export type TaskSeed = { goal: string; cwd?: string; origin?: TaskOrigin; files?: Array<{ name: string; path: string }> };
 
 export type TasksUi = {
   setActive: (on: boolean) => void;
@@ -596,27 +597,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${r.unverified.length ? `<h4>${esc(t("task.sec.unverified"))}</h4>${list(r.unverified)}` : ""}`;
   }
 
-  function eventText(e: { type: string; text: string }): string {
-    if (e.type.startsWith("status:")) return t(`task.status.${e.type.slice(7)}`);
-    const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
-    if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
-    if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
-      const [by = "", ...rest] = e.text.split("|");
-      const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });
-      const what = e.type === "decided" ? rest.slice(1).join("|") : rest.join("|");
-      const label = t(`task.dec.${what}`);
-      const act = t(`task.act.${what}`);
-      return `${who} · ${e.type === "decided" ? (label !== `task.dec.${what}` ? label : act !== `task.act.${what}` ? act : what) : `${t(e.type === "approval:allow" ? "task.dec.allow" : "task.dec.deny")}: ${what}`}`;
-    }
-    if (e.type === "route") {
-      const [name = "", why = ""] = e.text.split("|");
-      return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
-    }
-    const key = `task.event.${e.type}`;
-    const s = t(key, { text: e.text });
-    return s === key ? "" : s;
-  }
-
   function detailHtml(x: TaskView): string {
     const root = tasks.get(x.rootId) ?? x;
     const isRoot = x.id === x.rootId;
@@ -918,15 +898,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   // ── board cards ───────────────────────────────────────────────────────
 
-  /** A reviewer that is done says what it found, not that it is done. */
-  function shownStatus(x: TaskView): { text: string; tone: Tone; note: string } {
-    if (isQaRole(x.role) && x.status === "done") {
-      const kind = qaKindOf(x.role);
-      const r = [...(tasks.get(x.rootId)?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
-      if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: r.summary };
-    }
-    return { text: statusText(asTask(x)), tone: statusTone(asTask(x)), note: reasonText(asTask(x)) || (x.report?.summary ?? "") };
-  }
+  const shownStatus = (x: TaskView) => statusOf(x, tasks.get(x.rootId));
 
   function renderCard(taskId: string, el: HTMLElement): void {
     const x = tasks.get(taskId);
@@ -1107,10 +1079,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       goalEl.value = seed.goal;
       origin = seed.origin;
       if (seed.cwd) setFolder(seed.cwd);
+      if (seed.files) files = seed.files;
       renderComposer();
       growGoal();
       goalEl.focus();
-      goalEl.setSelectionRange(0, 0);
+      const blank = seed.goal.indexOf("___");
+      goalEl.setSelectionRange(Math.max(blank, 0), blank < 0 ? 0 : blank + 3);
       goalEl.scrollTop = 0;
     },
     renderCard,

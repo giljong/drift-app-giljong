@@ -72,7 +72,9 @@ async function fetchOne(key, checksums) {
     mkdirSync(dir, { recursive: true });
     // bsdtar ships with macOS and Windows 10+; GNU tar on Linux. Use a relative
     // archive path with cwd so "C:\" paths are not read as a remote host.
-    execFileSync("tar", ["-xzf", asset, "-C", dir], { cwd: tmp, stdio: "inherit" });
+    // By its full path on Windows: Git Bash puts a GNU tar first, which cannot write to "C:\\".
+    const tar = process.platform === "win32" ? path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
+    execFileSync(tar, ["-xzf", asset, "-C", dir], { cwd: tmp, stdio: "inherit" });
     if (!existsSync(exe)) throw new Error(`${path.basename(exe)} missing after extract — archive layout changed?`);
     if (!key.startsWith("win32")) {
       for (const f of readdirSync(dir)) chmodSync(path.join(dir, f), 0o755);

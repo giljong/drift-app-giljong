@@ -76,6 +76,7 @@ import { mountAutomationsPane } from "./automations-pane.js";
 import { mountRailLayout, type RailController, type RailNavId, type WorkMode } from "./rail-layout.js";
 import { mountTaskSettings } from "./tasks-settings.js";
 import { mountTeamPane, type TeamPane } from "./team-pane.js";
+import { mountSupport, type SupportUi } from "./support-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -758,6 +759,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.refresh(15)}</span>
             <span data-i18n="settings.cat.updates">Updates</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="help">
+            <span class="settings-side-ico" aria-hidden="true">${icons.help(15)}</span>
+            <span data-i18n="settings.cat.help">Help &amp; feedback</span>
+          </button>
         </nav>
       </aside>
       <div class="settings-body">
@@ -967,6 +972,7 @@ app.innerHTML = `
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
         <div class="settings-pane hidden" data-settings-pane="tasks" id="settings-tasks"></div>
+        <div class="settings-pane hidden sp-help" data-settings-pane="help" id="settings-help"></div>
 
         <div class="settings-pane hidden" data-settings-pane="permissions">
           <div class="settings-about" id="settings-perms"></div>
@@ -1298,7 +1304,7 @@ async function syncLocalShellSettingsVisibility(): Promise<void> {
 }
 
 type SettingsUpdateUi = {
-  status: "idle" | "checking" | "latest" | "available" | "dev" | "error";
+  status: "idle" | "checking" | "latest" | "available" | "dev" | "manual" | "off" | "error";
   latestVersion: string;
   error: string;
   update: {
@@ -1344,6 +1350,11 @@ function renderSettingsUpdateUi(): void {
     case "idle":
     case "dev":
       status.textContent = "";
+      goBtn.classList.add("hidden");
+      break;
+    case "manual":
+    case "off":
+      status.textContent = t(settingsUpdateUi.status === "off" ? "settings.updateOff" : "settings.updateManual");
       goBtn.classList.add("hidden");
       break;
     case "checking":
@@ -1393,7 +1404,7 @@ async function checkSettingsUpdate(): Promise<void> {
     const result = await api.checkForUpdate();
     if (!result.ok) {
       settingsUpdateUi = {
-        status: result.reason === "dev" ? "dev" : "error",
+        status: result.reason,
         latestVersion: "",
         error: result.message ?? result.reason,
         update: null,
@@ -1459,6 +1470,7 @@ function applyUiLocale(): void {
   board?.syncEmpty();
   tasksUi?.relabel();
   teamPane?.relabel();
+  supportUi?.relabel();
 }
 
 async function applyLocale(next: AppLocale): Promise<void> {
@@ -4536,7 +4548,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "permissions" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "permissions" | "updates" | "help";
 
 let activeNav: NavId = "sessions";
 let workMode: WorkMode = "team";
@@ -4545,6 +4557,7 @@ try {
 } catch { /* 저장소를 못 읽으면 협업 모드 */ }
 let tasksUi: TasksUi | null = null;
 let teamPane: TeamPane | null = null;
+let supportUi: SupportUi | null = null;
 const modeCounts: Record<WorkMode, Record<string, number>> = { team: {}, personal: {} };
 let taskSettings: ReturnType<typeof mountTaskSettings> | null = null;
 let settingsModalOpen = false;
@@ -4598,6 +4611,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
     });
   if (cat === "permissions") void renderSettingsPermissions();
   if (cat === "tasks") void taskSettings?.show();
+  if (cat === "help") supportUi?.showHelp();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {
@@ -4801,6 +4815,39 @@ teamPane = mountTeamPane({
     tasksUi?.open(id);
   },
 });
+
+// 시작 안내, 상태 점검, 피드백 (support-ui.ts)
+supportUi = mountSupport(document.getElementById("settings-help")!, {
+  api: api.support,
+  tasks: api.tasks,
+  team: api.team,
+  openExternal: (url) => void api.openExternal(url),
+  runInTerminal: async (command) => {
+    const tabId = await openLocal({ title: command });
+    if (tabId) await api.writeTerminal(tabId, `${command}\r`);
+  },
+  pickFolder: () => api.pickDirectory({ title: t("claude.pickCwd") }),
+  compose: (seed) => tasksUi?.compose(seed),
+  showTeam: (at) => {
+    if (workMode !== "team") setWorkMode("team");
+    setNav("team");
+    if (at) teamPane?.open(at.workspaceId, at.taskId);
+  },
+  openAiSettings: () => openSettingsModal("tasks"),
+  screenName: () => document.querySelector(`.rail-btn[data-nav="${navBeforeSettings}"]`)?.getAttribute("aria-label") ?? navBeforeSettings,
+  behindSettings: async (fn) => {
+    els.modalSettings.classList.add("hidden");
+    try {
+      await new Promise((r) => setTimeout(r, 200));
+      return await fn();
+    } finally {
+      els.modalSettings.classList.remove("hidden");
+    }
+  },
+  closeSettings: closeSettingsModal,
+});
+window.addEventListener("error", (e) => api.support.logError(e.error instanceof Error ? (e.error.stack ?? e.message) : e.message));
+window.addEventListener("unhandledrejection", (e) => api.support.logError(e.reason instanceof Error ? (e.reason.stack ?? e.reason.message) : String(e.reason)));
 
 // 수신함: 왼쪽 목록 + 가운데 미리보기 + 보내기 창 + 설정 › 수신함 (inbox-pane.ts)
 inboxPane = mountInboxPane({
@@ -9129,6 +9176,7 @@ void (async () => {
 
     restoreLastNav();
     setSplashProgress(SPLASH_AT.ready, t("splash.ready"));
+    void api.support.state().then((s) => { if (s.guide) supportUi?.openGuide(); });
     // 업데이트 확인은 시작을 막지 않는다. 새 버전이 있으면 위쪽 바로 알리고, 받기는 사용자가 누를 때
     void api.checkForUpdate().then((updateCheck) => {
       if (!updateCheck.ok || !updateCheck.available || !updateCheck.update) return;

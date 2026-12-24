@@ -1,4 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { FeedbackView, SupportState } from "./support/service";
+import type { AiTool, ExternalId, Feedback, FeedbackInput, FeedbackState, Health } from "../src/shared/support";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
 import type { MemoryNote } from "../src/shared/memory";
@@ -713,15 +715,15 @@ export type DesktopApi = {
           releaseNotes?: string | null;
         } | null;
       }
-    | { ok: false; reason: "dev" | "error"; message?: string }
+    | { ok: false; reason: "dev" | "error" | "manual" | "off"; message?: string }
   >;
   downloadUpdate: () => Promise<
     | { ok: true }
-    | { ok: false; reason: "dev" | "error"; message?: string }
+    | { ok: false; reason: "dev" | "error" | "manual" | "off"; message?: string }
   >;
   installUpdate: () => Promise<
     | { ok: true; version: string | null }
-    | { ok: false; reason: "dev" | "error"; message?: string }
+    | { ok: false; reason: "dev" | "error" | "manual" | "off"; message?: string }
   >;
   dismissUpdate: (version: string) => Promise<{ ok: true }>;
   onUpdateAvailable: (
@@ -1024,6 +1026,7 @@ export type DesktopApi = {
   verify: VerifyBridge;
   tasks: TasksBridge;
   team: TeamBridge;
+  support: SupportBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1061,6 +1064,30 @@ export type TasksBridge = {
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
   opened: (reqId: string, error?: string) => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
+};
+
+/** Guide, state of this computer, outside connections, feedback (electron/support/service.ts). */
+export type SupportBridge = {
+  state: () => Promise<SupportState>;
+  guideDone: () => Promise<void>;
+  /** Copies the original Drift's data and starts the app again. */
+  importOriginal: () => Promise<{ ok: true } | { error: string }>;
+  setExternal: (id: ExternalId, on: boolean) => Promise<SupportState>;
+  tools: () => Promise<AiTool[]>;
+  health: () => Promise<Health>;
+  /** The text a report would carry, for the user to read first. */
+  diagnostics: () => Promise<string>;
+  /** Picture of this window (PNG, base64). */
+  capture: () => Promise<string | null>;
+  feedback: () => Promise<FeedbackView[]>;
+  addFeedback: (p: { input: FeedbackInput; screenshot?: string; diagnostics?: string }) => Promise<Feedback | { error: string }>;
+  setFeedbackState: (id: string, state: FeedbackState) => Promise<FeedbackView[]>;
+  removeFeedback: (id: string) => Promise<FeedbackView[]>;
+  feedbackToTeam: (id: string, workspaceId: string, projectId: string | null) => Promise<{ ok: true } | { error: string }>;
+  feedbackFiles: (id: string) => Promise<string[]>;
+  exportFeedback: (id: string) => Promise<boolean>;
+  openLicenses: () => Promise<void>;
+  logError: (text: string) => void;
 };
 
 /** Team server (electron/team/service.ts). */
@@ -1713,6 +1740,25 @@ const api: DesktopApi = {
     download: (p) => ipcRenderer.invoke("team:download", p),
     onChanged: (cb) => subscribe("team:changed", cb),
     onFocus: (cb) => subscribe("team:focus", cb),
+  },
+  support: {
+    state: () => ipcRenderer.invoke("support:state"),
+    guideDone: () => ipcRenderer.invoke("support:guide-done"),
+    importOriginal: () => ipcRenderer.invoke("support:import"),
+    setExternal: (id, on) => ipcRenderer.invoke("support:external", { id, on }),
+    tools: () => ipcRenderer.invoke("support:tools"),
+    health: () => ipcRenderer.invoke("support:health"),
+    diagnostics: () => ipcRenderer.invoke("support:diagnostics"),
+    capture: () => ipcRenderer.invoke("support:capture"),
+    feedback: () => ipcRenderer.invoke("support:feedback"),
+    addFeedback: (p) => ipcRenderer.invoke("support:feedback-add", p),
+    setFeedbackState: (id, state) => ipcRenderer.invoke("support:feedback-state", { id, state }),
+    removeFeedback: (id) => ipcRenderer.invoke("support:feedback-remove", id),
+    feedbackToTeam: (id, workspaceId, projectId) => ipcRenderer.invoke("support:feedback-team", { id, workspaceId, projectId }),
+    feedbackFiles: (id) => ipcRenderer.invoke("support:feedback-files", id),
+    exportFeedback: (id) => ipcRenderer.invoke("support:feedback-export", id),
+    openLicenses: () => ipcRenderer.invoke("support:licenses"),
+    logError: (text) => ipcRenderer.send("support:error", text),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),

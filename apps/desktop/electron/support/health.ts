@@ -1,0 +1,48 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { readLogin, type AiTool, type LoginState } from "../../src/shared/support";
+import { TASK_AGENTS, type TaskAgent } from "../../src/shared/task-core";
+import { cliSpawnArgs } from "../agent-cli";
+
+type Answer = { code: number | null; text: string };
+
+/** Output of a short command of an installed tool. */
+export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000): Promise<Answer> {
+  return new Promise((resolve) => {
+    let text = "";
+    const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const timer = setTimeout(() => child.kill(), ms);
+    const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text }); };
+    child.stdout.on("data", (d) => (text += d));
+    child.stderr.on("data", (d) => (text += d));
+    child.on("error", () => done(null));
+    child.on("close", done);
+  });
+}
+
+const STATUS: Partial<Record<TaskAgent, string[]>> = { claude: ["auth", "status"], codex: ["login", "status"], cursor: ["status"] };
+
+async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.ProcessEnv): Promise<LoginState> {
+  const args = STATUS[agent];
+  if (args) {
+    const r = await answerOf(cli, args, env);
+    return readLogin(agent, r.code, r.text);
+  }
+  // Gemini has no status command; its sign-in leaves this file. A key may also come from elsewhere.
+  return existsSync(path.join(os.homedir(), ".gemini", "oauth_creds.json")) || env.GEMINI_API_KEY ? "in" : "unknown";
+}
+
+export function aiTools(find: (agent: TaskAgent) => string | null, env: () => NodeJS.ProcessEnv): Promise<AiTool[]> {
+  return Promise.all(
+    TASK_AGENTS.map(async (agent): Promise<AiTool> => {
+      const cli = find(agent);
+      if (!cli) return { agent, installed: false, version: "", login: "unknown" };
+      const [v, login] = await Promise.all([answerOf(cli, ["--version"], env()), loginOf(agent, cli, env())]);
+      if (v.code !== 0) return { agent, installed: false, blocked: true, version: "", login: "unknown" };
+      const version = /\d+(\.\d+)+[\w.-]*/.exec(v.text)?.[0] ?? "";
+      return { agent, installed: true, version, login };
+    })
+  );
+}

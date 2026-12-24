@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain } from "electron";
+import { edition } from "./edition";
 import { autoUpdater, type UpdateInfo } from "electron-updater";
 import { createHash } from "node:crypto";
 import {
@@ -155,8 +156,12 @@ function parseMacYmlZip(yml: string): { fileName: string; sha512: string; size?:
 
 async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string; sha512: string; size?: number } | null> {
   const urls = [
-    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
-    `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/latest-mac.yml?t=${Date.now()}`,
+    ...(edition.updates.kind === "feed"
+      ? [`${edition.updates.url}/latest-mac.yml?t=${Date.now()}`]
+      : [
+          `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
+          `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/latest-mac.yml?t=${Date.now()}`,
+        ]),
   ];
   for (const url of urls) {
     try {
@@ -179,6 +184,7 @@ async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string;
 }
 
 function releaseAssetUrl(version: string, fileName: string): string {
+  if (edition.updates.kind === "feed") return `${edition.updates.url}/${fileName}`;
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/${fileName}`;
 }
 
@@ -353,9 +359,14 @@ function installMacUpdate(): void {
   setTimeout(() => app.quit(), 300);
 }
 
-export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
+export function initAutoUpdater(
+  getWindow: () => BrowserWindow | null,
+  /** The user's or the organisation's switch for update checks. */
+  opts: { allowed: () => boolean; onError: (err: unknown) => void }
+): void {
   if (started) return;
   started = true;
+  const off = () => (edition.updates.kind === "manual" ? ("manual" as const) : opts.allowed() ? null : ("off" as const));
 
   ipcMain.handle("updater:get-version", () => ({
     version: app.getVersion(),
@@ -364,6 +375,8 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
 
   ipcMain.handle("updater:check", async () => {
     if (!app.isPackaged) return { ok: false as const, reason: "dev" as const };
+    const why = off();
+    if (why) return { ok: false as const, reason: why };
     try {
       const result = await autoUpdater.checkForUpdates();
       const info = result?.updateInfo ?? null;
@@ -446,12 +459,12 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
     return { ok: true as const };
   });
 
-  // Dev / unpackaged: IPC only. No network update checks.
-  if (!app.isPackaged) return;
+  // Dev / unpackaged, or a build without an update address: IPC only. No network update checks.
+  if (!app.isPackaged || edition.updates.kind === "manual") return;
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin";
-  autoUpdater.allowPrerelease = false;
+  autoUpdater.allowPrerelease = edition.custom;
 
   autoUpdater.on("update-available", (info) => {
     pendingInfo = info;
@@ -497,12 +510,14 @@ export function initAutoUpdater(getWindow: () => BrowserWindow | null): void {
   });
 
   autoUpdater.on("error", (err) => {
+    opts.onError(err);
     send(getWindow(), "updater:error", {
       message: err?.message || String(err),
     });
   });
 
   const runCheck = () => {
+    if (off()) return;
     void autoUpdater.checkForUpdates().catch(() => {
       /* surfaced via error event */
     });

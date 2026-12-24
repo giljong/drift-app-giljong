@@ -2,7 +2,7 @@
 import { spriteURL, collectNames, resolveName } from "./pokeapi";
 import { isMega } from "./mega";
 
-export function createAssets(api: any) {
+export function createAssets(api: any, fetchFn: typeof globalThis.fetch = globalThis.fetch) {
   async function speciesName(speciesID: number): Promise<string | null> {
     try {
       const sp = await api.species(speciesID);
@@ -16,7 +16,7 @@ export function createAssets(api: any) {
   async function sprite(speciesID: number, shiny = false, back = false): Promise<string | null> {
     const url = spriteURL(speciesID, { shiny: !!shiny, back: !!back, isMega: isMega(speciesID) });
     if (!url) return null;
-    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const res = await fetchFn(url, { signal: AbortSignal.timeout(10000) });
     if (!res.ok) return null;
     const type = res.headers.get("content-type") || "image/png";
     return `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString("base64")}`;

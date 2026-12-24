@@ -8,6 +8,8 @@ out
 .vite
 release
 apps/desktop/release
+apps/desktop/release-beta
+apps/desktop/resources/THIRD-PARTY-NOTICES.txt
 *.iconset
 apps/desktop/resources/win-openssh/*
 !apps/desktop/resources/win-openssh/README.md

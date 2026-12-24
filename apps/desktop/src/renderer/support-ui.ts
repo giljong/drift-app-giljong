@@ -1,0 +1,348 @@
+/** First-run guide, and Settings › Help & feedback (state of this PC, outside connections, reports). */
+import type { SupportBridge, TasksBridge, TeamBridge } from "../../electron/preload";
+import type { FeedbackView, SupportState } from "../../electron/support/service";
+import type { TeamView } from "../../electron/team/service";
+import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health } from "../shared/support.js";
+import { AUTO_PROFILE, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
+import { askFsConfirm } from "./files-tree.js";
+import { t } from "./i18n.js";
+import { icons } from "./icons.js";
+import { agentName, clockTime, esc } from "./tasks-format.js";
+import type { TaskSeed } from "./tasks-ui.js";
+import { showToast } from "./toast.js";
+
+export type SupportDeps = {
+  api: SupportBridge;
+  tasks: TasksBridge;
+  team: TeamBridge;
+  openExternal: (url: string) => void;
+  /** Opens a terminal and types the command there. */
+  runInTerminal: (command: string) => Promise<void>;
+  pickFolder: () => Promise<string | null>;
+  compose: (seed: TaskSeed) => void;
+  showTeam: (at?: { workspaceId: string; taskId: string }) => void;
+  openAiSettings: () => void;
+  /** Name of the screen behind the settings. */
+  screenName: () => string;
+  /** Hides the settings while `fn` runs, so that the picture shows the screen it is about. */
+  behindSettings: <T>(fn: () => Promise<T>) => Promise<T>;
+  closeSettings: () => void;
+};
+
+export type SupportUi = { showHelp: () => void; openGuide: () => void; relabel: () => void };
+
+const pill = (tone: string, text: string): string => `<span class="tk-pill tk-${tone}">${esc(text)}</span>`;
+
+export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportUi {
+  let tools: AiTool[] | null = null;
+
+  const toolRow = (x: AiTool): string => {
+    const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";
+    return `<li class="sp-row">
+      <b>${esc(agentName(x.agent))}</b><small>${esc(x.version)}</small>
+      ${pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
+      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" data-login="${x.agent}">${esc(t("ai.login"))}</button>`}
+    </li>`;
+  };
+  const toolList = (): string =>
+    tools ? `<ul class="sp-list">${tools.map(toolRow).join("")}</ul>` : `<p class="tk-hint">${esc(t("ai.checking"))}</p>`;
+
+  /** Buttons of the tool rows, wherever they are shown. */
+  function toolClick(e: Event, close: () => void): boolean {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-install],[data-login]");
+    if (!b) return false;
+    if (b.dataset.install) deps.openExternal(INSTALL_PAGE[b.dataset.install as TaskAgent]);
+    else {
+      close();
+      void deps.runInTerminal(LOGIN_COMMAND[b.dataset.login as TaskAgent]).then(() => showToast(t("ai.login.opened"), "info"));
+    }
+    return true;
+  }
+
+  // ── guide ─────────────────────────────────────────────────────────────
+
+  const STEPS = ["use", "ai", "work", "first"] as const;
+  let guideEl: HTMLElement | null = null;
+  const g = { step: 0, team: false, cwd: "", settings: null as TaskSettings | null, state: null as SupportState | null, folder: "", busy: false };
+
+  async function loadTools(): Promise<void> {
+    tools = null;
+    paintGuide();
+    paintHelp();
+    tools = await deps.api.tools();
+    paintGuide();
+    paintHelp();
+  }
+
+  function guideBody(): string {
+    const pick = (on: boolean, act: string, title: string, sub: string): string =>
+      `<button type="button" class="sp-pick${on ? " on" : ""}" role="radio" aria-checked="${on}" data-do="${act}"><b>${esc(title)}</b><small>${esc(sub)}</small></button>`;
+    switch (STEPS[g.step]) {
+      case "use":
+        return `<h3>${esc(t("guide.use"))}</h3>
+          <div class="sp-picks" role="radiogroup">${pick(!g.team, "alone", t("guide.alone"), t("guide.alone.sub"))}${pick(g.team, "team", t("guide.team"), t("guide.team.sub"))}</div>
+          ${g.state?.canImport ? `<div class="sp-note"><b>${esc(t("guide.import"))}</b><p>${esc(t("guide.import.sub"))}</p><button type="button" class="ghost tk-btn" data-do="import"${g.busy ? " disabled" : ""}>${esc(t("guide.import.do"))}</button></div>` : ""}`;
+      case "ai": {
+        const s = g.settings;
+        return `<h3>${esc(t("guide.ai"))}</h3><p class="tk-hint">${esc(t("guide.ai.sub"))}</p>
+          ${toolList()}
+          <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="key">${esc(t("guide.ai.key"))}</button></div>
+          ${s ? `<label class="tk-field"><span>${esc(t("guide.ai.default"))}</span><select data-default>${[[AUTO_PROFILE, t("task.set.autoPick")], ...s.profiles.filter((p) => p.id === s.defaultProfileId || !tools || tools.some((x) => x.agent === p.agent && x.installed)).map((p) => [p.id, p.label])].map(([v, l]) => `<option value="${esc(v!)}"${v === s.defaultProfileId ? " selected" : ""}>${esc(l!)}</option>`).join("")}</select></label>` : ""}`;
+      }
+      case "work":
+        return `<h3>${esc(t("guide.work"))}</h3>
+          <div class="sp-picks" role="radiogroup">${pick(!g.cwd, "new-folder", t("guide.work.new"), t("guide.work.new.sub", { path: g.folder }))}${pick(Boolean(g.cwd), "pick-folder", t("guide.work.pick"), g.cwd || t("guide.work.pick.sub"))}</div>
+          ${g.settings ? `<label class="tk-field"><span>${esc(t("task.opt.permission"))}</span><select data-permission>${(["cli", "ask", "edits", "auto"] as const).map((v) => `<option value="${v}"${v === g.settings!.policy.permission ? " selected" : ""}>${esc(t(`task.opt.permission.${v}`))}</option>`).join("")}</select></label><p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>` : ""}
+          <p class="tk-hint">${esc(t("guide.work.trust"))}</p>`;
+      default:
+        return `<h3>${esc(t("guide.first"))}</h3><p class="tk-hint">${esc(t("guide.first.sub"))}</p>
+          <div class="sp-picks">${[1, 2, ...(g.cwd ? [3] : [])].map((n) => `<button type="button" class="sp-pick" data-example="${n}"><b>${esc(t(`guide.first.ex${n}`))}</b></button>`).join("")}<button type="button" class="sp-pick" data-example="0"><b>${esc(t("guide.first.own"))}</b></button></div>
+          ${g.team ? `<div class="sp-note"><b>${esc(t("guide.first.team"))}</b><p>${esc(t("guide.first.team.sub"))}</p><button type="button" class="ghost tk-btn" data-do="to-team">${esc(t("guide.first.team"))}</button></div>` : ""}`;
+    }
+  }
+
+  function paintGuide(): void {
+    if (!guideEl) return;
+    const last = g.step === STEPS.length - 1;
+    guideEl.innerHTML = `<div class="modal sp-guide" role="dialog" aria-modal="true" aria-label="${esc(t("guide.title"))}" tabindex="-1">
+      <div class="sp-guide-head"><h2>${esc(t("guide.title"))}</h2><small>${g.step + 1} / ${STEPS.length}</small></div>
+      <div class="sp-guide-body">${guideBody()}</div>
+      <div class="actions"><button type="button" class="ghost" data-do="skip">${esc(t("guide.skip"))}</button><span></span>
+        ${g.step ? `<button type="button" class="ghost" data-do="back">${esc(t("guide.back"))}</button>` : ""}
+        ${last ? "" : `<button type="button" class="primary" data-do="next">${esc(t("guide.next"))}</button>`}</div>
+    </div>`;
+  }
+
+  function closeGuide(): void {
+    guideEl?.remove();
+    guideEl = null;
+    void deps.api.guideDone();
+  }
+
+  /** The dialog is drawn anew at every step; the keyboard must not fall out of it. */
+  const focusGuide = (): void => (guideEl?.querySelector<HTMLElement>("[data-do=next]") ?? guideEl?.querySelector<HTMLElement>(".modal"))?.focus();
+
+  async function saveSettings(change: (s: TaskSettings) => TaskSettings): Promise<void> {
+    if (g.settings) g.settings = await deps.tasks.saveSettings(change(g.settings));
+  }
+
+  async function guideClick(e: Event): Promise<void> {
+    if (toolClick(e, () => { guideEl?.remove(); guideEl = null; })) return; // still open the next time: signing in is not the end of the guide
+    const example = (e.target as HTMLElement).closest<HTMLElement>("[data-example]")?.dataset.example;
+    if (example !== undefined) {
+      const goal = example === "0" ? "" : t(`guide.first.ex${example}`);
+      closeGuide();
+      return deps.compose({ goal, cwd: g.cwd || "-" });
+    }
+    switch ((e.target as HTMLElement).closest<HTMLElement>("[data-do]")?.dataset.do) {
+      case "skip": return closeGuide();
+      case "back": g.step--; break;
+      case "next": g.step++; break;
+      case "alone": g.team = false; break;
+      case "team": g.team = true; break;
+      case "check": return void loadTools();
+      case "key": closeGuide(); return deps.openAiSettings();
+      case "to-team": closeGuide(); return deps.showTeam();
+      case "new-folder": g.cwd = ""; break;
+      case "pick-folder": g.cwd = (await deps.pickFolder()) ?? g.cwd; break;
+      case "import": {
+        g.busy = true;
+        paintGuide();
+        const r = await deps.api.importOriginal();
+        g.busy = false;
+        if ("error" in r) showToast(t("guide.import.failed"), "error");
+        break;
+      }
+      default: return;
+    }
+    paintGuide();
+    focusGuide();
+  }
+
+  function openGuide(): void {
+    if (guideEl) return;
+    guideEl = document.createElement("div");
+    guideEl.className = "modal-backdrop";
+    g.step = 0;
+    guideEl.addEventListener("click", (e) => void guideClick(e));
+    guideEl.addEventListener("change", (e) => {
+      const el = e.target as HTMLSelectElement;
+      if (el.matches("[data-default]")) void saveSettings((s) => ({ ...s, defaultProfileId: el.value }));
+      if (el.matches("[data-permission]")) void saveSettings((s) => ({ ...s, policy: { ...s.policy, permission: el.value as TaskSettings["policy"]["permission"] } }));
+    });
+    guideEl.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") return closeGuide();
+      if (e.key !== "Tab") return;
+      const all = [...guideEl!.querySelectorAll<HTMLElement>("button:not(:disabled), select")];
+      const edge = e.shiftKey ? all[0] : all.at(-1);
+      if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? all.at(-1) : all[0])?.focus(); }
+    });
+    document.body.append(guideEl);
+    paintGuide();
+    focusGuide();
+    void Promise.all([deps.api.state(), deps.tasks.state(), deps.api.health()]).then(([s, k, h]) => {
+      g.state = s;
+      g.settings = k.settings;
+      g.folder = h.items.find((i) => i.id === "folder")?.detail ?? "";
+      tools = h.tools;
+      paintGuide();
+    });
+  }
+
+  // ── help and feedback ─────────────────────────────────────────────────
+
+  let health: Health | null = null;
+  let state: SupportState | null = null;
+  let reports: FeedbackView[] = [];
+  let team: TeamView | null = null;
+  let sending = "";
+  const blank = () => ({ kind: "bug" as FeedbackKind, title: "", body: "", shot: null as string | null, log: null as string | null });
+  let form = blank();
+  const active = (): boolean => !helpHost.classList.contains("hidden") && helpHost.offsetParent !== null;
+
+  const itemRow = (i: Health["items"][number]): string => {
+    const text =
+      i.id === "team" ? t(!team?.server ? "help.team.none" : i.ok ? "help.team.online" : "help.team.other")
+      : i.id === "updates" ? t(`help.updates.${i.detail}`)
+      : i.ok ? i.detail : t(`help.item.${i.id}.fix`);
+    return `<li class="sp-row"><b>${esc(t(`help.item.${i.id}`))}</b><small title="${esc(text)}">${esc(text)}</small>${pill(i.ok ? "ok" : "need", i.ok ? "✓" : "!")}</li>`;
+  };
+
+  function reportRow(f: FeedbackView): string {
+    const spaces = team?.user ? team.workspaces : [];
+    const stateText = f.team ? (f.teamState === "waiting" ? t("fb.waiting") : t(`team.status.${f.teamState}`)) : "";
+    const ws = spaces[0];
+    return `<li class="sp-report" data-report="${esc(f.id)}">
+      <div class="sp-row"><b>${esc(f.title)}</b><small>${esc(t(`fb.kind.${f.kind}`))} · ${esc(clockTime(f.at))}</small>
+        ${f.team ? pill(f.teamState === "done" ? "ok" : "work", stateText) : `<select data-state aria-label="${esc(f.title)}">${FEEDBACK_STATES.map((s) => `<option value="${s}"${s === f.state ? " selected" : ""}>${esc(t(`fb.state.${s}`))}</option>`).join("")}</select>`}</div>
+      <div class="sp-actions">
+        ${f.team ? `<button type="button" class="ghost tk-btn" data-do="open">${esc(t("fb.open"))}</button>` : ws ? `<button type="button" class="ghost tk-btn" data-do="to-send" aria-expanded="${sending === f.id}">${esc(t("fb.send"))}</button>` : ""}
+        <button type="button" class="ghost tk-btn" data-do="task">${esc(t("fb.task"))}</button>
+        <button type="button" class="ghost tk-btn" data-do="export">${esc(t("fb.export"))}</button>
+        <button type="button" class="icon ghost" data-do="remove" title="${esc(t("fb.remove"))}" aria-label="${esc(t("fb.remove"))}">${icons.trash(13)}</button>
+      </div>
+      ${sending === f.id && ws && !f.team ? `<div class="sp-note"><p data-to>${esc(t("fb.send.sub", { name: ws.name }))}</p>
+        ${f.files.length ? `<p class="tk-hint">${f.files.map(esc).join(", ")}</p>` : ""}
+        <select data-place aria-label="${esc(t("fb.project"))}">${spaces.map((s) => `<optgroup label="${esc(s.name)}"><option value="${esc(s.id)}">${esc(t("fb.project.none"))}</option>${s.projects.filter((p) => !p.archived).map((p) => `<option value="${esc(s.id)} ${esc(p.id)}">${esc(p.name)}</option>`).join("")}</optgroup>`).join("")}</select>
+        <button type="button" class="tk-btn" data-do="send">${esc(t("fb.send"))}</button></div>` : ""}
+    </li>`;
+  }
+
+  function paintHelp(): void {
+    if (!active()) return;
+    // Redrawn when something arrives; what is being typed stays, and so does the place in it.
+    const typing = document.activeElement as HTMLInputElement | null;
+    const key = typing && helpHost.contains(typing) ? typing.dataset.f : undefined;
+    const caret = key ? typing!.selectionStart : null;
+    helpHost.innerHTML = `
+      <section><h3>${esc(t("help.state"))}</h3>${toolList()}
+        ${health ? `<ul class="sp-list">${health.items.map(itemRow).join("")}</ul>` : ""}
+        <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="guide">${esc(t("help.guide"))}</button>${state?.app.custom ? `<button type="button" class="ghost tk-btn" data-do="licenses">${esc(t("help.licenses"))}</button>` : ""}</div>
+      </section>
+      <section><h3>${esc(t("fb.title"))}</h3>
+        <form class="sp-form">
+          <label class="tk-field"><span>${esc(t("fb.kind"))}</span><select data-f="kind">${FEEDBACK_KINDS.map((k) => `<option value="${k}"${k === form.kind ? " selected" : ""}>${esc(t(`fb.kind.${k}`))}</option>`).join("")}</select></label>
+          <label class="tk-field"><span>${esc(t("fb.what"))}</span><input data-f="title" maxlength="200" required value="${esc(form.title)}" /></label>
+          <label class="tk-field"><span>${esc(t("fb.body"))}</span><textarea data-f="body" rows="4">${esc(form.body)}</textarea></label>
+          <p class="tk-hint">${esc(t("fb.screen"))}: ${esc(deps.screenName())}</p>
+          <label class="tk-check"><input type="checkbox" data-shot${form.shot ? " checked" : ""}/>${esc(t("fb.shot"))}</label>
+          ${form.shot ? `<p class="tk-hint">${esc(t("fb.shot.note"))}</p><img class="sp-shot" alt="${esc(t("fb.shot"))}" src="data:image/png;base64,${form.shot}" />` : ""}
+          <label class="tk-check"><input type="checkbox" data-log${form.log ? " checked" : ""}/>${esc(t("fb.log"))}</label>
+          <p class="tk-hint">${esc(t("fb.log.note"))}</p>
+          ${form.log ? `<details><summary>${esc(t("fb.log.show"))}</summary><pre class="sp-log">${esc(form.log)}</pre></details>` : ""}
+          <button type="submit" class="tk-btn">${esc(t("fb.save"))}</button>
+        </form>
+        ${reports.length ? `<h4>${esc(t("fb.list"))}</h4><ul class="sp-list">${reports.map(reportRow).join("")}</ul>` : ""}
+      </section>
+      <section><h3>${esc(t("help.external"))}</h3><p class="tk-hint">${esc(t("help.external.sub"))}</p>
+        ${EXTERNAL.map((id) => { const x = state?.external[id]; return `<label class="tk-check"><input type="checkbox" data-external="${id}"${x?.on ? " checked" : ""}${!x || x.locked ? " disabled" : ""}/>${esc(t(`help.external.${id}`))}${x?.locked ? ` <small class="tk-hint">${esc(t("help.external.locked"))}</small>` : ""}</label>`; }).join("")}
+      </section>`;
+    if (key) {
+      const el = helpHost.querySelector<HTMLInputElement>(`[data-f="${key}"]`);
+      el?.focus();
+      if (el && caret !== null && el.tagName !== "SELECT") el.setSelectionRange(caret, caret);
+    }
+  }
+
+  async function loadHelp(): Promise<void> {
+    [state, reports, team] = await Promise.all([deps.api.state(), deps.api.feedback(), deps.team.state()]);
+    paintHelp();
+    health = await deps.api.health();
+    tools = health.tools;
+    paintHelp();
+  }
+
+  helpHost.addEventListener("input", (e) => {
+    const el = e.target as HTMLInputElement;
+    if (el.dataset.f) (form as Record<string, unknown>)[el.dataset.f] = el.value;
+  });
+  helpHost.addEventListener("change", (e) => {
+    const el = e.target as HTMLInputElement;
+    const report = el.closest<HTMLElement>("[data-report]")?.dataset.report;
+    if (el.matches("[data-shot]")) {
+      void (el.checked ? deps.behindSettings(() => deps.api.capture()) : Promise.resolve(null)).then((x) => { form.shot = x; paintHelp(); });
+    } else if (el.matches("[data-log]")) {
+      void (el.checked ? deps.api.diagnostics() : Promise.resolve(null)).then((x) => { form.log = x; paintHelp(); });
+    } else if (el.dataset.external) {
+      void deps.api.setExternal(el.dataset.external as (typeof EXTERNAL)[number], el.checked).then((s) => { state = s; paintHelp(); });
+    } else if (el.matches("[data-state]") && report) {
+      void deps.api.setFeedbackState(report, el.value as FeedbackState).then((r) => { reports = r; paintHelp(); });
+    } else if (el.matches("[data-place]")) {
+      const ws = team?.workspaces.find((s) => s.id === el.value.split(" ")[0]);
+      el.parentElement!.querySelector("[data-to]")!.textContent = t("fb.send.sub", { name: ws?.name ?? "" });
+    }
+  });
+  helpHost.addEventListener("submit", (e) => {
+    e.preventDefault();
+    void deps.api
+      .addFeedback({
+        input: { kind: form.kind, title: form.title, body: form.body, screen: deps.screenName(), screenshot: Boolean(form.shot), diagnostics: Boolean(form.log) },
+        ...(form.shot ? { screenshot: form.shot } : {}),
+        ...(form.log ? { diagnostics: form.log } : {}),
+      })
+      .then(async (r) => {
+        if ("error" in r) return showToast(t("fb.failed"), "error");
+        form = blank();
+        reports = await deps.api.feedback();
+        showToast(t("fb.saved"), "ok");
+        paintHelp();
+      });
+  });
+  helpHost.addEventListener("click", (e) => {
+    if (toolClick(e, deps.closeSettings)) return;
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-do]");
+    const f = reports.find((x) => x.id === b?.closest<HTMLElement>("[data-report]")?.dataset.report);
+    void (async () => {
+      switch (b?.dataset.do) {
+        case "check": await loadTools(); return loadHelp();
+        case "guide": deps.closeSettings(); return openGuide();
+        case "licenses": return deps.api.openLicenses();
+        case "open": if (f?.team) { deps.closeSettings(); deps.showTeam(f.team); } return;
+        case "to-send": sending = sending === f!.id ? "" : f!.id; return paintHelp();
+        case "send": {
+          const [ws, project] = helpHost.querySelector<HTMLSelectElement>("[data-place]")!.value.split(" ");
+          const r = await deps.api.feedbackToTeam(f!.id, ws!, project ?? null);
+          showToast(t("error" in r ? "fb.sent.failed" : "fb.sent"), "error" in r ? "error" : "ok");
+          sending = "";
+          reports = await deps.api.feedback();
+          return paintHelp();
+        }
+        case "task": {
+          const files = await deps.api.feedbackFiles(f!.id);
+          deps.closeSettings();
+          return deps.compose({ goal: `${f!.title}\n\n${feedbackText(f!, { screen: t("fb.screen"), app: "App" })}`, files: files.map((p) => ({ path: p, name: p.split(/[\\/]/).at(-1)! })) });
+        }
+        case "export": return void deps.api.exportFeedback(f!.id);
+        case "remove":
+          if (await askFsConfirm({ title: t("fb.remove"), body: f!.title, okLabel: t("fb.remove"), cancelLabel: t("files.dialogCancel") })) reports = await deps.api.removeFeedback(f!.id);
+          return paintHelp();
+      }
+    })();
+  });
+  deps.team.onChanged((v) => {
+    team = v;
+    if (active() && reports.some((r) => r.team)) void deps.api.feedback().then((r) => { reports = r; paintHelp(); });
+  });
+
+  return { showHelp: () => void loadHelp(), openGuide, relabel: () => { paintGuide(); paintHelp(); } };
+}

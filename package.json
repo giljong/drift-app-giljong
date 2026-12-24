@@ -20,6 +20,8 @@
     "release:mac": "npm run release:mac -w @drift/desktop",
     "dist:win": "npm run dist:win -w @drift/desktop",
     "release:win": "npm run release:win -w @drift/desktop",
+    "dist:beta:win": "npm run dist:beta:win -w @drift/desktop",
+    "dist:beta:mac": "npm run dist:beta:mac -w @drift/desktop",
     "release": "node scripts/release.mjs",
     "patch:electron-name": "node scripts/patch-electron-name.mjs",
     "postinstall": "npm run rebuild:native && npm run patch:electron-name"

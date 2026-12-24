@@ -73,8 +73,11 @@ export function createPotomonService(opts: {
   send: (channel: string, payload: unknown) => void;
   config?: PotomonConfig;
   shared?: SharedSocket;
+  /** 그림·이름을 받는 외부 연결. 설정에서 끄면 실패로 처리되고 캐시만 쓴다 */
+  fetch?: typeof globalThis.fetch;
 }) {
   const { appVersion, send } = opts;
+  const fetchFn = opts.fetch ?? globalThis.fetch;
   const dir = path.join(opts.dataDir, "potomon");
   fs.mkdirSync(path.join(dir, "sprites"), { recursive: true });
 
@@ -98,8 +101,8 @@ export function createPotomonService(opts: {
   }
 
   // ── 데이터 ──
-  const api = createPokeAPI({ fetch: globalThis.fetch, cacheDir: path.join(dir, "pokeapi"), isMega: mega.isMega } as any);
-  const assets = createAssets(api);
+  const api = createPokeAPI({ fetch: fetchFn, cacheDir: path.join(dir, "pokeapi"), isMega: mega.isMega } as any);
+  const assets = createAssets(api, fetchFn);
   const companion: any = createCompanion({ provider: api, path: path.join(dir, "companion-state.json"), keepsGraduate: true, mega } as any);
   const scanner = createUsageScanner({
     roots: defaultRoots({ env: process.env, homedir: os.homedir(), platform: process.platform }),

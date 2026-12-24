@@ -1,5 +1,6 @@
-/** Task state → short labels and colours, shared by cards, list and drawer. */
-import { AGENT_NAMES, type Task, type TaskAgent } from "../shared/task-core.js";
+/** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
+import type { Decision, DecisionOption } from "../shared/decisions.js";
+import { AGENT_NAMES, isQaRole, qaKindOf, type Task, type TaskAgent } from "../shared/task-core.js";
 import { getLocale, t } from "./i18n.js";
 
 export const esc = (s: string): string =>
@@ -84,3 +85,65 @@ export function shortPath(p: string, parts = 2): string {
   const seg = p.split(/[\\/]/).filter(Boolean);
   return seg.length <= parts ? p : `…/${seg.slice(-parts).join("/")}`;
 }
+
+type StatusFields = Pick<Task, "status" | "waitingFor" | "statusReason" | "hold" | "role" | "report">;
+/** A reviewer that is done says what it found, not that it is done. */
+export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: string; tone: Tone; note: string } {
+  if (isQaRole(x.role) && x.status === "done") {
+    const kind = qaKindOf(x.role);
+    const r = [...(root?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
+    if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: r.summary };
+  }
+  return { text: statusText(x), tone: statusTone(x), note: reasonText(x) || (x.report?.summary ?? "") };
+}
+
+/** A line of a task's history; empty for what only the engine cares about. */
+export function eventText(e: { type: string; text: string }): string {
+  if (e.type.startsWith("status:")) return t(`task.status.${e.type.slice(7)}`);
+  const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
+  if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
+  if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
+    const [by = "", ...rest] = e.text.split("|");
+    const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });
+    const what = e.type === "decided" ? rest.slice(1).join("|") : rest.join("|");
+    const label = t(`task.dec.${what}`);
+    const act = t(`task.act.${what}`);
+    return `${who} · ${e.type === "decided" ? (label !== `task.dec.${what}` ? label : act !== `task.act.${what}` ? act : what) : `${t(e.type === "approval:allow" ? "task.dec.allow" : "task.dec.deny")}: ${what}`}`;
+  }
+  if (e.type === "route") {
+    const [name = "", why = ""] = e.text.split("|");
+    return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
+  }
+  const key = `task.event.${e.type}`;
+  const s = t(key, { text: e.text });
+  return s === key ? "" : s;
+}
+
+// ── decisions ─────────────────────────────────────────────────────────
+
+const known = (key: string, vars?: Record<string, string>): string => {
+  const s = t(key, vars);
+  return s === key ? "" : s;
+};
+
+export function optionText(d: Decision, o: DecisionOption): string {
+  if (o.id.startsWith("handoff:")) return t("task.dec.handoff", { name: o.label ?? "" });
+  if (o.label) return o.label;
+  if (d.kind === "result" && o.id === "accept") return t("task.dec.confirm");
+  if (o.id === "resume") return t("task.act.tryNow");
+  if (o.id === "origin-seen") return t("task.act.originKeep");
+  return known(`task.dec.${o.id}`) || t(`task.act.${o.id}`);
+}
+
+/** What it is about, in one line: list rows and notifications. */
+export function decisionLine(d: Decision): string {
+  if (d.kind === "approval") return d.tool ? `${d.tool.name}: ${d.tool.detail.split("\n")[0]}` : t(`task.reason.${d.reason === "start" || d.reason === "submit" ? d.reason : "prompt"}`);
+  if (d.kind === "question") return d.text.split("\n")[0]!;
+  if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
+  if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
+  if (d.kind === "result") return t("task.dec.resultLine");
+  return known(`task.reason.${d.reason}`) || d.text.split("\n")[0] || t(`task.status.${d.reason}`);
+}
+
+export const decisionTitle = (d: Decision): string =>
+  d.kind === "approval" && d.tool ? t("task.dec.kind.approvalOf", { tool: d.tool.name }) : t(`task.dec.kind.${d.kind}`);

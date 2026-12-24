@@ -559,3 +559,41 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tm-code { padding: 3px 8px; border-radius: 6px; background: rgba(255, 255, 255, 0.07); font-family: var(--mono); font-size: 0.84rem; user-select: all; }
 .tm-files { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
 .tm-files legend { margin-bottom: 4px; color: var(--text-2); font-size: 0.74rem; }
+
+/* ── 시작 안내, 도움말·피드백 (support-ui.ts) ── */
+.sp-guide { width: min(560px, calc(100vw - 2rem)); max-height: calc(100vh - 3rem); grid-template-rows: auto minmax(0, 1fr) auto; padding: 1.2rem 1.3rem 1rem; }
+.sp-guide:focus { outline: 0; }
+.sp-guide-head { display: flex; align-items: baseline; justify-content: space-between; }
+.sp-guide-head small { color: var(--text-3); font-size: 0.74rem; font-variant-numeric: tabular-nums; }
+.sp-guide-body { display: grid; gap: 10px; align-content: start; min-height: 300px; overflow-y: auto; }
+.sp-guide-body h3 { margin: 6px 0 0; font-size: 1.05rem; letter-spacing: -0.02em; }
+.sp-guide-body p, .sp-help p { margin: 0; }
+.sp-guide .actions span { flex: 1; }
+.sp-picks { display: grid; gap: 8px; }
+.sp-pick { display: grid; gap: 3px; height: auto; padding: 11px 13px; border: 1px solid var(--line-strong); border-radius: 11px; background: transparent; color: var(--text); text-align: left; white-space: normal; }
+.sp-pick:hover { background: var(--hover); }
+.sp-pick.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.sp-pick b { font-size: 0.84rem; }
+.sp-pick small { color: var(--text-2); font-size: 0.75rem; font-weight: 400; line-height: 1.45; overflow-wrap: anywhere; }
+.sp-note { display: grid; gap: 6px; justify-items: start; padding: 11px 13px; border-radius: 11px; background: rgba(255, 255, 255, 0.04); font-size: 0.78rem; line-height: 1.5; }
+.sp-note p { color: var(--text-2); }
+.sp-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.sp-row { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 0.8rem; }
+.sp-row > b { flex: none; font-weight: 600; }
+.sp-row > small { flex: 1; min-width: 0; overflow: hidden; color: var(--text-2); font-size: 0.74rem; text-overflow: ellipsis; white-space: nowrap; }
+.sp-row > .tk-pill, .sp-row > button, .sp-row > select { flex: none; }
+.sp-row > select { width: auto; height: 26px; font-size: 0.74rem; }
+.sp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sp-help { gap: 1.6rem; max-width: 520px; }
+.sp-help section { display: grid; gap: 8px; min-width: 0; }
+.sp-help h3 { margin: 0; font-size: 0.86rem; }
+.sp-help h4 { margin: 8px 0 0; font-size: 0.78rem; }
+.sp-form { display: grid; gap: 9px; justify-items: stretch; }
+.sp-form textarea { width: 100%; min-height: 84px; padding: 8px 10px; resize: vertical; font-size: 0.8rem; line-height: 1.5; }
+.sp-form > .tk-btn { justify-self: start; }
+.sp-form .tk-check + .tk-hint { margin-top: -5px; }
+.sp-shot { width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; }
+.sp-log { max-height: 220px; margin: 6px 0 0; padding: 9px; overflow: auto; border-radius: 8px; background: rgba(0, 0, 0, 0.25); font-size: 0.7rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sp-report { padding: 6px 0 10px; border-bottom: 1px solid var(--line); }
+.sp-report .sp-row > b { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-report > .sp-note { margin-top: 8px; }

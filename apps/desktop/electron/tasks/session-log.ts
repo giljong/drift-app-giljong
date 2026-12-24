@@ -4,6 +4,7 @@
  */
 import { open } from "node:fs/promises";
 import type { TaskSession, TurnError } from "../../src/shared/task-core";
+import { maskSecrets } from "../../src/shared/task-handoff";
 import { parseCodexRateLimits } from "../codex-usage";
 import { sessionFiles } from "./usage";
 
@@ -94,31 +95,40 @@ export function parseCodexTurnError(text: string): TurnError | null {
   return null;
 }
 
-function claudeSteps(rows: Row[]): string[] {
-  const out: string[] = [];
+export type Step = { kind: "user" | "ai" | "tool"; text: string };
+const words = (content: unknown, type: string): string =>
+  typeof content === "string" ? content : (Array.isArray(content) ? content.map(rec) : []).filter((c) => c.type === type).map((c) => str(c.text)).join("\n");
+
+function claudeSteps(rows: Row[]): Step[] {
+  const out: Step[] = [];
   for (const o of rows) {
+    if (o.type === "user" && !o.isMeta && !o.isSidechain) {
+      const text = words(rec(o.message).content, "text").trim();
+      if (text) out.push({ kind: "user", text });
+    }
     if (o.type !== "assistant" || o.isApiErrorMessage || o.isSidechain) continue;
     const content = rec(o.message).content;
     for (const c of Array.isArray(content) ? content.map(rec) : []) {
-      if (c.type === "text" && str(c.text).trim()) out.push(str(c.text).trim());
+      if (c.type === "text" && str(c.text).trim()) out.push({ kind: "ai", text: str(c.text).trim() });
       if (c.type === "tool_use") {
         const i = rec(c.input);
         const what = str(i.file_path) || str(i.command) || str(i.pattern) || str(i.url);
-        if (!str(c.name).startsWith("mcp__drift")) out.push(`[${str(c.name)}] ${what.replace(/\s+/g, " ").slice(0, 200)}`);
+        if (!str(c.name).startsWith("mcp__drift")) out.push({ kind: "tool", text: `[${str(c.name)}] ${what.replace(/\s+/g, " ").slice(0, 200)}` });
       }
     }
   }
   return out;
 }
 
-function codexSteps(rows: Row[]): string[] {
-  const out: string[] = [];
+function codexSteps(rows: Row[]): Step[] {
+  const out: Step[] = [];
   for (const o of rows) {
-    if (o.type !== "response_item") continue;
     const p = rec(o.payload);
+    if (o.type === "event_msg" && p.type === "user_message" && str(p.message).trim()) out.push({ kind: "user", text: str(p.message).trim() });
+    if (o.type !== "response_item") continue;
     if (p.type === "message" && p.role === "assistant") {
       const text = (Array.isArray(p.content) ? p.content : []).map((c) => str(rec(c).text)).join("\n").trim();
-      if (text) out.push(text);
+      if (text) out.push({ kind: "ai", text });
     } else if (p.type === "function_call" || p.type === "custom_tool_call") {
       const raw = str(p.arguments) || str(p.input);
       if (/^(task_|qa_|web_)/.test(str(p.name)) || str(p.namespace).includes("drift")) continue;
@@ -132,7 +142,7 @@ function codexSteps(rows: Row[]): string[] {
           what = raw;
         }
       }
-      out.push(`[${str(p.name)}] ${(what || "").replace(/\s+/g, " ").slice(0, 200)}`);
+      out.push({ kind: "tool", text: `[${str(p.name)}] ${(what || "").replace(/\s+/g, " ").slice(0, 200)}` });
     }
   }
   return out;
@@ -140,7 +150,7 @@ function codexSteps(rows: Row[]): string[] {
 
 /** Newest steps that fit, oldest first. Long texts keep their end: conclusions come last. */
 export function lastSteps(text: string, codex: boolean, maxChars = 3000): string {
-  const steps = codex ? codexSteps(rowsOf(text)) : claudeSteps(rowsOf(text));
+  const steps = (codex ? codexSteps(rowsOf(text)) : claudeSteps(rowsOf(text))).filter((s) => s.kind !== "user").map((s) => s.text);
   const out: string[] = [];
   let left = maxChars;
   for (const s of steps.reverse()) {
@@ -175,4 +185,10 @@ export async function codexTurnEnd(s: TaskSession): Promise<{ error: TurnError |
 
 export async function claudeLimitReset(s: TaskSession): Promise<number | undefined> {
   return parseClaudeLimit(await logOf(s));
+}
+
+/** The latest part of a session's conversation, oldest first, for reading along elsewhere. */
+export async function conversation(s: TaskSession, max = 80): Promise<Step[]> {
+  const rows = rowsOf(await logOf(s));
+  return (s.agent === "codex" ? codexSteps(rows) : claudeSteps(rows)).slice(-max).map((x) => ({ ...x, text: maskSecrets(x.text).slice(0, 6000) }));
 }
