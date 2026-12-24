@@ -166,3 +166,13 @@
 - 사내 주소 업데이트: 패키지 안의 앱 코드로 새 버전 확인 → 알림 → 내려받기까지 확인. 설치 파일 실행은 이 PC의 스마트 앱 컨트롤이 막는다.
 - 창을 숨긴 상태에서 휴대폰으로 만든 업무 실행·승인·완료, 다시 실행하면 기존 창 표시, 완전 종료를 확인.
 - 저장소를 새로 받아 확인: `verify.sh` 전체 통과. 빌드 도구가 없는 Windows에서는 `npm ci`가 `node-pty` 재빌드에서 실패하고, `npm ci --ignore-scripts` 뒤 `npx install-electron`으로 설치하면 테스트가 통과한다.
+
+## macOS 개발 환경 (2026-12-24)
+
+환경: Apple M3, 16GB, macOS 26.5.2(arm64), Xcode, Node 22.23.2(nvm. 기본값 20은 그대로 두고 이 저장소에서만 `nvm use 22`), JDK 17(Homebrew `openjdk@17`, 기본 Java 22는 그대로), Android SDK 플랫폼 35·36, 빌드 도구 35.0.0. 원본 Drift는 설치되어 있지 않다.
+
+- 저장소를 새로 받아 `npm ci`(node-pty 재빌드 성공), `npx install-electron`, `npm run patch:electron-name`.
+- `./scripts/verify.sh` 통과: 데스크톱 52파일 529개 통과·2개 건너뜀(Windows 전용), 서버 24개 건너뜀(DB 없음), 빌드 성공, 작업 트리 깨끗함.
+- Android: `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ./gradlew testDebugUnitTest assembleDebug` 통과(17개), 디버그 APK 생성.
+- 서명 키 복원용 `7zz`(Homebrew `sevenzip`) 설치. Docker는 없다(협업 서버 검증 때 필요).
+- 아직 앱 실행, 패키징, 실제 AI 업무, 휴대폰 연결은 확인하지 않았다.
