@@ -31,9 +31,9 @@ AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor C
 ## 업데이트
 
 - **설치 파일로:** 새 버전의 설치 파일을 실행하면 데이터와 설정을 유지한 채 바뀝니다.
-- **사내 주소로:** 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
+- **사내 주소로:** 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`(macOS는 `latest-mac.yml`)을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
 
-`https` 웹 서버의 한 폴더에 `latest.yml`, 설치 파일(`.exe`), `.exe.blockmap`을 함께 올립니다. `latest.yml`은 마지막에 올리세요. 서명되지 않은 앱을 막는 PC에서는 업데이트의 설치 단계도 막혀 앱만 종료됩니다. 다시 실행하면 이전 버전을 그대로 쓸 수 있습니다.
+`https` 웹 서버의 한 폴더에 `latest.yml`, 설치 파일(`.exe`), `.exe.blockmap`을 함께 올립니다. macOS는 `latest-mac.yml`과 `.zip`입니다. `yml` 파일은 마지막에 올리세요. 서명되지 않은 앱을 막는 PC에서는 업데이트의 설치 단계도 막혀 앱만 종료됩니다. 다시 실행하면 이전 버전을 그대로 쓸 수 있습니다.
 
 ## 제거와 재설치
 
@@ -61,7 +61,7 @@ Windows의 앱 목록에서 제거합니다. 데이터는 남기 때문에 다�
 - 피드백은 먼저 이 PC에만 저장합니다. `파일로 저장`으로 내보내거나, 팀 서버를 쓰면 `팀에 보내기`로 팀 업무로 등록합니다. 팀 업무가 되면 처리 상태를 같은 화면에서 볼 수 있고, 담당자는 그 업무를 자기 AI에게 바로 맡길 수 있습니다.
 - 화면 캡처와 진단 정보는 고른 경우에만 붙고, 저장하기 전에 내용을 볼 수 있습니다. 자동으로 수집하거나 보내는 정보는 없습니다.
 - 진단 정보에는 버전, AI 도구의 설치·로그인 여부, 업무 수, 앱 오류 기록이 들어갑니다. 대화, 프롬프트, 코드, 키, 이메일, 사용자 폴더 이름은 넣지 않습니다.
-- 앱 오류 기록 파일: `%APPDATA%\Drift Workspace\drift\logs\app.log`
+- 앱 오류 기록 파일: 데이터 폴더의 `drift/logs/app.log`
 
 ## 빌드하는 방법 (배포 담당자)
 
@@ -72,7 +72,9 @@ npm run dist:beta:mac     # macOS에서 실행
 ```
 
 - 배포할 때마다 `apps/desktop/electron-builder.beta.cjs`의 `BETA` 번호를 올립니다. 버전은 `<원본 버전>-beta.<번호>`입니다.
-- Windows에서는 Visual Studio가 없어도 됩니다. `node-pty`는 패키지에 들어 있는 미리 빌드된 파일을 씁니다.
+- Windows에 Visual Studio C++ 도구가 없으면 `npm install`이 실패합니다. 대신 `npm ci --ignore-scripts`와 `npx install-electron`을 실행하세요. `node-pty`는 패키지에 들어 있는 미리 빌드된 파일을 씁니다.
+- macOS에서는 `.dmg`와 `.zip`이 나옵니다. 공증이 없어 처음 열 때 `시스템 설정 → 개인정보 보호 및 보안`에서 허용해야 합니다. macOS 베타는 아직 빌드하거나 실행해 보지 못했습니다([인수인계](HANDOVER.md#7-macos-설정-실행-빌드)).
+- 빌드한 뒤 `git checkout -- apps/desktop/dist-electron`으로 커밋된 빌드 산출물을 되돌립니다.
 - 스마트 앱 컨트롤이나 조직 정책이 서명 없는 실행 파일을 막는 PC에서도 빌드됩니다. 이때 제거 프로그램은 실행하지 않고 파일에서 꺼냅니다. 다만 그런 PC에는 서명 없는 설치 파일을 **설치할 수 없습니다.** 이 보호 기능을 끄지 말고 서명한 설치 파일을 배포하세요.
-- 오픈소스 고지는 `npm run notices`로 만들어 설치 파일에 넣습니다.
+- 오픈소스 고지는 `dist:beta:*`가 만들어 설치 파일에 넣습니다. 따로 만들려면 `npm run notices -w @drift/desktop`을 실행합니다.
 - 코드 서명 인증서가 있으면 electron-builder의 서명 설정(`win.signtoolOptions` 또는 `CSC_LINK`)과 `signExecutable`을 추가하세요.

@@ -91,6 +91,8 @@ npm run rebuild:native
 
 > Repo folder: `drift-app`. npm packages: `@drift/*`.
 
+AI 작업실, 협업 서버, Android 앱의 개발 상태와 환경 설정은 [`docs/workspace/HANDOVER.md`](docs/workspace/HANDOVER.md)에 있습니다.
+
 ## Release
 
 `electron-builder` + `electron-updater` → **GitHub Releases**. `scripts/release.mjs`가 macOS와 Windows를 한 번에 올립니다.

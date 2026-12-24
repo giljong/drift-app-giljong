@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Electron 데스크톱 앱. 이 파일은 이 저장소에서 작업하는 에이전트가 지킬 규칙이다.
+Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Electron 데스크톱 앱. 이 파일은 이 저장소에서 작업하는 에이전트가 지킬 규칙이다. 이어받는 작업의 현재 상태와 다음 순서는 `docs/workspace/HANDOVER.md`에 있다.
 
 ## 저장소 지도
 
@@ -9,6 +9,9 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 | `apps/desktop/electron/` | Electron 메인 프로세스·IPC·MCP·정책: `main.ts`, `screen-ai.ts`, `desktop-ai.ts`, `app-blocklist.ts`, `app-control-policy.ts`, `claude-mcp.ts`, `claude-mcp-sessions.cjs`, `handoff.ts` |
 | `apps/desktop/src/renderer/` | 보드 UI (Vite 렌더러, TypeScript) |
 | `apps/desktop/test/` | Vitest 단위 테스트 (`test/**/*.test.ts`) |
+| `apps/server/` | 자체 구축 협업 서버 (NestJS, PostgreSQL, Docker Compose). `README.md`에 설치·운영 |
+| `apps/mobile/` | Android 앱 (Kotlin, Gradle). npm 워크스페이스가 아니다 |
+| `docs/workspace/` | 인수인계(`HANDOVER.md`), 설계·검증 기록(`PROGRESS.md`), 베타 배포(`BETA.md`). 직접 고친다 |
 | `packages/core`, `packages/host-local`, `packages/host-ssh` | `@drift/*` npm 워크스페이스 패키지 (TS 소스를 직접 import) |
 | `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
 | `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
@@ -30,7 +33,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 ```bash
 npm install          # 의존성 설치 (postinstall에서 node-pty 재빌드)
 npm run typecheck    # 모든 워크스페이스 tsc --noEmit
-npm test             # @drift/desktop vitest run (test/**/*.test.ts)
+npm test             # 데스크톱과 서버의 vitest run. 서버는 TEST_DATABASE_URL이 없으면 건너뛴다
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
 ./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
 ```

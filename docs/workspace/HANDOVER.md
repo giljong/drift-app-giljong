@@ -1,0 +1,283 @@
+# 인수인계 (2026-12-24, 3차 종료 시점)
+
+새 AI 세션이나 다른 PC에서 이어받을 때 **이 문서부터** 읽는다. 이전 대화는 필요 없다.
+
+| 문서 | 내용 |
+| --- | --- |
+| 이 문서 | 현재 상태, 미검증 항목, 알려진 결함, 환경 설정, 다음 순서 |
+| [PROGRESS.md](PROGRESS.md) | 요구사항 기준, 설계 결정과 이유, 코드 위치, 단계별 검증 기록 |
+| [BETA.md](BETA.md) | 데스크톱 베타의 설치·업데이트·외부 연결·빌드 |
+| [apps/server/README.md](../../apps/server/README.md) | 협업 서버의 설치·설정·SSO·백업·장애 대응 |
+| [apps/mobile/README.md](../../apps/mobile/README.md) | Android 앱의 설치·연결·빌드·서명 |
+| [CLAUDE.md](../../CLAUDE.md) | 이 저장소에서 지킬 규칙. 먼저 따른다 |
+
+**새 세션이 처음 할 일:** [7. macOS 설정](#7-macos-설정-실행-빌드)대로 설치하고 검증을 통과시킨 뒤, [11. 다음 작업 순서](#11-다음-작업-순서-이슈-10)의 1번부터 시작한다. 4차는 아직 시작하지 않았다.
+
+## 1. 현재 상태
+
+- 저장소 `https://github.com/giljong/drift-app-giljong`, 브랜치 `feature/personal-ai-workspace`. `main`은 원본 Drift 0.40.2이고 병합하지 않았다.
+- 1차, 2차, 3차, Android 앱의 구현을 마쳤다. 모든 변경은 푸시되어 있다.
+- 개발과 검증은 **Windows 11에서만** 했다. macOS에서는 한 번도 실행하지 않았다.
+- 설치 파일은 배포하지 않았다. 외부 릴리스도 하지 않았다.
+
+사용자가 정한 규칙(계속 유효):
+
+- 의미 있는 단위로 구현과 검증을 마칠 때마다 커밋하고 푸시한다. 이 문서도 함께 고친다.
+- `main` 병합, 강제 푸시, 외부 릴리스, 승인 없는 추가 과금은 하지 않는다. 베타 배포는 사용자 확인 뒤에 한다.
+- 커밋과 PR에 AI 작성 표시를 넣지 않는다.
+- 일반적인 기술 판단은 스스로 한다. 확인하지 못한 것은 완료로 적지 않는다.
+
+## 2. 제품과 아키텍처
+
+보드에 터미널과 AI 세션 카드를 펼치는 Electron 앱(Drift)에, 여러 AI가 업무를 나눠 하는 작업실을 더했다.
+
+```
+Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PTY·훅·MCP──▶ Claude Code / Codex / Gemini / Cursor CLI
+    │                                     │  └─ 로컬 중계(API 키, 사용량) ──▶ 직접 연결한 AI 서비스
+    └────HTTPS+Socket.IO──▶ 협업 서버(선택) ◀──┘
+                          NestJS + PostgreSQL
+```
+
+| 부분 | 위치 | 요점 |
+| --- | --- | --- |
+| 업무 엔진 | `apps/desktop/electron/tasks`, `src/shared/task-core.ts` | 이벤트로만 상태를 정한다. 입출력은 `deps`로 받아 테스트한다 |
+| 화면 | `apps/desktop/src/renderer/tasks-*.ts` | 프레임워크 없는 TypeScript |
+| 협업 연결 | `apps/desktop/electron/team` | 변경을 먼저 PC에 저장하고 보낸다 |
+| 휴대폰 연결 | `apps/desktop/electron/mobile` | 명령 8가지만 받고 ID마다 한 번 실행한다. 기본 꺼짐, 포트 47830 |
+| 협업 서버 | `apps/server` | 순번(`seq`) 하나로 동기화한다 |
+| Android 앱 | `apps/mobile` | Kotlin + Compose. PC가 보낸 문구를 그린다 |
+
+바꾸면 안 되는 경계:
+
+- **개인 모드는 서버, 외부 DB, 로그인 없이 동작한다.** 데이터는 PC의 JSON 파일이다.
+- 협업 서버로 저절로 나가는 것은 `{실행 id, AI 이름, 상태}`뿐이다. 결과는 사용자가 확인하고 보낸 것만 나간다.
+- API 키는 AI 세션에 주지 않는다. 승인은 AI 도구의 공식 방식으로만 답한다.
+- 같은 Workspace 구성원은 권한이 같다. 역할 기능을 만들지 않는다.
+
+이유와 나머지 결정은 [PROGRESS.md의 주요 결정](PROGRESS.md#주요-결정)에 있다.
+
+## 3. 1~3차 변경 사항
+
+| 단계 | 내용 | 커밋 |
+| --- | --- | --- |
+| 1차 | 업무 카드, AI 위임, 독립 QA, 사용량 | `d5723df` |
+| 2차 | Windows 셸 인용·이어받기 결함과 불안정한 테스트 11개 수정 | `1bcf74a` |
+| | AI 간 인수인계, 바뀐 내용에 따른 검수 판단, 협업 원본 추적 | `b23fb40` |
+| 3차-1 | 폴더 없는 업무, 결정 카드, Word·Excel·PowerPoint·PDF 결과물, 프로젝트 기억 | `f2f96c7` |
+| 3차-2 | Cursor, DeepSeek 등 호환 서비스, 자동 배정, 월 한도 | `9871c1b` |
+| 3차-3 | 자체 구축 협업 서버: 계정, OIDC, Workspace, 실시간 동기화 | `4cd69c3` |
+| 3차-4 | 데스크톱 팀 업무, 오프라인 대기열, 재동기화 | `6482dac` |
+| 3차-5 | 시작 안내, 상태 점검, 피드백, 원본과 분리된 베타 앱 | `eaa2f49` |
+| 모바일-1 | PC의 휴대폰 연결: QR 등록, 기기별 권한, 창을 닫아도 계속 실행 | `8329a77` |
+| 모바일-2 | Android 앱 | `ce93a87` |
+| 통합 검증 | 베타가 원본 릴리스를 확인하던 문제, 종료되지 않던 문제 수정 | `baeedab` |
+| 인수인계 | 이 문서, 기존 문서 정리, 서버 백업·복구 스크립트 수정(실행 권한, Windows Git Bash 경로) | `git log -- docs/workspace/HANDOVER.md` |
+
+## 4. 검증 결과
+
+자동 테스트(2026-12-24, Windows, 저장소를 새로 받아 실행):
+
+| 대상 | 결과 |
+| --- | --- |
+| 데스크톱: 타입 검사, 테스트, 빌드 | 통과, 531개 |
+| 서버(실제 PostgreSQL) | 통과, 24개 |
+| Android 단위 테스트 | 통과, 17개 |
+
+실제로 실행해 확인한 것:
+
+- **개인 모드:** 서버 없이 시작. 실제 Claude Code와 Codex로 업무, 인수인계, 검수와 재작업, 앱 재시작 뒤 이어받기, 문서 보고서.
+- **협업:** Docker로 첫 설치, 자체 계정, 실제 Keycloak 로그인, 두 사용자 동기화, 팀 업무를 실제 Claude에 위임하고 결과 공유. 두 사용자는 같은 PC에서 앱과 스크립트로 대신했다.
+- **장애:** AI 작업 중 서버 중지와 재연결, DB 중단과 복구, 백업 복원, PC 앱 재시작, 휴대폰 네트워크 끊김.
+- **휴대폰:** 에뮬레이터(Android 14)와 실제 데스크톱 앱으로 등록부터 승인, 알림, 해제까지.
+
+모의로만 확인한 것: AI 한도 도달, 직접 연결한 AI 서비스(모의 서버에 실제 CLI를 연결).
+
+## 5. 미검증 항목
+
+미검증 목록은 이 표 하나로 관리한다. 확인하면 결과를 PROGRESS.md에 적고 여기서 지운다.
+
+| 항목 | 이유 | 확인 방법 |
+| --- | --- | --- |
+| **macOS 전체**: 설치, 실행, 테스트, 베타 빌드 | Windows에서만 개발 | [7장](#7-macos-설정-실행-빌드) |
+| **실제 휴대폰, 카메라 QR, 음성 입력, 오래 방치한 뒤의 알림** | 기기 없음 | [8장](#8-android-앱-빌드와-pc-연결) |
+| **Tailscale과 모바일 데이터 연결** | 기기 없음. 이슈 #10의 베타 필수 관문 | [8장](#8-android-앱-빌드와-pc-연결). 휴대폰의 Wi-Fi를 끄고 확인 |
+| Windows 설치 파일의 설치·업데이트 적용·제거 | 스마트 앱 컨트롤이 서명 없는 파일을 막음 | 코드 서명을 하거나 이 기능이 꺼진 PC에서 [BETA.md](BETA.md) 순서대로 |
+| Cursor | 개발 PC의 정책이 CLI를 막음 | 로그인한 Cursor CLI로 업무 하나 실행 |
+| Gemini CLI | 설치하지 않음 | 설치와 로그인 뒤 업무 하나 실행 |
+| DeepSeek 등 유료 서비스 | 키 없음. 요금이 든다 | 사용자 승인 뒤 `설정 → AI 팀 → 직접 연결한 AI 서비스`에서 키 입력 → `확인하고 저장` → "도구 ✓" 확인 |
+| 실제 AI 한도 소진 | 비용 | 한도에 닿았을 때 대기와 인계를 관찰 |
+| SSH 원격 업무, 기존 팀 인박스 서버 | 환경 없음 | 원격 호스트 카드에서 업무 실행 |
+| PC 두 대 협업, 사내 인증서 https, Google Workspace·Entra ID, 공인 인증서 발급, Linux 서버 | 환경 없음 | [서버 문서](../../apps/server/README.md) 4·5장 |
+| Word·PowerPoint 프로그램으로 연 결과물 모양 | 앱 안의 미리보기로만 확인 | 결과 파일을 열어 본다 |
+
+## 6. 알려진 결함과 기술 과제
+
+| 구분 | 내용 | 위치 |
+| --- | --- | --- |
+| 결함(macOS) | 창을 숨긴 채 계속 실행하는 중에 Dock 아이콘을 눌러도 창이 나오지 않을 것이다. `activate`가 창이 없을 때만 새로 만들고, 숨긴 창은 보여 주지 않는다. 코드에서 찾았고 실행해 보지는 못했다. 메뉴 막대 아이콘의 "열기"로는 열린다 | `apps/desktop/electron/main.ts`의 `app.on("activate")` |
+| 결함(macOS) | 계속 실행 알림이 "작업 표시줄의 트레이"라고 안내한다. macOS에 맞는 말이 아니다 | `apps/desktop/electron/background.ts` |
+| 결함(Windows) | Visual Studio C++ 도구가 없으면 `npm install`이 `node-pty` 재빌드에서 실패한다. 우회 방법은 [10장](#10-환경별-설정과-주의사항) | 루트 `package.json`의 `postinstall` |
+| 제한 | 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있다. 외부 푸시를 쓰지 않기로 한 결과다 | `apps/mobile` |
+| 제한 | 협업 서버는 한 대로만 운영한다 | `apps/server` |
+| 과제 | 푸시할 때 테스트를 돌리는 CI가 없다. 워크플로는 Windows 릴리스용 하나다 | `.github/workflows` |
+| 과제 | 서버 테스트는 DB 주소를 주지 않으면 건너뛴다. `npm test` 통과만으로 서버가 검증된 것은 아니다 | `apps/server/test` |
+| 과제 | `git-changes.test.ts`는 PC에 부하가 크면 5초 제한에 걸릴 수 있다. 제한을 늘리지 말고 부하 없이 다시 돌린다 | `apps/desktop/test` |
+| 과제 | Windows 코드 서명과 macOS 공증이 없다 | `electron-builder*.{yml,cjs}` |
+
+## 7. macOS 설정, 실행, 빌드
+
+아래 명령은 `package.json`과 스크립트에서 확인했지만 macOS에서 실행해 보지는 못했다.
+
+### 준비
+
+- Xcode 명령줄 도구: `xcode-select --install` (`node-pty`를 빌드할 때 필요)
+- Node.js 22.12 이상 (검증에 쓴 것은 26.13), Git
+- AI 도구 하나 이상. Claude Code나 Codex를 설치하고 각 도구로 로그인한다. Drift는 로그인 정보를 받지 않는다.
+- 선택: Docker(서버), JDK 17과 Android SDK(휴대폰 앱)
+
+### 설치와 검증
+
+```bash
+git clone https://github.com/giljong/drift-app-giljong.git
+cd drift-app-giljong
+git checkout feature/personal-ai-workspace
+npm ci                          # node-pty를 Electron에 맞게 다시 빌드
+npx install-electron            # Electron 본체. 처음 실행할 때 저절로 받지만 미리 받는다
+npm run patch:electron-name     # 개발용 앱 이름과 아이콘을 Drift로
+npm run fetch:agent-desktop:mac -w @drift/desktop   # 다른 앱 조작 도구(선택)
+./scripts/verify.sh             # 타입 검사 → 테스트 → 빌드
+```
+
+기대 결과: 데스크톱 테스트 통과, 서버 테스트 24개는 "건너뜀". Windows 전용 테스트가 빠져 통과 개수는 531개보다 적을 수 있다.
+
+### 실행
+
+**`npm run dev`는 설치된 원본 Drift와 같은 데이터 폴더(`~/Library/Application Support/Drift`)를 쓴다.** 원본 Drift를 쓰는 Mac이라면 아래처럼 폴더를 나눠 실행한다. 원본 0.40.2에는 중복 실행을 막는 기능이 없어서, 둘을 함께 켜면 서로 파일을 덮어쓸 수 있다.
+
+```bash
+npm run build
+npx electron apps/desktop --user-data-dir="$HOME/drift-dev-data"
+git checkout -- apps/desktop/dist-electron   # 끝나면 되돌린다
+```
+
+- `dist-electron`에 커밋된 파일은 원본의 옛 빌드다. **되돌린 뒤 빌드하지 않고 `electron`을 실행하면 옛 코드가 돈다.**
+- 원본을 쓰지 않는 Mac이면 `npm run dev`로 충분하다. 화면을 고치면 바로 반영된다.
+- 처음 키를 저장할 때 macOS가 키체인 접근을 물을 수 있다. 다른 앱 조작 기능은 손쉬운 사용과 화면 기록 권한이 필요하다. 권한은 사용자가 직접 허용한다.
+
+### 먼저 확인할 것
+
+1. 새 데이터 폴더로 켜서 시작 안내가 뜨고, 서버와 로그인 없이 업무가 만들어지는지.
+2. 터미널 카드, Claude Code와 Codex 카드. Finder에서 연 앱이 CLI를 찾는지(셸과 `PATH`가 다르다).
+3. 실제 업무 하나를 실행, 승인, 검수, 완료까지. 앱을 껐다 켠 뒤 이어지는지.
+4. 창 닫기, Dock 아이콘, 메뉴 막대 아이콘, 완전 종료. 6장의 결함 두 개를 함께 고친다.
+
+### 베타 빌드
+
+```bash
+npm run dist:beta:mac    # apps/desktop/release-beta/. 게시하지 않음
+git checkout -- apps/desktop/dist-electron
+```
+
+- `.dmg`와 `.zip`이 나온다. 만든 Mac의 CPU용(Apple Silicon이면 arm64)이다. 데이터는 `~/Library/Application Support/Drift Workspace`로 원본과 분리된다.
+- 공증이 없어 처음 열 때 Gatekeeper가 막는다. `시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기`로 사용자가 허용한다.
+- 사내 업데이트 주소를 쓰면 `latest-mac.yml`과 `.zip`을 올린다. macOS의 업데이트 적용은 확인하지 못했다.
+- 버전 규칙과 나머지는 [BETA.md의 빌드 방법](BETA.md#빌드하는-방법-배포-담당자).
+
+## 8. Android 앱 빌드와 PC 연결
+
+```bash
+export JAVA_HOME="$(/usr/libexec/java_home -v 17)"
+export ANDROID_HOME="$HOME/Library/Android/sdk"     # 플랫폼 36, 빌드 도구 35.0.0
+cd apps/mobile
+./gradlew testDebugUnitTest
+./gradlew assembleDebug       # app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleRelease     # app/build/outputs/apk/release/
+"$ANDROID_HOME/platform-tools/adb" install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+- **서명 키는 저장소에 없다.** 지금은 회사 Windows PC의 `apps/mobile/keystore/`에만 있다. 이 폴더를 USB나 비밀번호 관리자로 옮겨 같은 위치에 둔다. Git, 메신저, 메일로 보내지 않는다.
+- 키가 없으면 `assembleRelease`는 서명되지 않은 `app-release-unsigned.apk`를 만들고, 이 파일은 설치되지 않는다. 시험은 `assembleDebug`로 한다.
+- 디버그 APK와 배포용 APK는 서명이 달라 서로 덮어 설치할 수 없다. 바꾸려면 앱을 지우고 PC를 다시 등록한다.
+- 키를 옮긴 뒤에는 `keytool -list -v -keystore keystore/drift-mobile.jks`의 SHA-256이 `6C:41:7A:7A:…:F8:36`인지 확인한다.
+
+연결:
+
+1. PC의 `설정 → 휴대폰`에서 `휴대폰 연결 허용`을 켜고 QR 코드를 띄운다. macOS 방화벽이 물으면 허용한다.
+2. 휴대폰에서 QR을 찍고, 양쪽의 숫자 네 자리가 같은지 본 뒤 PC에서 허용한다.
+3. **외부에서 쓰려면** Mac과 휴대폰에 Tailscale을 설치해 같은 계정으로 켜고, 휴대폰의 `설정 → 주소 추가`에 Mac의 `100.x` 주소를 넣는다. 공유기 포트는 열지 않는다.
+4. 에뮬레이터나 카메라를 쓸 수 없는 기기는 PC에서 `링크 복사`를 누르고 앱에 붙여 넣는다. 에뮬레이터로 확인한 것은 외부 접속 검증이 아니다.
+
+자세한 사용법은 [apps/mobile/README.md](../../apps/mobile/README.md).
+
+## 9. 협업 서버 실행과 인증
+
+개인 모드만 쓰면 필요 없다. 개발용으로 이 Mac에서 띄우는 가장 짧은 방법:
+
+```bash
+cd apps/server/deploy
+cp .env.example .env     # DB_PASSWORD에 openssl rand -hex 24의 값, PUBLIC_URL=http://127.0.0.1:3900, TRUST_PROXY=false
+docker compose up -d --wait
+curl http://127.0.0.1:3900/health
+docker compose exec server node dist/cli.js invite "개발팀"     # 첫 초대 코드
+```
+
+Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가입한다. `docker compose down`은 데이터를 남기고, `down -v`는 지운다.
+
+- **자체 계정**이 기본이다. 비밀번호 초기화와 계정 닫기는 서버의 명령줄(`cli.js`)에서 한다.
+- **SSO**는 제공자에 `<PUBLIC_URL>/api/auth/oidc/callback`을 등록하고 `.env`의 `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`을 채운다. 제공자별 값, HTTPS, 백업은 [서버 문서](../../apps/server/README.md).
+- 서버 테스트는 서버 문서의 [개발과 테스트](../../apps/server/README.md#개발과-테스트)대로 PostgreSQL을 띄우고 실행한다. 24개가 통과해야 한다.
+
+## 10. 환경별 설정과 주의사항
+
+| | macOS | Windows |
+| --- | --- | --- |
+| 원본 Drift와 `npm run dev`의 데이터 | `~/Library/Application Support/Drift` | `%APPDATA%\Drift` |
+| 베타 앱의 데이터 | `~/Library/Application Support/Drift Workspace` | `%APPDATA%\Drift Workspace` |
+| 키와 토큰의 암호화 | 키체인 | DPAPI |
+| 네이티브 모듈 | Xcode 명령줄 도구로 빌드 | 빌드 도구가 없으면 `npm ci --ignore-scripts` 뒤 `npx install-electron`. 들어 있는 미리 빌드된 파일을 쓴다 |
+
+**저장소에 없어서 따로 옮기거나 다시 만들어야 하는 것**
+
+| 무엇 | 방법 |
+| --- | --- |
+| Android 서명 키 (`apps/mobile/keystore/`) | 안전한 매체로 복사. 다시 만들면 기존 앱을 업데이트할 수 없다 |
+| 서버의 `.env` | PC마다 새로 만든다 |
+| AI 도구 로그인, AI 서비스 키, 팀 로그인, SSH 비밀번호 | PC마다 다시 로그인한다. 암호화 키가 PC에 묶여 있어 파일을 복사해도 풀리지 않는다 |
+| 업무와 보드 데이터 | 옮기지 않아도 개발에는 문제없다 |
+| 설치 파일 (`apps/desktop/release-beta/`) | 다시 빌드한다 |
+
+**환경변수**
+
+| 이름 | 용도 |
+| --- | --- |
+| `DRIFT_UPDATE_URL`, `DRIFT_EXTERNAL_OFF` | 베타를 빌드할 때의 사내 업데이트 주소, 끌 외부 연결. [BETA.md](BETA.md) |
+| `TEST_DATABASE_URL` | 서버 테스트용 DB |
+| `VERIFY_SKIP_BUILD=1` | `verify.sh`의 빌드 생략. `--fast`와 같다 |
+| 서버 설정 전체 | [apps/server/deploy/.env.example](../../apps/server/deploy/.env.example) |
+
+**주의사항**
+
+- 빌드하면 `apps/desktop/dist-electron`이 바뀐다. 커밋에 넣지 않는다. `verify.sh`는 스스로 되돌리지만 `npm run dev`, `build`, `dist:*`는 되돌리지 않는다.
+- 실제 AI로 시험하면 계정의 사용량이 든다. 자동 테스트는 AI를 부르지 않는다.
+- 시험용 폴더에서 AI를 처음 실행하면 폴더 신뢰를 묻는다. 앱이 대신 승인하지 않는다.
+- 안정적으로 쓰는 Drift와 개발 중인 Drift를 분리한다. 후속 작업은 별도 브랜치나 worktree에서 한다(이슈 #10의 원칙).
+
+## 11. 다음 작업 순서 (이슈 #10)
+
+기준은 [이슈 #10](https://github.com/giljong/drift-app-giljong/issues/10)이다. 시작하기 전에 이슈를 다시 읽는다. 아래는 2026-12-24에 읽은 내용과 현재 코드의 차이다.
+
+| 순서 | 할 일 | 지금 있는 것 | 남은 것 |
+| --- | --- | --- | --- |
+| 1 | **3차 완료 확인** | 구현과 푸시, Windows 검증 | macOS 실행, 가능하면 실제 Android 연결. 7장과 8장 |
+| 2 | **4차 선행 [#4](https://github.com/giljong/drift-app-giljong/issues/4)** 터미널 성능 | xterm.js 6 기본 렌더러(WebGL 애드온 없음). `src/renderer/main.ts`, `packages/host-local` | 터미널 1/5/10/20개 기준 측정이 먼저. 효과가 없으면 분석만으로 끝낸다. 엔진 교체는 사용자 승인 필요 |
+| 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 업무 목록, 결정 카드, 사용량, 자유 배치 보드 | 대시보드·칸반·리스트·타임라인 등 보기 전환. 같은 업무 데이터를 쓴다 |
+| 4 | **온보딩** | 시작 안내, CLI 설치·로그인·실행 차단 구분, 공식 설치 안내 (`support-ui.ts`, `electron/support/health.ts`) | 이슈의 기준과 대조: 실행 경로 직접 지정, 로그인 취소와 PATH 오류 안내, 새 사용자 환경 검증 |
+| 5 | **웹 Live Preview** | PC의 웹 카드 | 업무별 URL 연결, HMR 확인, Android 화면. 휴대폰 연결은 지금 개발 서버를 중계하지 않는다. 안전하지 않으면 PC만 하고 #5로 넘긴다 |
+| 6 | **외부 네트워크 원격 관제** (베타 필수) | 앱의 연결 방식과 Tailscale 안내 | 실제 휴대폰과 모바일 데이터로 전체 흐름 검증 |
+| 7 | **안정화와 베타 준비** (12/27까지) | 빌드 구성, BETA.md | 새 기능을 멈추고 회귀, 설치, 복구 검증 |
+| 8 | **1차 베타** (12/28 목표) | | 사용자 최종 확인 뒤 테스터 3~5명에게만. 중대한 문제가 있으면 보류 |
+| 9 | **피드백과 안정화** | 앱의 피드백 기능 | 결과를 보고 사용자가 5차 착수를 정한다 |
+
+그 뒤는 #7 → #6 → #2 → #8 → #5 → #9 → #3 순서다. **베타 피드백을 검토하고 사용자가 지시하기 전에는 5차(#7)를 구현하지 않는다.**
+
+이슈의 체크박스는 아직 하나도 표시하지 않았다. 1번은 macOS 확인이 끝나야 완료다.
