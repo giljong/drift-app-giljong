@@ -9,7 +9,7 @@ import { createLink, type Link, type LinkDeps } from "../electron/mobile/server"
 import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
 import { createView, decisionView } from "../electron/mobile/view";
 import { normalizeSettings } from "../src/shared/task-core";
-import { isOwnNetwork, mayDo, pairingLink } from "../src/shared/mobile";
+import { isOwnNetwork, isPrivateNet, mayDo, pairingLink } from "../src/shared/mobile";
 import type { Decision } from "../src/shared/decisions";
 import type { TasksState, TaskView } from "../electron/tasks/service";
 
@@ -29,6 +29,7 @@ function make(over: Partial<LinkDeps> = {}): Link {
     read: { task: (q) => (q.get("id") === "T-1" ? { id: "T-1" } : { error: "not_found" }) },
     file: (q) => (q.get("ref") === "ok" ? path.join(dir, "cert.pem") : null),
     snapshot: () => ({ rows, rest: { decisions: [] } }),
+    preview: () => undefined,
     run: async (cmd, args, from) => {
       if (gate) await gate;
       const files = from.uploads(args.files);
@@ -107,6 +108,29 @@ beforeEach(async () => {
   expect(link.view()).toMatchObject({ running: true, problem: "" });
 });
 afterEach(() => link.dispose());
+
+describe("a private network turned on later", () => {
+  it("reaches paired phones by itself: they reconnect and are told the new address", async () => {
+    const at = ["192.168.0.2"];
+    link.dispose();
+    link = make({ addresses: () => at, pingMs: 20 });
+    await link.start();
+    const token = await pair();
+    const first = await listen(token);
+    await new Promise((r) => setTimeout(r, 80));
+    expect(first.closed()).toBe(false);
+    at.push("100.64.1.2");
+    await until(first.closed);
+    const again = await listen(token);
+    await until(() => again.events.length > 0);
+    expect(again.events[0]).toMatchObject({ type: "hello", data: { addresses: ["192.168.0.2", "100.64.1.2"].map((a) => `${a}:${link.view().port}`) } });
+    again.close();
+  });
+
+  it("is told apart from other addresses", () => {
+    expect(["100.64.0.1", "100.127.255.1", "100.63.0.1", "100.128.0.1", "192.168.0.1", "10.0.0.1"].map(isPrivateNet)).toEqual([true, true, false, false, false, false]);
+  });
+});
 
 describe("certificate", () => {
   it("is a valid one that signs itself, new for each computer", () => {

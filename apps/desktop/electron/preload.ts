@@ -1054,6 +1054,10 @@ export type TasksBridge = {
   editMemory: (dir: string, id: string | null, change: { text?: string; kind?: string; pinned?: boolean }) => Promise<MemoryNote[]>;
   /** Give the task to another profile; it goes on from where it stands. */
   handoff: (id: string, profileId: string) => Promise<{ ok: true } | { error: string }>;
+  /** The web page a task works on; "" takes it away. */
+  setPreview: (id: string, url: string) => Promise<{ ok: true } | { error: string }>;
+  /** Ports of servers started in the task's folder. */
+  devServers: (id: string) => Promise<number[]>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
   saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
   /** `key` goes one way: it is stored encrypted and never comes back. */
@@ -1739,6 +1743,8 @@ const api: DesktopApi = {
     memory: (dir) => ipcRenderer.invoke("tasks:memory", dir),
     editMemory: (dir, id, change) => ipcRenderer.invoke("tasks:memory-edit", { dir, id, change }),
     handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
+    setPreview: (id, url) => ipcRenderer.invoke("tasks:preview", { id, url }),
+    devServers: (id) => ipcRenderer.invoke("tasks:servers", id),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),

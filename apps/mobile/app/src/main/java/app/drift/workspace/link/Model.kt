@@ -47,6 +47,10 @@ data class Decision(
 /** How a new task is handled; without choices it is a switch. */
 @Serializable data class NewOption(val id: String, val label: String = "", val value: String = "", val choices: List<Choice> = emptyList())
 @Serializable data class Note(val id: String, val kind: String = "", val text: String = "", val pinned: Boolean = false, val by: String = "")
+/** An address of a private network such as Tailscale: it works wherever both devices are. */
+fun isPrivateNet(address: String): Boolean = Regex("""100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\..*""").matches(address)
+@Serializable data class PreviewOpen(val open: Boolean)
+@Serializable data class PreviewAt(val port: Int, val path: String)
 @Serializable data class Notes(val kinds: List<Choice> = emptyList(), val notes: List<Note> = emptyList())
 @Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "")
 @Serializable data class Choice(val id: String, val label: String = "")
@@ -71,7 +75,7 @@ data class TaskDetail(
     val id: String, val rootId: String = "", val parent: Parent? = null, val title: String = "", val status: Pill = Pill(), val who: String = "",
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),
-    val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val sections: List<Section> = emptyList(),
+    val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
 )
 
 @Serializable data class Step(val kind: String, val text: String = "")

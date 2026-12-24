@@ -1,5 +1,7 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
 import type { IpcMain } from "electron";
+import { cleanPreview } from "../../src/shared/preview";
+import { devServers } from "./dev-servers";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -699,6 +701,11 @@ export function createTaskService(deps: Deps) {
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
     ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[] }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files)));
+    ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
+    ipc.handle("tasks:servers", async (_e, id: string) => {
+      const t = engine.get(String(id));
+      return t ? devServers([...new Set([t.cwd, t.projectDir])]) : [];
+    });
     ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string }) => engine.handoff(String(p?.id ?? ""), String(p?.profileId ?? "")));
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
@@ -724,6 +731,12 @@ export function createTaskService(deps: Deps) {
   }
 
   /** The same work from another client than the window: what a phone may do is decided in electron/mobile. */
+  /** "" takes the page away. */
+  function preview(id: string, raw: string): { ok: true } | { error: string } {
+    const url = raw ? cleanPreview(raw) : "";
+    return url === null ? { error: "bad_address" } : engine.setPreview(id, url);
+  }
+
   const client = {
     state,
     begin,

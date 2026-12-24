@@ -9,6 +9,7 @@ import {
   type AgentProfile, type QaKind, type QaRound, type Task,
   homeOf,
 } from "../../src/shared/task-core";
+import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
@@ -44,7 +45,7 @@ export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "da
 export type TaskDetail = {
   id: string; rootId: string; parent: { id: string; title: string } | null; title: string; status: Pill; who: string; session: string;
   workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
-  handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; sections: Section[];
+  handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; /** The computer can show the task's web page on the phone. */ preview: boolean; sections: Section[];
 };
 
 const asTask = (x: TaskView): Task => x as Task;
@@ -255,7 +256,7 @@ export function createView(state: () => TasksState) {
         actions: actions(x, root), decisions: mine,
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
         handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId).map(({ id: pid, label }) => ({ id: pid, label })),
-        git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, sections,
+        git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(root.preview)), sections,
       };
     },
 

@@ -137,6 +137,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (d.log) FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
                         if (d.git) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
+                        if (d.preview) FilledTonalButton({ open("preview/${p.pc.id}/$root") }, enabled = full) { Text(stringResource(R.string.preview)) }
                         // An older computer sends no options and has no notes for phones either.
                         snap.rows.find { it.id == root }?.folder?.takeIf { it.isNotEmpty() && snap.options.isNotEmpty() }?.let { f -> FilledTonalButton({ open("notes/${p.pc.id}/${Uri.encode(f)}") }) { Text(stringResource(R.string.notes)) } }
                     }

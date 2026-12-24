@@ -377,6 +377,8 @@ export type Task = {
   projectDir: string;
   /** The user's folder, when the task got a worktree of its own instead. */
   home?: string;
+  /** The web page this task works on (shared/preview.ts); set by the user. */
+  preview?: string;
   workspace: "shared" | "worktree";
   worktree?: { path: string; branch: string };
   dependsOn: string[];

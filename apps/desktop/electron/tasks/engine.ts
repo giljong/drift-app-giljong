@@ -2001,6 +2001,15 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  function setPreview(id: string, url: string): Result {
+    const root = get(id);
+    if (!root || root.role !== "lead") return { error: "not_found" };
+    if (url) root.preview = url;
+    else delete root.preview;
+    touch(root);
+    return { ok: true };
+  }
+
   function takeProposal(id: string, proposalId: string): Result<{ id: string }> {
     const root = get(id);
     const p = root?.proposals.find((x) => x.id === proposalId);
@@ -2120,6 +2129,7 @@ export function createTaskEngine(deps: EngineDeps) {
     askApproval,
     dropApprovals,
     archive,
+    setPreview,
     takeProposal,
     markShared,
     handoff,

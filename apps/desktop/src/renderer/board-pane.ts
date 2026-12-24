@@ -622,7 +622,7 @@ export type BoardPane = {
     args: unknown
   ) => Promise<{ text?: string; image?: { data: string; mimeType: string }; error?: string }>;
   /** Open (or focus) a live web card for a URL. */
-  addWeb: (url: string, opts?: { sourceCardId?: string }) => WebCard;
+  addWeb: (url: string, opts?: { sourceCardId?: string; taskId?: string }) => WebCard;
   /** Reflect a page zoom change made inside a web card guest (keyboard). */
   applyWebZoom: (webContentsId: number, factor: number) => void;
   /** Open a link from a web card guest as a new linked web card (new tab). */
@@ -5820,15 +5820,27 @@ export function createBoardPane(
     }
   }
 
+  /** Sends the page of a card somewhere else. */
+  const webGo = new Map<string, (url: string) => void>();
+  const sameSite = (a: string, b: string): boolean => {
+    try {
+      return new URL(a).origin === new URL(b).origin;
+    } catch {
+      return false;
+    }
+  };
+
   /** Open a live web card for url, or focus the existing card for the same url. */
   function openWebCard(
     url: string,
-    opts?: { sourceCardId?: string }
+    opts?: { sourceCardId?: string; taskId?: string }
   ): WebCard {
     const existing = cards.find(
-      (c): c is WebCard => c.kind === "web" && c.url === url
+      // A task finds its own page again, wherever the user went in it.
+      (c): c is WebCard => c.kind === "web" && (opts?.taskId ? c.taskId === opts.taskId : c.url === url)
     );
     if (existing) {
+      if (opts?.taskId && !sameSite(existing.url, url)) webGo.get(existing.id)?.(url);
       if (opts?.sourceCardId && !existing.sourceCardId) {
         existing.sourceCardId = opts.sourceCardId;
         cardEls
@@ -5859,6 +5871,7 @@ export function createBoardPane(
       h: WEB_H,
       z: nextZ(),
       sourceCardId: opts?.sourceCardId,
+      ...(opts?.taskId ? { taskId: opts.taskId } : {}),
     };
     clampCardInWorld(card);
     cards = [...cards, card];
@@ -5918,6 +5931,7 @@ export function createBoardPane(
     el.innerHTML = `
       <header class="board-card-head">
         <span class="board-card-ico" aria-hidden="true">${icons.globe(13)}</span>
+        <span class="board-web-task" hidden></span>
         <span class="board-card-title"></span>
         <div class="board-card-actions">
           <button type="button" class="icon ghost board-card-web-ai" title="${t("board.webAi.toggle")}" aria-label="${t("board.webAi.toggle")}" aria-pressed="false">${icons.bot(12)}</button>
@@ -5965,6 +5979,10 @@ export function createBoardPane(
     const reloadBtn = el.querySelector(".board-web-reload") as HTMLButtonElement;
     const errorBox = el.querySelector(".board-web-error") as HTMLElement;
     const errorMsg = el.querySelector(".board-web-error-msg") as HTMLElement;
+    const taskEl = el.querySelector(".board-web-task") as HTMLElement;
+    taskEl.textContent = card.taskId ?? "";
+    taskEl.hidden = !card.taskId;
+    webGo.set(card.id, (url) => view.setAttribute("src", url));
     view.setAttribute("src", card.url);
     address.value = card.url;
 

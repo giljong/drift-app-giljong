@@ -90,6 +90,7 @@ fun errorText(e: Throwable): Int = when (val code = (e as? LinkError)?.code ?: (
     "code" -> R.string.err_code
     "too_many_tries" -> R.string.err_tries
     "no_folder" -> R.string.err_folder
+    "no_preview" -> R.string.preview_ended
     "memory_full" -> R.string.err_memory_full
     "ai_signed_out" -> R.string.err_ai_signed_out
     "attachment_too_big", "too_large" -> R.string.err_too_big

@@ -4752,6 +4752,10 @@ tasksUi = mountTasksUi({
     tasksUi?.close();
     gitPane?.open(cwd);
   },
+  openWeb: (url, task) => {
+    tasksUi?.close();
+    board.addWeb(url, { taskId: task.id, sourceCardId: task.cardId });
+  },
   onOpenDrawer: () => gitPane?.close(),
   showSessionCard: (cardId) => {
     const card = board.findCard(cardId);
@@ -4832,7 +4836,7 @@ teamPane = mountTeamPane({
 });
 
 // 휴대폰 연결 (mobile-ui.ts)
-mobileUi = mountMobile(document.getElementById("settings-mobile")!, api.mobile);
+mobileUi = mountMobile(document.getElementById("settings-mobile")!, api.mobile, (url) => void api.openExternal(url));
 
 // 시작 안내, 상태 점검, 피드백 (support-ui.ts)
 supportUi = mountSupport(document.getElementById("settings-help")!, {

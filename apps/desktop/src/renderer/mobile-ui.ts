@@ -1,7 +1,7 @@
 /** Settings › Phone: turn the link on, add a phone by QR code, what each phone may do, history. */
 import qrcode from "qrcode-generator";
 import type { MobileBridge } from "../../electron/preload";
-import { LEVELS, type Level, type MobileView } from "../shared/mobile.js";
+import { isPrivateNet, LEVELS, type Level, type MobileView } from "../shared/mobile.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -17,7 +17,9 @@ function qr(text: string): string {
   return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
 }
 
-export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
+const TAILSCALE = "https://tailscale.com/download/";
+
+export function mountMobile(host: HTMLElement, api: MobileBridge, openExternal: (url: string) => void): MobileUi {
   let v: MobileView | null = null;
   let timer = 0;
   const seen = (): boolean => host.offsetParent !== null;
@@ -26,6 +28,20 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
   const check = (attr: string, on: boolean, title: string, hint = ""): string =>
     `<label class="tk-check"><input type="checkbox" ${attr}${on ? " checked" : ""} /><span>${esc(title)}</span></label>${hint ? `<p class="tk-hint">${esc(hint)}</p>` : ""}`;
   const what = (w: string): string => { const own = t(`mb.log.${w}`); return own === `mb.log.${w}` ? t(`task.act.${w}`) : own; };
+
+  /** From outside: what is still missing, step by step. */
+  function outsideHtml(x: MobileView): string {
+    const at = x.addresses.find(isPrivateNet);
+    const step = (done: boolean, text: string, more = ""): string => `<li class="${done ? "is-done" : ""}">${done ? icons.check(12) : ""}<span>${esc(text)}</span>${more}</li>`;
+    const get = (what: string, label: string): string => `<button type="button" class="ghost tk-btn" data-do="get" data-for="${what}">${esc(label)}</button>`;
+    return `<section><h3>${esc(t("mb.out"))}</h3><p class="tk-hint">${esc(t("mb.out.sub"))}</p>
+      <ol class="mb-steps">
+        ${step(Boolean(at), at ? t("mb.out.pc.done", { address: at }) : t("mb.out.pc"), at ? "" : `<span class="sp-actions">${get(/Mac/i.test(navigator.platform) ? "mac" : /Win/i.test(navigator.platform) ? "windows" : "linux", t("mb.out.get"))}<button type="button" class="ghost tk-btn" data-do="look">${esc(t("mb.out.again"))}</button></span>`)}
+        ${step(false, t("mb.out.phone"))}
+        ${step(false, t(x.devices.length ? "mb.out.known" : "mb.out.pair"))}
+        ${step(false, t("mb.out.try"))}
+      </ol><p class="tk-hint">${esc(t("mb.out.safe"))}</p></section>`;
+  }
 
   function paint(): void {
     if (!v || !seen()) return;
@@ -44,6 +60,7 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
           : !x.addresses.length ? `<p class="sp-note">${esc(t("mb.noAddress"))}</p>` : asked ? "" : `<div class="sp-actions"><button type="button" class="tk-btn" data-do="add">${icons.phone(13)} ${esc(t("mb.add"))}</button></div>`}
         ${x.addresses.length ? `<p class="tk-hint">${esc(t("mb.addresses", { list: x.addresses.map((a) => `${a}:${x.port}`).join(", ") }))}</p>` : ""}
       </section>
+      ${outsideHtml(x)}
       <section><h3>${esc(t("mb.folders"))}</h3>
         ${x.folders.length ? `<ul class="sp-list">${x.folders.map((f) => `<li class="sp-row" data-folder="${esc(f)}"><b title="${esc(f)}">${esc(shortPath(f, 3))}</b><button type="button" class="icon ghost" data-do="folder-off" title="${esc(t("mb.folders.off"))}" aria-label="${esc(t("mb.folders.off"))}">${icons.close(12)}</button></li>`).join("")}</ul>` : ""}
         <p class="tk-hint">${esc(t("mb.folders.hint"))}</p><div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="folder">${icons.folderPlus(13)} ${esc(t("mb.folders.add"))}</button></div>
@@ -77,6 +94,8 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
       case "add": return void api.pair().then(take);
       case "folder": return void api.addFolder().then(take);
       case "folder-off": return void api.removeFolder(el.closest<HTMLElement>("[data-folder]")!.dataset.folder!).then(take);
+      case "get": return openExternal(`${TAILSCALE}${el.dataset.for}`);
+      case "look": return void api.state().then((next) => { take(next); if (!next.addresses.some(isPrivateNet)) showToast(t("mb.out.notYet"), "error"); });
       case "end": return void api.endPairing().then(take);
       case "copy": return void navigator.clipboard.writeText(v.pairing?.link ?? "").then(() => showToast(t("mb.copied"), "ok"));
       case "allow": return void (ask && api.answer(ask.id, host.querySelector<HTMLSelectElement>("[data-ask-level]")!.value as Level).then(take));

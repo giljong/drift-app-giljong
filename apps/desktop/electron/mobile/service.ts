@@ -176,6 +176,7 @@ export function createMobileService(deps: MobileDeps) {
         },
       };
     },
+    preview: (id) => deps.tasks.state().tasks.find((x) => x.id === id && x.id === x.rootId)?.preview,
     file: (q) => {
       const id = q.get("id") ?? "";
       const ref = q.get("ref") ?? "";

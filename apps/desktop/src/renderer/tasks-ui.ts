@@ -3,6 +3,8 @@
  * cards on the board, and the detail drawer. All state comes from the main
  * process (electron/tasks); this file only draws it and passes on user actions.
  */
+import { localServer } from "../shared/preview.js";
+import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
@@ -79,6 +81,7 @@ export type TasksUiDeps = {
   defaultFolder: () => string | undefined;
   openFile: (path: string) => void;
   openGit: (cwd: string) => void;
+  openWeb: (url: string, task: { id: string; cardId?: string }) => void;
   /** Bring a session's card up, expanded and focused. */
   showSessionCard: (cardId: string) => void;
   /** Close a session card nobody is looking at (its task has ended). */
@@ -605,6 +608,36 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${r.unverified.length ? `<h4>${esc(t("task.sec.unverified"))}</h4>${list(r.unverified)}` : ""}`;
   }
 
+  /** Ports found for a task when the user asked. */
+  const found = new Map<string, number[]>();
+  function previewHtml(x: TaskView): string {
+    const ports = found.get(x.id);
+    const b = (what: string, label: string, cls = "ghost", extra = ""): string => `<button type="button" class="${cls} tk-btn" data-web="${what}"${extra}>${esc(label)}</button>`;
+    return `
+      <p>${x.preview ? `<b>${esc(x.preview)}</b>` : esc(t("task.web.none"))}</p>
+      <div class="tk-actions">${x.preview ? b("open", t("task.web.open"), "primary") + b("set", t("task.web.change")) + b("off", t("task.web.off")) : b("set", t("task.web.set"))}${navigator.platform.startsWith("Win") ? "" : b("find", t("task.web.find"))}</div>
+      ${ports ? (ports.length ? `<div class="tk-actions">${ports.map((p) => b("use", `localhost:${p}`, "ghost", ` data-port="${p}"`)).join("")}</div>` : `<p class="tk-hint">${esc(t("task.web.notFound"))}</p>`) : ""}
+      ${x.preview && !localServer(x.preview) ? `<p class="tk-hint">${esc(t("task.web.pcOnly"))}</p>` : ""}`;
+  }
+
+  async function web(what: string, id: string, port?: string): Promise<void> {
+    const x = tasks.get(id);
+    if (!x) return;
+    if (what === "open") {
+      views.show("board");
+      return deps.openWeb(x.preview!, { id, cardId: deps.board.findTaskCard(id)?.id });
+    }
+    if (what === "find") {
+      found.set(id, await api.devServers(id));
+      return renderDrawer();
+    }
+    const url = what === "off" ? "" : what === "use" ? `http://localhost:${port}` : await askFsText({ title: t("task.web.address"), initial: x.preview ?? "http://localhost:", okLabel: t("task.web.save"), cancelLabel: t("files.dialogCancel") });
+    if (url === null) return;
+    const r = await api.setPreview(id, url);
+    if ("error" in r) showToast(t("task.web.bad"), "error");
+    else found.delete(id);
+  }
+
   function detailHtml(x: TaskView): string {
     const root = tasks.get(x.rootId) ?? x;
     const isRoot = x.id === x.rootId;
@@ -620,6 +653,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
       ${section(t("task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
+      ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
       ${isRoot ? section(t("task.sec.qa"), qaHtml(x)) : ""}
@@ -855,6 +889,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!el) return;
     if (el.matches("[data-close]")) close();
     else if (el.dataset.open) open(el.dataset.open);
+    else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
     else if (el.dataset.evidence) void openEvidence(el.dataset.task ?? sel ?? "", el.dataset.evidence);
     else if (el.dataset.attached && sel) void api.openOutput(sel, el.dataset.attached);

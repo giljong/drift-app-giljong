@@ -229,6 +229,8 @@ export type WebCard = BoardCardBase & {
   sourceCardId?: string;
   /** Page zoom factor (1 = 100%); omitted when 100%. */
   zoom?: number;
+  /** The task whose page this is: two tasks can use the same address. */
+  taskId?: string;
   /** Claude may drive this page (MCP web_* tools). Reset to off on restore. */
   aiAllowed?: boolean;
 };

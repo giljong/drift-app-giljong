@@ -39,6 +39,9 @@ export function isOwnNetwork(address: string): boolean {
   return x === 10 || x === 127 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y < 32) || (x === 169 && y === 254) || (x === 100 && y >= 64 && y < 128);
 }
 
+/** An address of a private network such as Tailscale: it works wherever both devices are. */
+export const isPrivateNet = (address: string): boolean => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address);
+
 export type PairingInfo = { addresses: string[]; pin: string; code: string; name: string };
 /** The QR code. A link, so that scanning it with the camera app opens Drift as well. */
 export const pairingLink = (p: PairingInfo): string =>

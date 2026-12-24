@@ -56,6 +56,7 @@ import app.drift.workspace.DriftApp
 import app.drift.workspace.PcView
 import app.drift.workspace.R
 import app.drift.workspace.link.Conn
+import app.drift.workspace.link.isPrivateNet
 import app.drift.workspace.link.Pairing
 import app.drift.workspace.link.PairingLink
 import app.drift.workspace.link.Section
@@ -143,6 +144,8 @@ fun SettingsScreen(app: DriftApp, pcs: List<PcView>, open: (String) -> Unit) {
                 Hint(connText(p))
                 Hint(stringResource(R.string.may, stringResource(when (pc.level) { "full" -> R.string.level_full; "answer" -> R.string.level_answer; else -> R.string.level_view })))
                 Hint(pc.addresses.joinToString(", "))
+                // Said when it helps: the computer cannot be reached from here.
+                if (p.state.conn != Conn.Online) Hint(stringResource(if (pc.addresses.any(::isPrivateNet)) R.string.out_check else R.string.out_setup))
                 val folders = p.state.snapshot.folders.take(12)
                 if (folders.isNotEmpty()) Fold(stringResource(R.string.folders_notify), false, "mute-${pc.id}", small = true) {
                     for (f in folders) Toggle(f.name, f.path !in pc.muted) { on -> p.link.change { it.copy(muted = if (on) it.muted - f.path else it.muted + f.path) } }

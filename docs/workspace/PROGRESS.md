@@ -197,3 +197,14 @@
 - 휴대폰의 새 업무 옵션은 `electron/mobile/service.ts`의 `optionsOf`가 허용한 것만 받는다. 권한은 받지 않는다.
 - worktree에서 일하는 업무는 `home`에 원래 폴더를 남긴다. 프로젝트를 구분할 때는 `projectDir`이 아니라 `homeOf()`를 쓴다.
 - 휴대폰은 네트워크가 바뀌면 이전 연결을 바로 버린다(`PcLink.renew`). Tailscale에서는 네트워크가 그대로이고 그 아래만 바뀌므로 전송 수단까지 비교한다.
+
+## 4차-3 첫 사용과 AI 연결
+
+- 앱을 켠 채 설치한 도구를 다시 찾고, 실행 파일을 직접 지정할 수 있다(`electron/cli-paths.ts`). 로그인을 취소하면 안내로 돌아온다.
+
+## 4차-4 업무의 웹 화면과 밖에서 쓰기
+
+규칙, 확인한 것, 한계는 [FEATURES.md](FEATURES.md#업무의-웹-화면-live-preview).
+
+- `src/shared/preview.ts`: 쓸 수 있는 주소, `electron/tasks/dev-servers.ts`: 업무 폴더의 서버 찾기, `electron/mobile/preview.ts`: 휴대폰 중계, Android `ui/Preview.kt`.
+- 권한은 `instruct`와 같은 `모든 작업`이다. 개발 중인 화면은 보기만 하는 것이 아니라 조작도 되기 때문이다.

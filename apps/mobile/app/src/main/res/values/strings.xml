@@ -232,4 +232,13 @@
     <string name="notes_delete">Delete this note?</string>
     <string name="err_memory_full">This project has too many notes. Remove old ones first.</string>
     <string name="delete">Delete</string>
+    <string name="preview">Web page</string>
+    <string name="preview_back">Previous page</string>
+    <string name="preview_forward">Next page</string>
+    <string name="preview_reload">Reload</string>
+    <string name="preview_not_running">The development server is not running on the computer.</string>
+    <string name="preview_ended">The computer no longer shows this page. Check the address in the task on the computer.</string>
+    <string name="preview_unreachable">The page could not be reached on the computer.</string>
+    <string name="out_check">Away from home, both the phone and the computer need Tailscale turned on, and the computer has to be awake.</string>
+    <string name="out_setup">To use Drift away from home, follow Settings › Phone › “Use it away from home or the office” on the computer.</string>
 </resources>

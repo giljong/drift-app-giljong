@@ -18,6 +18,7 @@ import {
 } from "../../src/shared/mobile";
 import type { SecretStore } from "../secret-store";
 import { fingerprint, makeCertificate } from "./cert";
+import { createPreview } from "./preview";
 
 const PAIR_MS = 5 * 60_000;
 const ASK_MS = 90_000;
@@ -26,6 +27,8 @@ const MAX_BODY = 256 * 1024;
 export const MAX_UPLOAD = 100 * 1024 * 1024;
 const UPLOAD_KEEP_MS = 24 * 3_600_000;
 const REMEMBER = 500;
+/** A page can be used, not only looked at: what is done there is done for real. */
+const PREVIEW_AS: Command = "instruct";
 
 type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
 type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
@@ -46,7 +49,10 @@ export type LinkDeps = {
   /** What a new connection starts with; later only the differences are sent. */
   snapshot: () => Snapshot;
   run: (cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
+  /** The web page the user connected to a task. */
+  preview: (task: string) => string | undefined;
   now?: () => number;
+  pingMs?: number;
 };
 export type Snapshot = { rows: Array<{ id: string }>; rest: Record<string, unknown> };
 
@@ -89,6 +95,12 @@ export function createLink(deps: LinkDeps) {
     }
   }
   const saveSoon = (): void => { saveTimer ??= setTimeout(save, 2000); };
+
+  const preview = createPreview({
+    url: deps.preview,
+    allowed: (id) => { const d = saved.devices.find((x) => x.id === id); return Boolean(d && mayDo(d.level, PREVIEW_AS)); },
+    now,
+  });
 
   // ── state for the settings page ───────────────────────────────────────
 
@@ -213,6 +225,7 @@ export function createLink(deps: LinkDeps) {
   }
 
   function push(): void {
+    preview.check();
     if (!streams.size || pushTimer) return;
     pushTimer = setTimeout(() => {
       pushTimer = null;
@@ -317,6 +330,14 @@ export function createLink(deps: LinkDeps) {
       send(res, 200, { ok: true });
       return remove(d.id);
     }
+    if (at === "GET /preview") {
+      if (!mayDo(d.level, PREVIEW_AS)) return send(res, 403, { error: "level" });
+      const task = clean(url.searchParams.get("id"), 80);
+      if (url.searchParams.has("still")) return send(res, 200, { open: preview.isOpen(d.id, task) });
+      const r = await preview.open(d.id, task, certificate(), saved.port + 20);
+      note(d.name, "preview", task, !("error" in r));
+      return send(res, "error" in r ? 404 : 200, r);
+    }
     if (at === "GET /file") {
       const f = deps.file(url.searchParams);
       if (!f || !statSync(f).isFile()) return send(res, 404, { error: "not_found" });
@@ -343,6 +364,7 @@ export function createLink(deps: LinkDeps) {
     rmSync(path.join(uploadDir(), id), { recursive: true, force: true });
     save();
     drop(id);
+    preview.check();
     note(d.name, "removed", "", true);
   }
 
@@ -393,7 +415,16 @@ export function createLink(deps: LinkDeps) {
     else {
       s.on("error", (err) => console.warn("[mobile]", err));
       clearUploads();
-      ping = setInterval(() => { for (const x of streams) x.res.write(": \n\n"); }, PING_MS);
+      let known = deps.addresses().join();
+      ping = setInterval(() => {
+        for (const x of streams) x.res.write(": \n\n");
+        const now = deps.addresses().join();
+        if (now === known) return;
+        known = now;
+        // Phones come back at once and are told: a private network turned on later works outside too.
+        drop();
+        deps.changed();
+      }, deps.pingMs ?? PING_MS);
     }
     save();
     deps.changed();
@@ -403,6 +434,7 @@ export function createLink(deps: LinkDeps) {
     pairing = null;
     ask?.answer(null);
     drop();
+    preview.stop();
     if (ping) clearInterval(ping);
     ping = null;
     server?.close();
@@ -440,6 +472,7 @@ export function createLink(deps: LinkDeps) {
       if (!d || !LEVELS.includes(level as Level)) return;
       d.level = level as Level;
       save();
+      preview.check();
       drop(id); // it comes back and is told its new level
       deps.changed();
     },
