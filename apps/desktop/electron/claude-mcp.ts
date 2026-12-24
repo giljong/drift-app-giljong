@@ -1,3 +1,4 @@
+import { cliSpawnArgs } from "./agent-cli";
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import os from "node:os";
@@ -181,7 +182,7 @@ function runMcpList(cwd: string): Promise<McpHealthResult> {
       clearTimeout(timer);
       resolve(r);
     };
-    const child = spawn(cli.path, ["mcp", "list"], {
+    const child = spawn(...cliSpawnArgs(cli.path, ["mcp", "list"]), {
       cwd,
       env,
       stdio: ["ignore", "pipe", "pipe"],

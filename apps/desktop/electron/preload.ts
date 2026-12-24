@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
+import type { CreateInput } from "./tasks/engine";
+import type { TaskAction, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
+import type { TaskUsage } from "./tasks/usage";
+import type { TaskSettings } from "../src/shared/task-core";
 import type {
   AppLocale,
   AppSettings,
@@ -1014,10 +1018,30 @@ export type DesktopApi = {
   handoff: HandoffBridge;
   subagent: SubagentBridge;
   verify: VerifyBridge;
+  tasks: TasksBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
   };
+};
+
+/** Personal AI workspace (electron/tasks/service.ts). */
+export type TasksBridge = {
+  state: () => Promise<TasksState>;
+  create: (input: CreateInput) => Promise<{ ok: true; id: string } | { error: string }>;
+  act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
+  instruct: (id: string, text: string) => Promise<{ ok: true } | { error: string }>;
+  takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
+  saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
+  usage: () => Promise<TaskUsage>;
+  evidence: (id: string, file: string) => Promise<TaskEvidence>;
+  reveal: (id: string, file: string) => Promise<boolean>;
+  sharePreview: (id: string) => Promise<string>;
+  share: (input: { id: string; channel: string; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
+  onChanged: (cb: (p: { roots: Array<{ id: string; tasks: TaskView[] }> }) => void) => () => void;
+  onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
+  opened: (reqId: string, error?: string) => void;
+  onFocus: (cb: (taskId: string) => void) => () => void;
 };
 
 // 넘기기 (electron/handoff.ts 와 짝)
@@ -1076,6 +1100,8 @@ export type InboxBridge = {
   /** 지시서를 Claude 카드 입력칸에 넣는다. run = 넣고 Enter 까지 */
   deliver: (id: string, cardId: string, run: boolean) => Promise<{ ok: true } | { error: string }>;
   sessions: () => Promise<Array<{ cardId: string; title: string; cwd: string; status: string }>>;
+  /** Handed to the personal AI team: the team sees it as taken, nothing more. */
+  markDelegated: (id: string, cwd: string) => Promise<void>;
   upload: (req: { channels: string[]; name: string; text: string; to?: string[] }) => Promise<any>;
   setPrefs: (p: Record<string, unknown>) => Promise<void>;
   /** version: 접속자 목록·서버에 보낼 버전 (비우면 Drift 앱 버전). 토큰을 비우면 이전 토큰을 쓴다 */
@@ -1105,6 +1131,12 @@ export type PotomonBridge = {
   /** 서버·성장·대전 이벤트 구독. 해제 함수를 돌려준다. */
   onEvent: (cb: (ev: string, data: any) => void) => () => void;
 };
+
+function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
+  const listener = (_e: Electron.IpcRendererEvent, payload: T) => cb(payload);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
 
 const api: DesktopApi = {
   platform: process.platform,
@@ -1574,6 +1606,7 @@ const api: DesktopApi = {
     markAllRead: () => ipcRenderer.invoke("inbox:mark-all-read"),
     deliver: (id, cardId, run) => ipcRenderer.invoke("inbox:deliver", id, cardId, run),
     sessions: () => ipcRenderer.invoke("inbox:sessions"),
+    markDelegated: (id, cwd) => ipcRenderer.invoke("inbox:mark-delegated", id, cwd),
     upload: (req) => ipcRenderer.invoke("inbox:upload", req),
     setPrefs: (p) => ipcRenderer.invoke("inbox:set-prefs", p),
     setServerConfig: (url, token, version) => ipcRenderer.invoke("inbox:config-set", url, token, version),
@@ -1603,6 +1636,23 @@ const api: DesktopApi = {
     setConfig: (input) => ipcRenderer.invoke("verify:set-config", input),
     turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
     run: (input) => ipcRenderer.invoke("verify:run", input),
+  },
+  tasks: {
+    state: () => ipcRenderer.invoke("tasks:state"),
+    create: (input) => ipcRenderer.invoke("tasks:create", input),
+    act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
+    instruct: (id, text) => ipcRenderer.invoke("tasks:instruct", { id, text }),
+    takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
+    saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
+    usage: () => ipcRenderer.invoke("tasks:usage"),
+    evidence: (id, file) => ipcRenderer.invoke("tasks:evidence", { id, file }),
+    reveal: (id, file) => ipcRenderer.invoke("tasks:reveal", { id, file }),
+    sharePreview: (id) => ipcRenderer.invoke("tasks:share-preview", id),
+    share: (input) => ipcRenderer.invoke("tasks:share", input),
+    onChanged: (cb) => subscribe("tasks:changed", cb),
+    onOpen: (cb) => subscribe("tasks:open", cb),
+    opened: (reqId, error) => ipcRenderer.send("tasks:opened", { reqId, error }),
+    onFocus: (cb) => subscribe("tasks:focus", cb),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),

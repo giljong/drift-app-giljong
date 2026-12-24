@@ -690,17 +690,27 @@ export function createInboxService(opts: {
     // 여러 줄을 한 덩어리로 넣으려고 붙여넣기(bracketed paste)로 보내고, Enter 는 따로 보낸다
     if (!opts.writeToTab(s.tabId, `\x1b[200~${msg.replace(/\r?\n/g, "\r")}\x1b[201~`)) return { error: "세션 터미널에 쓸 수 없습니다" };
     if (run) setTimeout(() => opts.writeToTab(s.tabId, "\r"), 300);
-    const done = e.parts.map((p) => ({ channel: p.ch, name: p.name, how: run ? "run" : "put" }));
+    recordHandled(e, run ? "run" : "put", s.cwd);
+    return { ok: true };
+  }
+
+  /** 개인 AI 팀에 맡긴 지시서: 팀에는 "실행"으로만 보인다 (업무 내용·대화는 보내지 않는다) */
+  function markDelegated(id: string, cwd: string): void {
+    const e = entries.find((x) => x.id === id);
+    if (e) recordHandled(e, "run", cwd);
+  }
+
+  function recordHandled(e: InboxEntry, how: "run" | "put", cwd: string): void {
+    const done = e.parts.map((p) => ({ channel: p.ch, name: p.name, how }));
     if (conn === "hidden") void brief(async (bs) => { for (const d of done) bs.emit("inbox:done", d); await new Promise((r) => setTimeout(r, 300)); });
     else for (const d of done) sock?.emit("inbox:done", d);
-    const h = { by: myName(), how: run ? "run" : "put", at: Date.now() };
+    const h = { by: myName(), how, at: Date.now() };
     for (const p of e.parts) handled.set(`${p.ch}/${p.name}`, { channel: p.ch, name: p.name, ...h });
     e.handled = h;
     if (e.unread) { e.unread = false; markKeys(e.parts); }
-    for (const ch of e.chs) prefs.lastCwdByChannel[ch] = s.cwd;
+    for (const ch of e.chs) prefs.lastCwdByChannel[ch] = cwd;
     savePrefs();
     pushState();
-    return { ok: true };
   }
 
   /** 아무 글이나 Claude 카드 입력칸에 (질문·답 탭의 "세션에 넣기") */
@@ -1016,7 +1026,7 @@ export function createInboxService(opts: {
     state: snapshot,
     refresh: async () => { await refresh(); return snapshot(); },
     reconnect: connect,
-    markRead, markAllRead, deliver, sessions, upload, sendFromSession, setPrefs, setServerConfig, clearServerConfig,
+    markRead, markAllRead, deliver, markDelegated, sessions, upload, sendFromSession, setPrefs, setServerConfig, clearServerConfig,
     askChannel, loadQa, deliverText,
     /** PoTomon 과 소켓 같이 쓰기 (potomon/service.ts SharedSocket) */
     shared: {
@@ -1040,6 +1050,7 @@ export function registerInboxIpc(ipcMain: Electron.IpcMain, svc: InboxService) {
   ipcMain.handle("inbox:reconnect", async () => { await svc.reconnect(); return svc.state(); });
   ipcMain.handle("inbox:mark-read", (_e, id: string) => svc.markRead(String(id)));
   ipcMain.handle("inbox:mark-all-read", () => svc.markAllRead());
+  ipcMain.handle("inbox:mark-delegated", (_e, id: string, cwd: string) => svc.markDelegated(String(id), String(cwd)));
   ipcMain.handle("inbox:deliver", (_e, id: string, cardId: string, run: boolean) => svc.deliver(String(id), String(cardId), run === true));
   ipcMain.handle("inbox:sessions", () => svc.sessions());
   ipcMain.handle("inbox:upload", (_e, req: any) => svc.upload(req ?? {}));

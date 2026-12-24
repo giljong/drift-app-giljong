@@ -195,6 +195,13 @@ export type ArtifactCard = BoardCardBase & {
   minimized?: boolean;
 };
 
+/** A task of the personal AI workspace. Its content lives in the task store. */
+export type TaskCard = BoardCardBase & {
+  kind: "task";
+  taskId: string;
+  title: string;
+};
+
 /**
  * Editable markdown journal memo on the board.
  * Body is stored in the journal file store — board snapshot keeps noteId only.
@@ -224,6 +231,8 @@ export type WebCard = BoardCardBase & {
   zoom?: number;
   /** Claude may drive this page (MCP web_* tools). Reset to off on restore. */
   aiAllowed?: boolean;
+  /** A QA reviewer's own browser: separate in-memory profile, not restored. */
+  isolated?: boolean;
 };
 
 /**
@@ -296,7 +305,8 @@ export type BoardCard =
   | ArtifactCard
   | JournalCard
   | WebCard
-  | PdfCard;
+  | PdfCard
+  | TaskCard;
 
 export type BoardCamera = {
   x: number;
@@ -318,7 +328,8 @@ export type BoardFocus = {
     | "artifact"
     | "journal"
     | "web"
-    | "pdf";
+    | "pdf"
+    | "task";
   cardId: string;
   tabId?: string;
 } | null;

@@ -13,10 +13,15 @@ import {
   detectAgentCli,
   hasCodexSession,
   isAgentSessionId,
+  quoteForShell,
+  resolveWindowsCli,
+  shellCall,
+  windowsRelayWrapper,
   resumableSessionId,
   mergeGeminiHooks,
   type AgentKind,
 } from "./agent-cli";
+import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -272,8 +277,6 @@ export type ClaudeUsagePayload = {
 type ClaudeHostDeps = {
   hooksDir: () => string;
   userDataDir: () => string;
-  /** Resolve shell size prefs for Windows. */
-  localShellKind?: () => "powershell" | "cmd" | "gitbash" | undefined;
   onHook: (payload: ClaudeHookPayload) => void;
   onUsage: (payload: ClaudeUsagePayload) => void;
   /** Write into a Claude tab's PTY (bracketed paste + Enter). */
@@ -307,6 +310,14 @@ type ClaudeHostDeps = {
   askChannel?: (fromCardId: string, body: unknown) => Promise<{ result: string } | { error: string }>;
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
   flowTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
+  /** One MCP message from a personal-workspace task session (electron/tasks). */
+  taskRpc?: (token: string, msg: Record<string, unknown>) => Promise<object | null>;
+};
+
+/** A task session: Drift's task tools and flags instead of the normal card setup. */
+export type TaskSessionInput = {
+  prompt: string;
+  build: (port: number) => TaskLaunch;
 };
 
 const STATUSLINE_RELAY_SOURCE = `const http = require("node:http");
@@ -491,10 +502,10 @@ function claudeProjectsDir(): string {
   return path.join(os.homedir(), ".claude", "projects");
 }
 
-export function hasClaudeTranscript(sessionId: string): boolean {
+export function hasClaudeTranscript(sessionId: string, configDir?: string): boolean {
   if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return false;
   try {
-    const root = claudeProjectsDir();
+    const root = configDir ? path.join(configDir, "projects") : claudeProjectsDir();
     if (!existsSync(root)) return false;
     return readdirSync(root).some((dir) =>
       existsSync(path.join(root, dir, `${sessionId}.jsonl`))
@@ -637,15 +648,17 @@ export function detectClaudeCli(): ClaudeCliDetect {
   const env = localShellEnv();
   try {
     const which = process.platform === "win32" ? "where" : "which";
-    const out = execFileSync(which, ["claude"], {
+    const lines = execFileSync(which, ["claude"], {
       encoding: "utf8",
       timeout: 5000,
       env,
     })
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .find(Boolean);
-    if (out && isExecutableFile(out, env)) {
+      .filter(Boolean);
+    const out = process.platform === "win32" ? resolveWindowsCli(lines) : lines[0];
+    // An npm install resolves to a script, which only runs through node.
+    if (out && (/\.[cm]?js$/i.test(out) || isExecutableFile(out, env))) {
       cachedClaudeCli = { ok: true, path: out, source: "path" };
       return cachedClaudeCli;
     }
@@ -685,7 +698,14 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       /* first run */
     }
     if (current !== AGENT_HOOK_RELAY_SOURCE) writeFileSync(dest, AGENT_HOOK_RELAY_SOURCE, "utf8");
-    return dest;
+    return process.platform === "win32" ? writeRelayWrapper(dest) : dest;
+  }
+
+  /** Windows: `<name>.cmd` beside a relay script; returns its path. */
+  function writeRelayWrapper(scriptPath: string): string {
+    const wrapper = scriptPath.replace(/\.cjs$/, ".cmd");
+    writeFileSync(wrapper, windowsRelayWrapper(path.basename(scriptPath)), "utf8");
+    return wrapper;
   }
 
   /** Add Drift's hook to ~/.gemini/settings.json (kept alongside the user's own). */
@@ -728,11 +748,16 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     const dest = path.join(deps.userDataDir(), "claude-statusline-relay.cjs");
     mkdirSync(path.dirname(dest), { recursive: true });
     writeFileSync(dest, STATUSLINE_RELAY_SOURCE, "utf8");
-    return dest;
+    return process.platform === "win32" ? writeRelayWrapper(dest) : dest;
   }
 
-  function writeMcpConfig(cardId: string): string {
+  function writeMcpConfig(cardId: string, task?: TaskLaunch): string {
     const dir = ensureHooksDir();
+    if (task) {
+      const file = path.join(dir, `${cardId}.mcp.json`);
+      writeFileSync(file, JSON.stringify({ mcpServers: { [TASK_MCP]: { type: "http", url: task.mcpUrl } } }), "utf8");
+      return file;
+    }
     const script = mcpScriptPath();
     const file = path.join(dir, `${cardId}.mcp.json`);
     writeFileSync(
@@ -756,14 +781,30 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     return file;
   }
 
-  function quoteForShell(p: string): string {
+  /**
+   * Statusline command. The card's port / id come from the PTY environment.
+   * Claude Code on Windows runs it in Git Bash (or PowerShell without Git): a
+   * bare forward-slash path to the .cmd wrapper works in both.
+   */
+  function statuslineCommand(cardId: string): string {
+    const relay = statuslineScriptPath();
     if (process.platform === "win32") {
-      return `'${p.replace(/'/g, "''")}'`;
+      const p = relay.replace(/\\/g, "/");
+      return /^[\w:/.\-]+$/.test(p) ? p : `"${p}"`;
     }
-    return `'${p.replace(/'/g, `'\\''`)}'`;
+    return `ELECTRON_RUN_AS_NODE=1 DRIFT_HOOK_PORT=${hookPort} DRIFT_CARD_ID=${quoteForShell(cardId)} ${quoteForShell(process.execPath)} ${quoteForShell(relay)}`;
   }
 
-  function writeHookSettings(cardId: string): string {
+  /** Env every agent PTY gets: how its hooks find this Drift and card. */
+  function cardEnv(cardId: string): Record<string, string> {
+    return {
+      DRIFT_HOOK_PORT: String(hookPort),
+      DRIFT_CARD_ID: cardId,
+      ...(process.platform === "win32" ? { DRIFT_EXEC: process.execPath } : {}),
+    };
+  }
+
+  function writeHookSettings(cardId: string, task?: TaskLaunch): string {
     const dir = ensureHooksDir();
     const hook = [
       {
@@ -772,27 +813,23 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         timeout: 3,
       },
     ];
-    const statusline = statuslineScriptPath();
-    // Claude Code runs statusLine with JSON on stdin (rate_limits, context_window).
-    const statusCmd =
-      process.platform === "win32"
-        ? `set ELECTRON_RUN_AS_NODE=1&& set DRIFT_HOOK_PORT=${hookPort}&& set DRIFT_CARD_ID=${cardId}&& "${process.execPath}" "${statusline}"`
-        : `ELECTRON_RUN_AS_NODE=1 DRIFT_HOOK_PORT=${hookPort} DRIFT_CARD_ID=${quoteForShell(cardId)} ${quoteForShell(process.execPath)} ${quoteForShell(statusline)}`;
     const file = path.join(dir, `${cardId}.json`);
     writeFileSync(
       file,
       JSON.stringify({
-        permissions: {
-          allow: [
-            "mcp__drift",
-            "mcp__drift__*",
-            "mcp__drift__list_sessions",
-            "mcp__drift__send_to_session",
-          ],
-        },
+        permissions: task
+          ? { allow: task.allow, ...(task.deny.length ? { deny: task.deny } : {}) }
+          : {
+              allow: [
+                "mcp__drift",
+                "mcp__drift__*",
+                "mcp__drift__list_sessions",
+                "mcp__drift__send_to_session",
+              ],
+            },
         statusLine: {
           type: "command",
-          command: statusCmd,
+          command: statuslineCommand(cardId),
           // Keep rate_limits flowing after the first API reply, even while idle.
           refreshInterval: 30,
         },
@@ -825,12 +862,13 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     cardId: string,
     sessionId: string,
     claudePath: string,
-    extra?: { initialPrompt?: string; addDirs?: string[] }
+    extra?: { initialPrompt?: string; addDirs?: string[]; task?: TaskLaunch }
   ): string {
-    const settings = writeHookSettings(cardId);
-    const mcp = writeMcpConfig(cardId);
+    const task = extra?.task;
+    const settings = writeHookSettings(cardId, task);
+    const mcp = writeMcpConfig(cardId, task);
     const sid = /^[0-9a-f-]{36}$/i.test(sessionId) ? sessionId : randomUUID();
-    const sessionFlag = hasClaudeTranscript(sid)
+    const sessionFlag = hasClaudeTranscript(sid, task?.configDir)
       ? `--resume ${sid}`
       : `--session-id ${sid}`;
     const addDirs = (extra?.addDirs || [])
@@ -839,11 +877,18 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       .join("");
     // Kickoff prompt as the positional arg: submitted once Claude is ready, so
     // nothing races the TUI startup. Kept single-line by callers.
-    const prompt = extra?.initialPrompt?.replace(/[\r\n]+/g, " ").trim();
+    // Task briefs keep their line breaks; the PowerShell / POSIX quoting carries them.
+    const prompt = (
+      task ? extra?.initialPrompt : extra?.initialPrompt?.replace(/[\r\n]+/g, " ")
+    )?.trim();
     // "--" ends option parsing: --add-dir / --mcp-config are variadic and
     // would otherwise swallow the prompt as another path.
     const promptArg = prompt ? ` -- ${quoteForShell(prompt)}` : "";
-    return `${quoteForShell(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)} --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}${addDirs}${promptArg}`;
+    // The board prompt tells Claude to ask which QA tool to use; a task has its own brief.
+    const role = task
+      ? task.args.map((a) => ` ${quoteForShell(a)}`).join("")
+      : ` --append-system-prompt ${quoteForShell(DRIFT_SYSTEM_PROMPT)}`;
+    return `${shellCall(claudePath)} ${sessionFlag} --settings ${quoteForShell(settings)} --mcp-config ${quoteForShell(mcp)}${role}${addDirs}${promptArg}`;
   }
 
   async function handleHookPost(
@@ -1043,6 +1088,36 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     }
   }
 
+  /** MCP over HTTP (JSON replies, no event stream) for task sessions. */
+  async function handleTaskRpc(token: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== "POST" || !deps.taskRpc) {
+      res.writeHead(405, { Allow: "POST" });
+      res.end();
+      return;
+    }
+    try {
+      const body: unknown = JSON.parse((await readBody(req)) || "{}");
+      const list = Array.isArray(body) ? body : [body];
+      const replies: object[] = [];
+      for (const m of list) {
+        const r = m && typeof m === "object" ? await deps.taskRpc(token, m as Record<string, unknown>) : null;
+        if (r) replies.push(r);
+      }
+      if (!replies.length) {
+        res.writeHead(202);
+        res.end();
+        return;
+      }
+      sendJson(res, 200, Array.isArray(body) ? replies : replies[0]);
+    } catch (err) {
+      sendJson(res, 400, {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32700, message: err instanceof Error ? err.message : String(err) },
+      });
+    }
+  }
+
   function startServer(): Promise<number> {
     if (server && hookPort) return Promise.resolve(hookPort);
     return new Promise((resolve, reject) => {
@@ -1062,6 +1137,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         const hookMatch = url.pathname.match(/^\/hook\/([^/]+)$/);
         if (hookMatch && req.method === "POST") {
           void handleHookPost(decodeURIComponent(hookMatch[1]!), req, res);
+          return;
+        }
+        const taskMatch = url.pathname.match(/^\/task\/([\w-]+)$/);
+        if (taskMatch) {
+          void handleTaskRpc(taskMatch[1]!, req, res);
           return;
         }
         const mcpMatch = url.pathname.match(/^\/mcp\/([^/]+)\/([^/]+)$/);
@@ -1099,6 +1179,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     addDirs?: string[];
     /** Run Codex / Gemini instead of Claude. */
     agent?: AgentKind;
+    task?: TaskSessionInput;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
@@ -1122,25 +1203,23 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       input.sessionId && /^[0-9a-f-]{36}$/i.test(input.sessionId)
         ? input.sessionId
         : randomUUID();
+    const task = input.task?.build(hookPort);
     const command = buildClaudeCommand(input.cardId, sessionId, cli.path, {
-      initialPrompt: input.initialPrompt,
+      initialPrompt: input.task ? input.task.prompt : input.initialPrompt,
       addDirs: input.addDirs,
+      ...(task ? { task } : {}),
     });
     try {
       const backend = createLocalPty({
         cwd,
         cols: input.cols,
         rows: input.rows,
-        shellKind:
-          process.platform === "win32"
-            ? deps.localShellKind?.() ?? "powershell"
-            : undefined,
+        // The command line is written for PowerShell on Windows; cmd and Git
+        // Bash cards can't start one (see createLocalPty).
+        shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: {
-          DRIFT_HOOK_PORT: String(hookPort),
-          DRIFT_CARD_ID: input.cardId,
-        },
+        env: { ...cardEnv(input.cardId), ...task?.env },
       });
       return {
         ok: true,
@@ -1170,6 +1249,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     initialPrompt?: string;
     addDirs?: string[];
     agent: AgentKind;
+    task?: TaskSessionInput;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
     | { ok: false; error: string }
@@ -1189,17 +1269,21 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         /* status falls back to idle; the card still works */
       }
     }
+    const task = input.task?.build(hookPort);
     const saved = isAgentSessionId(input.sessionId) ? input.sessionId : "";
     // Codex: only resume ids it has on disk (a card closed before its first
     // prompt never got one). Gemini resolves the id itself.
     const resumeId =
-      saved && (input.agent === "gemini" || hasCodexSession(saved)) ? saved : undefined;
+      saved && (input.agent === "gemini" || hasCodexSession(saved, undefined, task?.env.CODEX_HOME)) ? saved : undefined;
     const command = buildAgentCommand({
       agent: input.agent,
       cliPath: cli.path,
-      hookCommand,
+      // Codex reports a task's state itself (OSC 7501, see tasks/launch.ts), so
+      // unattended tasks don't stop at its "review these hooks" screen.
+      hookCommand: task ? "" : hookCommand,
       resumeId,
-      initialPrompt: resumeId ? undefined : input.initialPrompt,
+      initialPrompt: input.task ? input.task.prompt : resumeId ? undefined : input.initialPrompt,
+      ...(task ? { extraArgs: task.args, multiline: true } : {}),
       addDirs: input.addDirs?.filter((d) => d && existsSync(d)),
     });
     try {
@@ -1207,16 +1291,12 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         cwd,
         cols: input.cols,
         rows: input.rows,
-        shellKind:
-          process.platform === "win32"
-            ? deps.localShellKind?.() ?? "powershell"
-            : undefined,
+        // The command line is written for PowerShell on Windows; cmd and Git
+        // Bash cards can't start one (see createLocalPty).
+        shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: {
-          DRIFT_HOOK_PORT: String(hookPort),
-          DRIFT_CARD_ID: input.cardId,
-        },
+        env: { ...cardEnv(input.cardId), ...task?.env },
       });
       agentByCard.set(input.cardId, input.agent);
       lastStatus.delete(input.cardId);

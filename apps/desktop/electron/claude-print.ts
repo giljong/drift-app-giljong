@@ -1,3 +1,4 @@
+import { cliSpawnArgs } from "./agent-cli";
 import { spawn } from "node:child_process";
 import os from "node:os";
 import { localShellEnv } from "@drift/host-local";
@@ -38,8 +39,7 @@ export async function runClaudePrint(opts: {
 
   return new Promise((resolve) => {
     const child = spawn(
-      cli.path,
-      [
+      ...cliSpawnArgs(cli.path, [
         "-p",
         "--output-format",
         "text",
@@ -55,7 +55,7 @@ export async function runClaudePrint(opts: {
         "dontAsk",
         "--permission-prompts",
         "none",
-      ],
+      ]),
       {
         cwd,
         env,

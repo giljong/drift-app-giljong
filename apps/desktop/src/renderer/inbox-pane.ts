@@ -7,6 +7,8 @@ import { renderMarkdown } from "./markdown.js";
 import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
+import { t } from "./i18n.js";
+import type { TaskOrigin } from "../shared/task-core.js";
 
 const CHANNELS = ["aos", "ios", "web", "back"] as const;
 type Channel = (typeof CHANNELS)[number];
@@ -67,6 +69,8 @@ export type InboxPane = {
   dropOnCard: (entryId: string, cardId: string, run: boolean) => Promise<void>;
   /** ⌘F: 미리보기 창이 열려 있으면 본문 찾기를 열고 true */
   find: () => boolean;
+  /** 개인 업무 상태가 바뀜 */
+  refreshLinked: () => void;
 };
 
 export function mountInboxPane(opts: {
@@ -80,6 +84,11 @@ export function mountInboxPane(opts: {
   /** 보드에서 그 카드로 옮겨 포커스 */
   focusCard: (cardId: string) => void;
   readFile: (p: string) => Promise<{ kind: string; content?: string } | { error: string }>;
+  /** 개인 AI 팀에 맡기기 (tasks-ui.ts 의 새 업무 칸을 채운다) */
+  delegate: (seed: { goal: string; cwd?: string; origin: TaskOrigin }) => void;
+  /** 이 지시서로 만든 개인 업무 */
+  linkedTask: (entryId: string) => { id: string; status: string } | null;
+  openTask: (taskId: string) => void;
 }): InboxPane {
   const api = window.cursorTerm.inbox;
   let st: State | null = null;
@@ -518,6 +527,7 @@ export function mountInboxPane(opts: {
         <div class="ib-actions">
           <button type="button" class="ib-run" data-ib-run title="입력칸에 넣고 바로 보냅니다" ${cur ? "" : "disabled"}>${icons.play(13)}실행</button>
           <button type="button" class="ib-put" data-ib-put title="입력칸에만 넣습니다" ${cur ? "" : "disabled"}>넣기만</button>
+          <span data-ib-linked class="ib-linked">${linkedHtml(e.id)}</span>
         </div>
       </div>`;
     stageEl.querySelectorAll<HTMLButtonElement>("[data-card]").forEach((b) => {
@@ -528,9 +538,26 @@ export function mountInboxPane(opts: {
     markTarget(cur);
     (stageEl.querySelector("[data-ib-run]") as HTMLButtonElement).onclick = () => void deliver(true);
     (stageEl.querySelector("[data-ib-put]") as HTMLButtonElement).onclick = () => void deliver(false);
+    (stageEl.querySelector("[data-ib-linked]") as HTMLElement).onclick = (ev) => {
+      const b = (ev.target as HTMLElement).closest("button");
+      if (!b) return;
+      if (b.dataset.ibTask) return opts.openTask(b.dataset.ibTask);
+      opts.delegate({
+        goal: e.parts.map((p) => p.text.replace(/^---[\s\S]*?---\s*/, "").trim()).join("\n\n"),
+        cwd: e.chs.map((c) => st?.prefs.lastCwdByChannel[c]).find(Boolean),
+        origin: { kind: "inbox", entryId: e.id, channel: e.chs.join(", "), title: e.title, from: e.from, ...(e.chs[0] ? { replyTo: e.chs[0] } : {}) },
+      });
+    };
     (stageEl.querySelector("[data-ib-copy]") as HTMLButtonElement).onclick = () =>
       void copyText(e.parts.map((p) => p.text.trim()).join("\n\n")).then((ok) =>
         showToast(ok ? "복사했습니다" : "복사하지 못했습니다", ok ? "ok" : "error"));
+  }
+
+  function linkedHtml(entryId: string): string {
+    const x = opts.linkedTask(entryId);
+    return x
+      ? `<button type="button" class="ib-put" data-ib-task="${esc(x.id)}" title="${esc(t("inbox.linkedOpen"))}">${icons.bot(13)}${esc(t("inbox.linked", { status: x.status }))}</button>`
+      : `<button type="button" class="ib-put" title="${esc(t("inbox.delegateTip"))}">${icons.bot(13)}${esc(t("inbox.delegate"))}</button>`;
   }
 
   function renderSentStage() {
@@ -1005,6 +1032,10 @@ export function mountInboxPane(opts: {
     openSend,
     mountSettings,
     find: openFind,
+    refreshLinked() {
+      const host = stageEl.querySelector<HTMLElement>("[data-ib-linked]");
+      if (host && selId) host.innerHTML = linkedHtml(selId);
+    },
     async dropOnCard(entryId, cardId, run) {
       opts.stageHost.classList.remove("is-dnd");
       const e = st?.entries.find((x) => x.id === entryId);

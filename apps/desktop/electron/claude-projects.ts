@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { gitOut as git } from "./git-worker";
 
 export type ClaudeProjectFolder = {
   path: string;
@@ -73,20 +74,27 @@ function normPath(p: string): string {
   return path.resolve(p).toLowerCase();
 }
 
-function git(
-  cwd: string,
-  args: string[]
-): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["-C", cwd, ...args],
-      { windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
-      (err, out) => {
-        resolve(err ? null : String(out ?? ""));
-      }
-    );
-  });
+type GitPlace = { root: string; gitDir: string };
+const NO_GIT_TTL_MS = 30_000;
+const places = new Map<string, { at: number; place: GitPlace | null }>();
+
+/**
+ * Repo root and git dir of a folder. They almost never move, so the answer is
+ * kept while the git dir exists; "not a repository" is asked again after 30 s.
+ */
+async function gitPlace(cwd: string): Promise<GitPlace | null> {
+  const key = normPath(cwd);
+  const hit = places.get(key);
+  if (hit) {
+    if (hit.place ? existsSync(hit.place.gitDir) : Date.now() - hit.at < NO_GIT_TTL_MS && !existsSync(path.join(cwd, ".git"))) {
+      return hit.place;
+    }
+  }
+  const out = await git(cwd, ["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+  const [root, gitDir] = (out ?? "").split(/\r?\n/).map((l) => l.trim());
+  const place = root && gitDir && existsSync(root) ? { root: path.resolve(root), gitDir: path.resolve(gitDir) } : null;
+  places.set(key, { at: Date.now(), place });
+  return place;
 }
 
 function parsePorcelainWorktrees(
@@ -152,10 +160,9 @@ export function readGitOp(gitDir: string): GitOp | undefined {
 }
 
 async function attachGitMeta(folder: ClaudeProjectFolder): Promise<void> {
-  const [out, gitDir] = await Promise.all([
-    git(folder.path, ["status", "--porcelain=v2", "--branch"]),
-    git(folder.path, ["rev-parse", "--absolute-git-dir"]),
-  ]);
+  const place = await gitPlace(folder.path);
+  if (!place) return;
+  const out = await git(folder.path, ["status", "--porcelain=v2", "--branch"]);
   if (out == null) return;
   const st = parseStatusV2(out);
   folder.changes = st.changes;
@@ -168,7 +175,7 @@ async function attachGitMeta(folder: ClaudeProjectFolder): Promise<void> {
   } else if (st.head && !folder.branch) {
     folder.branch = st.head;
   }
-  const op = gitDir?.trim() ? readGitOp(gitDir.trim()) : undefined;
+  const op = readGitOp(place.gitDir);
   if (op) folder.op = op;
 }
 
@@ -220,9 +227,21 @@ export function worktreeTargetDir(repo: string, branch: string): string {
 /**
  * List Claude-known folders + extra board cwds, expanded with worktrees.
  */
-export async function listClaudeProjectFolders(
+export function listClaudeProjectFolders(
   extraCwds: string[] = []
 ): Promise<ClaudeProjectFolder[]> {
+  // Several cards finishing together ask for the same list.
+  const key = JSON.stringify(extraCwds);
+  const running = listing.get(key);
+  if (running) return running;
+  const next = readProjectFolders(extraCwds).finally(() => listing.delete(key));
+  listing.set(key, next);
+  return next;
+}
+
+const listing = new Map<string, Promise<ClaudeProjectFolder[]>>();
+
+async function readProjectFolders(extraCwds: string[]): Promise<ClaudeProjectFolder[]> {
   const fromJson = readClaudeJsonProjects();
   const seen = new Map<string, ClaudeProjectFolder>();
 
@@ -247,7 +266,7 @@ export async function listClaudeProjectFolders(
   // For every path that is (or is inside) a git repo, expand worktrees from the root.
   const rootPaths: string[] = [];
   const resolved = await Promise.all(
-    [...seen.values()].map((folder) => resolveGitRoot(folder.path))
+    [...seen.values()].map(async (folder) => (await gitPlace(folder.path))?.root ?? null)
   );
   for (const root of resolved) {
     if (root && !rootPaths.some((r) => normPath(r) === normPath(root))) {

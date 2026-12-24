@@ -1,0 +1,176 @@
+/**
+ * Task tools, served to AI sessions over MCP (streamable HTTP, JSON replies).
+ * One implementation for every CLI. Each role gets only the tools it can use:
+ * a shorter list costs fewer tokens and rules out misuse.
+ */
+import { isQaRole, type TaskRole } from "../../src/shared/task-core";
+
+type Schema = Record<string, unknown>;
+export type ToolDef = { name: string; description: string; inputSchema: Schema };
+
+const str = (description?: string): Schema => ({ type: "string", ...(description ? { description } : {}) });
+const strs = (description?: string): Schema => ({ type: "array", items: { type: "string" }, ...(description ? { description } : {}) });
+const obj = (properties: Schema, required: string[] = []): Schema => ({ type: "object", properties, required });
+
+const TASK_GET: ToolDef = {
+  name: "task_get",
+  description: "Read your task brief again (only if you lost it).",
+  inputSchema: obj({}),
+};
+const TASK_REPORT: ToolDef = {
+  name: "task_report",
+  description: "Finish your task with its result. Call once, when everything is done.",
+  inputSchema: obj(
+    {
+      outcome: { type: "string", enum: ["done", "blocked", "failed"] },
+      summary: str("What was done and what the reader needs to know"),
+      changed_files: strs(),
+      artifacts: strs("Files or URLs produced"),
+      checks: strs("Checks you ran, with real results"),
+      unverified: strs("What you could not check, and why"),
+    },
+    ["outcome", "summary"]
+  ),
+};
+const TASK_DELEGATE: ToolDef = {
+  name: "task_delegate",
+  description: "Give parts of the task to other AI sessions. Send all parts in one call, then end your turn.",
+  inputSchema: obj(
+    {
+      tasks: {
+        type: "array",
+        items: obj(
+          {
+            key: str("Short name for depends_on"),
+            title: str(),
+            goal: str("Self-contained; the AI sees nothing else"),
+            done_criteria: strs(),
+            role: { type: "string", enum: ["implement", "research", "review"] },
+            scope: strs("Files/folders it may change. Overlapping scopes run one after another."),
+            materials: strs("Paths to read first"),
+            depends_on: strs("Keys or task ids that must finish first"),
+            agent: { type: "string", enum: ["claude", "codex", "gemini"] },
+            profile: str("Profile id, instead of agent"),
+            workspace: { type: "string", enum: ["shared", "worktree"], description: "worktree: own branch, you merge it" },
+          },
+          ["goal", "done_criteria"]
+        ),
+      },
+    },
+    ["tasks"]
+  ),
+};
+const TASK_ASK: ToolDef = {
+  name: "task_ask",
+  description: "Ask a question you cannot settle yourself, then end your turn. The answer arrives as a message.",
+  inputSchema: obj({ to: str('"user", "lead" or a task id'), text: str() }, ["to", "text"]),
+};
+const TASK_MESSAGE: ToolDef = {
+  name: "task_message",
+  description: "Send a message to another AI of this task (an answer, a hand-over, a request for rework).",
+  inputSchema: obj({ to: str('"lead" or a task id'), text: str() }, ["to", "text"]),
+};
+const TASK_PROPOSE: ToolDef = {
+  name: "task_propose",
+  description: "Suggest separate work for later. The user decides; do not start it.",
+  inputSchema: obj({ title: str(), reason: str() }, ["title"]),
+};
+const QA_REPORT: ToolDef = {
+  name: "qa_report",
+  description: "Finish the review with a verdict and its evidence.",
+  inputSchema: obj(
+    {
+      verdict: { type: "string", enum: ["pass", "fail", "unverified", "error"] },
+      summary: str(),
+      cases: {
+        type: "array",
+        items: obj({ name: str(), result: { type: "string", enum: ["pass", "fail", "skipped"] }, evidence: str() }, ["name", "result"]),
+      },
+      defects: {
+        type: "array",
+        items: obj(
+          {
+            title: str(),
+            severity: { type: "string", enum: ["high", "medium", "low"] },
+            steps: str(),
+            expected: str(),
+            actual: str(),
+            evidence: str(),
+            cause: str("Likely cause"),
+          },
+          ["title", "severity", "steps", "expected", "actual"]
+        ),
+      },
+      unverified: strs(),
+      evidence: strs("Paths of logs, screenshots, scripts"),
+    },
+    ["verdict", "summary", "cases"]
+  ),
+};
+
+/** Drift's board browser (electron/web-ai.ts), limited to the reviewer's own card. */
+const WEB_TOOLS: ToolDef[] = [
+  { name: "web_open", description: "Open a http(s) URL in your own isolated browser card.", inputSchema: obj({ url: str() }, ["url"]) },
+  { name: "web_snapshot", description: "Interactive elements (with ref) and visible text of the page.", inputSchema: obj({}) },
+  { name: "web_screenshot", description: "Picture of the page; saved as evidence.", inputSchema: obj({}) },
+  { name: "web_viewport", description: "Resize the page, e.g. 390 wide for a phone.", inputSchema: obj({ width: { type: "number" }, height: { type: "number" } }, ["width"]) },
+  { name: "web_click", description: "Click a ref from web_snapshot, or x,y from web_screenshot.", inputSchema: obj({ ref: { type: "number" }, x: { type: "number" }, y: { type: "number" } }) },
+  { name: "web_type", description: "Type into a field.", inputSchema: obj({ text: str(), ref: { type: "number" }, clear: { type: "boolean" }, submit: { type: "boolean" } }, ["text"]) },
+  { name: "web_key", description: "Press Enter, Tab, Escape, arrows, PageDown…", inputSchema: obj({ key: str() }, ["key"]) },
+  { name: "web_scroll", description: "Scroll by dy pixels, or to top / bottom.", inputSchema: obj({ dy: { type: "number" }, to: { type: "string", enum: ["top", "bottom"] } }) },
+];
+
+export function toolsFor(role: TaskRole, delegation: boolean): ToolDef[] {
+  if (role === "qa-ui") return [QA_REPORT, TASK_ASK, TASK_GET, ...WEB_TOOLS];
+  if (isQaRole(role)) return [QA_REPORT, TASK_ASK, TASK_GET];
+  const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET];
+  if (role !== "lead") return [...base, TASK_MESSAGE];
+  return delegation ? [TASK_DELEGATE, ...base, TASK_MESSAGE] : base;
+}
+
+export type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };
+
+type Rpc = { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
+
+/**
+ * One JSON-RPC message. Null = a notification (no reply body).
+ * `onMeta`: the caller's request metadata (Codex sends its session id there).
+ */
+export async function handleRpc(
+  msg: Rpc,
+  ctx: {
+    tools: ToolDef[] | null;
+    call: (name: string, args: unknown) => Promise<ToolResult>;
+    onMeta?: (meta: Record<string, unknown>) => void;
+  }
+): Promise<object | null> {
+  if (msg.id === undefined || msg.id === null) return null;
+  const reply = (result: unknown) => ({ jsonrpc: "2.0", id: msg.id, result });
+  const params = msg.params ?? {};
+  if (msg.method === "initialize") {
+    return reply({
+      protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
+      capabilities: { tools: {} },
+      serverInfo: { name: "drift_tasks", version: "1.0.0" },
+    });
+  }
+  if (msg.method === "ping") return reply({});
+  if (msg.method === "tools/list") {
+    // Claude Code defers MCP tools behind a search; these few are always needed.
+    return reply({ tools: (ctx.tools ?? []).map((x) => ({ ...x, _meta: { "anthropic/alwaysLoad": true } })) });
+  }
+  if (msg.method === "tools/call") {
+    const meta = params._meta;
+    if (meta && typeof meta === "object") ctx.onMeta?.(meta as Record<string, unknown>);
+    const name = String(params.name ?? "");
+    const r: ToolResult = !ctx.tools
+      ? { error: "This session is no longer attached to a Drift task." }
+      : ctx.tools.some((t) => t.name === name)
+        ? await ctx.call(name, params.arguments)
+        : { error: `Unknown tool ${name}` };
+    const content: object[] = [{ type: "text", text: r.error ? `Error: ${r.error}` : r.text ?? "" }];
+    if (r.image) content.push({ type: "image", ...r.image });
+    return reply({ content, ...(r.error ? { isError: true } : {}) });
+  }
+  return { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } };
+}

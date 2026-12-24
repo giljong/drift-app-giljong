@@ -73,7 +73,9 @@ import {
 import { mountPotomonTab, type PotomonTab } from "./potomon-tab.js";
 import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { mountAutomationsPane } from "./automations-pane.js";
-import { mountRailLayout, type RailController } from "./rail-layout.js";
+import { mountRailLayout, type RailController, type RailNavId, type WorkMode } from "./rail-layout.js";
+import { mountTaskSettings } from "./tasks-settings.js";
+import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
@@ -311,6 +313,7 @@ type NavId =
   | "flows"
   | "automations"
   | "inbox"
+  | "tasks"
   | "meetings"
   | "journal"
   | "potomon"
@@ -334,6 +337,10 @@ app.innerHTML = `
         <button type="button" class="chrome-btn" id="btn-toggle-nav" data-i18n-title="chrome.toggleNav" data-shortcut="toggle-nav" title="Toggle sidebar" aria-label="Toggle sidebar" aria-pressed="true">
           ${icons.panelLeft(16)}
         </button>
+        <div class="mode-switch" role="group" data-i18n-aria-label="mode.label" aria-label="Work mode">
+          <button type="button" data-mode-btn="personal" data-i18n-title="mode.personalTip" aria-pressed="false"><span data-i18n="mode.personal">Personal</span><em data-mode-badge="personal"></em></button>
+          <button type="button" data-mode-btn="team" data-i18n-title="mode.teamTip" aria-pressed="true"><span data-i18n="mode.team">Team</span><em data-mode-badge="team"></em></button>
+        </div>
         <div class="strip-metric" id="strip-cpu" data-i18n-title="strip.cpuTitle" title="CPU load">
           <span class="strip-metric-ico ok">${icons.cpu(13)}</span>
           <span class="strip-metric-label" id="strip-cpu-label">CPU</span>
@@ -382,6 +389,7 @@ app.innerHTML = `
           </button>
           <div class="rail-group">
             <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
+            <button type="button" class="rail-btn rail-off" data-nav="tasks" data-i18n-title="nav.tasks" title="Tasks" aria-label="Tasks">${icons.list(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
             <button type="button" class="rail-btn" data-nav="projects" data-i18n-title="nav.projects" title="Projects" aria-label="Projects">${icons.bot(17)}</button>
             <button type="button" class="rail-btn" data-nav="files" data-i18n-title="nav.files" title="Files" aria-label="Files">${icons.folder(17)}</button>
@@ -605,6 +613,7 @@ app.innerHTML = `
         </section>
 
         <section class="nav-view hidden" data-view="inbox" id="inbox-list-host"></section>
+        <section class="nav-view hidden" data-view="tasks" id="tasks-list-host"></section>
 
         <section class="nav-view hidden" data-view="meetings">
           <div class="sidebar-tools">
@@ -684,6 +693,7 @@ app.innerHTML = `
           <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
           <div class="inbox-stage git-stage" id="git-stage"></div>
+          <div class="inbox-stage task-stage" id="task-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -730,6 +740,10 @@ app.innerHTML = `
           <button type="button" class="settings-side-item" data-settings-cat="inbox">
             <span class="settings-side-ico" aria-hidden="true">${icons.inbox(15)}</span>
             <span>수신함</span>
+          </button>
+          <button type="button" class="settings-side-item" data-settings-cat="tasks">
+            <span class="settings-side-ico" aria-hidden="true">${icons.bot(15)}</span>
+            <span data-i18n="task.set.title">AI team</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="permissions">
             <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
@@ -947,6 +961,7 @@ app.innerHTML = `
         </div>
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
+        <div class="settings-pane hidden" data-settings-pane="tasks" id="settings-tasks"></div>
 
         <div class="settings-pane hidden" data-settings-pane="permissions">
           <div class="settings-about" id="settings-perms"></div>
@@ -1437,6 +1452,7 @@ function applyUiLocale(): void {
   }
   updateSessionEmpty();
   board?.syncEmpty();
+  tasksUi?.relabel();
 }
 
 async function applyLocale(next: AppLocale): Promise<void> {
@@ -2781,6 +2797,13 @@ board = createBoardPane(els.boardStage, {
     if (minimized) removeBroadcastMember(card.tabId);
     if (!minimized) activateTab(card.tabId);
   },
+  onTaskRender: (taskId, el) => tasksUi?.renderCard(taskId, el),
+  onTaskOpen(taskId) {
+    // The drawer shares its place with the team inbox and Git.
+    if (activeNav === "inbox") setNav("sessions");
+    tasksUi?.open(taskId);
+  },
+  getTaskFamilies: () => tasksUi?.families() ?? [],
   onCloseTerminal(tabId) {
     void closeTab(tabId);
   },
@@ -4242,7 +4265,13 @@ api.onWebAiRequest(({ reqId, type, payload }) => {
       if (type === "list") {
         result = board.listWebCardsForAi();
       } else if (type === "open") {
-        result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId);
+        result = board.openWebForAi(payload?.url, payload?.sourceCardId, payload?.cardId, payload?.isolated === true);
+      } else if (type === "resize") {
+        board.resizeWebForAi(String(payload?.cardId || ""), Number(payload?.width), Number(payload?.height));
+        result = { ok: true };
+      } else if (type === "paint") {
+        await board.paintWebForAi(String(payload?.cardId || ""), payload?.on === true);
+        result = { ok: true };
       } else if (type === "active") {
         board.webAiActive(String(payload?.cardId || ""));
       } else if (type === "cursor") {
@@ -4504,9 +4533,15 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "permissions" | "updates";
+type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "permissions" | "updates";
 
 let activeNav: NavId = "sessions";
+let workMode: WorkMode = "team";
+try {
+  if (localStorage.getItem("drift.mode") === "personal") workMode = "personal";
+} catch { /* 저장소를 못 읽으면 협업 모드 */ }
+let tasksUi: TasksUi | null = null;
+let taskSettings: ReturnType<typeof mountTaskSettings> | null = null;
 let settingsModalOpen = false;
 let navBeforeSettings: Exclude<NavId, "settings"> = "sessions";
 let settingsCategory: SettingsCategory = "general";
@@ -4557,6 +4592,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
       pane.classList.toggle("hidden", pane.dataset.settingsPane !== cat);
     });
   if (cat === "permissions") void renderSettingsPermissions();
+  if (cat === "tasks") void taskSettings?.show();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {
@@ -4651,6 +4687,88 @@ rail = mountRailLayout({
   pop: document.getElementById("rail-more-pop")!,
   getActive: () => (settingsModalOpen ? "settings" : activeNav),
   go: (id) => setNav(id),
+  mode: workMode,
+});
+syncModeSwitch();
+document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => {
+  b.onclick = () => setWorkMode(b.dataset.modeBtn as WorkMode);
+});
+
+// 개인 AI 작업실: 왼쪽 업무 목록 + 보드 업무 카드 + 오른쪽 상세 (tasks-ui.ts)
+tasksUi = mountTasksUi({
+  listHost: document.getElementById("tasks-list-host")!,
+  stageHost: document.getElementById("task-stage")!,
+  onBadge: (n) => {
+    rail?.setBadge("tasks", n);
+    setModeBadge("personal", n);
+  },
+  show: () => {
+    if (workMode !== "personal") setWorkMode("personal");
+    if (activeNav !== "tasks") setNav("tasks");
+  },
+  openSettings: () => openSettingsModal("tasks"),
+  pickFolder: (from) => api.pickDirectory({ title: t("claude.pickCwd"), defaultPath: from }),
+  defaultFolder: () => projectsRail?.getActiveCwd() || undefined,
+  openFile: (p) => {
+    void editorPane.openLocal(p).then((r) => {
+      if (!r.ok) showToast(t("task.evidence.missing"), "error", { detail: p });
+    });
+  },
+  openGit: (cwd) => {
+    tasksUi?.close();
+    gitPane?.open(cwd);
+  },
+  onOpenDrawer: () => gitPane?.close(),
+  showSessionCard: (cardId) => {
+    const card = board.findCard(cardId);
+    if (card?.kind !== "claude") return;
+    board.setMinimized(cardId, false);
+    board.bringToFront(cardId);
+    board.focusCard(cardId);
+    void focusClaudeTab(card.tabId);
+  },
+  settleSession: (cardId) => {
+    const card = board.findCard(cardId);
+    if (card?.kind === "claude" && card.agentStatus === "running") board.updateClaude(cardId, { agentStatus: "idle" });
+  },
+  retireSession: (cardId) => {
+    const card = board.findCard(cardId);
+    if (card?.kind === "claude" && card.minimized) void closeTab(card.tabId, { force: true });
+  },
+  board,
+  onChange: () => {
+    board.refreshLinks();
+    inboxPane?.refreshLinked();
+  },
+  limits: () => [
+    ...(claudeStripUsage?.fiveHour ? [{ label: `Claude ${t("claude.usage.fiveHour")}`, left: 100 - claudeStripUsage.fiveHour.usedPercent }] : []),
+    ...(claudeStripUsage?.sevenDay ? [{ label: `Claude ${t("claude.usage.sevenDay")}`, left: 100 - claudeStripUsage.sevenDay.usedPercent }] : []),
+    ...(codexUsage?.windows ?? []).map((w) => ({ label: "Codex", left: 100 - w.usedPercent })),
+  ],
+});
+taskSettings = mountTaskSettings(document.getElementById("settings-tasks")!, api.tasks, () => tasksUi?.setActive(true));
+
+// The engine asks for a session card; prompts and tools stay in the main process.
+api.tasks.onOpen((req) => {
+  void (async () => {
+    const existing = board.findCard(req.cardId);
+    if (existing?.kind === "claude") await closeTab(existing.tabId, { force: true });
+    // The request can overtake the event that draws the task's card.
+    for (let i = 0; i < 20 && !board.findTaskCard(req.taskId); i++) await new Promise((r) => setTimeout(r, 50));
+    const at = board.findTaskCard(req.taskId);
+    const used = board.getCards().filter((c) => c.kind === "claude" && c.minimized && at && Math.abs(c.x - at.x) < 8 && c.y > at.y).length;
+    const card = await openClaudeSession({
+      cwd: req.cwd,
+      agent: req.agent === "claude" ? undefined : req.agent,
+      sessionId: req.sessionId || undefined,
+      cardId: req.cardId,
+      title: `${req.taskId} ${req.title}`.slice(0, 60),
+      layout: { ...(at ? { x: at.x, y: at.y + at.h + 8 + used * 44 } : {}), minimized: true },
+      activate: false,
+    });
+    api.tasks.opened(req.reqId, card ? undefined : t("claude.openFailed"));
+    board.refreshLinks();
+  })();
 });
 
 // 수신함: 왼쪽 목록 + 가운데 미리보기 + 보내기 창 + 설정 › 수신함 (inbox-pane.ts)
@@ -4659,6 +4777,14 @@ inboxPane = mountInboxPane({
   stageHost: document.getElementById("inbox-stage")!,
   onBadge: (n) => {
     rail?.setBadge("inbox", n);
+    setModeBadge("team", n);
+  },
+  delegate: (seed) => tasksUi?.compose(seed),
+  linkedTask: (entryId) => tasksUi?.linkedTo(entryId) ?? null,
+  openTask: (id) => {
+    if (workMode !== "personal") setWorkMode("personal");
+    setNav("tasks");
+    tasksUi?.open(id);
   },
   openSettings: () => openSettingsModal("inbox"),
   show: () => setNav("inbox"),
@@ -4911,15 +5037,47 @@ window.cursorTerm.potomon.onEvent((ev, data) => {
 
 /** 껐다 켜도 돌아올 탭. 보드를 가리거나 임시로 뜨는 화면(회의·에이전트·설정·게임)은 뺀다. */
 const LAST_NAV_KEY = "drift.lastNav";
-const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox"]);
+const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox", "tasks"]);
 
 function restoreLastNav(): void {
   let saved: string | null = null;
   try {
     saved = localStorage.getItem(LAST_NAV_KEY);
   } catch { /* 저장소를 못 읽으면 기본 탭 */ }
+  // Personal mode starts at the task list unless another tab was left open.
+  if (!saved && workMode === "personal") saved = "tasks";
   if (!saved || saved === "sessions" || !RESTORABLE_NAVS.has(saved as NavId)) return;
+  if (!rail?.has(saved as RailNavId)) return;
   setNav(saved as NavId);
+}
+
+/** Personal AI workspace or team collaboration: same board, different tabs first. */
+const MODE_KEY = "drift.mode";
+const lastNavByMode = new Map<WorkMode, NavId>();
+
+function setWorkMode(next: WorkMode): void {
+  if (next !== workMode) lastNavByMode.set(workMode, activeNav);
+  workMode = next;
+  try {
+    localStorage.setItem(MODE_KEY, next);
+  } catch { /* 저장 못 해도 동작에는 영향 없음 */ }
+  syncModeSwitch();
+  rail?.setMode(next);
+  const nav = lastNavByMode.get(next) ?? (next === "personal" ? "tasks" : "inbox");
+  setNav(rail?.has(nav as RailNavId) ? nav : "sessions");
+}
+
+function syncModeSwitch(): void {
+  document.documentElement.dataset.mode = workMode;
+  document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.modeBtn === workMode));
+  });
+}
+
+/** What needs the user in the other mode stays visible on the switch. */
+function setModeBadge(mode: WorkMode, n: number): void {
+  const el = document.querySelector<HTMLElement>(`[data-mode-badge="${mode}"]`);
+  if (el) el.textContent = n > 0 ? (n > 99 ? "99+" : String(n)) : "";
 }
 
 function setNav(id: NavId): void {
@@ -4954,6 +5112,8 @@ function setNav(id: NavId): void {
   });
   const meetings = id === "meetings";
   const inbox = id === "inbox";
+  document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox);
+  tasksUi?.setActive(id === "tasks");
   // 수신함은 보드 위 창으로 뜬다. 보드는 그대로 둔다.
   els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
@@ -6313,6 +6473,7 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
   for (const raw of saved.cards) {
     if (raw.kind !== "claude") continue;
     if (!raw.cwd?.trim()) continue;
+    if (tasksUi && !tasksUi.shouldRestoreSession(raw.id)) continue;
     const card = await openClaudeSession({
       cwd: raw.cwd,
       agent: raw.agent,
@@ -7703,7 +7864,9 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   // Local verify gate: only after a real working turn finishes (done).
   if (
     payload.status === "done" &&
-    (prevStatus === "running" || prevStatus === "waiting")
+    (prevStatus === "running" || prevStatus === "waiting") &&
+    // Tasks are checked by their own QA step.
+    !payload.cardId.startsWith("task-")
   ) {
     verifyGate?.afterClaudeDone(payload.cardId);
   }
@@ -8896,6 +9059,10 @@ void (async () => {
       await openLocal();
     }
     restoreSavedBoardCards(savedBoard, termTabIdMap);
+    await tasksUi?.ready.then(
+      () => tasksUi?.tidyBoard(board.getCards().flatMap((c) => (c.kind === "task" ? [{ id: c.id, taskId: c.taskId }] : []))),
+      () => undefined // the task list could not be read: leave the board alone
+    );
     await restoreSavedClaude(savedBoard);
     applySnowOptionsToBoard();
     applyAutumnOptionsToBoard();

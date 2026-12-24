@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "npm run dev -w @drift/desktop",
     "build": "npm run build -w @drift/desktop",
-    "typecheck": "npm run typecheck -ws --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test -w @drift/desktop",
     "verify": "bash scripts/verify.sh",
     "rebuild:native": "npm run rebuild:native -w @drift/desktop",

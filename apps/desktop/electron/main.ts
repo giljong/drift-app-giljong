@@ -117,7 +117,7 @@ import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
-import { notifyClaudeStatus } from "./claude-notify";
+import { notifyClaudeStatus, notifyTask } from "./claude-notify";
 import {
   createRun as createPipelineRun,
   deleteRun as deletePipelineRun,
@@ -163,6 +163,8 @@ import { createInboxService, registerInboxIpc, type InboxService } from "./inbox
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
+import { createTaskService, type TaskService } from "./tasks/service";
+import { codexState } from "./tasks/launch";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -210,6 +212,8 @@ const claudeSessions = new Map<string, ClaudeSessionRecord>();
 const claudeTabToCard = new Map<string, string>();
 let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
+/** Personal AI workspace (electron/tasks). */
+let taskService: TaskService | null = null;
 /** Team room coordinator tools, set once the agent relay is registered. */
 let automationsRendererReady = false;
 
@@ -378,6 +382,9 @@ const webAi = createWebAi({
   tell: (type, payload) => {
     mainWindow?.webContents.send("web:ai-request", { reqId: "", type, payload });
   },
+  keepAwake: (on) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setBackgroundThrottling(!on);
+  },
 });
 
 function ensureClaudeHost(): ClaudeHost {
@@ -385,13 +392,16 @@ function ensureClaudeHost(): ClaudeHost {
   claudeHost = createClaudeHost({
     hooksDir: () => path.join(dataDir(), "claude-hooks"),
     userDataDir: dataDir,
-    localShellKind: () =>
-      process.platform === "win32" ? appSettings.localShell : undefined,
     onHook: (payload) => {
       const rec = claudeSessions.get(payload.cardId);
       const prev = rec?.status;
       if (rec) rec.status = payload.status;
       mainWindow?.webContents.send("claude:hook", payload);
+      // Task sessions: the task engine decides what is worth telling the user.
+      if (taskService?.isTaskCard(payload.cardId)) {
+        taskService.onHook(payload.cardId, payload.status, payload.event, payload.agentSessionId);
+        return;
+      }
       nextSteps.onHook(payload);
       notifyClaudeStatus({
         win: mainWindow,
@@ -412,7 +422,13 @@ function ensureClaudeHost(): ClaudeHost {
         });
       }
       mainWindow?.webContents.send("claude:usage", payload);
+      if (payload.costUsd) taskService?.noteCost(payload.cardId, payload.costUsd);
+      // A resumed session sends no hook until its next turn; its statusline does.
+      if (taskService?.sessionOf(payload.cardId) === "starting") {
+        taskService.signal(payload.cardId, { type: "idle" });
+      }
     },
+    taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
     writeToTab: (tabId, data) => {
       const tab = tabs.get(tabId);
       if (!tab?.backend) return false;
@@ -454,6 +470,7 @@ function unregisterClaudeByTab(tabId: string): void {
   if (!cardId) return;
   claudeTabToCard.delete(tabId);
   claudeSessions.delete(cardId);
+  taskService?.signal(cardId, { type: "closed" });
   nextSteps.forget(cardId);
 }
 function clampUnit(value: unknown, fallback: number): number {
@@ -1322,6 +1339,26 @@ function consumeOsc7(tab: Tab, chunk: string): void {
     tab.oscBuf = tab.oscBuf.slice(lastBell + 1);
   }
   if (lastPath) emitTabCwd(tab.id, lastPath);
+  // The shell prompt is back: the CLI of this card has exited. Nothing may be
+  // typed into it as a message any more (the shell would run it).
+  if (lastPath) {
+    const cardId = claudeTabToCard.get(tab.id);
+    if (cardId) taskService?.signal(cardId, { type: "closed" });
+  }
+}
+
+/** Codex task cards: follow the state Codex itself reports in the terminal. */
+function consumeCodexState(tabId: string, chunk: string): void {
+  if (!chunk.includes("\x1b]7501;")) return;
+  const cardId = claudeTabToCard.get(tabId);
+  if (!cardId || taskService?.agentOf(cardId) !== "codex") return;
+  const state = codexState(chunk);
+  if (!state) return;
+  taskService.signal(cardId, { type: state });
+  const status = { working: "running", attention: "waiting", idle: "done" }[state] as ClaudeSessionRecord["status"];
+  const rec = claudeSessions.get(cardId);
+  if (rec) rec.status = status;
+  mainWindow?.webContents.send("claude:hook", { cardId, event: "TerminalState", status, agent: "codex" });
 }
 
 function normalizeFsPath(p: string): string {
@@ -1372,6 +1409,7 @@ function attachBackend(tabId: string, backend: Backend): void {
 
   const unsubData = backend.onData((data) => {
     consumeOsc7(tab, data);
+    consumeCodexState(tabId, data);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
     if (!tab.ready) {
       tab.buffer.push(data);
@@ -1393,6 +1431,8 @@ function attachBackend(tabId: string, backend: Backend): void {
       `\r\n\x1b[90m[session ended: exit ${exitCode}` +
       (signal != null ? `, signal ${signal}` : "") +
       `]\x1b[0m\r\n`;
+    const cardId = claudeTabToCard.get(tabId);
+    if (cardId) taskService?.signal(cardId, { type: "closed" });
     if (!tab.ready) {
       tab.buffer.push(msg);
       return;
@@ -2424,28 +2464,35 @@ function registerIpc(): void {
       }
     ) => {
       const host = ensureClaudeHost();
-      const agent = isAgentKind(payload.agent) ? payload.agent : undefined;
       await host.startServer();
       const cardId =
         typeof payload.cardId === "string" && payload.cardId.trim()
           ? payload.cardId.trim()
           : newId();
+      // A task's card gets its brief, tools and flags from the engine, not from the board.
+      const task = taskService?.launchFor(cardId);
+      const asked = task ? task.agent : payload.agent;
+      const agent = isAgentKind(asked) ? asked : undefined;
       const cols = Math.max(2, Math.floor(payload.cols ?? 120));
       const rows = Math.max(1, Math.floor(payload.rows ?? 30));
       const opened = await host.openSession({
+        ...(task ? { task: { prompt: task.prompt, build: task.build } } : {}),
         cardId,
         cwd: payload.cwd,
-        sessionId: payload.sessionId,
+        sessionId: task?.sessionId || payload.sessionId,
         cols,
         rows,
         initialPrompt:
           typeof payload.initialPrompt === "string" ? payload.initialPrompt : undefined,
-        addDirs: Array.isArray(payload.addDirs)
+        addDirs: task ? task.addDirs : Array.isArray(payload.addDirs)
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,
         agent,
       });
       if (!opened.ok) return { error: opened.error };
+      if (task && opened.sessionId) {
+        taskService?.signal(cardId, { type: "session-id", id: opened.sessionId });
+      }
       const title =
         (typeof payload.title === "string" && payload.title.trim()) ||
         path.basename(payload.cwd) ||
@@ -3967,7 +4014,35 @@ app.whenReady().then(async () => {
   registerSubagentIpc(ipcMain, {
     listClaudeSessions: () => [...claudeSessions.values()],
   });
-  registerVerifyIpc(ipcMain, { dataDir });
+  const { runChecks } = registerVerifyIpc(ipcMain, { dataDir });
+  taskService = createTaskService({
+    dataDir,
+    send: (channel, payload) => {
+      if (!mainWindow || mainWindow.isDestroyed()) return false;
+      mainWindow.webContents.send(channel, payload);
+      return true;
+    },
+    writeToCard: (cardId, data) => {
+      const tab = tabs.get(claudeSessions.get(cardId)?.tabId ?? "");
+      if (!tab?.backend) return false;
+      tab.backend.write(data);
+      return true;
+    },
+    verify: runChecks,
+    webTool: (cardId, tool, args) => webAi.handleTool(cardId, tool, args, { isolated: true }),
+    agentInstalled: (agent) =>
+      agent === "claude"
+        ? ensureClaudeHost().detectClaudeCli().ok
+        : detectAgentCli(agent, localShellEnv()).ok,
+    notify: (task, kind) =>
+      notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind }),
+    upload: async (req) => {
+      const r = await inboxService!.upload(req);
+      return "error" in r && r.error ? { error: String(r.error) } : { ok: true };
+    },
+    reveal: (file) => shell.showItemInFolder(file),
+  });
+  taskService.registerIpc(ipcMain);
   registerAutomations();
   registerPotomonIpc(
     ipcMain,
@@ -4020,6 +4095,10 @@ app.on("before-quit", (e) => {
     .finally(() => {
       app.quit();
     });
+});
+
+app.on("will-quit", () => {
+  taskService?.dispose();
 });
 
 app.on("window-all-closed", () => {

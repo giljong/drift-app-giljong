@@ -55,6 +55,7 @@ import type {
   FlowInspectCard,
   JournalCard,
   PdfCard,
+  TaskCard,
   PdfCardNote,
   PdfCardRef,
   PdfCardInk,
@@ -103,6 +104,12 @@ export const WEB_DND_TYPE = "application/x-drift-web-card";
 export const PDF_DND_TYPE = "application/x-drift-pdf-card";
 /** Dragging the "Ask Claude" chip of a picked PDF area onto a Claude card. */
 export const PDF_QUOTE_DND_TYPE = "application/x-drift-pdf-quote";
+
+/** Task cards and session cards that belong together (ids of board cards). */
+export type TaskBoardFamily = {
+  items: Array<{ cardId: string; sessionCardIds: string[] }>;
+  links: Array<{ from: string; to: string; active: boolean; dep?: boolean }>;
+};
 
 export type HandoffTarget = { cardId: string } | { x: number; y: number };
 
@@ -211,6 +218,10 @@ export type BoardPaneHandlers = {
   onClaudeNextDismiss?: (cardId: string, picks: ClaudeNextPick[]) => void;
   /** "보기" on a running suggested Flow: focus its card. */
   onClaudeNextView?: (cardId: string) => void;
+  /** Personal AI workspace: fill a task card, act on it, and what belongs to it. */
+  onTaskRender?: (taskId: string, el: HTMLElement) => void;
+  onTaskOpen?: (taskId: string) => void;
+  getTaskFamilies?: () => TaskBoardFamily[];
   onFlowRun: (cardId: string) => void;
   onFlowAbort: (cardId: string) => void;
   onFlowApprove: (cardId: string, stepId: string) => void;
@@ -629,8 +640,18 @@ export type BoardPane = {
   openWebForAi: (
     url: string,
     sourceCardId: string | undefined,
-    cardId?: string
+    cardId?: string,
+    /** QA reviewer: own card and browser profile, never the user's. */
+    isolated?: boolean
   ) => { cardId?: string; needsPermission?: boolean; error?: string };
+  /** Give a reviewer's page this inner size. */
+  resizeWebForAi: (cardId: string, width: number, height: number) => void;
+  /** Have an off-screen web card drawn (unseen) while its picture is taken. */
+  paintWebForAi: (cardId: string, on: boolean) => Promise<void>;
+  /** Card of a personal AI task (created once per task). */
+  addTask: (input: { taskId: string; title: string; parentTaskId?: string; activate?: boolean }) => TaskCard;
+  refreshTask: (taskId: string, title: string) => void;
+  findTaskCard: (taskId: string) => TaskCard | undefined;
   webAiActive: (cardId: string) => void;
   webAiCursor: (
     cardId: string,
@@ -823,6 +844,8 @@ const PDF_W = 560;
 const PDF_H = 720;
 const WEB_W = 640;
 const WEB_H = 460;
+const TASK_W = 300;
+const TASK_H = 148;
 const CHIP_W = 200;
 const CHIP_H = 36;
 const ZOOM_ABS_MIN = 0.15;
@@ -1012,7 +1035,8 @@ function cardTitle(card: BoardCard): string {
     card.kind === "artifact" ||
     card.kind === "journal" ||
     card.kind === "web" ||
-    card.kind === "pdf"
+    card.kind === "pdf" ||
+    card.kind === "task"
   ) {
     return card.title;
   }
@@ -2249,6 +2273,16 @@ export function createBoardPane(
       const active = focus?.cardId === child.id || focus?.cardId === source.id;
       pushBezierLink(parts, source, child, active, "term");
     }
+    // Personal AI tasks: instruction → subtasks → their sessions.
+    for (const fam of handlers.getTaskFamilies?.() ?? []) {
+      for (const l of fam.links) {
+        const a = cards.find((c) => c.id === l.from);
+        const b = cards.find((c) => c.id === l.to);
+        if (!a || !b) continue;
+        const active = l.active || focus?.cardId === a.id || focus?.cardId === b.id;
+        pushBezierLink(parts, a, b, active, l.dep ? "cwd" : "sub");
+      }
+    }
     linksSvg.innerHTML = parts.join("");
     flowOrigin = { x: lx, y: ly, w: lw, h: lh };
     flowCanvas.style.left = `${lx}px`;
@@ -2882,11 +2916,57 @@ export function createBoardPane(
         y += groupH + GROUP_GAP_Y;
       };
 
+      // Personal AI tasks: the instruction on the left, its subtasks in a column
+      // to the right, each with its sessions underneath.
+      for (const fam of handlers.getTaskFamilies?.() ?? []) {
+        const items = fam.items
+          .map((i) => ({
+            task: cards.find((c) => c.id === i.cardId),
+            sessions: i.sessionCardIds.map((id) => cards.find((c) => c.id === id)).filter((c): c is BoardCard => Boolean(c)),
+          }))
+          .filter((i): i is { task: BoardCard; sessions: BoardCard[] } => Boolean(i.task));
+        if (!items.length) continue;
+        const sizeOf = (i: (typeof items)[number]) => ({
+          w: Math.max(boxOf(i.task).w, ...i.sessions.map((s) => boxOf(s).w)),
+          h: i.sessions.reduce((n, s) => n + 8 + boxOf(s).h, boxOf(i.task).h),
+        });
+        const [lead, ...subs] = items;
+        const leadSize = sizeOf(lead!);
+        const subsH = subs.reduce((n, s, k) => n + sizeOf(s).h + (k ? 28 : 0), 0);
+        const groupH = Math.max(leadSize.h, subsH);
+        if (y > ORIGIN_Y && y + groupH > WORLD.y + WORLD.h - 48) {
+          colX += colW + GROUP_GAP_X;
+          y = ORIGIN_Y;
+          colW = 0;
+        }
+        const put = (i: (typeof items)[number], x: number, top: number): void => {
+          let cy = top;
+          for (const c of [i.task, ...i.sessions]) {
+            c.x = x;
+            c.y = cy;
+            clampCardInWorld(c);
+            placed.add(c.id);
+            cy += boxOf(c).h + 8;
+          }
+        };
+        put(lead!, colX, y);
+        const subX = colX + leadSize.w + 120;
+        let sy = y;
+        for (const s of subs) {
+          put(s, subX, sy);
+          sy += sizeOf(s).h + 28;
+        }
+        const subW = subs.reduce((m, s) => Math.max(m, sizeOf(s).w), 0);
+        colW = Math.max(colW, leadSize.w + (subs.length ? 120 + subW : 0));
+        noteExtent(y + groupH);
+        y += groupH + GROUP_GAP_Y;
+      }
+
       // Clusters in board order (first appearance of a member card).
       const clusterOrder: string[] = [];
       const clusterPtys = new Map<string, PtyBoardCard[]>();
       for (const card of cards) {
-        if (!isPtyCard(card)) continue;
+        if (!isPtyCard(card) || placed.has(card.id)) continue;
         const root = find(card.id);
         if (!clusterPtys.has(root)) {
           clusterPtys.set(root, []);
@@ -3121,7 +3201,8 @@ export function createBoardPane(
     // Skip DOM reparent while clicking inside a memo editor — moving the card
     // node clears the caret / selection mid-edit.
     // PDF too: reparenting resets the scroller's scrollTop (page jumps back).
-    if (opts?.skipDomMove || card.kind === "web" || card.kind === "pdf") return;
+    // Task cards: a click on the card or its button is the point, and the z-index is enough.
+    if (opts?.skipDomMove || card.kind === "web" || card.kind === "pdf" || card.kind === "task") return;
     // Defer reparent — synchronous surface.append during pointerdown cancels
     // the following click, so mode/model chrome chips appear dead.
     if (el && el.parentElement === surface && surface.lastElementChild !== el) {
@@ -3178,6 +3259,8 @@ export function createBoardPane(
       setFocus({ kind: "pdf", cardId: card.id });
     } else if (card.kind === "flowInspect") {
       setFocus({ kind: "flowInspect", cardId: card.id });
+    } else if (card.kind === "task") {
+      setFocus({ kind: "task", cardId: card.id });
     } else {
       setFocus({ kind: "flow", cardId: card.id });
     }
@@ -3277,6 +3360,8 @@ export function createBoardPane(
       setFocus({ kind: "web", cardId: best.id });
     } else if (best.kind === "pdf") {
       setFocus({ kind: "pdf", cardId: best.id });
+    } else if (best.kind === "task") {
+      setFocus({ kind: "task", cardId: best.id });
     } else {
       setFocus({ kind: best.kind, cardId: best.id, tabId: best.tabId });
     }
@@ -3399,6 +3484,16 @@ export function createBoardPane(
       } else if (selectedIds.size) {
         setSelection(new Set());
       }
+      // A task card takes its minimized session chips along.
+      if (card.kind === "task") {
+        const mine = (handlers.getTaskFamilies?.() ?? []).flatMap((f) => f.items).find((i) => i.cardId === cardId);
+        for (const id of mine?.sessionCardIds ?? []) {
+          const chip = cards.find((c) => c.id === id);
+          if (chip && isMinimizedCard(chip) && !along.some((o) => o.card.id === id)) {
+            along.push({ card: chip, x: chip.x, y: chip.y });
+          }
+        }
+      }
       // Raise + focus immediately so a buried window comes forward on grab.
       if (card.kind === "terminal") {
         setFocus({ kind: "terminal", cardId: card.id, tabId: card.tabId });
@@ -3418,6 +3513,8 @@ export function createBoardPane(
         setFocus({ kind: "pdf", cardId: card.id });
       } else if (card.kind === "flowInspect") {
         setFocus({ kind: "flowInspect", cardId: card.id });
+      } else if (card.kind === "task") {
+        setFocus({ kind: "task", cardId: card.id });
       } else {
         setFocus({ kind: "flow", cardId: card.id });
       }
@@ -3523,6 +3620,7 @@ export function createBoardPane(
     if (card.kind === "journal") return { minW: 300, minH: 260 };
     if (card.kind === "web") return { minW: 320, minH: 220 };
     if (card.kind === "pdf") return { minW: 300, minH: 260 };
+    if (card.kind === "task") return { minW: 240, minH: 120 };
     return { minW: 280, minH: 200 };
   }
 
@@ -5842,7 +5940,10 @@ export function createBoardPane(
       </div>
       <div class="board-web-progress" aria-hidden="true"></div>
       <div class="board-card-body board-web-body">
-        <webview class="board-web-view" partition="persist:drift-web" allowpopups></webview>
+        <webview class="board-web-view" ${
+          // A reviewer gets its own cookies and storage, gone when the card closes.
+          card.isolated ? `partition="drift-qa-${card.id}"` : `partition="persist:drift-web" allowpopups`
+        }></webview>
         <div class="board-web-ai-overlay" hidden>
           <button type="button" class="board-web-ai-stop">${t("board.webAi.stop")}</button>
         </div>
@@ -7488,6 +7589,49 @@ export function createBoardPane(
     return el;
   }
 
+  /** Task of the personal AI workspace; tasks-ui.ts fills in the content. */
+  function buildTaskCard(card: TaskCard): HTMLElement {
+    const el = document.createElement("article");
+    el.className = "board-card board-card-task";
+    el.tabIndex = -1;
+    el.dataset.cardId = card.id;
+    el.dataset.taskId = card.taskId;
+    el.innerHTML = `
+      <header class="board-card-head">
+        <span class="board-card-ico" aria-hidden="true">${icons.bot(13)}</span>
+        <span class="board-card-title"></span>
+        <div class="board-card-actions">
+          <button type="button" class="icon ghost board-card-close" title="${t("task.hideCard")}" aria-label="${t("task.hideCard")}">×</button>
+        </div>
+      </header>
+      <div class="board-card-body task-card-body"></div>
+      ${CARD_RESIZE_EDGES_HTML}
+    `;
+    (el.querySelector(".board-card-title") as HTMLElement).textContent = card.title;
+    el.addEventListener("mousedown", () => {
+      if (spaceHeld) return;
+      bringToFront(card.id);
+      setFocus({ kind: "task", cardId: card.id });
+    });
+    el.addEventListener("click", (e) => {
+      if ((e.target as HTMLElement).closest("button, .board-card-head")) return;
+      handlers.onTaskOpen?.(card.taskId);
+    });
+    el.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.target !== el) return;
+      e.preventDefault();
+      handlers.onTaskOpen?.(card.taskId);
+    });
+    el.querySelector(".board-card-close")!.addEventListener("click", (e) => {
+      e.stopPropagation();
+      handlers.onCloseCard(card.id);
+    });
+    handlers.onTaskRender?.(card.taskId, el);
+    wireDrag(el, card.id);
+    wireResize(el, card.id);
+    return el;
+  }
+
   function focusJournalEditor(
     cardId: string,
     where: "end" | "start" | "preserve" = "preserve"
@@ -7697,7 +7841,9 @@ export function createBoardPane(
                   ? buildWebCard(card)
                   : card.kind === "pdf"
                     ? buildPdfCard(card)
-                    : buildFlowCard(card);
+                    : card.kind === "task"
+                      ? buildTaskCard(card)
+                      : buildFlowCard(card);
     cardEls.set(card.id, el);
     surface.append(el);
     layoutCard(card);
@@ -9418,7 +9564,29 @@ export function createBoardPane(
           };
         });
     },
-    openWebForAi(url, sourceCardId, cardId) {
+    openWebForAi(url, sourceCardId, cardId, isolated) {
+      if (isolated && !cardId) {
+        const source = cards.find((c) => c.id === sourceCardId);
+        const at = source ? freeSpotBeside(source, WEB_W, WEB_H) : cascadeOrigin(WEB_W, WEB_H);
+        const card: WebCard = {
+          id: uid("web"),
+          kind: "web",
+          url,
+          title: webTitleFromUrl(url),
+          ...at,
+          w: WEB_W,
+          h: WEB_H,
+          z: nextZ(),
+          sourceCardId,
+          isolated: true,
+        };
+        clampCardInWorld(card);
+        cards = [...cards, card];
+        mountCard(card);
+        syncEmpty();
+        webAiHooks.get(card.id)?.setAllowed(true);
+        return { cardId: card.id };
+      }
       if (cardId) {
         const existing = cards.find(
           (c): c is WebCard => c.kind === "web" && c.id === cardId
@@ -9438,6 +9606,90 @@ export function createBoardPane(
       }
       webAiHooks.get(card.id)?.setAllowed(true);
       return { cardId: card.id };
+    },
+    async paintWebForAi(cardId, on) {
+      const el = cardEls.get(cardId);
+      const view = el?.querySelector<HTMLElement>(".board-web-view");
+      if (!el || !view) return;
+      // Always measure from the card's real place: the board may have moved since.
+      for (const p of ["translate", "scale", "transform-origin", "opacity", "pointer-events"]) el.style.removeProperty(p);
+      if (!on) return;
+      const box = root.getBoundingClientRect();
+      const r = view.getBoundingClientRect();
+      if (r.right > box.left && r.left < box.right && r.bottom > box.top && r.top < box.bottom) return;
+      // Chromium draws no frames for a guest outside the window: capturePage waits forever.
+      const c = el.getBoundingClientRect();
+      const zoom = Math.max(0.01, camera.zoom);
+      el.style.transformOrigin = "0 0";
+      el.style.scale = String(1 / zoom);
+      el.style.translate = `${(box.left - c.left) / zoom}px ${(box.top - c.top) / zoom}px`;
+      el.style.opacity = "0";
+      el.style.pointerEvents = "none";
+      await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+    },
+    resizeWebForAi(cardId, width, height) {
+      const card = cards.find((c): c is WebCard => c.kind === "web" && c.id === cardId && Boolean(c.isolated));
+      const view = cardEls.get(cardId)?.querySelector<HTMLElement>(".board-web-view");
+      if (!card || !view) return;
+      // The page must see exactly this size, so add the card's own chrome.
+      card.w = width + (card.w - view.clientWidth);
+      card.h = height + (card.h - view.clientHeight);
+      layoutCard(card);
+      markMinimapDirty();
+    },
+    addTask(input) {
+      const existing = cards.find((c): c is TaskCard => c.kind === "task" && c.taskId === input.taskId);
+      if (existing) return existing;
+      const parent = cards.find((c): c is TaskCard => c.kind === "task" && c.taskId === input.parentTaskId);
+      const rowH = TASK_H + 8 + CHIP_H + 28;
+      const hits = (x: number, y: number): boolean =>
+        cards.some((c) => {
+          const r = cardRect(c);
+          return x < r.x + r.w + 16 && r.x < x + TASK_W + 16 && y < r.y + r.h + 16 && r.y < y + rowH;
+        });
+      const center = viewportWorldCenter();
+      let x = parent ? parent.x + parent.w + 120 : center.x - TASK_W / 2;
+      let y = parent ? parent.y : center.y - TASK_H;
+      for (let i = 0; i < 200 && hits(x, y); i++) {
+        y += parent ? rowH : 40;
+        if (y + rowH > WORLD.y + WORLD.h - 24) {
+          y = parent ? parent.y : center.y - TASK_H;
+          x += TASK_W + 40;
+        }
+      }
+      const card: TaskCard = {
+        id: uid("task-card"),
+        kind: "task",
+        taskId: input.taskId,
+        title: input.title,
+        x,
+        y,
+        w: TASK_W,
+        h: TASK_H,
+        z: nextZ(),
+      };
+      clampCardInWorld(card);
+      cards = [...cards, card];
+      mountCard(card);
+      if (input.activate) {
+        setFocus({ kind: "task", cardId: card.id });
+        ensureCardVisible(card);
+      }
+      syncEmpty();
+      schedulePersist();
+      return card;
+    },
+    refreshTask(taskId, title) {
+      const card = cards.find((c): c is TaskCard => c.kind === "task" && c.taskId === taskId);
+      const el = card && cardEls.get(card.id);
+      if (!card || !el) return;
+      card.title = title;
+      (el.querySelector(".board-card-title") as HTMLElement).textContent = title;
+      handlers.onTaskRender?.(taskId, el);
+      updateLinks();
+    },
+    findTaskCard(taskId) {
+      return cards.find((c): c is TaskCard => c.kind === "task" && c.taskId === taskId);
     },
     webAiActive(cardId) {
       webAiHooks.get(cardId)?.active();
@@ -9663,8 +9915,13 @@ export function createBoardPane(
           cards.push(card);
           continue;
         }
+        if (raw.kind === "task") {
+          if (!raw.taskId?.trim()) continue;
+          cards.push({ ...raw, z: nextZ() });
+          continue;
+        }
         if (raw.kind === "web") {
-          if (!raw.url?.trim()) continue;
+          if (!raw.url?.trim() || raw.isolated) continue;
           const card: WebCard = {
             ...raw,
             kind: "web",
@@ -9737,7 +9994,7 @@ export function createBoardPane(
           mountCard(card);
         } else if (card.kind === "journal") {
           mountCard(card);
-        } else if (card.kind === "web" || card.kind === "pdf") {
+        } else if (card.kind === "web" || card.kind === "pdf" || card.kind === "task") {
           mountCard(card);
         }
       }
@@ -10008,6 +10265,8 @@ export function createBoardPane(
           setFocus({ kind: "web", cardId: next.id });
         } else if (next.kind === "pdf") {
           setFocus({ kind: "pdf", cardId: next.id });
+        } else if (next.kind === "task") {
+          setFocus({ kind: "task", cardId: next.id });
         } else {
           setFocus({ kind: next.kind, cardId: next.id, tabId: next.tabId });
         }

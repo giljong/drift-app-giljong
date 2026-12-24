@@ -385,34 +385,20 @@ function prepareUnixShellEnv(shell: string, id: string, env: Record<string, stri
   env.ZDOTDIR = zdot;
 }
 
-/** PowerShell profile snippet that emits OSC 7 for cwd tracking. */
-function prepareWindowsPowerShellEnv(
-  shell: string,
-  id: string,
-  env: Record<string, string>
-): void {
-  const base = shellBaseName(shell);
-  if (base !== "powershell" && base !== "pwsh") return;
-
-  const dir = path.join(os.tmpdir(), `drift-ps-${id}`);
-  mkdirSync(dir, { recursive: true });
-  const profilePath = path.join(dir, "profile.ps1");
-  writeFileSync(
-    profilePath,
-    [
-      "function prompt {",
-      "  $cwd = (Get-Location).Path",
-      "  $unix = ($cwd -replace '\\\\','/')",
-      "  if ($unix -notmatch '^/') { $unix = '/' + $unix }",
-      '  [Console]::Write(([char]27 + "]7;file://localhost" + $unix + [char]7))',
-      '  "PS $cwd> "',
-      "}",
-      "",
-    ].join("\n"),
-    "utf8"
-  );
-  env.DRIFT_PS_PROFILE = profilePath;
-}
+/**
+ * Prompt function that emits OSC 7 for cwd tracking. Passed inside `-Command`
+ * instead of a dot-sourced file: Windows blocks script files by default
+ * (execution policy), which left an error on every new terminal and no cwd.
+ */
+const POWERSHELL_PROMPT_BOOT = [
+  "function prompt {",
+  "$cwd = (Get-Location).Path;",
+  "$unix = ($cwd -replace '\\\\','/');",
+  "if ($unix -notmatch '^/') { $unix = '/' + $unix };",
+  "[Console]::Write(([char]27 + ']7;file://localhost' + $unix + [char]7));",
+  "'PS ' + $cwd + '> '",
+  "}; ",
+].join(" ");
 
 /**
  * Interactive login shell. Optional `command` runs first (Patchbay-style),
@@ -446,31 +432,18 @@ export function createLocalPty(opts?: {
   const isPowerShell = base === "powershell" || base === "pwsh";
   const command = opts?.command?.trim() || "";
 
-  if (isWin() && isPowerShell) {
-    prepareWindowsPowerShellEnv(shell, id, env);
-  } else if (!isWin()) {
-    prepareUnixShellEnv(shell, id, env);
-  }
+  if (!isWin()) prepareUnixShellEnv(shell, id, env);
 
   let args = shellArgs(shell, isWin() ? shellKind : undefined);
   if (command) {
     if (isWin() && isPowerShell) {
-      const profileBoot = env.DRIFT_PS_PROFILE
-        ? `if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }; `
-        : "";
-      args = ["-NoLogo", "-NoExit", "-Command", `${profileBoot}${command}`];
+      args = ["-NoLogo", "-NoExit", "-Command", `${POWERSHELL_PROMPT_BOOT}${command}`];
     } else if (!isWin()) {
       // Login interactive: run agent, then replace with a fresh interactive shell.
       args = ["-ilc", `${command}; exec ${shell} -il`];
     }
-  } else if (isWin() && isPowerShell && env.DRIFT_PS_PROFILE) {
-    // Load our OSC 7 prompt without replacing the user's default profile permanently.
-    args = [
-      "-NoLogo",
-      "-NoExit",
-      "-Command",
-      `if (Test-Path $env:DRIFT_PS_PROFILE) { . $env:DRIFT_PS_PROFILE }`,
-    ];
+  } else if (isWin() && isPowerShell) {
+    args = ["-NoLogo", "-NoExit", "-Command", POWERSHELL_PROMPT_BOOT];
   }
 
   const pty: IPty = ptySpawn(shell, args, {
@@ -672,11 +645,8 @@ function runDetachedPty(
     }
     const env = cleanEnv();
     const shell = defaultShell();
-    const id = newId();
     // Avoid interactive ZDOTDIR wrappers (oh-my-zsh chatter). Quietly load the
     // user rc so PATH/aliases match a normal terminal, then run the command.
-    if (isWin()) prepareWindowsPowerShellEnv(shell, id, env);
-
     const base = shellBaseName(shell);
     let args: string[];
     if (isWin() && (base === "powershell" || base === "pwsh")) {

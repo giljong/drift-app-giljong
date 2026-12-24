@@ -1,0 +1,1039 @@
+/**
+ * Personal AI workspace: task model and every rule that needs no I/O.
+ * Shared by the main-process engine (electron/tasks) and the renderer.
+ *
+ * Deliberately plain code: state tracking, QA planning, result aggregation and
+ * scheduling cost no tokens. An AI is only asked to do the actual work.
+ */
+
+export type TaskAgent = "claude" | "codex" | "gemini";
+export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini"];
+
+/** What the AI is responsible for — independent of which AI it is. */
+export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui";
+export const TASK_ROLES: readonly TaskRole[] = [
+  "lead",
+  "implement",
+  "research",
+  "review",
+  "qa-func",
+  "qa-ui",
+];
+/** Roles a lead may delegate to. QA is started by Drift, never by an AI. */
+export const DELEGATE_ROLES: readonly TaskRole[] = ["implement", "research", "review"];
+
+export type QaKind = "func" | "ui";
+export const qaRole = (k: QaKind): TaskRole => (k === "func" ? "qa-func" : "qa-ui");
+export const isQaRole = (r: TaskRole): boolean => r === "qa-func" || r === "qa-ui";
+
+/** Where the CLI runs — independent of the AI and the role. */
+export type TaskRuntime = { kind: "local" } | { kind: "ssh"; hostId: string; cwd?: string };
+
+/** One way to run an AI: which CLI, which login, which model, where. */
+export type AgentProfile = {
+  id: string;
+  label: string;
+  agent: TaskAgent;
+  model?: string;
+  /** Separate login: CLAUDE_CONFIG_DIR / CODEX_HOME. Empty = the CLI's default. */
+  configDir?: string;
+  runtime: TaskRuntime;
+};
+
+/**
+ * `cli`: whatever the user configured in the CLI itself. The others map to the
+ * CLI's own permission modes; Drift never passes a bypass flag.
+ */
+export type TaskPermission = "cli" | "ask" | "edits" | "auto";
+export const TASK_PERMISSIONS: readonly TaskPermission[] = ["cli", "ask", "edits", "auto"];
+
+export type QaPolicy = "auto" | "always" | "off";
+
+export type TaskPolicy = {
+  qa: QaPolicy;
+  /** Send QA defects back to the lead without asking. */
+  autoFix: boolean;
+  /** Fix → re-QA rounds before the user has to decide. */
+  maxFixRounds: number;
+  delegation: "auto" | "off";
+  permission: TaskPermission;
+};
+
+export type TaskSettings = {
+  profiles: AgentProfile[];
+  /** Role → profile id. Missing = the default profile. */
+  roles: Partial<Record<TaskRole, string>>;
+  defaultProfileId: string;
+  policy: TaskPolicy;
+  /** AI sessions working at the same time, over all tasks. */
+  maxParallel: number;
+};
+
+export const DEFAULT_POLICY: TaskPolicy = {
+  qa: "auto",
+  autoFix: true,
+  maxFixRounds: 2,
+  delegation: "auto",
+  permission: "cli",
+};
+
+export const MAX_CHILDREN = 8;
+export const MAX_AI_MESSAGES = 40;
+
+export type TaskStatus =
+  | "queued"
+  | "running"
+  /** Lead ended its turn; children are working. */
+  | "delegated"
+  /** Needs the user: see `waitingFor`. */
+  | "waiting"
+  | "checking"
+  | "paused"
+  | "blocked"
+  | "failed"
+  | "done"
+  | "cancelled";
+
+/** State of the CLI session, kept apart from the task's own status. */
+export type SessionState = "none" | "starting" | "working" | "attention" | "idle" | "closed";
+
+export type WaitReason =
+  /** The CLI shows a prompt (permission, folder trust, login). */
+  | "approval"
+  /** The AI asked the user a question. */
+  | "question"
+  /** The AI asked another AI and waits. */
+  | "peer"
+  /** QA could not conclude or keeps failing. */
+  | "decision";
+
+export type TaskSession = {
+  cardId: string;
+  sessionId: string;
+  agent: TaskAgent;
+  configDir?: string;
+  model?: string;
+  remote?: boolean;
+  /** Given up on (kept for usage): the next start opens a new conversation. */
+  dead?: boolean;
+  startedAt: number;
+  /** API-price equivalent the CLI reported so far (Claude statusline). */
+  costUsd?: number;
+};
+
+export type TaskReport = {
+  outcome: "done" | "blocked" | "failed";
+  summary: string;
+  changedFiles: string[];
+  artifacts: string[];
+  checks: string[];
+  unverified: string[];
+  at: number;
+};
+
+export type QaVerdict = "pass" | "fail" | "unverified" | "error";
+export type QaCase = { name: string; result: "pass" | "fail" | "skipped"; evidence?: string };
+export type QaDefect = {
+  title: string;
+  severity: "high" | "medium" | "low";
+  steps: string;
+  expected: string;
+  actual: string;
+  evidence?: string;
+  cause?: string;
+};
+export type QaReport = {
+  verdict: QaVerdict;
+  summary: string;
+  cases: QaCase[];
+  defects: QaDefect[];
+  unverified: string[];
+  evidence: string[];
+  /** Drift overrode what the reviewer claimed, and why. */
+  adjusted?: string;
+  at: number;
+};
+
+export type LocalVerify = {
+  status: "passed" | "failed" | "error" | "skipped";
+  summary: string;
+  detail?: string;
+};
+
+export type QaRound = {
+  n: number;
+  kinds: QaKind[];
+  /** Kinds whose earlier pass still counts (nothing they cover changed). */
+  carried: QaKind[];
+  reason: string;
+  files: string[];
+  verify?: LocalVerify;
+  results: Partial<Record<QaKind, QaReport>>;
+  verdict?: QaVerdict | "skipped";
+  startedAt: number;
+  finishedAt?: number;
+  /** Working tree the verdict is about. */
+  fingerprint?: string;
+};
+
+export type TaskQuestion = {
+  id: string;
+  /** Task that asked. */
+  from: string;
+  /** "user" or a task id. */
+  to: string;
+  text: string;
+  at: number;
+  answer?: string;
+  answeredAt?: number;
+};
+
+export type TaskMessage = {
+  id: string;
+  /** "drift", "user" or a task id. */
+  from: string;
+  kind: "instruction" | "result" | "question" | "answer" | "defects" | "nudge" | "note";
+  text: string;
+  at: number;
+  sentAt?: number;
+};
+
+export type TaskEvent = { at: number; type: string; text: string };
+
+export type TaskProposal = { id: string; title: string; reason: string; at: number; taken?: boolean };
+
+/** Where a team task came from (inbox entry) and what was shared back. */
+export type TaskOrigin = {
+  kind: "inbox";
+  entryId: string;
+  channel: string;
+  title: string;
+  from: string;
+  /** Channel the result goes to. */
+  replyTo?: string;
+  shared?: { at: number; channel: string; name: string };
+};
+
+export type Task = {
+  id: string;
+  rootId: string;
+  parentId?: string;
+  role: TaskRole;
+  title: string;
+  /** Root: the user's own words. Child: the delegated goal. */
+  goal: string;
+  doneCriteria: string[];
+  /** Files/folders this task may touch, and what it should read. */
+  scope: string[];
+  materials: string[];
+  cwd: string;
+  /** Folder of the project (children may work in a worktree of it). */
+  projectDir: string;
+  workspace: "shared" | "worktree";
+  worktree?: { path: string; branch: string };
+  dependsOn: string[];
+  relatedIds: string[];
+  profileId: string;
+  agent: TaskAgent;
+  model?: string;
+  status: TaskStatus;
+  statusReason?: string;
+  waitingFor?: WaitReason;
+  session: SessionState;
+  /** Latest last. */
+  sessions: TaskSession[];
+  report?: TaskReport;
+  questions: TaskQuestion[];
+  outbox: TaskMessage[];
+  nudges: number;
+  policy: TaskPolicy;
+  /** Root only. */
+  qa: QaRound[];
+  qaStale?: boolean;
+  proposals: TaskProposal[];
+  origin?: TaskOrigin;
+  events: TaskEvent[];
+  /** Time an AI was actually working (session state `working`). */
+  activeMs: number;
+  workingSince?: number;
+  /** Root only: tree at the start, to tell this task's changes from older ones. */
+  baseline?: TreeSnapshot;
+  createdAt: number;
+  updatedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  archived?: boolean;
+  /** The user started it although another task works in the same folder. */
+  force?: boolean;
+};
+
+/** Working tree at one moment. `files`: path → content id for dirty files. */
+export type TreeSnapshot = {
+  git: boolean;
+  head: string;
+  files: Record<string, string>;
+};
+
+// ── status ──────────────────────────────────────────────────────────────
+
+export const isFinished = (s: TaskStatus): boolean =>
+  s === "done" || s === "failed" || s === "cancelled";
+
+/** Nothing more will happen on its own. */
+export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blocked";
+
+/** Occupies one of the parallel session slots. */
+export const holdsSlot = (t: Pick<Task, "status" | "waitingFor">): boolean =>
+  t.status === "running" || (t.status === "waiting" && t.waitingFor === "approval");
+
+export const needsUser = (t: Pick<Task, "status" | "waitingFor">): boolean =>
+  (t.status === "waiting" && t.waitingFor !== "peer") ||
+  t.status === "blocked" ||
+  t.status === "failed";
+
+const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
+  queued: ["running", "blocked", "paused", "cancelled"],
+  running: ["delegated", "waiting", "checking", "paused", "blocked", "failed", "done", "cancelled"],
+  delegated: ["running", "waiting", "paused", "blocked", "failed", "cancelled"],
+  waiting: ["running", "delegated", "checking", "paused", "blocked", "failed", "done", "cancelled"],
+  checking: ["running", "waiting", "paused", "failed", "done", "cancelled"],
+  paused: ["queued", "running", "delegated", "checking", "done", "blocked", "cancelled"],
+  blocked: ["queued", "running", "waiting", "done", "failed", "cancelled"],
+  failed: ["queued", "running", "cancelled"],
+  // A finished task is reopened only by the user (retry / more instructions).
+  done: ["running", "checking"],
+  cancelled: ["queued", "running"],
+};
+
+export function canMove(from: TaskStatus, to: TaskStatus): boolean {
+  return from === to || NEXT[from].includes(to);
+}
+
+// ── input from AIs ──────────────────────────────────────────────────────
+
+export function cleanText(v: unknown, max: number): string {
+  if (typeof v !== "string") return "";
+  const s = v.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+export function cleanList(v: unknown, maxItems: number, maxChars: number): string[] {
+  const items = Array.isArray(v) ? v : typeof v === "string" ? v.split("\n") : [];
+  return items
+    .map((x) => cleanText(x, maxChars))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+export function titleFromGoal(goal: string): string {
+  const line = goal.split("\n").find((l) => l.trim()) ?? "";
+  const s = line.replace(/^[#>*\-\s]+/, "").trim();
+  return s.length > 60 ? `${s.slice(0, 59)}…` : s;
+}
+
+export type DelegateItem = {
+  key: string;
+  title: string;
+  goal: string;
+  doneCriteria: string[];
+  scope: string[];
+  materials: string[];
+  role: TaskRole;
+  agent?: TaskAgent;
+  profileId?: string;
+  dependsOn: string[];
+  workspace: "shared" | "worktree";
+};
+
+const normGoal = (s: string): string => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
+
+/**
+ * Check a lead's delegation as a whole: all subtasks or none, so a half-created
+ * plan never runs. Refuses duplicates, unknown or circular dependencies, and
+ * more children than the limit.
+ */
+export function parseDelegation(
+  raw: unknown,
+  existing: Array<Pick<Task, "id" | "title" | "goal" | "status">>
+): { items: DelegateItem[] } | { error: string } {
+  const list = Array.isArray(raw) ? raw : [];
+  if (!list.length) return { error: "tasks must be a non-empty array" };
+  const live = existing.filter((t) => t.status !== "cancelled");
+  if (live.length + list.length > MAX_CHILDREN) {
+    return { error: `At most ${MAX_CHILDREN} subtasks per task (${live.length} exist). Merge related work.` };
+  }
+  const items: DelegateItem[] = [];
+  const keys = new Set<string>();
+  const goals = new Map(live.map((t) => [normGoal(t.goal), t.id]));
+  for (const [i, r] of list.entries()) {
+    const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
+    const goal = cleanText(o.goal, 6000);
+    if (!goal) return { error: `tasks[${i}].goal is required` };
+    const dup = goals.get(normGoal(goal));
+    if (dup) return { error: `tasks[${i}] repeats ${dup}. Message that task instead of creating it again.` };
+    const doneCriteria = cleanList(o.done_criteria, 12, 400);
+    if (!doneCriteria.length) return { error: `tasks[${i}].done_criteria is required` };
+    const role = o.role === undefined ? "implement" : (o.role as TaskRole);
+    if (!DELEGATE_ROLES.includes(role)) {
+      return { error: `tasks[${i}].role must be one of ${DELEGATE_ROLES.join(", ")}. Drift runs QA itself after your report.` };
+    }
+    const key = cleanText(o.key, 40) || `s${i + 1}`;
+    if (keys.has(key)) return { error: `tasks[${i}].key "${key}" is used twice` };
+    keys.add(key);
+    goals.set(normGoal(goal), key);
+    items.push({
+      key,
+      title: cleanText(o.title, 80) || titleFromGoal(goal),
+      goal,
+      doneCriteria,
+      scope: cleanList(o.scope, 30, 300),
+      materials: cleanList(o.materials, 30, 300),
+      role,
+      agent: TASK_AGENTS.find((a) => a === o.agent),
+      profileId: cleanText(o.profile, 60) || undefined,
+      dependsOn: cleanList(o.depends_on, MAX_CHILDREN, 60),
+      workspace: o.workspace === "worktree" ? "worktree" : "shared",
+    });
+  }
+  const known = new Set([...live.map((t) => t.id), ...keys]);
+  for (const it of items) {
+    const missing = it.dependsOn.find((d) => !known.has(d));
+    if (missing) return { error: `"${it.key}" depends on unknown task "${missing}"` };
+  }
+  const byKey = new Map(items.map((it) => [it.key, it]));
+  const state = new Map<string, 1 | 2>();
+  const cyclic = (k: string): boolean => {
+    if (state.get(k) === 2 || !byKey.has(k)) return false;
+    if (state.get(k) === 1) return true;
+    state.set(k, 1);
+    const hit = byKey.get(k)!.dependsOn.some(cyclic);
+    state.set(k, 2);
+    return hit;
+  };
+  if (items.some((it) => cyclic(it.key))) return { error: "depends_on has a cycle" };
+  return { items };
+}
+
+export function parseReport(raw: unknown, now: number): TaskReport | { error: string } {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const summary = cleanText(o.summary, 6000);
+  if (!summary) return { error: "summary is required" };
+  const outcome = o.outcome === "blocked" || o.outcome === "failed" ? o.outcome : "done";
+  return {
+    outcome,
+    summary,
+    changedFiles: cleanList(o.changed_files, 200, 400),
+    artifacts: cleanList(o.artifacts, 40, 500),
+    checks: cleanList(o.checks, 30, 500),
+    unverified: cleanList(o.unverified, 20, 500),
+    at: now,
+  };
+}
+
+/**
+ * Read a reviewer's verdict and hold it to what it backed up: a pass without an
+ * executed case is "unverified", a pass with a real defect is a fail.
+ */
+export function parseQaReport(raw: unknown, now: number): QaReport | { error: string } {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const verdict = (["pass", "fail", "unverified", "error"] as const).find((v) => v === o.verdict);
+  if (!verdict) return { error: "verdict must be pass, fail, unverified or error" };
+  const summary = cleanText(o.summary, 3000);
+  if (!summary) return { error: "summary is required" };
+  const cases = (Array.isArray(o.cases) ? o.cases : []).slice(0, 60).flatMap((c): QaCase[] => {
+    const x = (c && typeof c === "object" ? c : {}) as Record<string, unknown>;
+    const name = cleanText(x.name, 300);
+    if (!name) return [];
+    const result = x.result === "pass" || x.result === "fail" ? x.result : "skipped";
+    const evidence = cleanText(x.evidence, 600);
+    return [{ name, result, ...(evidence ? { evidence } : {}) }];
+  });
+  const defects = (Array.isArray(o.defects) ? o.defects : []).slice(0, 30).flatMap((d): QaDefect[] => {
+    const x = (d && typeof d === "object" ? d : {}) as Record<string, unknown>;
+    const title = cleanText(x.title, 200);
+    if (!title) return [];
+    const severity = x.severity === "high" || x.severity === "low" ? x.severity : "medium";
+    const evidence = cleanText(x.evidence, 600);
+    const cause = cleanText(x.cause, 800);
+    return [
+      {
+        title,
+        severity,
+        steps: cleanText(x.steps, 1500),
+        expected: cleanText(x.expected, 800),
+        actual: cleanText(x.actual, 800),
+        ...(evidence ? { evidence } : {}),
+        ...(cause ? { cause } : {}),
+      },
+    ];
+  });
+  if (verdict === "fail" && !defects.length) {
+    return { error: "A fail needs at least one defect (title, steps, expected, actual)" };
+  }
+  const report: QaReport = {
+    verdict,
+    summary,
+    cases,
+    defects,
+    unverified: cleanList(o.unverified, 20, 400),
+    evidence: cleanList(o.evidence, 40, 500),
+    at: now,
+  };
+  if (verdict === "pass") {
+    if (defects.some((d) => d.severity !== "low") || cases.some((c) => c.result === "fail")) {
+      report.verdict = "fail";
+      report.adjusted = "pass_with_defects";
+      if (!defects.length) {
+        report.defects = cases
+          .filter((c) => c.result === "fail")
+          .map((c) => ({
+            title: c.name,
+            severity: "medium" as const,
+            steps: c.name,
+            expected: "",
+            actual: c.evidence ?? "",
+          }));
+      }
+    } else if (!cases.some((c) => c.result === "pass")) {
+      report.verdict = "unverified";
+      report.adjusted = "no_executed_case";
+    }
+  }
+  return report;
+}
+
+// ── QA planning ─────────────────────────────────────────────────────────
+
+const DOC_RE = /(^|\/)(license|changelog|readme|authors|notice)(\.[^/]*)?$|\.(md|mdx|txt|rst|adoc|csv|log)$/i;
+const UI_RE = /\.(html?|css|scss|sass|less|styl|vue|svelte|astro|tsx|jsx|svg|xaml|qml|storyboard|xib)$/i;
+const ASSET_RE = /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp[34]|pdf)$/i;
+/** Written by tools, not the task: never decide QA on them. */
+const GENERATED_RE = /(^|\/)(node_modules|dist|build|out|coverage|\.next|\.cache|__pycache__|target)\//i;
+const CODE_RE =
+  /\.(ts|js|mjs|cjs|mts|cts|py|rb|go|rs|java|kt|kts|swift|c|cc|cpp|h|hpp|cs|php|lua|sh|bash|ps1|bat|sql|dart|ex|exs|scala|vue|svelte|astro|tsx|jsx|html?)$/i;
+
+const slash = (p: string): string => p.replace(/\\/g, "/");
+
+export type QaPlan = { kinds: QaKind[]; reason: string };
+
+/**
+ * Which independent checks this change needs. Reasons are i18n keys
+ * (`task.qaWhy.<reason>`) so the user always sees why QA ran or did not.
+ */
+export function planQa(input: {
+  policy: QaPolicy;
+  files: string[];
+  /** Added + removed lines, when known. */
+  lines?: number;
+  verify?: LocalVerify["status"];
+}): QaPlan {
+  const files = input.files.map(slash).filter((f) => !GENERATED_RE.test(f));
+  if (input.policy === "off") return { kinds: [], reason: "off" };
+  if (!files.length) return { kinds: [], reason: "noChanges" };
+  const ui = files.filter((f) => UI_RE.test(f));
+  const logic = files.filter((f) => CODE_RE.test(f) && !/\.(css|scss|sass|less)$/i.test(f));
+  const other = files.filter((f) => !DOC_RE.test(f) && !ASSET_RE.test(f) && !UI_RE.test(f));
+  if (input.policy === "always") {
+    return { kinds: ui.length ? ["func", "ui"] : ["func"], reason: "always" };
+  }
+  if (files.every((f) => DOC_RE.test(f))) return { kinds: [], reason: "docsOnly" };
+  const failed = input.verify === "failed" || input.verify === "error";
+  // A reworded label, a constant. Two files or a dozen lines can already be a
+  // feature that does not work, and code counts only with passing checks.
+  const tiny = files.length === 1 && input.lines !== undefined && input.lines <= 6 && (!logic.length || input.verify === "passed");
+  if (tiny && !failed) return { kinds: [], reason: "tiny" };
+  const kinds: QaKind[] = [];
+  // Config and data files (json, yaml, toml…) change behaviour too.
+  if (logic.length || other.length || failed) kinds.push("func");
+  if (ui.length) kinds.push("ui");
+  if (!kinds.length) return { kinds: [], reason: "assetsOnly" };
+  return { kinds, reason: kinds.length === 2 ? "codeAndUi" : kinds[0] === "ui" ? "uiOnly" : "codeOnly" };
+}
+
+/**
+ * QA after a fix: repeat what did not pass, plus what the fix itself touches.
+ * An untouched pass is carried over instead of being paid for again.
+ */
+export function planRecheck(
+  last: QaRound,
+  changedSince: string[],
+  policy: QaPolicy
+): { kinds: QaKind[]; carried: QaKind[] } {
+  const covered = [...new Set([...last.kinds, ...last.carried])];
+  const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
+  const touched = planQa({ policy: policy === "off" ? "off" : "always", files: changedSince }).kinds;
+  const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));
+  for (const k of touched) if (!kinds.includes(k) && !covered.includes(k)) kinds.push(k);
+  return { kinds, carried: covered.filter((k) => !kinds.includes(k)) };
+}
+
+/** Never upgrades: one fail is a fail, and "not checked" is not a pass. */
+export function aggregateQa(round: Pick<QaRound, "kinds" | "results">): QaVerdict {
+  const v = round.kinds.map((k) => round.results[k]?.verdict ?? "error");
+  if (v.includes("fail")) return "fail";
+  if (v.includes("error")) return "error";
+  if (v.includes("unverified")) return "unverified";
+  return "pass";
+}
+
+export function roundDefects(round: Pick<QaRound, "results">): Array<QaDefect & { kind: QaKind }> {
+  return (["func", "ui"] as const).flatMap((kind) =>
+    (round.results[kind]?.defects ?? []).map((d) => ({ ...d, kind }))
+  );
+}
+
+/** The fix changed nothing about the defects: another round would only repeat it. */
+export function sameDefects(a: QaRound, b: QaRound): boolean {
+  const key = (r: QaRound) =>
+    roundDefects(r)
+      .map((d) => normGoal(d.title))
+      .sort()
+      .join("|");
+  return key(a) !== "" && key(a) === key(b);
+}
+
+// ── scheduling ──────────────────────────────────────────────────────────
+
+const scopeKey = (s: string): string => slash(s).replace(/^\.\//, "").replace(/\/?\*.*$/, "").replace(/\/+$/, "").toLowerCase();
+
+function scopesOverlap(a: string[], b: string[]): boolean {
+  if (!a.length || !b.length) return true;
+  return a.some((x) =>
+    b.some((y) => {
+      const p = scopeKey(x);
+      const q = scopeKey(y);
+      return p === q || p === "" || q === "" || p.startsWith(`${q}/`) || q.startsWith(`${p}/`);
+    })
+  );
+}
+
+const samePath = (a: string, b: string): boolean =>
+  slash(a).replace(/\/+$/, "").toLowerCase() === slash(b).replace(/\/+$/, "").toLowerCase();
+
+/** Two AIs editing the same files in the same folder would overwrite each other. */
+export function conflicts(a: Task, b: Task): boolean {
+  if (a.role !== "implement" || b.role !== "implement") return false;
+  if (a.workspace === "worktree" || b.workspace === "worktree") return false;
+  if (!samePath(a.cwd, b.cwd)) return false;
+  return scopesOverlap(a.scope, b.scope);
+}
+
+/**
+ * One root task at a time per folder: their edits and QA snapshots would mix.
+ * (A task can run in its own worktree, or the user can start it anyway.)
+ */
+function folderBusy(t: Task, tasks: Task[], starting: Task[]): boolean {
+  if (t.role !== "lead" || t.force || (t.workspace === "worktree" && !t.worktree)) return false;
+  const active = (o: Task) =>
+    o.status === "running" || o.status === "delegated" || o.status === "checking" ||
+    (o.status === "waiting" && o.waitingFor === "approval");
+  return [...tasks.filter(active), ...starting].some(
+    (o) => o.role === "lead" && o.id !== t.id && samePath(o.projectDir, t.projectDir)
+  );
+}
+
+export type StartDecision = {
+  start: string[];
+  /** Dependency ended without a result: this one can't run. */
+  blocked: Array<{ id: string; by: string }>;
+  /** Ready, but held back (task id → why). */
+  held: Record<string, "slots" | "deps" | "files">;
+};
+
+/** Which queued tasks may start now. */
+export function decideStarts(tasks: Task[], maxParallel: number): StartDecision {
+  const byId = new Map(tasks.map((t) => [t.id, t]));
+  const active = tasks.filter((t) => holdsSlot(t));
+  const out: StartDecision = { start: [], blocked: [], held: {} };
+  let slots = Math.max(1, maxParallel) - active.length;
+  const running = [...active];
+  const queued = tasks.filter((t) => t.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
+  for (const t of queued) {
+    const deps = t.dependsOn.map((d) => byId.get(d)).filter((d): d is Task => Boolean(d));
+    const dead = deps.find((d) => d.status === "failed" || d.status === "cancelled" || d.status === "blocked");
+    if (dead) {
+      out.blocked.push({ id: t.id, by: dead.id });
+      continue;
+    }
+    if (deps.some((d) => d.status !== "done")) {
+      out.held[t.id] = "deps";
+      continue;
+    }
+    if (folderBusy(t, tasks, running) || running.some((r) => conflicts(r, t))) {
+      out.held[t.id] = "files";
+      continue;
+    }
+    if (slots <= 0) {
+      out.held[t.id] = "slots";
+      continue;
+    }
+    slots--;
+    running.push(t);
+    out.start.push(t.id);
+  }
+  return out;
+}
+
+export function profileFor(
+  settings: TaskSettings,
+  role: TaskRole,
+  want?: { profileId?: string; agent?: TaskAgent }
+): AgentProfile {
+  const byId = (id?: string) => settings.profiles.find((p) => p.id === id);
+  const fallback = byId(settings.roles[role]) ?? byId(settings.defaultProfileId) ?? settings.profiles[0]!;
+  const asked = byId(want?.profileId);
+  if (asked) return asked;
+  if (want?.agent && fallback.agent !== want.agent) {
+    return settings.profiles.find((p) => p.agent === want.agent) ?? fallback;
+  }
+  return fallback;
+}
+
+export function builtinProfiles(): AgentProfile[] {
+  return [
+    { id: "claude", label: "Claude Code", agent: "claude", runtime: { kind: "local" } },
+    { id: "codex", label: "Codex", agent: "codex", runtime: { kind: "local" } },
+    { id: "gemini", label: "Gemini", agent: "gemini", runtime: { kind: "local" } },
+  ];
+}
+
+export function normalizeSettings(raw: unknown): TaskSettings {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const profiles: AgentProfile[] = [];
+  for (const p of Array.isArray(o.profiles) ? o.profiles : []) {
+    const x = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
+    const id = cleanText(x.id, 60);
+    const agent = TASK_AGENTS.find((a) => a === x.agent);
+    if (!id || !agent || profiles.some((q) => q.id === id)) continue;
+    const rt = (x.runtime && typeof x.runtime === "object" ? x.runtime : {}) as Record<string, unknown>;
+    const hostId = cleanText(rt.hostId, 80);
+    const remoteCwd = cleanText(rt.cwd, 500);
+    const model = cleanText(x.model, 80);
+    const configDir = cleanText(x.configDir, 500);
+    profiles.push({
+      id,
+      label: cleanText(x.label, 60) || id,
+      agent,
+      ...(model && /^[\w.:\-\[\]/]+$/.test(model) ? { model } : {}),
+      ...(configDir ? { configDir } : {}),
+      runtime:
+        rt.kind === "ssh" && hostId
+          ? { kind: "ssh", hostId, ...(remoteCwd ? { cwd: remoteCwd } : {}) }
+          : { kind: "local" },
+    });
+  }
+  for (const b of builtinProfiles()) if (!profiles.some((p) => p.id === b.id)) profiles.push(b);
+  const has = (id: unknown): id is string => typeof id === "string" && profiles.some((p) => p.id === id);
+  const roles: TaskSettings["roles"] = {};
+  const rawRoles = (o.roles && typeof o.roles === "object" ? o.roles : {}) as Record<string, unknown>;
+  for (const r of TASK_ROLES) if (has(rawRoles[r])) roles[r] = rawRoles[r] as string;
+  return {
+    profiles,
+    roles,
+    defaultProfileId: has(o.defaultProfileId) ? o.defaultProfileId : profiles[0]!.id,
+    policy: normalizePolicy(o.policy),
+    maxParallel: clampInt(o.maxParallel, 1, 8, 3),
+  };
+}
+
+export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  return {
+    qa: o.qa === "auto" || o.qa === "always" || o.qa === "off" ? o.qa : base.qa,
+    autoFix: typeof o.autoFix === "boolean" ? o.autoFix : base.autoFix,
+    maxFixRounds: clampInt(o.maxFixRounds, 0, 5, base.maxFixRounds),
+    delegation: o.delegation === "auto" || o.delegation === "off" ? o.delegation : base.delegation,
+    permission: TASK_PERMISSIONS.find((p) => p === o.permission) ?? base.permission,
+  };
+}
+
+function clampInt(v: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(v);
+  return v !== undefined && v !== null && Number.isFinite(n)
+    ? Math.min(max, Math.max(min, Math.round(n)))
+    : fallback;
+}
+
+// ── tree snapshots ──────────────────────────────────────────────────────
+
+/** Files whose content differs between two snapshots (dirty-file part only). */
+export function changedBetween(a: TreeSnapshot, b: TreeSnapshot): string[] {
+  const names = new Set([...Object.keys(a.files), ...Object.keys(b.files)]);
+  return [...names].filter((f) => a.files[f] !== b.files[f]).sort();
+}
+
+export function fingerprintOf(s: TreeSnapshot): string {
+  return `${s.head}\n${Object.entries(s.files)
+    .sort(([x], [y]) => (x < y ? -1 : 1))
+    .map(([f, h]) => `${f}:${h}`)
+    .join("\n")}`;
+}
+
+// ── progress ────────────────────────────────────────────────────────────
+
+export type TaskProgress = {
+  total: number;
+  done: number;
+  active: number;
+  needsUser: number;
+};
+
+export function progressOf(root: Task, children: Task[]): TaskProgress {
+  const kids = children.filter((c) => c.status !== "cancelled");
+  const all = [root, ...kids];
+  // "2 of 3 done" is about the subtasks; the root is what they add up to.
+  const counted = kids.length ? kids : all;
+  return {
+    total: counted.length,
+    done: counted.filter((t) => t.status === "done").length,
+    active: all.filter((t) => t.status === "running" || t.status === "checking").length,
+    needsUser: all.filter(needsUser).length,
+  };
+}
+
+// ── usage ───────────────────────────────────────────────────────────────
+
+export type TokenCount = { input: number; output: number; cacheRead: number; cacheWrite: number };
+export const zeroTokens = (): TokenCount => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+export const totalTokens = (t: TokenCount): number => t.input + t.output + t.cacheRead + t.cacheWrite;
+export function addTokens(a: TokenCount, b: TokenCount): TokenCount {
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheRead: a.cacheRead + b.cacheRead,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+  };
+}
+
+/** `fix`: the lead working on QA defects. */
+export type UsagePhase = "work" | "qa" | "fix";
+
+export type UsageRow = TokenCount & {
+  /** Local date, YYYY-MM-DD. */
+  day: string;
+  taskId: string;
+  rootId: string;
+  project: string;
+  agent: TaskAgent;
+  model: string;
+  profileId: string;
+  role: TaskRole;
+  phase: UsagePhase;
+};
+
+export type UsageGroupBy = "agent" | "model" | "profileId" | "project" | "rootId" | "taskId" | "role" | "phase" | "day";
+
+export function groupUsage(
+  rows: UsageRow[],
+  by: UsageGroupBy
+): Array<{ key: string; tokens: TokenCount; total: number }> {
+  const map = new Map<string, TokenCount>();
+  for (const r of rows) {
+    const key = by === "model" ? `${r.agent}:${r.model || "?"}` : String(r[by]);
+    map.set(key, addTokens(map.get(key) ?? zeroTokens(), r));
+  }
+  const out = [...map].map(([key, tokens]) => ({ key, tokens, total: totalTokens(tokens) }));
+  return by === "day" ? out.sort((a, b) => (a.key < b.key ? -1 : 1)) : out.sort((a, b) => b.total - a.total);
+}
+
+/** The lead's tokens after a QA round failed count as fixing, not first work. */
+export function phaseAt(role: TaskRole, at: number, rounds: QaRound[]): UsagePhase {
+  if (isQaRole(role)) return "qa";
+  const firstFail = rounds.find((r) => r.verdict === "fail" && r.finishedAt);
+  return firstFail && at >= firstFail.finishedAt! ? "fix" : "work";
+}
+
+// ── texts sent to AIs ───────────────────────────────────────────────────
+// English and terse on purpose: they are paid for on every task, and every CLI
+// follows them. Text the user reads is asked for in the user's own language.
+
+const bullets = (items: string[]): string => items.map((x) => `- ${x}`).join("\n");
+const section = (name: string, items: string[]): string => (items.length ? `\n\n## ${name}\n${bullets(items)}` : "");
+
+/** Naming the language works where "the user's language" is overlooked. */
+export function languageRule(userText: string): string {
+  const lang = /[\uac00-\ud7a3]/.test(userText) ? "Korean" : /[\u3040-\u30ff]/.test(userText) ? "Japanese" : "";
+  const what = "every title, summary, question, check, case and defect";
+  return lang ? `Write ${what} in ${lang}: the user reads them.` : `Write ${what} in the language the user wrote the goal in.`;
+}
+
+const COMMON_RULES = [
+  "Stay inside this goal. Found something unrelated worth doing? Call task_propose; do not do it.",
+  "Stop servers and other background processes you started before you report.",
+  "Report only what you really did and saw. List anything you could not check under `unverified`.",
+];
+
+export type BriefContext = {
+  /** Profiles the lead may pick from: id → "agent, model". */
+  team?: Array<{ id: string; desc: string }>;
+  /** What the user wrote; a subtask's goal is the lead's wording. */
+  userText?: string;
+  /** Results of finished dependencies. */
+  inputs?: Array<{ title: string; summary: string; files: string[]; branch?: string }>;
+};
+
+export function leadBrief(t: Task, ctx: BriefContext = {}): string {
+  const team = (ctx.team ?? []).map((p) => `${p.id} (${p.desc})`).join(", ");
+  const delegation =
+    t.policy.delegation === "off"
+      ? ["Do all of it yourself; delegation is turned off for this task."]
+      : [
+          "Default to doing it yourself. Delegate with task_delegate only when parts are truly independent, or another role clearly helps; every subtask costs a whole AI session. If the user asked for parts to go to other AIs, delegate those parts as asked.",
+          `Give each subtask, in the user's language, a self-contained goal, scope (files it may change), materials (paths to read) and done_criteria: it does not see this conversation. Independent subtasks go in one call and run in parallel.${team ? ` Profiles: ${team}.` : ""}`,
+          "After delegating, END YOUR TURN. Drift wakes you once with all results. Never poll or wait in a loop.",
+        ];
+  return `[Drift task ${t.id}] You lead this task.
+
+## Goal
+${t.goal}${section("Done when", t.doneCriteria)}
+
+## How this works
+${bullets([
+  ...delegation,
+  "Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it. Do run the project's own quick checks.",
+  'Only the user can decide something? task_ask with to:"user", then end your turn.',
+  "The task ends only through task_report. Call it once when everything is finished and integrated.",
+  languageRule(t.goal),
+  ...COMMON_RULES,
+])}`;
+}
+
+export function workerBrief(t: Task, ctx: BriefContext = {}): string {
+  const inputs = (ctx.inputs ?? [])
+    .map(
+      (i) =>
+        `### ${i.title}\n${i.summary}${i.files.length ? `\nFiles: ${i.files.slice(0, 30).join(", ")}` : ""}${i.branch ? `\nBranch: ${i.branch}` : ""}`
+    )
+    .join("\n\n");
+  const role =
+    t.role === "research"
+      ? "Investigate and report. Do not change product files."
+      : t.role === "review"
+        ? "Review and report problems with file:line and the reason. Do not change product files."
+        : "Implement it.";
+  return `[Drift subtask ${t.id}] ${role}
+
+## Goal
+${t.goal}${section("Done when", t.doneCriteria)}${section(
+    t.role === "implement" ? "Scope (change only these)" : "Scope",
+    t.scope
+  )}${section("Read first", t.materials)}${inputs ? `\n\n## Results you build on\n${inputs}` : ""}
+
+## Rules
+${bullets([
+  ...(t.worktree
+    ? [`You work in your own git worktree on branch ${t.worktree.branch}. Commit your result there; do not merge.`]
+    : []),
+  "Unclear and you cannot decide safely? task_ask (to:\"lead\" or to:\"user\"), then end your turn.",
+  "Finish with task_report: a short summary the lead can use without reading your session, changed files, checks you ran.",
+  languageRule(ctx.userText ?? t.goal),
+  ...COMMON_RULES,
+])}`;
+}
+
+export type QaBriefInput = {
+  kind: QaKind;
+  goal: string;
+  doneCriteria: string[];
+  report: TaskReport;
+  files: string[];
+  verify?: LocalVerify;
+  evidenceDir: string;
+  port: number;
+  /** ui: the reviewer has Drift's own browser tools. */
+  web: boolean;
+};
+
+export function qaBrief(id: string, q: QaBriefInput): string {
+  const ui = q.kind === "ui";
+  return `[Drift QA ${id}] You are the independent ${ui ? "screen" : "functional"} reviewer. You did not write this change.
+
+## What was asked
+${q.goal}${section("Done when", q.doneCriteria)}
+
+## What the implementer says
+${q.report.summary}${section("Changed files", q.files.slice(0, 60))}${
+    q.verify && q.verify.status !== "skipped"
+      ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
+      : ""
+  }
+
+## Your job
+${bullets(
+  ui
+    ? [
+        "Judge the real rendered screen, not the source: open it, use it, look at screenshots. Check the asked behaviour, layout, text, error and empty states, and a narrow width where it matters.",
+        q.web
+          ? "Use the drift web_* tools (web_open first; it opens your own isolated browser card). web_screenshot images are saved as evidence automatically."
+          : `Use whatever browser automation this session has. Save screenshots in ${q.evidenceDir}.`,
+        "If the screen cannot be opened here, the verdict is unverified with the reason. Reading CSS is not a screen check.",
+      ]
+    : [
+        "Design cases from the goal, not from the implementation: the main path, edges, wrong input, and what the change could have broken nearby.",
+        "Execute them: run the program or write throwaway tests. Reading code is not execution.",
+      ]
+)}
+
+## Rules
+${bullets([
+  "Never change product files; you only report. Your folder for scripts, test data and evidence: " + q.evidenceDir,
+  `Another reviewer may be running at the same time. If you start a server use port ${q.port}, use your own test data, and stop what you started.`,
+  "Finish with qa_report: verdict pass / fail / unverified / error, the cases you executed with evidence, and for each defect steps, expected, actual, evidence and likely cause.",
+  "pass needs executed cases. Could not test something: list it in unverified. Tooling broke: verdict error.",
+  "Style opinions are not defects.",
+  languageRule(q.goal),
+])}`;
+}
+
+export function childrenResultText(children: Task[]): string {
+  const part = children
+    .map((c) => {
+      const r = c.report;
+      const files = r?.changedFiles.length ? `\nChanged: ${r.changedFiles.slice(0, 40).join(", ")}` : "";
+      const arts = r?.artifacts.length ? `\nArtifacts: ${r.artifacts.join(", ")}` : "";
+      const branch = c.worktree ? `\nBranch ${c.worktree.branch} at ${c.worktree.path} (merge it yourself if you accept it)` : "";
+      const checks = r?.checks.length ? `\nChecks: ${r.checks.join("; ")}` : "";
+      const open = r?.unverified.length ? `\nUnverified: ${r.unverified.join("; ")}` : "";
+      return `### ${c.id} ${c.title} — ${c.status}${c.statusReason && c.status !== "done" ? ` (${c.statusReason})` : ""}\n${r?.summary ?? "No report."}${files}${arts}${checks}${open}${branch}`;
+    })
+    .join("\n\n");
+  return `[Drift] All subtasks have settled.\n\n${part}\n\nIntegrate the results, then finish with task_report.`;
+}
+
+export function defectsText(round: QaRound): string {
+  const items = roundDefects(round)
+    .map(
+      (d, i) =>
+        `${i + 1}. [${d.kind === "ui" ? "screen" : "functional"}, ${d.severity}] ${d.title}\n   Steps: ${d.steps || "-"}\n   Expected: ${d.expected || "-"}\n   Actual: ${d.actual || "-"}${d.evidence ? `\n   Evidence: ${d.evidence}` : ""}${d.cause ? `\n   Likely cause: ${d.cause}` : ""}`
+    )
+    .join("\n");
+  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}\n\nFix them, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the code.`;
+}
+
+export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined): string {
+  const defects = (prev?.defects ?? []).map((d) => d.title);
+  return `[Drift] ${round.files.length ? "The implementer changed the code after your last report. Check it again." : "The code is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
+}
+
+export const NUDGE_TEXT =
+  "[Drift] Your turn ended but this task has no report. If you are finished, call task_report (reviewers: qa_report) now. If you need something, use task_ask. Otherwise continue.";
+
+/** Result the user may send back to the team: no prompts, sessions or usage. */
+export function shareText(root: Task): string {
+  const r = root.report;
+  const last = root.qa.at(-1);
+  const lines = [`# ${root.title}`, "", r?.summary ?? ""];
+  if (r?.changedFiles.length) lines.push("", "## 변경 파일", ...r.changedFiles.map((f) => `- ${f}`));
+  if (r?.artifacts.length) lines.push("", "## 산출물", ...r.artifacts.map((f) => `- ${f}`));
+  if (last?.verdict) {
+    const label = { pass: "통과", fail: "실패", unverified: "미검증", error: "검수 오류", skipped: "생략" }[last.verdict];
+    lines.push("", "## 검수", `- 결과: ${label}`);
+    for (const k of ["func", "ui"] as const) {
+      const q = last.results[k];
+      if (q) lines.push(`- ${k === "func" ? "기능" : "화면"}: ${q.summary}`);
+    }
+  }
+  const open = [...(r?.unverified ?? []), ...(last ? Object.values(last.results).flatMap((q) => q?.unverified ?? []) : [])];
+  if (open.length) lines.push("", "## 확인하지 못한 것", ...[...new Set(open)].map((f) => `- ${f}`));
+  return `${lines.join("\n").trim()}\n`;
+}

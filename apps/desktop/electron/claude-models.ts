@@ -1,3 +1,4 @@
+import { cliSpawnArgs } from "./agent-cli";
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -78,8 +79,7 @@ export function queryClaudeCliModels(
     let settled = false;
     let buf = "";
     const child = spawn(
-      cli.path,
-      [
+      ...cliSpawnArgs(cli.path, [
         "-p",
         "--input-format",
         "stream-json",
@@ -91,7 +91,7 @@ export function queryClaudeCliModels(
         JSON.stringify({ disableAllHooks: true }),
         "--tools",
         "",
-      ],
+      ]),
       { cwd: os.homedir(), env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true }
     );
 

@@ -18,11 +18,13 @@ export type RailNavId =
   | "flows"
   | "automations"
   | "journal"
-  | "meetings";
+  | "meetings"
+  | "tasks";
 
 type Def = { id: RailNavId; icon: (size?: number) => string; label: string; i18n?: string };
 
 const DEFS: Def[] = [
+  { id: "tasks", icon: icons.list, label: "Tasks", i18n: "nav.tasks" },
   { id: "inbox", icon: icons.inbox, label: "수신함" },
   { id: "sessions", icon: icons.server, label: "Sessions", i18n: "nav.sessions" },
   { id: "projects", icon: icons.bot, label: "Projects", i18n: "nav.projects" },
@@ -40,12 +42,22 @@ export const DEFAULT_LAYOUT: RailLayout = {
   more: ["flows", "automations", "journal", "meetings"],
 };
 
-const STORAGE_KEY = "drift.railLayout";
+/** Personal AI workspace: same tabs, tasks first and the team inbox tucked away. */
+export const PERSONAL_LAYOUT: RailLayout = {
+  rail: ["tasks", "sessions", "projects", "files"],
+  more: ["inbox", "flows", "automations", "journal", "meetings"],
+};
+
+export type WorkMode = "team" | "personal";
+const MODES: Record<WorkMode, { key: string; base: RailLayout }> = {
+  team: { key: "drift.railLayout", base: DEFAULT_LAYOUT },
+  personal: { key: "drift.railLayout.personal", base: PERSONAL_LAYOUT },
+};
 const MIME = "text/x-drift-nav";
 
 /** Valid saved layout, with unknown ids dropped and missing tabs put back where they default to. */
-export function normalizeLayout(raw: unknown): RailLayout {
-  const known = new Set<string>(DEFS.map((d) => d.id));
+export function normalizeLayout(raw: unknown, base: RailLayout = DEFAULT_LAYOUT): RailLayout {
+  const known = new Set<string>([...base.rail, ...base.more]);
   const seen = new Set<string>();
   const pick = (v: unknown): RailNavId[] => {
     if (!Array.isArray(v)) return [];
@@ -61,8 +73,8 @@ export function normalizeLayout(raw: unknown): RailLayout {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const rail = pick(r.rail);
   const more = pick(r.more);
-  for (const id of DEFAULT_LAYOUT.rail) if (!seen.has(id)) (seen.add(id), rail.push(id));
-  for (const id of DEFAULT_LAYOUT.more) if (!seen.has(id)) (seen.add(id), more.push(id));
+  for (const id of base.rail) if (!seen.has(id)) (seen.add(id), rail.push(id));
+  for (const id of base.more) if (!seen.has(id)) (seen.add(id), more.push(id));
   return { rail, more };
 }
 
@@ -80,18 +92,19 @@ export function moveTab(
   return { rail, more };
 }
 
-function loadLayout(): RailLayout {
+function loadLayout(mode: WorkMode): RailLayout {
+  const { key, base } = MODES[mode];
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    return normalizeLayout(raw ? JSON.parse(raw) : null);
+    const raw = localStorage.getItem(key);
+    return normalizeLayout(raw ? JSON.parse(raw) : null, base);
   } catch {
-    return normalizeLayout(null);
+    return normalizeLayout(null, base);
   }
 }
 
-function saveLayout(layout: RailLayout): void {
+function saveLayout(mode: WorkMode, layout: RailLayout): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(layout));
+    localStorage.setItem(MODES[mode].key, JSON.stringify(layout));
   } catch {
     /* storage unavailable — layout just won't persist */
   }
@@ -103,6 +116,9 @@ export type RailController = {
   closeMore: () => void;
   /** Unread/missed count for a tab; shown on its button and summed on "…" when it sits in the popover. */
   setBadge: (id: RailNavId, n: number) => void;
+  /** Each mode keeps its own tab order. */
+  setMode: (mode: WorkMode) => void;
+  has: (id: RailNavId) => boolean;
 };
 
 export function mountRailLayout(deps: {
@@ -112,9 +128,11 @@ export function mountRailLayout(deps: {
   /** Current tab id, or "settings" while the settings modal is open. */
   getActive: () => string;
   go: (id: RailNavId) => void;
+  mode?: WorkMode;
 }): RailController {
   const { group, moreBtn, pop } = deps;
-  let layout = loadLayout();
+  let mode: WorkMode = deps.mode ?? "team";
+  let layout = loadLayout(mode);
   let dragging: RailNavId | null = null;
   const badges = new Map<RailNavId, number>();
 
@@ -149,6 +167,11 @@ export function mountRailLayout(deps: {
       if (it) (it.classList.remove("rail-off"), pop.append(it));
     }
     for (const id of layout.rail) popItem(id)?.classList.add("rail-off");
+    for (const d of DEFS) {
+      if (layout.rail.includes(d.id) || layout.more.includes(d.id)) continue;
+      railBtn(d.id)?.classList.add("rail-off");
+      popItem(d.id)?.classList.add("rail-off");
+    }
     updateBadges();
     sync();
   }
@@ -389,7 +412,7 @@ export function mountRailLayout(deps: {
 
   function commit(next: RailLayout): void {
     layout = next;
-    saveLayout(layout);
+    saveLayout(mode, layout);
     clearMarks();
     apply();
   }
@@ -403,5 +426,13 @@ export function mountRailLayout(deps: {
       badges.set(id, n);
       updateBadges();
     },
+    setMode(next) {
+      if (next === mode) return;
+      mode = next;
+      layout = loadLayout(mode);
+      closeMore();
+      apply();
+    },
+    has: (id) => layout.rail.includes(id) || layout.more.includes(id),
   };
 }

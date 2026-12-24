@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,6 +8,10 @@ import {
   GEMINI_HOOK_EVENTS,
   agentHookCommand,
   buildAgentCommand,
+  quoteForShell,
+  resolveWindowsCli,
+  shellCall,
+  windowsRelayWrapper,
   hasCodexSession,
   hookSessionId,
   mergeGeminiHooks,
@@ -15,7 +20,7 @@ import {
 import { isStrayHookAfterStop, mapAgentHookToStatus, mapHookToStatus } from "../electron/claude-hooks";
 
 const SID = "01a2a0cb-f88f-7361-8c7d-46479b226c1d";
-const HOOK = agentHookCommand("/Apps/Drift", "/data/drift-agent-hook.cjs");
+const HOOK = agentHookCommand("/Apps/Drift", "/data/drift-agent-hook.cjs", "darwin");
 
 describe("agentHookCommand", () => {
   it("has no per-card values, so every card shares one trusted hook", () => {
@@ -28,7 +33,7 @@ describe("buildAgentCommand", () => {
     const cmd = buildAgentCommand({
       agent: "codex",
       cliPath: "/bin/codex",
-      hookCommand: HOOK,
+      hookCommand: HOOK, platform: "darwin",
       initialPrompt: "fix the\nbug",
       addDirs: ["/x"],
     });
@@ -44,14 +49,14 @@ describe("buildAgentCommand", () => {
     const cmd = buildAgentCommand({
       agent: "codex",
       cliPath: "/bin/codex",
-      hookCommand: HOOK,
+      hookCommand: HOOK, platform: "darwin",
       resumeId: SID,
     });
     expect(cmd.startsWith(`'/bin/codex' resume '${SID}' -c `)).toBe(true);
   });
 
   it("codex: hook command quotes survive TOML and the shell", () => {
-    const cmd = buildAgentCommand({ agent: "codex", cliPath: "codex", hookCommand: HOOK });
+    const cmd = buildAgentCommand({ agent: "codex", cliPath: "codex", hookCommand: HOOK, platform: "darwin" });
     // The shell sees single-quoted args; inner single quotes are escaped as '\''.
     expect(cmd).toContain(`command="ELECTRON_RUN_AS_NODE=1 '\\''/Apps/Drift'\\''`);
   });
@@ -61,14 +66,54 @@ describe("buildAgentCommand", () => {
       buildAgentCommand({
         agent: "gemini",
         cliPath: "/bin/gemini",
-        hookCommand: HOOK,
+        hookCommand: HOOK, platform: "darwin",
         initialPrompt: "hi",
         addDirs: ["/a"],
       })
     ).toBe(`'/bin/gemini' --include-directories '/a' -i 'hi'`);
     expect(
-      buildAgentCommand({ agent: "gemini", cliPath: "/bin/gemini", hookCommand: HOOK, resumeId: SID })
+      buildAgentCommand({ agent: "gemini", cliPath: "/bin/gemini", hookCommand: HOOK, platform: "darwin", resumeId: SID })
     ).toBe(`'/bin/gemini' --resume '${SID}'`);
+  });
+});
+
+describe("Windows command lines", () => {
+  const q = (s: string) => quoteForShell(s, "win32");
+
+  it("quotes for PowerShell 5.1's native argument passing", () => {
+    expect(q("it's")).toBe("'it''s'");
+    expect(q('say "hi"')).toBe(`'say \\"hi\\"'`);
+    expect(q("C:\\a b\\")).toBe("'C:\\a b\\\\'");
+    expect(q("C:\\ab\\")).toBe("'C:\\ab\\'");
+  });
+
+  it.runIf(process.platform === "win32")("round-trips arguments through a real PowerShell", () => {
+    const args = ['a "b" c', "it's $env:PATH `x`", "C:\\a b\\", 'k="v"', "line1\nline2 한글", "a;b|c&d", 'k="a b"', 'k="cmd /c \\"C:\\\\x y\\""'];
+    const cmd = `& node -e 'process.stdout.write(Buffer.from(JSON.stringify(process.argv.slice(1))).toString(''base64''))' -- ${args.map(q).join(" ")}`;
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", cmd], { encoding: "utf8" });
+    const got = (JSON.parse(Buffer.from(out, "base64").toString("utf8")) as string[]).map((a) => a.trimEnd());
+    expect(got).toEqual(args);
+  });
+
+  it("uses the call operator, and node for npm scripts", () => {
+    expect(shellCall("C:\\x y\\claude.exe", "win32")).toMatch(/& 'C:\\x y\\claude\.exe'$/);
+    expect(shellCall("C:\\n\\codex.js", "win32")).toMatch(/& node 'C:\\n\\codex\.js'$/);
+  });
+
+  it("follows an npm .cmd shim to the real script", () => {
+    const shim = `"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*`;
+    const js = "C:\\npm\\node_modules\\@openai\\codex\\bin\\codex.js";
+    expect(
+      resolveWindowsCli(["C:\\npm\\codex", "C:\\npm\\codex.cmd"], () => shim, (p) => p === js)
+    ).toBe(js);
+    expect(resolveWindowsCli(["C:\\npm\\codex"], () => "", () => true)).toBeNull();
+  });
+
+  it("runs the hook through the .cmd wrapper, with no per-card value", () => {
+    expect(agentHookCommand("C:\\D.exe", "C:\\u d\\drift-agent-hook.cmd", "win32")).toBe(
+      `cmd.exe /d /c "C:\\u d\\drift-agent-hook.cmd"`
+    );
+    expect(windowsRelayWrapper("a.cjs")).toContain('"%DRIFT_EXEC%" "%~dp0a.cjs"');
   });
 });
 
@@ -91,7 +136,7 @@ describe("mergeGeminiHooks", () => {
   it("is idempotent and replaces an older Drift entry", () => {
     const once = mergeGeminiHooks({}, HOOK)!;
     expect(mergeGeminiHooks(once, HOOK)).toBeNull();
-    const moved = mergeGeminiHooks(once, agentHookCommand("/New/Drift", "/data/drift-agent-hook.cjs"))!;
+    const moved = mergeGeminiHooks(once, agentHookCommand("/New/Drift", "/data/drift-agent-hook.cjs", "darwin"))!;
     const groups = (moved.hooks as Record<string, unknown[]>).AfterAgent;
     expect(groups).toHaveLength(1);
     expect(JSON.stringify(groups)).toContain("/New/Drift");

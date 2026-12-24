@@ -20,6 +20,36 @@ function hookMessage(raw: unknown): string | undefined {
  * asking) while the Drift window is in the background. Clicking it brings the
  * window forward and focuses that card.
  */
+const TASK_BODY = {
+  ko: { done: "업무가 끝났습니다", needsUser: "확인이 필요합니다", failed: "업무가 실패했습니다" },
+  en: { done: "Task finished", needsUser: "Needs your attention", failed: "Task failed" },
+} as const;
+
+/** One notice per task outcome, instead of one per session turn. */
+export function notifyTask(input: {
+  win: BrowserWindow | null;
+  locale: Locale;
+  taskId: string;
+  title: string;
+  kind: "done" | "needsUser" | "failed";
+}): void {
+  const { win } = input;
+  if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
+  const n = new Notification({
+    title: input.title,
+    body: TASK_BODY[input.locale][input.kind],
+    silent: input.kind === "done",
+  });
+  n.on("click", () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send("tasks:focus", input.taskId);
+  });
+  n.show();
+}
+
 export function notifyClaudeStatus(input: {
   win: BrowserWindow | null;
   locale: Locale;

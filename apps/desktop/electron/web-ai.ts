@@ -9,7 +9,7 @@
  * The renderer owns the board, so card lookup / opening / the AI cursor and
  * confirmation dialogs go through `ask` / `tell` (IPC to the main window).
  */
-import { webContents as allWebContents, type WebContents } from "electron";
+import { nativeImage, webContents as allWebContents, type NativeImage, type WebContents } from "electron";
 
 export type WebAiCard = {
   cardId: string;
@@ -31,7 +31,24 @@ type Deps = {
   ask: (type: string, payload: unknown, timeoutMs?: number) => Promise<unknown>;
   /** Fire-and-forget notification to the renderer. */
   tell: (type: string, payload: unknown) => void;
+  /** Keep the board drawing although Drift is minimized or covered. */
+  keepAwake?: (on: boolean) => void;
 };
+
+/** How long a reviewer's browser stays drawn after its last call. */
+const DRAWN_MS = 6000;
+
+/** Pages without a background are transparent, which JPEG turns black. */
+export function whiteUnder(bgra: Buffer): Buffer {
+  for (let i = 0; i < bgra.length; i += 4) {
+    const rest = 255 - bgra[i + 3]!;
+    if (!rest) continue;
+    // Premultiplied colour: white adds exactly the missing coverage.
+    for (let c = i; c < i + 3; c++) bgra[c] = Math.min(255, bgra[c]! + rest);
+    bgra[i + 3] = 255;
+  }
+  return bgra;
+}
 
 /** Labels that need the user's OK before Claude clicks them. */
 const RISKY_LABEL =
@@ -147,6 +164,44 @@ export function createWebAi(deps: Deps) {
   /** Screenshot px → page DIP, per guest (screenshots may be downscaled). */
   const shotScale = new Map<number, number>();
 
+  const drawn = new Map<string, { timer: NodeJS.Timeout; card?: { cardId: string; wc: WebContents } }>();
+
+  /**
+   * Reviewers work while the user is elsewhere: Drift minimized, the card far
+   * off screen. Chromium then draws nothing, typing goes nowhere and resizes
+   * are ignored, so both are kept drawn (unseen) while the browser is in use.
+   */
+  async function keepDrawn(claudeCardId: string, now?: { cardId: string; wc: WebContents }): Promise<void> {
+    const prev = drawn.get(claudeCardId);
+    if (prev) clearTimeout(prev.timer);
+    const card = now ?? prev?.card;
+    deps.keepAwake?.(true);
+    if (card && !card.wc.isDestroyed()) card.wc.setBackgroundThrottling(false);
+    drawn.set(claudeCardId, {
+      ...(card ? { card } : {}),
+      timer: setTimeout(() => {
+        drawn.delete(claudeCardId);
+        if (card && !card.wc.isDestroyed()) card.wc.setBackgroundThrottling(true);
+        if (card) deps.tell("paint", { cardId: card.cardId, on: false });
+        if (!drawn.size) deps.keepAwake?.(false);
+      }, DRAWN_MS),
+    });
+    if (card) await deps.ask("paint", { cardId: card.cardId, on: true }, 3000);
+  }
+
+  /** Page picture, also for a card scrolled out of the board's view. Null: nothing is drawn. */
+  async function capture(cardId: string, wc: WebContents, held: boolean): Promise<NativeImage | null> {
+    if (!held) await deps.ask("paint", { cardId, on: true }, 3000);
+    try {
+      return await Promise.race([
+        wc.capturePage().then((img) => (img.isEmpty() ? null : img), () => null),
+        sleep(8000).then(() => null),
+      ]);
+    } finally {
+      if (!held) deps.tell("paint", { cardId, on: false });
+    }
+  }
+
   async function listCards(): Promise<WebAiCard[]> {
     const r = await deps.ask("list", {});
     return Array.isArray(r) ? (r as WebAiCard[]) : [];
@@ -208,6 +263,14 @@ export function createWebAi(deps: Deps) {
     return { card, wc };
   }
 
+  /** A reviewer's own web card (it never sees the user's). */
+  async function ownCard(cardId: string): Promise<{ card: WebAiCard; wc: WebContents } | { error: string }> {
+    const card = (await listCards()).filter((c) => c.sourceCardId === cardId).at(-1);
+    if (!card) return { error: "Open a page with web_open first." };
+    const wc = guestOf(card);
+    return "error" in wc ? wc : { card, wc };
+  }
+
   /** Animate the AI cursor, then send a real click at page DIP coords. */
   async function clickAt(card: WebAiCard, wc: WebContents, x: number, y: number) {
     const px = Math.round(x);
@@ -267,7 +330,9 @@ export function createWebAi(deps: Deps) {
   async function handleTool(
     claudeCardId: string,
     tool: string,
-    rawArgs: unknown
+    rawArgs: unknown,
+    /** QA reviewers: own browser profile, and no access to other web cards. */
+    opts: { isolated?: boolean } = {}
   ): Promise<WebAiResult> {
     const args = (rawArgs && typeof rawArgs === "object" ? rawArgs : {}) as Record<string, unknown>;
     try {
@@ -293,6 +358,11 @@ export function createWebAi(deps: Deps) {
       if (tool === "web_open") {
         const url = typeof args.url === "string" ? args.url.trim() : "";
         if (!/^https?:\/\//i.test(url)) return { error: "url must start with http:// or https://" };
+        // Reviewers keep one card: opening another URL navigates it.
+        if (opts.isolated) {
+          await keepDrawn(claudeCardId);
+          args.card = (await listCards()).filter((c) => c.sourceCardId === claudeCardId).at(-1)?.cardId;
+        }
         let targetId: string | undefined;
         if (typeof args.card === "string" && args.card.trim()) {
           const card = pickCard(await listCards(), claudeCardId, args.card);
@@ -306,6 +376,7 @@ export function createWebAi(deps: Deps) {
           url,
           sourceCardId: claudeCardId,
           cardId: targetId,
+          isolated: opts.isolated === true,
         })) as { cardId?: string; needsPermission?: boolean; error?: string } | null;
         if (!opened?.cardId) return { error: opened?.error || "Could not open the web card." };
         if (opened.needsPermission) {
@@ -334,9 +405,12 @@ export function createWebAi(deps: Deps) {
         };
       }
 
-      const target = await resolveTarget(claudeCardId, args);
+      const target = opts.isolated
+        ? await ownCard(claudeCardId)
+        : await resolveTarget(claudeCardId, args);
       if ("error" in target) return target;
       const { card, wc } = target;
+      if (opts.isolated) await keepDrawn(claudeCardId, { cardId: card.cardId, wc });
 
       if (tool === "web_snapshot") {
         deps.tell("active", { cardId: card.cardId });
@@ -389,8 +463,13 @@ export function createWebAi(deps: Deps) {
         const zoom = wc.getZoomFactor();
         const dipW = Math.max(1, Math.round(dip.w * zoom));
         const targetW = Math.min(dipW, 1280);
-        const img = await wc.capturePage();
-        const scaled = img.resize({ width: targetW });
+        const img = await capture(card.cardId, wc, opts.isolated === true);
+        if (!img) return { error: "The page is not being drawn right now (Drift is minimized or the card is collapsed), so there is no picture. Use web_snapshot, or ask the user to bring Drift up." };
+        const small = img.resize({ width: targetW });
+        const px = small.getSize();
+        const raw = small.toBitmap();
+        // A display scale factor can leave more pixels than getSize says.
+        const scaled = raw.length === px.width * px.height * 4 ? nativeImage.createFromBitmap(whiteUnder(raw), px) : small;
         shotScale.set(wc.id, dipW / targetW);
         const size = scaled.getSize();
         return {
@@ -417,7 +496,8 @@ export function createWebAi(deps: Deps) {
 
       if (tool === "web_type") {
         const textArg = typeof args.text === "string" ? args.text : "";
-        if (!textArg) return { error: "text is required" };
+        // An empty text with clear just empties the field.
+        if (!textArg && args.clear !== true) return { error: "text is required" };
         if (args.ref !== undefined) {
           const r = await clickRef(card, wc, Number(args.ref), { forTyping: true });
           if ("error" in r) return r;
@@ -444,7 +524,7 @@ export function createWebAi(deps: Deps) {
           wc.sendInputEvent({ type: "keyUp", keyCode: "A", modifiers: [selectAll] });
           await pressKey(wc, "Backspace");
         }
-        await wc.insertText(textArg);
+        if (textArg) await wc.insertText(textArg);
         if (args.submit === true) {
           await sleep(80);
           deps.tell("cursor", { cardId: card.cardId, badge: { kind: "key", key: "Enter" } });
@@ -488,6 +568,16 @@ export function createWebAi(deps: Deps) {
         };
         await sleep(200);
         return { text: `Scrolled to ${r.scrollTop}/${Math.max(0, r.scrollHeight - r.clientHeight)}. Call web_snapshot to see what is in view.` };
+      }
+
+      if (tool === "web_viewport") {
+        const width = Math.min(1920, Math.max(280, Math.round(Number(args.width)) || 0));
+        const height = Math.min(1400, Math.max(320, Math.round(Number(args.height)) || 720));
+        if (!Number(args.width)) return { error: "width is required" };
+        await deps.ask("resize", { cardId: card.cardId, width, height });
+        await sleep(350);
+        const now = (await wc.executeJavaScript("({ w: innerWidth, h: innerHeight })", true)) as { w: number; h: number };
+        return { text: `Viewport is now ${now.w}x${now.h}.` };
       }
 
       return { error: `Unknown web tool: ${tool}` };

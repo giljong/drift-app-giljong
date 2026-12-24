@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -84,21 +84,104 @@ process.stdin.on("end", () => {
 setTimeout(() => process.exit(0), 3000).unref();
 `;
 
-export function quoteForShell(p: string): string {
-  if (process.platform === "win32") return `'${p.replace(/'/g, "''")}'`;
-  return `'${p.replace(/'/g, `'\\''`)}'`;
+function hasSpaceOutsideQuotes(s: string): boolean {
+  let inside = false;
+  for (const ch of s) {
+    if (ch === '"') inside = !inside;
+    else if (!inside && /\s/.test(ch)) return true;
+  }
+  return false;
+}
+
+/**
+ * Quote one argument for the shell that runs the card's command line: a POSIX
+ * login shell, or Windows PowerShell 5.1 (Windows cards always run there, see
+ * claude-host.ts). PowerShell 5.1 does not escape inner quotes when it calls a
+ * native program, so `"` and a trailing backslash are escaped here.
+ */
+export function quoteForShell(p: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform !== "win32") return `'${p.replace(/'/g, `'\\''`)}'`;
+  let arg = p.replace(/(\\*)"/g, '$1$1\\"');
+  if (/\s/.test(arg)) {
+    // PowerShell adds the outer quotes only when it sees a space outside inner
+    // quotes (`k="a b"` has none). A trailing space forces it; the prompts and
+    // TOML values that contain quotes don't care.
+    if (!hasSpaceOutsideQuotes(arg)) arg += " ";
+    arg = arg.replace(/(\\+)$/, "$1$1");
+  }
+  return `'${arg.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Start of a command line that runs `cliPath`. PowerShell needs the call
+ * operator — a quoted path alone is just a string there. npm installs resolve
+ * to a script (see `resolveWindowsCli`), which runs through node.
+ */
+export function shellCall(cliPath: string, platform: NodeJS.Platform = process.platform): string {
+  const q = (s: string) => quoteForShell(s, platform);
+  if (platform !== "win32") return q(cliPath);
+  // PowerShell 7 escapes quotes itself unless told not to; 5.1 ignores this.
+  const legacy = "$PSNativeCommandArgumentPassing='Legacy'; ";
+  return /\.[cm]?js$/i.test(cliPath) ? `${legacy}& node ${q(cliPath)}` : `${legacy}& ${q(cliPath)}`;
+}
+
+/** Program + arguments to `spawn` a detected CLI (an npm script runs through node). */
+export function cliSpawnArgs(cliPath: string, args: string[]): [string, string[]] {
+  return process.platform === "win32" && /\.[cm]?js$/i.test(cliPath)
+    ? ["node", [cliPath, ...args]]
+    : [cliPath, args];
+}
+
+/**
+ * Pick a runnable file from `where <cli>` output. npm puts an extensionless
+ * shell script and a .cmd next to each other; neither can be started from
+ * PowerShell with safe quoting, so follow the .cmd to the real .exe / .js.
+ */
+export function resolveWindowsCli(
+  candidates: string[],
+  read: (p: string) => string = (p) => readFileSync(p, "utf8"),
+  exists: (p: string) => boolean = existsSync
+): string | null {
+  const exe = candidates.find((c) => /\.exe$/i.test(c) && exists(c));
+  if (exe) return exe;
+  for (const shim of candidates.filter((c) => /\.cmd$/i.test(c))) {
+    try {
+      const target = read(shim).match(/%(?:~dp0|dp0%)\\([^"%]*node_modules[^"%]*\.(?:[cm]?js|exe))"/i)?.[1];
+      const full = target ? path.win32.join(path.win32.dirname(shim), target) : "";
+      if (full && exists(full)) return full;
+    } catch {
+      /* unreadable shim: try the next one */
+    }
+  }
+  return null;
+}
+
+/**
+ * Windows wrapper around a relay script. Hook runners there use cmd, PowerShell
+ * or Git Bash depending on the CLI, so `VAR=1 program` has no common spelling.
+ * Paths come from the environment and %~dp0: cmd reads this file in the OEM
+ * code page, where a non-ASCII install path would break.
+ */
+export function windowsRelayWrapper(scriptName: string): string {
+  return ["@echo off", "if not defined DRIFT_EXEC exit /b 0", "set ELECTRON_RUN_AS_NODE=1", `"%DRIFT_EXEC%" "%~dp0${scriptName}"`, ""].join("\r\n");
 }
 
 /**
  * The single hook command shared by every card. No per-card values in it, so
  * its content (and Codex's trust hash) stays the same across cards and launches.
  */
-export function agentHookCommand(execPath: string, relayPath: string): string {
-  return `ELECTRON_RUN_AS_NODE=1 ${quoteForShell(execPath)} ${quoteForShell(relayPath)}`;
+export function agentHookCommand(
+  execPath: string,
+  relayPath: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  // Windows: relayPath is the .cmd wrapper (windowsRelayWrapper).
+  if (platform === "win32") return `cmd.exe /d /c "${relayPath}"`;
+  return `ELECTRON_RUN_AS_NODE=1 ${quoteForShell(execPath, platform)} ${quoteForShell(relayPath, platform)}`;
 }
 
 /** TOML basic string (for `codex -c key=value`). */
-function tomlString(s: string): string {
+export function tomlString(s: string): string {
   return `"${s.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
@@ -135,34 +218,44 @@ export type AgentCommandInput = {
   resumeId?: string;
   initialPrompt?: string;
   addDirs?: string[];
+  /** Extra CLI arguments (unquoted), e.g. the model or a task's MCP server. */
+  extraArgs?: string[];
+  /** Keep line breaks in the prompt (task briefs). */
+  multiline?: boolean;
+  platform?: NodeJS.Platform;
 };
 
 /** Shell command line that starts the agent CLI in the card's PTY. */
 export function buildAgentCommand(input: AgentCommandInput): string {
-  const cli = quoteForShell(input.cliPath);
-  const prompt = input.initialPrompt?.replace(/[\r\n]+/g, " ").trim();
+  const platform = input.platform ?? process.platform;
+  const q = (v: string) => quoteForShell(v, platform);
+  const cli = shellCall(input.cliPath, platform);
+  const prompt = (
+    input.multiline ? input.initialPrompt : input.initialPrompt?.replace(/[\r\n]+/g, " ")
+  )?.trim();
+  const extra = (input.extraArgs || []).map((a) => ` ${q(a)}`).join("");
   const dirs = (input.addDirs || []).filter(Boolean);
   if (input.agent === "codex") {
     const hookValue = `[{hooks=[{type="command",command=${tomlString(input.hookCommand)}}]}]`;
-    const hooks = CODEX_HOOK_EVENTS.map(
-      (e) => ` -c ${quoteForShell(`hooks.${e}=${hookValue}`)}`
+    const hooks = !input.hookCommand ? "" : CODEX_HOOK_EVENTS.map(
+      (e) => ` -c ${q(`hooks.${e}=${hookValue}`)}`
     ).join("");
-    const addDirs = dirs.map((d) => ` --add-dir ${quoteForShell(d)}`).join("");
+    const addDirs = dirs.map((d) => ` --add-dir ${q(d)}`).join("");
     const head = input.resumeId
-      ? `${cli} resume ${quoteForShell(input.resumeId)}`
+      ? `${cli} resume ${q(input.resumeId)}`
       : cli;
-    const promptArg = prompt ? ` ${quoteForShell(prompt)}` : "";
-    return `${head}${hooks}${addDirs}${promptArg}`;
+    const promptArg = prompt ? ` ${q(prompt)}` : "";
+    return `${head}${hooks}${extra}${addDirs}${promptArg}`;
   }
   // Gemini: hooks live in ~/.gemini/settings.json (see mergeGeminiHooks).
-  const resume = input.resumeId ? ` --resume ${quoteForShell(input.resumeId)}` : "";
+  const resume = input.resumeId ? ` --resume ${q(input.resumeId)}` : "";
   const include = dirs.length
-    ? dirs.map((d) => ` --include-directories ${quoteForShell(d)}`).join("")
+    ? dirs.map((d) => ` --include-directories ${q(d)}`).join("")
     : "";
   // -i runs the prompt and stays interactive (a bare positional also works,
   // but -i keeps the intent explicit).
-  const promptArg = prompt ? ` -i ${quoteForShell(prompt)}` : "";
-  return `${cli}${resume}${include}${promptArg}`;
+  const promptArg = prompt ? ` -i ${q(prompt)}` : "";
+  return `${cli}${resume}${extra}${include}${promptArg}`;
 }
 
 type HookEntry = { type?: string; command?: string; name?: string; timeout?: number };
@@ -222,9 +315,13 @@ export function mergeGeminiHooks(
 }
 
 /** True when Codex already wrote a rollout for this session id. */
-export function hasCodexSession(sessionId: string, home = os.homedir()): boolean {
+export function hasCodexSession(
+  sessionId: string,
+  home = os.homedir(),
+  codexHome = process.env.CODEX_HOME || path.join(home, ".codex")
+): boolean {
   if (!isAgentSessionId(sessionId)) return false;
-  const root = path.join(process.env.CODEX_HOME || path.join(home, ".codex"), "sessions");
+  const root = path.join(codexHome, "sessions");
   try {
     if (!existsSync(root)) return false;
     const entries = readdirSync(root, { recursive: true }) as string[];
@@ -281,10 +378,11 @@ export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentC
   }
   try {
     const which = process.platform === "win32" ? "where" : "which";
-    const out = execFileSync(which, [agent], { encoding: "utf8", timeout: 5000, env })
+    const lines = execFileSync(which, [agent], { encoding: "utf8", timeout: 5000, env })
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .find(Boolean);
+      .filter(Boolean);
+    const out = process.platform === "win32" ? resolveWindowsCli(lines) : lines[0];
     if (out && existsSync(out)) {
       const found = { ok: true as const, path: out };
       detectCache.set(agent, found);

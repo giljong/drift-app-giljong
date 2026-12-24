@@ -1,0 +1,109 @@
+/** Settings › AI team: profiles (tool + account + model), roles, defaults. */
+import type { TasksBridge } from "../../electron/preload";
+import { TASK_AGENTS, TASK_ROLES, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { t } from "./i18n.js";
+import { icons } from "./icons.js";
+import { agentName, esc } from "./tasks-format.js";
+import { showToast } from "./toast.js";
+
+export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
+  let s: TaskSettings | null = null;
+  let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true };
+
+  const options = (values: Array<[string, string]>, now: string): string =>
+    values.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
+
+  async function save(): Promise<void> {
+    if (!s) return;
+    s = await api.saveSettings(s);
+    render();
+    onSaved();
+    showToast(t("task.set.saved"), "ok", { ms: 1500 });
+  }
+
+  function profileHtml(p: AgentProfile): string {
+    const builtin = (TASK_AGENTS as readonly string[]).includes(p.id);
+    return `
+      <div class="tk-profile" data-profile="${esc(p.id)}">
+        <label class="tk-field"><span>${esc(t("task.set.label"))}</span><input data-f="label" maxlength="60" value="${esc(p.label)}" /></label>
+        <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-f="agent">${options(TASK_AGENTS.map((a) => [a, agentName(a)]), p.agent)}</select>`}</label>
+        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
+        <label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" ${p.agent === "gemini" ? "disabled" : ""} /></label>
+        ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
+        ${installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
+      </div>`;
+  }
+
+  function render(): void {
+    if (!s) return;
+    const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
+    const p = s.policy;
+    const sel = (name: "qa" | "delegation" | "permission", values: string[]): string =>
+      `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
+    host.innerHTML = `
+      <div class="tk-settings">
+        <h3>${esc(t("task.set.profiles"))}</h3>
+        <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
+        ${s.profiles.map(profileHtml).join("")}
+        <button type="button" class="ghost tk-btn" data-add>${icons.plus(12)} ${esc(t("task.set.add"))}</button>
+        <h3>${esc(t("task.set.roles"))}</h3>
+        <div class="tk-grid">
+          <label class="tk-field"><span>${esc(t("task.set.default"))}</span><select data-default>${options(profiles, s.defaultProfileId)}</select></label>
+          ${TASK_ROLES.map((r) => `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-role="${r}">${options([["", t("task.set.useDefault")], ...profiles], s!.roles[r] ?? "")}</select></label>`).join("")}
+        </div>
+        <h3>${esc(t("task.set.policy"))}</h3>
+        <div class="tk-grid">
+          ${sel("qa", ["auto", "always", "off"])}
+          ${sel("delegation", ["auto", "off"])}
+          ${sel("permission", ["cli", "ask", "edits", "auto"])}
+          <label class="tk-field"><span>${esc(t("task.opt.maxFixRounds"))}</span><input type="number" min="0" max="5" data-rounds value="${p.maxFixRounds}" /></label>
+          <label class="tk-field"><span>${esc(t("task.set.maxParallel"))}</span><input type="number" min="1" max="8" data-parallel value="${s.maxParallel}" /></label>
+        </div>
+        <label class="tk-check"><input type="checkbox" data-fix ${p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
+        <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
+      </div>`;
+  }
+
+  host.addEventListener("change", (e) => {
+    if (!s) return;
+    const el = e.target as HTMLInputElement;
+    const id = el.closest<HTMLElement>("[data-profile]")?.dataset.profile;
+    if (id && el.dataset.f) {
+      const f = el.dataset.f;
+      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) } : p)) };
+    } else if (el.matches("[data-default]")) s = { ...s, defaultProfileId: el.value };
+    else if (el.dataset.role) {
+      const roles = { ...s.roles };
+      if (el.value) roles[el.dataset.role as TaskRole] = el.value;
+      else delete roles[el.dataset.role as TaskRole];
+      s = { ...s, roles };
+    } else if (el.dataset.policy) s = { ...s, policy: { ...s.policy, [el.dataset.policy]: el.value } };
+    else if (el.matches("[data-rounds]")) s = { ...s, policy: { ...s.policy, maxFixRounds: Number(el.value) } };
+    else if (el.matches("[data-parallel]")) s = { ...s, maxParallel: Number(el.value) };
+    else if (el.matches("[data-fix]")) s = { ...s, policy: { ...s.policy, autoFix: el.checked } };
+    else return;
+    void save();
+  });
+  host.addEventListener("click", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("button");
+    if (!el || !s) return;
+    if (el.matches("[data-add]")) {
+      const id = `p-${Date.now().toString(36)}`;
+      s = { ...s, profiles: [...s.profiles, { id, label: `Claude Code ${s.profiles.filter((p) => p.agent === "claude").length + 1}`, agent: "claude", runtime: { kind: "local" } }] };
+      void save();
+    } else if (el.matches("[data-remove]")) {
+      const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile;
+      s = { ...s, profiles: s.profiles.filter((p) => p.id !== id) };
+      void save();
+    }
+  });
+
+  return {
+    async show(): Promise<void> {
+      const st = await api.state();
+      s = st.settings;
+      installed = st.agents;
+      render();
+    },
+  };
+}

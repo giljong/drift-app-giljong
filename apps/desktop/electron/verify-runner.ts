@@ -29,6 +29,7 @@ import {
   type VerifyRunResult,
   type VerifyTrigger,
 } from "../src/shared/verify-core";
+import type { LocalVerify } from "../src/shared/task-core";
 import { resolveGitRoot } from "./claude-projects";
 import { parsePorcelain } from "./git-changes";
 
@@ -220,7 +221,24 @@ function runShellCommand(
   });
 }
 
-export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
+/** Run in order, stop at the first failure. */
+async function runCommands(
+  commands: string[],
+  dir: string
+): Promise<{ results: VerifyCommandResult[]; failed?: VerifyCommandResult }> {
+  const results: VerifyCommandResult[] = [];
+  for (const command of commands) {
+    const r = await runShellCommand(command, dir, VERIFY_TIMEOUT_MS);
+    results.push(r);
+    if (r.exitCode !== 0 || r.timedOut) return { results, failed: r };
+  }
+  return { results };
+}
+
+/** The project's checks for one folder, for callers in the main process. */
+export type ProjectChecks = (cwd: string) => Promise<LocalVerify>;
+
+export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runChecks: ProjectChecks } {
   const configFile = () => path.join(deps.dataDir(), "verify-config.json");
   const queues = new Map<string, Promise<unknown>>();
 
@@ -401,16 +419,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
               changedFiles: codeChanged.length ? codeChanged : allChanged,
             };
           }
-          const results: VerifyCommandResult[] = [];
-          let failed: VerifyCommandResult | undefined;
-          for (const command of commands) {
-            const r = await runShellCommand(command, runDir, VERIFY_TIMEOUT_MS);
-            results.push(r);
-            if (r.exitCode !== 0 || r.timedOut) {
-              failed = r;
-              break;
-            }
-          }
+          const { results, failed } = await runCommands(commands, runDir);
           const log = results
             .map((r) => `$ ${r.command}\n${r.output}`)
             .join("\n\n");
@@ -440,4 +449,26 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): void {
       });
     }
   );
+
+  return {
+    // Same commands, config and per-repo queue as the card's verify gate.
+    async runChecks(cwd) {
+      const root = (await resolveGitRoot(cwd)) || null;
+      const view = await configView(cwd);
+      if (!view.effective.length) return { status: "skipped", summary: "" };
+      const dir = view.configured !== null ? (root ?? cwd) : (await detectedCommandsFor(cwd, root)).dir;
+      return enqueue(keyFor(root || cwd), async () => {
+        try {
+          const { results, failed } = await runCommands(view.effective, dir);
+          return {
+            status: failed ? "failed" : "passed",
+            summary: buildVerifySummary(results),
+            ...(failed ? { detail: extractErrorSummary(failed.output) } : {}),
+          };
+        } catch (err) {
+          return { status: "error", summary: err instanceof Error ? err.message : String(err) };
+        }
+      });
+    },
+  };
 }
