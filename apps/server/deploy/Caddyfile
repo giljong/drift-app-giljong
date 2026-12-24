@@ -1,0 +1,6 @@
+{$DOMAIN} {
+	# Empty: a public certificate from Let's Encrypt.
+	# "tls internal": Caddy's own certificate, for a name that only exists in the company network.
+	{$TLS}
+	reverse_proxy server:3900
+}

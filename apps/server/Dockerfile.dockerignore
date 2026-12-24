@@ -1,0 +1,9 @@
+*
+!package.json
+!package-lock.json
+!apps/desktop/package.json
+!apps/server
+!packages/*/package.json
+**/node_modules
+**/dist
+**/.env

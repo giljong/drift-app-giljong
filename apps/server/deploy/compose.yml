@@ -1,0 +1,75 @@
+# Drift collaboration server. Copy .env.example to .env first, then: docker compose up -d
+name: drift-team
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: drift
+      POSTGRES_DB: drift
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drift -d drift"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  server:
+    image: drift-server:${SERVER_TAG:-latest}
+    build:
+      context: ../../..
+      dockerfile: apps/server/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://drift:${DB_PASSWORD}@db:5432/drift
+      PUBLIC_URL: ${PUBLIC_URL:?set PUBLIC_URL in .env}
+      SERVER_NAME: ${SERVER_NAME:-Drift}
+      SESSION_DAYS: ${SESSION_DAYS:-30}
+      INVITE_DAYS: ${INVITE_DAYS:-7}
+      MAX_FILE_MB: ${MAX_FILE_MB:-50}
+      PASSWORD_LOGIN: ${PASSWORD_LOGIN:-true}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_LABEL: ${OIDC_LABEL:-}
+      OIDC_SCOPE: ${OIDC_SCOPE:-}
+      OIDC_TRUST_EMAIL: ${OIDC_TRUST_EMAIL:-false}
+      OIDC_ALLOW_HTTP: ${OIDC_ALLOW_HTTP:-false}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
+      OIDC_AUTO_WORKSPACE: ${OIDC_AUTO_WORKSPACE:-}
+    volumes:
+      - files:/data
+    ports:
+      - "${BIND:-127.0.0.1}:${HTTP_PORT:-3900}:3900"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # HTTPS in front of the server: docker compose --profile https up -d
+  https:
+    image: caddy:2.10.2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [server]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+      TLS: ${TLS:-}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy:/data
+    ports:
+      - "80:80"
+      - "443:443"
+
+volumes:
+  db:
+  files:
+  caddy:
