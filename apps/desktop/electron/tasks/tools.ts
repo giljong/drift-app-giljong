@@ -3,6 +3,7 @@
  * One implementation for every CLI. Each role gets only the tools it can use:
  * a shorter list costs fewer tokens and rules out misuse.
  */
+import { MEMORY_KINDS } from "../../src/shared/memory";
 import { isQaRole, type TaskRole } from "../../src/shared/task-core";
 
 type Schema = Record<string, unknown>;
@@ -64,12 +65,45 @@ const TASK_DELEGATE: ToolDef = {
 const TASK_ASK: ToolDef = {
   name: "task_ask",
   description: "Ask a question you cannot settle yourself, then end your turn. The answer arrives as a message.",
-  inputSchema: obj({ to: str('"user", "lead" or a task id'), text: str() }, ["to", "text"]),
+  inputSchema: obj(
+    {
+      to: str('"user", "lead" or a task id'),
+      text: str("The question itself, one or two sentences"),
+      background: str("User only: what they need to know to decide"),
+      options: { type: "array", items: obj({ label: str(), detail: str() }, ["label"]), description: "User only: 2 to 4 choices. Leave out when only free text makes sense." },
+      recommend: str("Label of the option you recommend"),
+      why: str("Why you recommend it"),
+      impact: str("What the choice affects, and its risk"),
+      consent: { type: "boolean", description: "True for wider permission, sending data out, cost, deleting, or anything irreversible" },
+    },
+    ["to", "text"]
+  ),
 };
 const TASK_MESSAGE: ToolDef = {
   name: "task_message",
   description: "Send a message to another AI of this task (an answer, a hand-over, a request for rework).",
   inputSchema: obj({ to: str('"lead" or a task id'), text: str() }, ["to", "text"]),
+};
+const MEMORY_SAVE: ToolDef = {
+  name: "memory_save",
+  description: "Keep one lasting fact about this project for later tasks. The user can see, change and delete it.",
+  inputSchema: obj({ kind: { type: "string", enum: [...MEMORY_KINDS] }, text: str("One sentence") }, ["kind", "text"]),
+};
+const DOC_READ: ToolDef = {
+  name: "doc_read",
+  description: "Text of a Word, Excel, PowerPoint or PDF file. Excel: every sheet with cell values and formulas.",
+  inputSchema: obj({ path: str(), part: str("Excel: only this sheet") }, ["path"]),
+};
+const DOC_MAKE: ToolDef = {
+  name: "doc_make",
+  description:
+    "Turn a draft into a finished file; the type follows from `to`. Markdown → .docx or .pdf. Markdown with slides separated by --- → .pptx (first heading = slide title). HTML → .pdf. CSV files → .xlsx, one sheet each (a cell starting with = is a formula).",
+  inputSchema: obj({ from: strs("Draft file, or several CSV files"), to: str("File name in the working folder") }, ["from", "to"]),
+};
+const DOC_VIEW: ToolDef = {
+  name: "doc_view",
+  description: "Picture of a page of a PDF, HTML, Word or PowerPoint file. Word and PowerPoint are shown simplified: contents and order are right, exact layout is not.",
+  inputSchema: obj({ path: str(), page: { type: "number" } }, ["path"]),
 };
 const TASK_PROPOSE: ToolDef = {
   name: "task_propose",
@@ -121,10 +155,12 @@ const WEB_TOOLS: ToolDef[] = [
   { name: "web_scroll", description: "Scroll by dy pixels, or to top / bottom.", inputSchema: obj({ dy: { type: "number" }, to: { type: "string", enum: ["top", "bottom"] } }) },
 ];
 
-export function toolsFor(role: TaskRole, delegation: boolean): ToolDef[] {
+export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean }): ToolDef[] {
+  const { delegation } = o;
   if (role === "qa-ui") return [QA_REPORT, TASK_ASK, TASK_GET, ...WEB_TOOLS];
+  if (role === "qa-doc") return [QA_REPORT, TASK_ASK, TASK_GET, DOC_READ, DOC_VIEW];
   if (isQaRole(role)) return [QA_REPORT, TASK_ASK, TASK_GET];
-  const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET];
+  const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET, ...(o.memory ? [MEMORY_SAVE] : []), ...(o.docs ? [DOC_READ, DOC_MAKE, DOC_VIEW] : [])];
   if (role !== "lead") return [...base, TASK_MESSAGE];
   return delegation ? [TASK_DELEGATE, ...base, TASK_MESSAGE] : base;
 }

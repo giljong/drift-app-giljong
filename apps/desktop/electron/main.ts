@@ -19,6 +19,7 @@ import {
 } from "electron";
 import path from "node:path";
 import { execFile, spawn } from "node:child_process";
+import { pathToFileURL } from "node:url";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, statSync } from "node:fs";
 import {
   mkdir,
@@ -29,6 +30,7 @@ import {
   stat,
   statfs,
   writeFile,
+  copyFile,
 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
@@ -97,6 +99,7 @@ import {
 } from "./ssh-secrets";
 import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
+import { createDocWindow } from "./doc-window";
 import { createQaBrowsers } from "./qa-browser";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
@@ -430,6 +433,7 @@ function ensureClaudeHost(): ClaudeHost {
         taskService.signal(payload.cardId, { type: "idle" });
       }
     },
+    askPermission: (cardId, raw) => taskService?.askPermission(cardId, raw) ?? Promise.resolve(null),
     taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
     writeToTab: (tabId, data) => {
       const tab = tabs.get(tabId);
@@ -2892,6 +2896,7 @@ function registerIpc(): void {
       const tab = tabs.get(payload.tabId);
       if (!tab?.backend) return;
       tab.backend.write(payload.data);
+      for (const [cardId, s] of claudeSessions) if (s.tabId === payload.tabId) taskService?.typed(cardId, payload.data);
       // After Enter / cd, refresh local cwd quickly.
       if (payload.data.includes("\n") || payload.data.includes("\r")) {
         setTimeout(() => void pollTabCwd(payload.tabId!), 120);
@@ -4076,6 +4081,21 @@ app.whenReady().then(async () => {
       return "error" in r && r.error ? { error: String(r.error) } : { ok: true };
     },
     reveal: (file) => shell.showItemInFolder(file),
+    docs: createDocWindow({
+      viewer: () => (process.env.VITE_DEV_SERVER_URL ? new URL("docview.html", process.env.VITE_DEV_SERVER_URL).href : pathToFileURL(path.join(__dirname, "../dist/docview.html")).href),
+    }),
+    workFolder: () => path.join(app.getPath("documents"), "Drift"),
+    pickFiles: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile", "multiSelections"] });
+      return r.canceled ? [] : r.filePaths;
+    },
+    saveCopy: async (file) => {
+      const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: path.join(app.getPath("downloads"), path.basename(file)) });
+      if (r.canceled || !r.filePath) return false;
+      await copyFile(file, r.filePath);
+      return true;
+    },
+    openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
   registerAutomations();

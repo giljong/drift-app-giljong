@@ -18,8 +18,7 @@ import {
   type QaReport,
   type QaRound,
   type Task,
-  type UsageRow,
-} from "../src/shared/task-core";
+  type UsageRow, untangled } from "../src/shared/task-core";
 
 const task = (o: Partial<Task>): Task => ({
   id: "T1", rootId: "T1", role: "lead", title: "t", goal: "g", doneCriteria: [], scope: [], materials: [],
@@ -193,5 +192,13 @@ describe("canMove", () => {
     expect(canMove("cancelled", "done")).toBe(false);
     expect(canMove("queued", "done")).toBe(false);
     expect(canMove("done", "running")).toBe(true);
+  });
+});
+
+describe("untangled", () => {
+  it("gives arguments that slipped into the text back their place", () => {
+    expect(untangled({ outcome: "done", summary: 'Made it.`,\n<parameter name="artifacts">["a.docx", "b.xlsx"]</parameter>\n<parameter name="outcome">partial' })).toEqual({ outcome: "done", summary: "Made it.", artifacts: ["a.docx", "b.xlsx"] });
+    expect(untangled({ summary: "a < b", checks: ["x"] })).toEqual({ summary: "a < b", checks: ["x"] });
+    expect(untangled({ summary: 'x <parameter name="checks">["cut' })).toEqual({ summary: "x" });
   });
 });

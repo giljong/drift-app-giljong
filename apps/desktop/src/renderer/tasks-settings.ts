@@ -46,7 +46,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     if (!s) return;
     const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
     const p = s.policy;
-    const sel = (name: "qa" | "delegation" | "permission" | "handoff", values: string[]): string =>
+    const sel = (name: "decisions" | "qa" | "delegation" | "permission" | "handoff", values: string[]): string =>
       `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
     host.innerHTML = `
       <div class="tk-settings">
@@ -67,6 +67,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         </div>
         <h3>${esc(t("task.set.policy"))}</h3>
         <div class="tk-grid">
+          ${sel("decisions", ["ask", "recommend", "auto"])}
           ${sel("qa", ["auto", "always", "off"])}
           ${sel("delegation", ["auto", "off"])}
           ${sel("permission", ["cli", "ask", "edits", "auto"])}
@@ -74,7 +75,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           <label class="tk-field"><span>${esc(t("task.set.maxParallel"))}</span><input type="number" min="1" max="8" data-parallel value="${s.maxParallel}" /></label>
         </div>
         <label class="tk-check"><input type="checkbox" data-fix ${p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
-        <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
+        <label class="tk-check"><input type="checkbox" data-confirm ${p.confirmResult ? "checked" : ""}/>${esc(t("task.opt.confirmResult"))}</label>
+        <label class="tk-check"><input type="checkbox" data-mem ${s.memory ? "checked" : ""}/>${esc(t("task.opt.memory"))}</label>
+        <p class="tk-hint">${esc(t("task.opt.decisions.hint"))} ${esc(t("task.opt.permission.hint"))}</p>
       </div>`;
   }
 
@@ -98,6 +101,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     else if (el.matches("[data-rounds]")) s = { ...s, policy: { ...s.policy, maxFixRounds: Number(el.value) } };
     else if (el.matches("[data-parallel]")) s = { ...s, maxParallel: Number(el.value) };
     else if (el.matches("[data-fix]")) s = { ...s, policy: { ...s.policy, autoFix: el.checked } };
+    else if (el.matches("[data-confirm]")) s = { ...s, policy: { ...s.policy, confirmResult: el.checked } };
+    else if (el.matches("[data-mem]")) s = { ...s, memory: el.checked };
     else return;
     void save();
   });

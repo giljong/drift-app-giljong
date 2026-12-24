@@ -10,6 +10,7 @@ const spec = (o: object): Spec =>
     profile: { id: "p", label: "P", agent: "claude", runtime: { kind: "local" } },
     env: {},
     addDirs: [],
+    readDirs: [],
     ...o,
   }) as unknown as Spec;
 const URL_ = "http://127.0.0.1:1/task/tok";
@@ -58,7 +59,7 @@ describe("codexState", () => {
 });
 
 describe("task tools", () => {
-  const names = (r: Parameters<typeof toolsFor>[0], d = true) => toolsFor(r, d).map((x) => x.name);
+  const names = (r: Parameters<typeof toolsFor>[0], d = true) => toolsFor(r, { delegation: d }).map((x) => x.name);
   it("only lets the lead delegate, and only when delegation is on", () => {
     expect(names("lead")).toContain("task_delegate");
     expect(names("lead", false)).not.toContain("task_delegate");
@@ -73,7 +74,7 @@ describe("task tools", () => {
 
   it("answers calls, refuses tools of other roles and detached sessions", async () => {
     const call = async (name: string) => ({ text: `ran ${name}` });
-    const rpc = (method: string, params: object, tools = toolsFor("implement", true) as ReturnType<typeof toolsFor> | null) =>
+    const rpc = (method: string, params: object, tools = toolsFor("implement", { delegation: true }) as ReturnType<typeof toolsFor> | null) =>
       handleRpc({ id: 1, method, params: params as Record<string, unknown> }, { tools, call }) as Promise<{ result: { isError?: boolean; content: Array<{ text: string }> } }>;
     expect((await rpc("tools/call", { name: "task_report" })).result.content[0]!.text).toBe("ran task_report");
     expect((await rpc("tools/call", { name: "task_delegate" })).result.isError).toBe(true);

@@ -4,7 +4,9 @@
  * process (electron/tasks); this file only draws it and passes on user actions.
  */
 import "./tasks.css";
-import type { TaskAction, TasksState, TaskView } from "../../electron/tasks/service";
+import type { TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
+import type { Decision } from "../shared/decisions.js";
+import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
 import {
   accountKey,
   accountUse,
@@ -12,6 +14,8 @@ import {
   isQaRole,
   isSettled,
   needsUser,
+  qaKindOf,
+  qaRole,
   progressOf,
   type QaKind,
   type QaRound,
@@ -28,6 +32,9 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { agentName, clockTime, elapsed, esc, plain, reasonText, shortPath, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { decisionHtml, decisionLine, wireDecisions } from "./tasks-decisions.js";
+import { mountMemoryView } from "./tasks-memory.js";
+import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
 import { openShareSheet } from "./tasks-share.js";
 import { mountUsageView } from "./tasks-usage.js";
 import { showToast } from "./toast.js";
@@ -93,8 +100,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let settings: TaskSettings | null = null;
   let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true };
   let accounts: TasksState["accounts"] = {};
+  let decisions: Decision[] = [];
   let sel: string | null = null;
-  let view: "task" | "usage" = "task";
+  let view: "task" | "usage" | "decisions" | "memory" = "task";
   let drawerOpen = false;
   let active = false;
   let showArchived = false;
@@ -102,6 +110,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let folder = "";
   let policy: Partial<TaskPolicy> = {};
   let worktree = false;
+  let kind: WorkKind | "" = "";
+  let files: Array<{ name: string; path: string }> = [];
   const drafts = new Map<string, string>();
   /** <details> the user opened or closed, so a redraw keeps them. */
   const toggled = new Map<string, boolean>();
@@ -118,7 +128,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const family = (rootId: string): TaskView[] =>
     [...tasks.values()].filter((x) => x.rootId === rootId).sort((a, b) => a.createdAt - b.createdAt);
   const children = (rootId: string): TaskView[] => family(rootId).filter((x) => x.id !== rootId);
-  const asTask = (x: TaskView): Task => x as Task;
+  /** A question asked through the CLI's own prompt reads as a question, not as a permission. */
+  const asTask = (x: TaskView): Task =>
+    x.waitingFor === "approval" && decisions.some((d) => d.taskId === x.id && d.kind === "question") ? ({ ...x, waitingFor: "question", statusReason: undefined } as Task) : (x as Task);
+  const decisionsFor = (taskId: string): Decision[] => decisions.filter((d) => d.taskId === taskId);
   const familyNeedsUser = (root: TaskView): boolean => !root.archived && family(root.id).some((x) => needsUser(x) && !(x.id !== root.id && isFinished(root.status)));
   const labelOf = (w: { profileId: string; agent: Task["agent"] }): string =>
     settings?.profiles.find((p) => p.id === w.profileId)?.label ?? agentName(w.agent);
@@ -148,7 +161,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     <form class="tk-new" data-new>
       <div class="tk-new-origin hidden" data-origin></div>
       <textarea rows="3" data-goal spellcheck="false"></textarea>
+      <div class="tk-files-in hidden" data-files></div>
       <div class="tk-new-row">
+        <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
         <button type="button" class="tk-chip" data-folder></button>
         <label class="tk-chip tk-chip-select">${icons.bot(12)}<select data-lead></select></label>
       </div>
@@ -158,8 +173,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </details>
       <button type="submit" class="primary tk-start" data-start></button>
     </form>
+    <button type="button" class="tk-inbox hidden" data-decisions></button>
     <div class="tk-list" data-list></div>
     <div class="tk-foot">
+      <button type="button" class="ghost" data-memory></button>
       <button type="button" class="ghost" data-usage></button>
       <button type="button" class="ghost" data-team></button>
     </div>`;
@@ -178,10 +195,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function renderComposer(): void {
     goalEl.placeholder = t("task.new.placeholder");
     goalEl.setAttribute("aria-label", t("task.new.placeholder"));
-    const cwd = folder || deps.defaultFolder() || "";
+    const cwd = cwdNow();
     const f = q<HTMLButtonElement>("[data-folder]");
-    f.innerHTML = `${icons.folder(12)}<span>${esc(cwd ? shortPath(cwd) : t("task.new.pickFolder"))}</span>`;
-    f.title = cwd || t("task.new.pickFolder");
+    f.innerHTML = `${icons.folder(12)}<span>${esc(cwd ? shortPath(cwd) : t("task.new.autoFolder"))}</span>${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
+    f.title = cwd || t("task.new.autoFolderHint");
+    const clip = q<HTMLButtonElement>("[data-attach]");
+    clip.title = t("task.new.attach");
+    clip.setAttribute("aria-label", t("task.new.attach"));
+    const list = q("[data-files]");
+    list.classList.toggle("hidden", !files.length);
+    list.innerHTML = files.map((x, i) => `<span class="tk-file" title="${esc(x.path)}">${icons.file(11)}<span>${esc(x.name)}</span><button type="button" class="icon ghost" data-drop-file="${i}" aria-label="${esc(t("task.new.detach", { name: x.name }))}">${icons.close(10)}</button></span>`).join("");
+    q("[data-memory]").textContent = t("task.mem.title");
     q("[data-usage]").textContent = t("task.usage");
     q("[data-team]").textContent = t("task.settings");
     startEl.textContent = t("task.new.start");
@@ -208,12 +232,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       `${t("task.opt.delegation")} ${t(`task.opt.delegation.${policy.delegation ?? p.delegation}`)}`,
     ].join(" · ");
     q("[data-options-body]").innerHTML = `
+      <label class="tk-field"><span>${esc(t("task.opt.kind"))}</span><select data-opt-kind>${["", ...WORK_KINDS].map((k) => `<option value="${k}"${k === kind ? " selected" : ""}>${esc(t(`task.kind.${k || "auto"}`))}</option>`).join("")}</select></label>
+      ${select("decisions", ["ask", "recommend", "auto"], p)}
       ${select("qa", ["auto", "always", "off"], p)}
       ${select("delegation", ["auto", "off"], p)}
       ${select("handoff", ["ask", "wait", "auto"], p)}
       ${select("permission", ["cli", "ask", "edits", "auto"], p)}
       <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
       <label class="tk-check"><input type="checkbox" data-opt-fix ${policy.autoFix ?? p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
+      <label class="tk-check"><input type="checkbox" data-opt-confirm ${policy.confirmResult ?? p.confirmResult ? "checked" : ""}/>${esc(t("task.opt.confirmResult"))}</label>
       <label class="tk-check"><input type="checkbox" data-opt-wt ${worktree ? "checked" : ""}/>${esc(t("task.opt.worktree"))}</label>`;
   }
 
@@ -236,6 +263,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
     if (name) policy = { ...policy, [name]: el.value };
     else if (el.matches("[data-opt-fix]")) policy = { ...policy, autoFix: (el as HTMLInputElement).checked };
+    else if (el.matches("[data-opt-confirm]")) policy = { ...policy, confirmResult: (el as HTMLInputElement).checked };
+    else if (el.matches("[data-opt-kind]")) kind = el.value as WorkKind | "";
     else if (el.matches("[data-opt-wt]")) worktree = (el as HTMLInputElement).checked;
     else return;
     if (name) renderComposer();
@@ -245,8 +274,30 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     void start();
   });
 
+  /** "-" = the user wants no folder: Drift makes one for the task. */
+  const cwdNow = (): string => (folder === "-" ? "" : folder || deps.defaultFolder() || "");
+
+  function addFiles(list: Array<{ name: string; path: string }>): void {
+    for (const f of list) if (f.path && !files.some((x) => x.path === f.path)) files.push({ name: f.name, path: f.path });
+    renderComposer();
+  }
+  const dropZone = q<HTMLFormElement>("[data-new]");
+  dropZone.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    dropZone.classList.add("is-drop");
+  });
+  dropZone.addEventListener("dragleave", () => dropZone.classList.remove("is-drop"));
+  dropZone.addEventListener("drop", (e) => {
+    dropZone.classList.remove("is-drop");
+    if (!e.dataTransfer?.files.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    addFiles([...e.dataTransfer.files].map((f) => ({ name: f.name, path: window.cursorTerm.getPathForFile(f) })));
+  });
+
   async function pickFolder(): Promise<string | null> {
-    const picked = await deps.pickFolder(folder || deps.defaultFolder());
+    const picked = await deps.pickFolder(cwdNow() || undefined);
     if (!picked) return null;
     setFolder(picked);
     renderComposer();
@@ -265,19 +316,20 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   async function start(): Promise<void> {
     const goal = goalEl.value.trim();
     if (!goal || starting) return;
-    const cwd = folder || deps.defaultFolder() || (await pickFolder());
-    if (!cwd) return;
+    const cwd = cwdNow();
     starting = true;
     startEl.disabled = true;
-    const r = await api.create({ goal, cwd, profileId: leadEl.value || undefined, policy, origin, worktree });
+    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && worktree });
     starting = false;
     if ("error" in r) {
       startEl.disabled = false;
-      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error });
+      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : r.error });
       return;
     }
     if (origin) void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
-    setFolder(cwd);
+    if (cwd) setFolder(cwd);
+    files = [];
+    kind = "";
     goalEl.value = "";
     growGoal();
     origin = undefined;
@@ -292,7 +344,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const p = progressOf(asTask(root), kids.map(asTask));
     const need = family(root.id).find((x) => needsUser(x));
     const shown = need && !isFinished(root.status) ? need : root;
-    const reason = reasonText(asTask(shown));
+    const asked = decisions.find((d) => d.rootId === root.id);
+    const reason = asked ? decisionLine(asked) : reasonText(asTask(shown));
     return `
       <button type="button" class="tk-row${sel === root.id || (sel && tasks.get(sel)?.rootId === root.id) ? " on" : ""}" data-open="${esc(root.id)}">
         <span class="tk-row-top"><i class="tk-dot tk-${statusTone(asTask(shown))}"></i><b>${esc(root.title)}</b></span>
@@ -325,6 +378,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           : "")
       : `<div class="tk-empty"><p>${esc(t("task.list.empty"))}</p><small>${esc(t("task.list.emptyHint"))}</small></div>`;
     host.scrollTop = top;
+    const open = q("[data-decisions]");
+    open.classList.toggle("hidden", !decisions.length);
+    open.innerHTML = `<b>${esc(t("task.dec.title"))}</b><em>${decisions.length}</em>`;
     deps.onBadge(need.length);
   }
 
@@ -332,6 +388,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button");
     if (!el) return;
     if (el.dataset.open) open(el.dataset.open);
+    else if ((e.target as HTMLElement).closest("[data-no-folder]")) {
+      setFolder("-");
+      renderComposer();
+    } else if (el.matches("[data-attach]")) void api.pickFiles().then(addFiles);
+    else if (el.dataset.dropFile) {
+      files.splice(Number(el.dataset.dropFile), 1);
+      renderComposer();
+    } else if (el.matches("[data-decisions]")) showView("decisions");
+    else if (el.matches("[data-memory]")) showView("memory");
     else if (el.matches("[data-folder]")) void pickFolder();
     else if (el.matches("[data-drop-origin]")) {
       origin = undefined;
@@ -339,13 +404,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     } else if (el.matches("[data-archived]")) {
       showArchived = !showArchived;
       renderList();
-    } else if (el.matches("[data-usage]")) {
-      view = "usage";
-      drawerOpen = true;
-      deps.onOpenDrawer();
-      renderDrawer(true);
-    } else if (el.matches("[data-team]")) deps.openSettings();
+    } else if (el.matches("[data-usage]")) showView("usage");
+    else if (el.matches("[data-team]")) deps.openSettings();
   });
+
+  function showView(next: "usage" | "decisions" | "memory"): void {
+    view = next;
+    drawerOpen = true;
+    deps.onOpenDrawer();
+    renderDrawer(true);
+  }
 
   // ── drawer ────────────────────────────────────────────────────────────
 
@@ -355,6 +423,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <header class="tk-head" data-head></header>
       <div class="tk-body" data-body tabindex="-1"></div>
       <form class="tk-say hidden" data-say>
+        <button type="button" class="icon ghost" data-say-attach>${icons.attach(15)}</button>
         <textarea rows="2" data-say-text spellcheck="false"></textarea>
         <button type="submit" class="primary" data-say-send></button>
       </form>
@@ -364,6 +433,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const bodyEl = d("[data-body]");
   const sayEl = d<HTMLTextAreaElement>("[data-say-text]");
   const usageView = mountUsageView({ api, tasks: () => [...tasks.values()], settings: () => settings, limits: deps.limits });
+
+  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...roots().map((r) => r.projectDir)])]);
+  memoryView.wire(bodyEl);
+  wireOutputs(bodyEl, api, () => sel);
+  const answers = wireDecisions(bodyEl, api, {
+    taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
+    onSession: (id) => void act("session", id),
+  });
 
   const btn = (action: TaskAction | string, cls = "ghost", label = t(`task.act.${action}`)): string =>
     `<button type="button" class="${cls} tk-btn" data-act="${action}">${esc(label)}</button>`;
@@ -381,6 +458,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const tone = (label: string, cls: string): string => `<span class="tk-pill tk-${cls}">${esc(label)}</span>`;
 
   function needHtml(x: TaskView): string {
+    const cards = decisionsFor(x.id);
+    if (cards.length) return cards.map((d) => decisionHtml(d, { draft: answers.draftOf(d.id) })).join("");
     const mine = needsUser(x) || x.hold || x.status === "paused" || (x.status === "queued" && x.statusReason === "files");
     if (!mine || (x.id !== x.rootId && isFinished(tasks.get(x.rootId)?.status ?? "done"))) return "";
     const ask = x.waitingFor === "question" ? x.questions.filter((k) => k.to === "user" && !k.answer) : [];
@@ -425,22 +504,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `<div class="tk-members">${kids.map(line).join("")}</div>`;
   }
 
-  /** The team's request is no longer what this task was made from. */
-  function originHtml(x: TaskView): string {
-    const c = x.origin?.change;
-    if (!c) return "";
-    const actions =
-      c.kind === "changed"
-        ? btn("origin-tell", "primary") + btn("origin-seen", "ghost", t("task.act.originKeep"))
-        : (isFinished(x.status) ? "" : btn("cancel")) + btn("origin-seen", "ghost", t("task.act.originKeep"));
-    return `
-      <div class="tk-need tk-need-need" role="status">
-        <b>${esc(t(`task.origin.${c.kind}`, { by: c.kind === "taken" ? c.by : "" }))}</b>
-        ${c.kind === "changed" ? `<details class="tk-more" data-key="origin:${esc(x.id)}"${toggled.get(`origin:${x.id}`) ? " open" : ""}><summary>${esc(t("task.origin.newText"))}</summary><div class="msg-body md">${renderMarkdown(c.text)}</div></details>` : ""}
-        <div class="tk-actions">${actions}</div>
-      </div>`;
-  }
-
   /** Who worked, from when to when, why it changed, and how far each one got. */
   function workersHtml(x: TaskView): string {
     if (!x.handoffs.length) return "";
@@ -475,7 +538,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const kind = (k: QaKind): string => {
       const res = r.results[k];
       const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
-      const reviewer = children(root.id).find((x) => x.role === (k === "func" ? "qa-func" : "qa-ui"));
+      const reviewer = children(root.id).find((x) => x.role === qaRole(k));
       if (!res) return `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div></div>`;
       return `
         <div class="tk-qa">
@@ -516,18 +579,29 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function resultHtml(x: TaskView): string {
     const r = x.report;
     if (!r) return "";
+    // Kept files have their own section with open and save.
+    const kept = new Set((x.versions?.at(-1)?.files ?? []).map((f) => f.name));
+    const rest = r.artifacts.filter((a) => !kept.has(a.split(/[\\/]/).pop()!));
     return `
       <div class="msg-body md">${renderMarkdown(r.summary)}</div>
       ${r.changedFiles.length ? `<h4>${esc(t("task.sec.files"))}</h4>${fileList(r.changedFiles)}` : ""}
-      ${r.artifacts.length ? `<h4>${esc(t("task.sec.artifacts"))}</h4>${fileList(r.artifacts)}` : ""}
+      ${rest.length ? `<h4>${esc(t("task.sec.artifacts"))}</h4>${fileList(rest)}` : ""}
       ${r.checks.length ? `<h4>${esc(t("task.sec.checks"))}</h4>${list(r.checks)}` : ""}
       ${r.unverified.length ? `<h4>${esc(t("task.sec.unverified"))}</h4>${list(r.unverified)}` : ""}`;
   }
 
   function eventText(e: { type: string; text: string }): string {
     if (e.type.startsWith("status:")) return t(`task.status.${e.type.slice(7)}`);
-    const qa = e.type.match(/^qa:(func|ui):(\w+)$/);
+    const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
     if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
+    if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
+      const [by = "", ...rest] = e.text.split("|");
+      const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });
+      const what = e.type === "decided" ? rest.slice(1).join("|") : rest.join("|");
+      const label = t(`task.dec.${what}`);
+      const act = t(`task.act.${what}`);
+      return `${who} · ${e.type === "decided" ? (label !== `task.dec.${what}` ? label : act !== `task.act.${what}` ? act : what) : `${t(e.type === "approval:allow" ? "task.dec.allow" : "task.dec.deny")}: ${what}`}`;
+    }
     const key = `task.event.${e.type}`;
     const s = t(key, { text: e.text });
     return s === key ? "" : s;
@@ -544,21 +618,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const o = x.origin;
     const qs = x.questions.filter((k) => k.answer && k.answer !== "-");
     return `
-      ${originHtml(x)}
       ${needHtml(x)}
-      ${isRoot ? family(x.id).filter((c) => c.id !== x.id && c.status === "waiting" && c.waitingFor !== "peer" && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
+      ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
       ${section(t("task.sec.result"), resultHtml(x))}
+      ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
       ${isRoot ? section(t("task.sec.qa"), qaHtml(x)) : ""}
-      ${isQaRole(x.role) && root.qa.length ? section(t("task.sec.qa"), roundHtml(root, { ...root.qa.at(-1)!, kinds: [x.role === "qa-func" ? "func" : "ui"], carried: [], verify: undefined }, true)) : ""}
+      ${isQaRole(x.role) && root.qa.length ? section(t("task.sec.qa"), roundHtml(root, { ...root.qa.at(-1)!, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, true)) : ""}
       ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
       ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
-      ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
+      ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.attachments?.length ? `<h4>${esc(t("task.sec.attachments"))}</h4><ul class="tk-files">${x.attachments.map((a) => `<li><button type="button" class="tk-link" data-attached="${esc(a.path)}">${esc(a.name)}</button></li>`).join("")}</ul>` : ""}${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
       ${qs.length ? section(t("task.sec.questions"), qs.map((k) => `<div class="tk-qna"><p>${esc(k.text)}</p><p>${esc(k.answer!)}</p></div>`).join(""), `qs:${x.id}`, false) : ""}
       ${section(
         t("task.sec.details"),
         `<dl class="tk-meta">
+          ${isRoot ? `<dt>${esc(t("task.opt.kind"))}</dt><dd>${esc(t(`task.kind.${x.kind ?? "dev"}`))}</dd>` : ""}
           <dt>${esc(t("task.new.folder"))}</dt><dd title="${esc(x.cwd)}">${esc(shortPath(x.cwd, 4))}</dd>
           ${x.worktree ? `<dt>${esc(t("task.meta.worktree"))}</dt><dd>${esc(x.worktree.branch)}</dd>` : ""}
           ${x.scope.length ? `<dt>${esc(t("task.meta.scope"))}</dt><dd>${esc(x.scope.join(", "))}</dd>` : ""}
@@ -597,7 +672,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ${isRoot && x.report && (x.status === "done" || x.status === "waiting") && x.waitingFor !== "decision" ? btn("recheck") : ""}
         ${x.status === "cancelled" ? btn("retry") : ""}
         ${btn("board")}
-        ${btn("git")}
+        ${(root?.kind ?? "dev") === "dev" ? btn("git") : ""}
         ${isRoot && isFinished(x.status) ? btn(x.archived ? "unarchive" : "archive") : ""}
         ${!isFinished(x.status) ? btn("cancel", "danger") : ""}
       </div>`;
@@ -608,11 +683,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     deps.stageHost.classList.toggle("open", drawerOpen);
     if (!drawerOpen) return;
     const say = d<HTMLFormElement>("[data-say]");
-    if (view === "usage") {
+    if (view !== "task") {
       say.classList.add("hidden");
-      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(t("task.use.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
-      if (reset || drawnFor !== "usage") usageView.render(bodyEl);
-      drawnFor = "usage";
+      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
+      if (view === "decisions") {
+        const top = bodyEl.scrollTop;
+        bodyEl.innerHTML = decisions.length ? decisions.map((d) => decisionHtml(d, { showTask: true, draft: answers.draftOf(d.id) })).join("") : `<p class="tk-hint">${esc(t("task.dec.empty"))}</p>`;
+        bodyEl.scrollTop = top;
+      } else if (reset || drawnFor !== view) {
+        if (view === "usage") usageView.render(bodyEl);
+        else memoryView.render(bodyEl, cwdNow() || undefined);
+      }
+      drawnFor = view;
       return;
     }
     const x = sel ? tasks.get(sel) : undefined;
@@ -627,6 +709,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     bodyEl.scrollTop = top;
     // A reviewer is briefed by Drift only, so nobody steers its verdict.
     say.classList.toggle("hidden", isQaRole(x.role) || Boolean(x.archived));
+    const clip = d("[data-say-attach]");
+    clip.title = t("task.new.attach");
+    clip.setAttribute("aria-label", t("task.new.attach"));
+    clip.classList.toggle("on", Boolean(sayFiles.get(x.id)?.length));
     const answering = x.waitingFor === "question";
     sayEl.placeholder = t(answering ? "task.input.answer" : "task.input.instruct");
     sayEl.setAttribute("aria-label", sayEl.placeholder);
@@ -636,6 +722,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     loadImages();
     void loadUsage(x);
   }
+
+  /** Files to go with the next message, per task. */
+  const sayFiles = new Map<string, string[]>();
+  d("[data-say-attach]").addEventListener("click", () => {
+    const id = sel;
+    if (!id) return;
+    void api.pickFiles().then((list) => {
+      sayFiles.set(id, list.map((f) => f.path));
+      if (list.length) showToast(t("task.new.attached", { n: String(list.length) }), "ok", { detail: list.map((f) => f.name).join(", ") });
+      renderDrawer();
+    });
+  });
 
   async function loadUsage(x: TaskView): Promise<void> {
     const n = await usageView.tokensOf(x.id === x.rootId ? family(x.id).map((k) => k.id) : [x.id]);
@@ -756,6 +854,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
     else if (el.dataset.evidence) void openEvidence(el.dataset.task ?? sel ?? "", el.dataset.evidence);
+    else if (el.dataset.attached && sel) void api.openOutput(sel, el.dataset.attached);
     else if (el.dataset.file && sel) {
       const f = el.dataset.file;
       if (/^https?:\/\//.test(f)) void window.cursorTerm.openExternal(f);
@@ -788,13 +887,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     e.preventDefault();
     const text = sayEl.value.trim();
     const id = sel;
-    if (!text || !id) return;
-    void api.instruct(id, text).then((r) => {
+    const extra = (id && sayFiles.get(id)) || [];
+    if ((!text && !extra.length) || !id) return;
+    void api.instruct(id, text, extra).then((r) => {
       if ("error" in r) {
         showToast(t("task.act.failed"), "error", { detail: r.error });
         return;
       }
       drafts.delete(id);
+      sayFiles.delete(id);
       if (sel === id) sayEl.value = "";
       showToast(t("task.input.sent"), "ok");
     });
@@ -810,7 +911,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** A reviewer that is done says what it found, not that it is done. */
   function shownStatus(x: TaskView): { text: string; tone: Tone; note: string } {
     if (isQaRole(x.role) && x.status === "done") {
-      const kind = x.role === "qa-ui" ? "ui" : "func";
+      const kind = qaKindOf(x.role);
       const r = [...(tasks.get(x.rootId)?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
       if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: r.summary };
     }
@@ -887,8 +988,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   // ── events ────────────────────────────────────────────────────────────
 
-  function apply(p: { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: TasksState["accounts"] }): void {
+  function apply(p: TasksChange): void {
     accounts = p.accounts;
+    decisions = p.decisions;
     for (const r of p.roots) {
       const before = tasks.get(r.id)?.status;
       for (const id of family(r.id).map((x) => x.id)) if (!r.tasks.some((x) => x.id === id)) tasks.delete(id);
@@ -914,7 +1016,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     usageView.invalidate();
     renderList();
     // A redraw would close the list of AIs under the user's hand.
-    if (view === "task" && !document.activeElement?.matches("[data-handoff]")) renderDrawer();
+    if (view === "usage" || view === "memory" || document.activeElement?.matches("[data-handoff], [data-out-compare]")) return deps.onChange();
+    // Nor may it take the field away someone is writing an answer in.
+    const writing = document.activeElement?.closest<HTMLElement>("[data-dec-say]") ? document.activeElement.closest<HTMLElement>("[data-decision]")?.dataset.decision : undefined;
+    renderDrawer();
+    if (writing) {
+      const field = bodyEl.querySelector<HTMLInputElement>(`[data-decision="${CSS.escape(writing)}"] [data-dec-say] input`);
+      field?.focus();
+      field?.setSelectionRange(field.value.length, field.value.length);
+    }
     deps.onChange();
   }
 
@@ -957,6 +1067,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     settings = s.settings;
     agents = s.agents;
     accounts = s.accounts;
+    decisions = s.decisions;
     for (const x of s.tasks) {
       tasks.set(x.id, x);
       known.add(x.id);

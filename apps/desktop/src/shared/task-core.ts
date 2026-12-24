@@ -8,12 +8,13 @@
 
 import { classify, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
+import { DOC_RULES, isDocumentFile, KIND_METHOD, KIND_REVIEW, type WorkKind } from "./work-kind";
 
 export type TaskAgent = "claude" | "codex" | "gemini";
 export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini"];
 
 /** What the AI is responsible for — independent of which AI it is. */
-export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui";
+export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui" | "qa-doc";
 export const TASK_ROLES: readonly TaskRole[] = [
   "lead",
   "implement",
@@ -21,13 +22,17 @@ export const TASK_ROLES: readonly TaskRole[] = [
   "review",
   "qa-func",
   "qa-ui",
+  "qa-doc",
 ];
 /** Roles a lead may delegate to. QA is started by Drift, never by an AI. */
 export const DELEGATE_ROLES: readonly TaskRole[] = ["implement", "research", "review"];
 
-export type QaKind = "func" | "ui";
-export const qaRole = (k: QaKind): TaskRole => (k === "func" ? "qa-func" : "qa-ui");
-export const isQaRole = (r: TaskRole): boolean => r === "qa-func" || r === "qa-ui";
+/** `doc`: the content of a plan, an analysis or a document. */
+export type QaKind = "func" | "ui" | "doc";
+export const QA_KINDS: readonly QaKind[] = ["func", "ui", "doc"];
+export const qaRole = (k: QaKind): TaskRole => `qa-${k}`;
+export const isQaRole = (r: TaskRole): boolean => r.startsWith("qa-");
+export const qaKindOf = (r: TaskRole): QaKind => (r === "qa-ui" ? "ui" : r === "qa-doc" ? "doc" : "func");
 
 /** Where the CLI runs — independent of the AI and the role. */
 export type TaskRuntime = { kind: "local" } | { kind: "ssh"; hostId: string; cwd?: string };
@@ -60,7 +65,23 @@ export type QaPolicy = "auto" | "always" | "off";
 export type HandoffMode = "ask" | "wait" | "auto";
 export const HANDOFF_MODES: readonly HandoffMode[] = ["ask", "wait", "auto"];
 
+/**
+ * Who settles choices that come up during the work. Whatever is set here, wider
+ * permission, sending data out, cost and deleting always go to the user.
+ */
+export type DecisionMode =
+  /** Every choice that changes the result goes to the user. */
+  | "ask"
+  /** The AI recommends, the user confirms. */
+  | "recommend"
+  /** The AI takes its own recommendation and notes it. */
+  | "auto";
+export const DECISION_MODES: readonly DecisionMode[] = ["ask", "recommend", "auto"];
+
 export type TaskPolicy = {
+  decisions: DecisionMode;
+  /** The result counts as done only after the user has looked at it. */
+  confirmResult: boolean;
   handoff: HandoffMode;
   qa: QaPolicy;
   /** Send QA defects back to the lead without asking. */
@@ -81,9 +102,13 @@ export type TaskSettings = {
   handoffTo: string[];
   /** AI sessions working at the same time, over all tasks. */
   maxParallel: number;
+  /** Give the AI what earlier tasks noted about the project. */
+  memory: boolean;
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
+  decisions: "recommend",
+  confirmResult: false,
   handoff: "ask",
   qa: "auto",
   autoFix: true,
@@ -226,6 +251,30 @@ export type TaskQuestion = {
   at: number;
   answer?: string;
   answeredAt?: number;
+  /** Who answered: "user", "ai" (its own recommendation, by policy) or a device's name. */
+  by?: string;
+  background?: string;
+  options?: Array<{ label: string; detail?: string }>;
+  /** Index into `options`. */
+  recommend?: number;
+  why?: string;
+  impact?: string;
+  /** The AI says this needs the user's explicit consent. */
+  consent?: boolean;
+};
+
+/** A file the user gave with the task: a copy in the task's own folder. */
+export type TaskAttachment = {
+  name: string;
+  path: string;
+  size: number;
+};
+
+/** The deliverables as they were at one report, kept so that versions can be compared. */
+export type OutputVersion = {
+  n: number;
+  at: number;
+  files: Array<{ name: string; path: string; size: number; hash: string; kept?: string }>;
 };
 
 export type TaskMessage = {
@@ -297,6 +346,8 @@ export type Task = {
   rootId: string;
   parentId?: string;
   role: TaskRole;
+  /** Missing on tasks from before other kinds existed: development. */
+  kind?: WorkKind;
   title: string;
   /** Root: the user's own words. Child: the delegated goal. */
   goal: string;
@@ -333,6 +384,9 @@ export type Task = {
   qa: QaRound[];
   qaStale?: boolean;
   proposals: TaskProposal[];
+  /** Root only. */
+  attachments?: TaskAttachment[];
+  versions?: OutputVersion[];
   origin?: TaskOrigin;
   events: TaskEvent[];
   /** Time an AI was actually working (session state `working`). */
@@ -602,12 +656,13 @@ export function planRecheck(
   last: QaRound,
   /** Files changed since that round. */
   changedSince: FileChange[],
-  policy: QaPolicy
+  policy: QaPolicy,
+  work: WorkKind = "dev"
 ): { kinds: QaKind[]; carried: QaKind[] } {
   const covered = [...new Set([...last.kinds, ...last.carried])];
   const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
   const files = changedSince.map(classify);
-  const touched = policy === "off" ? [] : (["func", "ui"] as const).filter((k) => files.some((f) => f.kinds.includes(k)));
+  const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => isDocumentFile(f.path)) : work === "dev" && files.some((f) => f.kinds.includes(k))));
   const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));
   for (const k of touched) if (!kinds.includes(k) && !covered.includes(k)) kinds.push(k);
   return { kinds, carried: covered.filter((k) => !kinds.includes(k)) };
@@ -623,7 +678,7 @@ export function aggregateQa(round: Pick<QaRound, "kinds" | "results">): QaVerdic
 }
 
 export function roundDefects(round: Pick<QaRound, "results">): Array<QaDefect & { kind: QaKind }> {
-  return (["func", "ui"] as const).flatMap((kind) =>
+  return QA_KINDS.flatMap((kind) =>
     (round.results[kind]?.defects ?? []).map((d) => ({ ...d, kind }))
   );
 }
@@ -824,12 +879,15 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     policy: normalizePolicy(o.policy),
     handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),
+    memory: o.memory !== false,
   };
 }
 
 export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
+    decisions: DECISION_MODES.find((m) => m === o.decisions) ?? base.decisions,
+    confirmResult: typeof o.confirmResult === "boolean" ? o.confirmResult : base.confirmResult,
     handoff: HANDOFF_MODES.find((m) => m === o.handoff) ?? base.handoff,
     qa: o.qa === "auto" || o.qa === "always" || o.qa === "off" ? o.qa : base.qa,
     autoFix: typeof o.autoFix === "boolean" ? o.autoFix : base.autoFix,
@@ -974,7 +1032,25 @@ export type BriefContext = {
   userText?: string;
   /** Results of finished dependencies. */
   inputs?: Array<{ title: string; summary: string; files: string[]; branch?: string }>;
+  /** Notes from earlier tasks in this project. */
+  memory?: string[];
+  attachments?: TaskAttachment[];
+  kind?: WorkKind;
 };
+
+const attached = (files: TaskAttachment[] = []): string =>
+  section("Files the user attached (copies; read them, do not edit them)", files.map((f) => `${f.name}: ${f.path}`));
+/** Background, not orders: a note may be old, and the request always wins. */
+const remembered = (notes: string[] = []): string =>
+  section("Notes from earlier work in this project (may be outdated; the goal and the files win)", notes);
+
+const DECIDE: Record<DecisionMode, string> = {
+  ask: "The user wants to make the choices: before anything that changes the result in a way they would notice, use task_ask with 2 to 4 options. Settle small technical details yourself.",
+  recommend: "Settle ordinary technical choices yourself. For one that changes the result in a way the user would care about, use task_ask with 2 to 4 options, your recommendation and why.",
+  auto: "Settle choices yourself. For an important one still call task_ask with options and your recommendation: it is taken and noted, and you go on.",
+};
+const CONSENT_RULE =
+  "Wider permission, sending anything outside, cost, deleting or anything that cannot be undone: always task_ask with consent: true first. Never work around a refused permission.";
 
 export function leadBrief(t: Task, ctx: BriefContext = {}): string {
   const team = (ctx.team ?? []).map((p) => `${p.id} (${p.desc})`).join(", ");
@@ -987,16 +1063,20 @@ export function leadBrief(t: Task, ctx: BriefContext = {}): string {
           "After delegating, END YOUR TURN. Drift wakes you once with all results. Never poll or wait in a loop.",
           "Nothing left for you once the subtasks are done (no integration, no merge)? Pass finish: true with task_delegate: Drift then closes the task from their reports without waking you.",
         ];
+  const work = t.kind ?? "dev";
   return `[Drift task ${t.id}] You lead this task.
 
 ## Goal
-${t.goal}${section("Done when", t.doneCriteria)}
+${t.goal}${section("Done when", t.doneCriteria)}${attached(ctx.attachments)}${remembered(ctx.memory)}
 
 ## How this works
 ${bullets([
+  ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
   ...delegation,
-  "Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it. Do run the project's own quick checks.",
-  'Only the user can decide something? task_ask with to:"user", then end your turn.',
+  `Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it.${work === "dev" ? " Do run the project's own quick checks." : " Do read your result once through as its reader."}`,
+  `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
+  CONSENT_RULE,
+  "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
   "The task ends only through task_report. Call it once when everything is finished and integrated.",
   languageRule(t.goal),
   ...COMMON_RULES,
@@ -1022,14 +1102,16 @@ export function workerBrief(t: Task, ctx: BriefContext = {}): string {
 ${t.goal}${section("Done when", t.doneCriteria)}${section(
     t.role === "implement" ? "Scope (change only these)" : "Scope",
     t.scope
-  )}${section("Read first", t.materials)}${inputs ? `\n\n## Results you build on\n${inputs}` : ""}
+  )}${section("Read first", t.materials)}${attached(ctx.attachments)}${remembered(ctx.memory)}${inputs ? `\n\n## Results you build on\n${inputs}` : ""}
 
 ## Rules
 ${bullets([
   ...(t.worktree
     ? [`You work in your own git worktree on branch ${t.worktree.branch}. Commit your result there; do not merge.`]
     : []),
+  ...(ctx.kind && ctx.kind !== "dev" ? DOC_RULES : []),
   "Unclear and you cannot decide safely? task_ask (to:\"lead\" or to:\"user\"), then end your turn.",
+  CONSENT_RULE,
   "Finish with task_report: a short summary the lead can use without reading your session, changed files, checks you ran.",
   languageRule(ctx.userText ?? t.goal),
   ...COMMON_RULES,
@@ -1050,6 +1132,9 @@ export type QaBriefInput = {
   port: number;
   /** ui: the reviewer has Drift's own browser tools. */
   web: boolean;
+  work?: WorkKind;
+  attachments?: TaskAttachment[];
+  artifacts?: string[];
 };
 
 const RISK_WORDS: Record<RiskArea, string> = {
@@ -1063,13 +1148,14 @@ const RISK_WORDS: Record<RiskArea, string> = {
 
 export function qaBrief(id: string, q: QaBriefInput): string {
   const ui = q.kind === "ui";
-  return `[Drift QA ${id}] You are the independent ${ui ? "screen" : "functional"} reviewer. You did not write this change.
+  const doc = q.kind === "doc";
+  return `[Drift QA ${id}] You are the independent ${ui ? "screen" : doc ? "content" : "functional"} reviewer. You did not ${doc ? "do this work" : "write this change"}.
 
 ## What was asked
-${q.goal}${section("Done when", q.doneCriteria)}${section("Asked later (newer wins)", q.addenda ?? [])}
+${q.goal}${section("Done when", q.doneCriteria)}${section("Asked later (newer wins)", q.addenda ?? [])}${attached(q.attachments)}
 
 ## What the implementer says
-${q.report.summary}${section("Changed files", q.files.slice(0, 60))}${
+${q.report.summary}${section("Delivered", q.artifacts ?? [])}${section("Changed files", q.files.slice(0, 60))}${
     q.verify && q.verify.status !== "skipped"
       ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
       : ""
@@ -1085,6 +1171,13 @@ ${bullets(
           : `Use whatever browser automation this session has. Save screenshots in ${q.evidenceDir}.`,
         "If the screen cannot be opened here, the verdict is unverified with the reason. Reading CSS is not a screen check.",
       ]
+    : doc
+      ? [
+          "Open every delivered file itself with doc_read (or read it directly when it is plain text): the summary above is not the result. A file that does not open or is empty is a defect.",
+          "How a page looks: doc_view gives a picture of a Word, PowerPoint, PDF or HTML file. Look at anything that is handed to other people.",
+          ...KIND_REVIEW[q.work ?? "document"],
+          "One case per check you made; its evidence names the file and the place.",
+        ]
     : [
         "Design cases from the goal, not from the implementation: the main path, edges, wrong input, and what the change could have broken nearby.",
         "Execute them: run the program or write throwaway tests. Reading code is not execution.",
@@ -1135,15 +1228,15 @@ export function defectsText(round: QaRound): string {
   const items = roundDefects(round)
     .map(
       (d, i) =>
-        `${i + 1}. [${d.kind === "ui" ? "screen" : "functional"}, ${d.severity}] ${d.title}\n   Steps: ${d.steps || "-"}\n   Expected: ${d.expected || "-"}\n   Actual: ${d.actual || "-"}${d.evidence ? `\n   Evidence: ${d.evidence}` : ""}${d.cause ? `\n   Likely cause: ${d.cause}` : ""}`
+        `${i + 1}. [${d.kind === "ui" ? "screen" : d.kind === "doc" ? "content" : "functional"}, ${d.severity}] ${d.title}\n   Steps: ${d.steps || "-"}\n   Expected: ${d.expected || "-"}\n   Actual: ${d.actual || "-"}${d.evidence ? `\n   Evidence: ${d.evidence}` : ""}${d.cause ? `\n   Likely cause: ${d.cause}` : ""}`
     )
     .join("\n");
-  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}\n\nFix them, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the code.`;
+  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}\n\nFix them, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the result.`;
 }
 
 export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined, addenda: string[] = []): string {
   const defects = (prev?.defects ?? []).map((d) => d.title);
-  return `[Drift] ${round.files.length ? "The implementer changed the code after your last report. Check it again." : "The code is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
+  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
 }
 
 export const NUDGE_TEXT =
@@ -1174,12 +1267,36 @@ function resultText(root: Task): string {
   if (last?.verdict) {
     const label = { pass: "통과", fail: "실패", unverified: "미검증", error: "검수 오류", skipped: "생략" }[last.verdict];
     lines.push("", "## 검수", `- 결과: ${label}${root.qaStale ? " (검수 뒤에 파일이 더 바뀌어 다시 확인이 필요합니다)" : ""}`);
-    for (const k of ["func", "ui"] as const) {
+    for (const k of QA_KINDS) {
       const q = last.results[k];
-      if (q) lines.push(`- ${k === "func" ? "기능" : "화면"}: ${q.summary}`);
+      if (q) lines.push(`- ${{ func: "기능", ui: "화면", doc: "내용" }[k]}: ${q.summary}`);
     }
   }
   const open = [...(r?.unverified ?? []), ...(last ? Object.values(last.results).flatMap((q) => q?.unverified ?? []) : [])];
   if (open.length) lines.push("", "## 확인하지 못한 것", ...[...new Set(open)].map((f) => `- ${f}`));
   return `${lines.join("\n").trim()}\n`;
+}
+
+/**
+ * Smaller models sometimes write the next arguments of a call into the text of the previous one:
+ * `…done.', <parameter name="artifacts">["a.docx"]`. Those become arguments again.
+ */
+export function untangled(args: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...args };
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== "string" || !value.includes('<parameter name="')) continue;
+    const [text, ...rest] = value.split(/<parameter name="/);
+    out[key] = text!.replace(/[`'"]?\s*,?\s*(<\/parameter>)?\s*$/, "");
+    for (const part of rest) {
+      const m = part.match(/^([\w]+)">([\s\S]*)$/);
+      if (!m || m[1]! in args) continue;
+      const raw = m[2]!.replace(/<\/[\s\S]*$/, "").trim().replace(/,$/, "");
+      try {
+        out[m[1]!] = JSON.parse(raw);
+      } catch {
+        if (!/^[[{]/.test(raw)) out[m[1]!] = raw;
+      }
+    }
+  }
+  return out;
 }

@@ -945,3 +945,135 @@ describe("team request behind a task", () => {
     expect(h.t(id).origin?.change).toBeUndefined();
   });
 });
+
+describe("decision cards", () => {
+  const ask = { to: "user", text: "어떤 형식으로 만들까요?", options: [{ label: "표" }, { label: "글" }], recommend: "표", why: "비교가 쉽습니다" };
+
+  it("shows the AI's question with its options and passes on the pick, once", async () => {
+    const h = world();
+    const id = await h.start("표를 만들어줘");
+    await h.work(id);
+    await h.call(id, "task_ask", ask);
+    await h.endTurn(id);
+    const [d] = h.e.decisions();
+    expect(d).toMatchObject({ kind: "question", taskId: id, why: "비교가 쉽습니다", options: [{ label: "표", recommended: true }, { label: "글" }] });
+    expect(h.e.decide(d!.id, { option: "option:1" }, "phone")).toEqual({ ok: true });
+    await h.settle();
+    expect(h.w.sent.at(-1)!.text).toContain("글");
+    expect(h.t(id).questions[0]).toMatchObject({ answer: "글", by: "phone" });
+    expect(h.e.decide(d!.id, { option: "option:0" })).toEqual({ error: "gone" });
+  });
+
+  it("lets the AI go on by itself only when the user allowed it, and never for consent", async () => {
+    const h = world();
+    const id = await h.start("표를 만들어줘", { policy: { decisions: "auto" } });
+    await h.work(id);
+    expect(await h.call(id, "task_ask", ask)).toMatchObject({ text: expect.stringContaining("표") });
+    expect(h.t(id).status).toBe("running");
+    expect(h.e.decisions()).toEqual([]);
+    await h.call(id, "task_ask", { ...ask, text: "고객에게 메일을 발송할까요?" });
+    expect(h.t(id).status).toBe("waiting");
+    expect(h.e.decisions()[0]).toMatchObject({ consent: true });
+  });
+
+  it("refuses an option the card does not have", async () => {
+    const h = world();
+    const id = await h.start("표를 만들어줘");
+    await h.work(id);
+    await h.call(id, "task_ask", ask);
+    const [d] = h.e.decisions();
+    expect(h.e.decide(d!.id, { option: "option:7" })).toEqual({ error: "unknown_option" });
+    expect(h.e.decide(d!.id, { option: "accept" })).toEqual({ error: "unknown_option" });
+    expect(h.e.decide(d!.id, {})).toEqual({ error: "empty" });
+  });
+
+  it("answers a permission prompt for exactly the call that asked", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    const reply = h.e.askApproval(h.w.cards[id]!, { tool: "Bash", detail: "npm test", risks: [] });
+    await h.settle();
+    const [d] = h.e.decisions();
+    expect(d).toMatchObject({ kind: "approval", consent: true, tool: { name: "Bash", detail: "npm test" } });
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "approval" });
+    h.e.decide(d!.id, { option: "deny", text: "나중에" }, "phone");
+    expect(await reply).toEqual({ allow: false, message: "나중에" });
+    expect(h.t(id).status).toBe("running");
+    expect(h.e.decide(d!.id, { option: "allow" })).toEqual({ error: "gone" });
+  });
+
+  it("drops a prompt that was answered in the terminal or whose session ended", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    const card = h.w.cards[id]!;
+    const first = h.e.askApproval(card, { tool: "Bash", detail: "a", risks: [] });
+    h.e.dropApprovals(card, (a) => a.detail === "a");
+    expect(await first).toBeNull();
+    const second = h.e.askApproval(card, { tool: "Bash", detail: "b", risks: [] });
+    h.e.cancel(id);
+    expect(await second).toBeNull();
+    expect(h.e.decisions()).toEqual([]);
+  });
+
+  it("offers what to do after a failed review", async () => {
+    const h = world();
+    const id = await h.start("Do it", { policy: { autoFix: false, qa: "always" } });
+    await h.work(id);
+    h.w.tree.files["a.py"] = "1";
+    await h.report(id);
+    await h.settle();
+    await h.work(`${id}.Q1`);
+    await h.failQa(`${id}.Q1`);
+    await h.settle();
+    const [d] = h.e.decisions();
+    expect(d).toMatchObject({ kind: "qa", reason: "qa_fail", text: "Broken" });
+    expect(d!.options.map((o) => o.id)).toEqual(["fix", "recheck", "accept"]);
+    h.e.decide(d!.id, { option: "fix" });
+    expect(h.t(id).status).toBe("running");
+  });
+
+  it("holds a finished result for the user when they asked for that", async () => {
+    const h = world();
+    const id = await h.start("보고서를 정리해줘", { kind: "document", policy: { confirmResult: true } });
+    await h.work(id);
+    await h.report(id);
+    await h.settle();
+    expect(h.e.decisions()[0]).toMatchObject({ kind: "result", options: [{ id: "accept" }] });
+    h.e.decide(h.e.decisions()[0]!.id, { option: "accept" });
+    expect(h.t(id).status).toBe("done");
+  });
+});
+
+describe("work that is not development", () => {
+  it("is reviewed for its content and tells the lead how to work", async () => {
+    const h = world();
+    h.w.tree = { git: false, head: "", files: {} };
+    const id = await h.start("시장 조사 보고서를 작성해줘", { kind: "research", attachments: [{ name: "a.xlsx", path: "/in/a.xlsx", size: 1 }] });
+    expect(h.w.prompts[id]![0]).toContain("/in/a.xlsx");
+    expect(h.w.prompts[id]![0]).toContain("doc_make");
+    await h.work(id);
+    h.w.tree.files["보고서.docx"] = "1";
+    await h.report(id, { artifacts: ["보고서.docx"] });
+    await h.settle();
+    expect(h.t(id).qa[0]).toMatchObject({ kinds: ["doc"], verify: { status: "skipped" } });
+    const q = `${id}.Q3`;
+    expect(h.w.prompts[q]![0]).toContain("Recalculate the key figures");
+    await h.work(q);
+    await h.pass(q);
+    await h.settle();
+    expect(h.t(id).status).toBe("done");
+  });
+
+  it("loads tasks saved before kinds and decisions existed", async () => {
+    const a = world();
+    const id = await a.start();
+    const old = structuredClone(a.w.saved) as unknown as { seq: number; tasks: Array<Record<string, unknown>> };
+    for (const t of old.tasks) {
+      delete t.kind;
+      delete (t.policy as Record<string, unknown>).decisions;
+    }
+    const b = world({ state: old as unknown as EngineState });
+    expect(b.t(id).policy.decisions).toBe("recommend");
+  });
+});

@@ -39,8 +39,8 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string): TaskLaunch {
     ...(configDir ? { configDir: path.resolve(configDir) } : {}),
     // --add-dir makes Claude ask "do you trust this directory?" in every new
     // session; rules for Drift's own evidence folder say the same without a stop.
-    allow: [`mcp__${TASK_MCP}`, ...spec.addDirs.flatMap((d) => [claudePathRule("Read", d), claudePathRule("Edit", d)])],
-    deny: spec.readOnlyDir ? [claudePathRule("Edit", spec.readOnlyDir)] : [],
+    allow: [`mcp__${TASK_MCP}`, ...spec.addDirs.flatMap((d) => [claudePathRule("Read", d), claudePathRule("Edit", d)]), ...spec.readDirs.map((d) => claudePathRule("Read", d))],
+    deny: [...(spec.readOnlyDir ? [spec.readOnlyDir] : []), ...spec.readDirs].map((d) => claudePathRule("Edit", d)),
   };
   if (spec.agent === "claude") {
     if (configDir) out.env.CLAUDE_CONFIG_DIR = configDir;
@@ -54,7 +54,9 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string): TaskLaunch {
     out.args.push(
       "-c", `mcp_servers.${TASK_MCP}.url=${tomlString(mcpUrl)}`,
       // Drift's own bookkeeping tools; everything else keeps Codex's approval rules.
-      "-c", `mcp_servers.${TASK_MCP}.default_tools_approval_mode="approve"`
+      "-c", `mcp_servers.${TASK_MCP}.default_tools_approval_mode="approve"`,
+      // A tool may wait for the user; the default gives up after a minute.
+      "-c", `mcp_servers.${TASK_MCP}.tool_timeout_sec=1800`
     );
     if (model) out.args.push("-m", model);
     if (spec.permission === "ask") out.args.push("-s", "read-only", "-a", "on-request");

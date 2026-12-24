@@ -5,6 +5,7 @@
  *
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
+import path from "node:path";
 import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
 import {
   MAX_AI_MESSAGES,
@@ -37,18 +38,23 @@ import {
   sameDefects,
   titleFromGoal,
   workerBrief,
+  qaKindOf,
+  QA_KINDS,
   type AccountState,
   type AgentProfile,
   type LocalVerify,
+  type OutputVersion,
   type QaKind,
   type QaRound,
   type QaVerdict,
   type Task,
   type TaskAgent,
+  type TaskAttachment,
   type TaskHandoff,
   type TaskMessage,
   type TaskOrigin,
   type TaskPolicy,
+  type TaskQuestion,
   type TaskReport,
   type TaskSession,
   type TaskSettings,
@@ -57,7 +63,10 @@ import {
   type TurnError,
   type WaitReason,
   type Worker,
+  untangled,
 } from "../../src/shared/task-core";
+import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
+import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
@@ -73,6 +82,8 @@ export type LaunchSpec = {
   permission: TaskPolicy["permission"];
   /** Folders the session may use besides cwd. */
   addDirs: string[];
+  /** Folders the session may only read (the user's attachments). */
+  readDirs: string[];
   /** Product folder a reviewer must not edit. */
   readOnlyDir?: string;
   env: Record<string, string>;
@@ -96,6 +107,11 @@ export type SessionSignal =
   /** The turn ended because the CLI got an error instead of an answer. */
   | { type: "error"; error: TurnError }
   | { type: "session-id"; id: string };
+
+/** What the user said to a CLI's permission prompt or its own question. */
+export type ApprovalAnswer = { allow: boolean; message?: string; pick?: number };
+
+export type DecisionInputs = { option?: string; text?: string };
 
 export type EngineState = { seq: number; tasks: Task[]; accounts?: Record<string, AccountState> };
 
@@ -134,6 +150,13 @@ export type EngineDeps = {
   /** The profile's CLI is installed / reachable. */
   usable?: (profile: AgentProfile) => boolean;
   notify: (task: Task, kind: TaskNotice) => void;
+  /** Project memory: notes for a request, and a new note. */
+  recall?: (projectDir: string, request: string) => string[];
+  remember?: (projectDir: string, kind: unknown, text: string, from: string) => { ok: true } | { error: string };
+  /** Keep a copy of the deliverables among these files. */
+  keepOutputs?: (root: Task, files: string[], n: number) => Promise<OutputVersion["files"]>;
+  /** The folder holds source code. */
+  isCode?: (cwd: string) => boolean;
   newId: () => string;
   now?: () => number;
 };
@@ -161,6 +184,10 @@ export type CreateInput = {
   relatedIds?: string[];
   /** Work in a new git worktree instead of the folder itself. */
   worktree?: boolean;
+  /** Missing: worked out from the request. */
+  kind?: WorkKind;
+  /** Copies already made for this task. */
+  attachments?: TaskAttachment[];
 };
 
 export type Result<T = object> = ({ ok: true } & T) | { error: string };
@@ -171,7 +198,7 @@ export function createTaskEngine(deps: EngineDeps) {
   let seq = loaded.seq;
   const tasks = new Map<string, Task>(
     // Fields added since the state was written.
-    loaded.tasks.map((t) => [t.id, { ...t, handoffs: t.handoffs ?? [], addenda: t.addenda ?? [] }])
+    loaded.tasks.map((t) => [t.id, { ...t, handoffs: t.handoffs ?? [], addenda: t.addenda ?? [], policy: normalizePolicy(t.policy) }])
   );
   const accounts: Record<string, AccountState> = loaded.accounts ?? {};
   /** Turns in a row that ended in a passing error, per task. */
@@ -182,6 +209,8 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Cards whose session has given a sign of life since it was opened. */
   const heard = new Set<string>();
   const stuck = new Set<string>();
+  /** Permission prompts a CLI holds open for an answer, newest last. Gone after a restart, like the prompts. */
+  const approvals = new Map<string, Approval & { cardId: string; resolve: (a: ApprovalAnswer | null) => void }>();
   const byCard = new Map<string, string>();
   const tokens = new Map<string, string>();
   const launches = new Map<string, LaunchSpec>();
@@ -377,6 +406,9 @@ export function createTaskEngine(deps: EngineDeps) {
 
   function startPrompt(t: Task): string {
     const settings = deps.settings();
+    const root = rootOf(t);
+    const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(root.projectDir, `${root.goal}\n${t.goal}`) ?? []) : [];
+    const files = root.attachments ?? [];
     if (t.role === "lead") {
       const team =
         t.policy.delegation === "auto"
@@ -385,7 +417,7 @@ export function createTaskEngine(deps: EngineDeps) {
               desc: [p.agent, p.model, p.runtime.kind === "ssh" ? "remote" : ""].filter(Boolean).join(", "),
             }))
           : [];
-      return leadBrief(t, { team });
+      return leadBrief(t, { team, memory, attachments: files });
     }
     if (isQaRole(t.role)) return t.goal;
     const inputs = t.dependsOn
@@ -397,7 +429,7 @@ export function createTaskEngine(deps: EngineDeps) {
         files: d.report!.changedFiles,
         ...(d.worktree ? { branch: d.worktree.branch } : {}),
       }));
-    return workerBrief(t, { inputs, userText: get(t.rootId)?.goal });
+    return workerBrief(t, { inputs, userText: root.goal, memory, attachments: files, kind: root.kind });
   }
 
   const profileOf = (t: Task): AgentProfile => {
@@ -489,6 +521,7 @@ export function createTaskEngine(deps: EngineDeps) {
     markResting(t);
     const s = cur(t);
     if (!s) return;
+    dropApprovals(s.cardId);
     s.endedAt = now();
     t.session = "closed";
     launches.delete(s.cardId);
@@ -514,6 +547,7 @@ export function createTaskEngine(deps: EngineDeps) {
       permission: t.policy.permission,
       // Only reviewers write outside the project (their scripts and evidence).
       addDirs: isQaRole(t.role) ? [dir] : [],
+      readDirs: rootOf(t).attachments?.length ? [path.dirname(rootOf(t).attachments![0]!.path)] : [],
       ...(isQaRole(t.role) ? { readOnlyDir: t.projectDir } : {}),
       env: { DRIFT_TASK_ID: t.id, DRIFT_TASK_DIR: dir },
     };
@@ -573,6 +607,7 @@ export function createTaskEngine(deps: EngineDeps) {
     clearTimer(`start:${t.id}`);
     if (s.type === "closed") heard.delete(cardId);
     else heard.add(cardId);
+    if (s.type === "closed" || s.type === "idle" || s.type === "error") dropApprovals(cardId);
     if (s.type === "error") {
       clearTimer(`turn:${t.id}`);
       markResting(t);
@@ -1025,17 +1060,20 @@ export function createTaskEngine(deps: EngineDeps) {
     let tested: string[] = [];
     let snap: TreeSnapshot;
     let verify: LocalVerify = { status: "skipped", summary: "" };
+    const work = root.kind ?? "dev";
+    let code = false;
     try {
       snap = await deps.snapshot(root.projectDir);
+      code = snap.git;
       const base = root.baseline ?? snap;
       files = await deps.changedFiles(root.projectDir, base, snap);
       changes = await deps.changeDetails(root.projectDir, base, files);
       if (stale()) return;
       // Free of tokens, so it runs whenever code changed — even with QA off.
-      if (needsChecks(changes)) verify = await deps.verify(root.projectDir);
+      if ((code || work === "dev") && needsChecks(changes)) verify = await deps.verify(root.projectDir);
       if (stale()) return;
       // Only looked up when the answer decides.
-      const ask = { policy: root.policy.qa, changes, verify: verify.status, goal };
+      const ask = { policy: root.policy.qa, changes, verify: verify.status, goal, work, code };
       if (planQa(ask).kinds.length && !planQa({ ...ask, tested: files }).kinds.length) {
         tested = await deps.testedFiles(root.projectDir, files);
       }
@@ -1044,7 +1082,9 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     if (stale()) return;
-    const plan = planQa({ policy: root.policy.qa, changes, verify: verify.status, tested, goal });
+    await keepVersion(root, files);
+    if (stale()) return;
+    const plan = planQa({ policy: root.policy.qa, changes, verify: verify.status, tested, goal, work, code });
     const recheck = prev?.verdict && prev.verdict !== "skipped" && prev.kinds.length > 0;
     let kinds = plan.kinds;
     let carried: QaKind[] = [];
@@ -1055,7 +1095,7 @@ export function createTaskEngine(deps: EngineDeps) {
         prev!.fingerprint === fingerprintOf(snap) ? [] : before ? await deps.changedFiles(root.projectDir, before, snap) : files;
       const since = before ? await deps.changeDetails(root.projectDir, before, roundFiles) : changes;
       if (stale()) return;
-      ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa));
+      ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work));
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds;
       carried = carried.filter((k) => !kinds.includes(k));
     }
@@ -1081,7 +1121,7 @@ export function createTaskEngine(deps: EngineDeps) {
       // QA switched off does not hide failing project checks.
       if (verify.status === "failed" || verify.status === "error") {
         move(root, "waiting", "verify_failed", "decision");
-      } else move(root, "done");
+      } else finish(root);
       settledRoot(root);
       return;
     }
@@ -1089,6 +1129,30 @@ export function createTaskEngine(deps: EngineDeps) {
     log(root, "qa:start", kinds.join("+"));
     for (const k of kinds) await startReviewer(root, k, round, prev);
     void tick();
+  }
+
+  /** All checks are through: done, or shown to the user first when they asked for that. */
+  function finish(root: Task): void {
+    if (root.policy.confirmResult) move(root, "waiting", "result", "decision");
+    else move(root, "done");
+  }
+
+  /** Remember the deliverables of this report, unless they are the same as last time. */
+  async function keepVersion(root: Task, changed: string[]): Promise<void> {
+    if (!deps.keepOutputs) return;
+    const work = root.kind ?? "dev";
+    // Drafts and working files are not deliverables: what the AI named counts, and only without that the documents it wrote.
+    const named = root.report?.artifacts ?? [];
+    const wanted = named.length || work === "dev" ? named : changed.filter(isDocumentFile);
+    if (!wanted.length) return;
+    const versions = (root.versions ??= []);
+    const n = (versions.at(-1)?.n ?? 0) + 1;
+    const files = await deps.keepOutputs(root, [...new Set(wanted)], n).catch(() => []);
+    const id = (v: OutputVersion["files"]): string => v.map((f) => `${f.path}:${f.hash}`).sort().join("|");
+    if (!files.length || id(files) === id(versions.at(-1)?.files ?? [])) return;
+    versions.push({ n, at: now(), files });
+    if (versions.length > 20) versions.shift();
+    touch(root);
   }
 
   async function startReviewer(root: Task, kind: QaKind, round: QaRound, prev?: QaRound): Promise<void> {
@@ -1106,7 +1170,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const settings = deps.settings();
     const role = qaRole(kind);
     const profile = profileFor(settings, role);
-    const id = old?.id ?? `${root.id}.${kind === "func" ? "Q1" : "Q2"}`;
+    const id = old?.id ?? `${root.id}.Q${QA_KINDS.indexOf(kind) + 1}`;
     const dir = deps.taskDir(id);
     const goal = qaBrief(id, {
       kind,
@@ -1120,6 +1184,9 @@ export function createTaskEngine(deps: EngineDeps) {
       evidenceDir: dir,
       port: await deps.freePort(),
       web: true,
+      work: root.kind ?? "dev",
+      attachments: root.attachments,
+      artifacts: root.report!.artifacts,
     });
     if (old) {
       Object.assign(old, { goal, status: "queued", statusReason: undefined, report: undefined, nudges: 0, policy: root.policy });
@@ -1133,7 +1200,7 @@ export function createTaskEngine(deps: EngineDeps) {
         rootId: root.id,
         parentId: root.id,
         role,
-        title: kind === "func" ? "기능 QA" : "화면 QA",
+        title: { func: "기능 QA", ui: "화면 QA", doc: "내용 검토" }[kind],
         goal,
         cwd: root.projectDir,
         policy: root.policy,
@@ -1146,7 +1213,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const root = rootOf(t);
     const round = root.qa.at(-1);
     move(t, "failed", reason);
-    const kind = t.role === "qa-func" ? "func" : "ui";
+    const kind = qaKindOf(t.role);
     if (round && !round.verdict && !round.results[kind]) {
       round.results[kind] = {
         verdict: "error",
@@ -1204,7 +1271,7 @@ export function createTaskEngine(deps: EngineDeps) {
     log(root, `qa:${verdict}`);
     void tick();
     if (verdict === "pass") {
-      move(root, "done");
+      finish(root);
       settledRoot(root);
       return;
     }
@@ -1265,7 +1332,7 @@ export function createTaskEngine(deps: EngineDeps) {
   async function callTool(token: string, name: string, args: unknown): Promise<{ text: string } | { error: string }> {
     const t = taskByToken(token);
     if (!t) return { error: "This session is no longer attached to a Drift task." };
-    const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+    const a = untangled((args && typeof args === "object" ? args : {}) as Record<string, unknown>);
     if (t.status === "cancelled") return { error: "The user cancelled this task. Stop working on it." };
     if (name === "task_get") return { text: isQaRole(t.role) ? t.goal : startPrompt(t) };
     // A call proves the session is alive, whatever its last signal was.
@@ -1326,7 +1393,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (!isQaRole(t.role)) return { error: "Only a reviewer can call qa_report." };
       const root = rootOf(t);
       const round = root.qa.at(-1);
-      const kind: QaKind = t.role === "qa-func" ? "func" : "ui";
+      const kind = qaKindOf(t.role);
       if (!round || round.verdict || !round.kinds.includes(kind) || root.status !== "checking") {
         return { error: "This review round is closed. End your turn." };
       }
@@ -1368,7 +1435,15 @@ export function createTaskEngine(deps: EngineDeps) {
       const ask = name === "task_ask";
       if (to === "user") {
         if (!ask) return { error: 'Use task_ask for the user, or put it in your report.' };
-        t.questions.push({ id: deps.newId(), from: t.id, to: "user", text, at: now() });
+        const q = userQuestion(t, a, text);
+        if ("error" in q) return q;
+        if (t.policy.decisions === "auto" && q.recommend !== undefined && !needsConsent(q)) {
+          const pick = q.options![q.recommend]!.label;
+          t.questions.push({ ...q, answer: pick, answeredAt: now(), by: "ai" });
+          log(t, "decided", `ai|question|${pick}`);
+          return { text: `Taken: ${pick}. It is noted for the user, who lets you settle such choices. Go on.` };
+        }
+        t.questions.push(q);
         move(t, "waiting", text, "question");
         return { text: "The user was asked. End your turn; the answer arrives as a message." };
       }
@@ -1401,6 +1476,17 @@ export function createTaskEngine(deps: EngineDeps) {
       return { text: ask ? "Sent. End your turn; the reply arrives as a message." : "Sent." };
     }
 
+    if (name === "memory_save") {
+      if (isQaRole(t.role)) return { error: "Reviewers do not write project notes." };
+      const text = cleanText(a.text, 500);
+      if (!text) return { error: "text is required" };
+      if (!deps.settings().memory || !deps.remember) return { text: "Project notes are turned off. Go on." };
+      const r = deps.remember(rootOf(t).projectDir, a.kind, text, t.rootId);
+      if ("error" in r) return r;
+      log(t, "remembered", text);
+      return { text: "Noted for later tasks." };
+    }
+
     if (name === "task_propose") {
       const title = cleanText(a.title, 120);
       if (!title) return { error: "title is required" };
@@ -1411,6 +1497,148 @@ export function createTaskEngine(deps: EngineDeps) {
       return { text: "Noted for the user. Do not work on it." };
     }
     return { error: `Unknown tool ${name}` };
+  }
+
+  function userQuestion(t: Task, a: Record<string, unknown>, text: string): TaskQuestion | { error: string } {
+    const options = (Array.isArray(a.options) ? a.options : []).slice(0, 6).flatMap((o) => {
+      const x = (o && typeof o === "object" ? o : { label: o }) as Record<string, unknown>;
+      const label = cleanText(x.label, 160);
+      const detail = cleanText(x.detail, 500);
+      return label ? [{ label, ...(detail ? { detail } : {}) }] : [];
+    });
+    const want = cleanText(a.recommend, 160);
+    const recommend = want ? options.findIndex((o) => o.label === want) : -1;
+    if (want && recommend < 0) return { error: `recommend must be the label of one of the options: ${options.map((o) => o.label).join(" | ") || "(none given)"}` };
+    const part = (key: string, max: number): string => cleanText(a[key], max);
+    const lang = missedLanguage(rootOf(t).goal, [text, ...options.map((o) => o.label)].join(" "));
+    if (lang && sendBack(`ask:${t.id}`)) return { error: `Not asked: the user reads this. Ask again in ${lang}.` };
+    return {
+      id: deps.newId(),
+      from: t.id,
+      to: "user",
+      text,
+      at: now(),
+      ...(options.length ? { options } : {}),
+      ...(recommend >= 0 ? { recommend } : {}),
+      ...(part("why", 800) ? { why: part("why", 800) } : {}),
+      ...(part("background", 1500) ? { background: part("background", 1500) } : {}),
+      ...(part("impact", 800) ? { impact: part("impact", 800) } : {}),
+      ...(a.consent === true ? { consent: true } : {}),
+    };
+  }
+
+  // ── permission prompts ────────────────────────────────────────────────
+
+  /**
+   * A CLI shows a permission prompt and lets Drift answer it too (Claude's
+   * PermissionRequest hook). The terminal keeps its own prompt; whoever answers
+   * first wins. Null = no answer from here.
+   */
+  function askApproval(cardId: string, a: Pick<Approval, "tool" | "detail" | "note" | "risks" | "question">): Promise<ApprovalAnswer | null> {
+    const t = get(byCard.get(cardId) ?? "");
+    if (!t || cur(t)?.cardId !== cardId) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const id = deps.newId();
+      approvals.set(id, { ...a, id, taskId: t.id, cardId, at: now(), resolve });
+      signal(cardId, { type: "attention", text: "prompt" });
+      log(t, "approval:asked", `${a.tool}: ${a.detail}`);
+    });
+  }
+
+  /** The prompt was answered in the terminal, or its session is gone. */
+  function dropApprovals(cardId: string, match?: (a: Approval) => boolean): void {
+    for (const [id, a] of approvals) {
+      if (a.cardId !== cardId || (match && !match(a))) continue;
+      approvals.delete(id);
+      a.resolve(null);
+      const t = get(a.taskId);
+      if (t) touch(t);
+    }
+  }
+
+  function answerApproval(id: string, answer: ApprovalAnswer, by: string): Result {
+    const a = approvals.get(id);
+    const t = a && get(a.taskId);
+    if (!a || !t) return { error: "gone" };
+    approvals.delete(id);
+    a.resolve(answer);
+    log(t, answer.allow ? "approval:allow" : "approval:deny", `${by}|${a.tool}: ${a.detail}`);
+    if (![...approvals.values()].some((x) => x.cardId === a.cardId)) signal(a.cardId, { type: "working" });
+    return { ok: true };
+  }
+
+  // ── decision cards ────────────────────────────────────────────────────
+
+  function decisions(): Decision[] {
+    const settings = deps.settings();
+    return decisionsOf({
+      tasks: [...tasks.values()],
+      approvals: [...approvals.values()].map(({ resolve: _r, cardId: _c, ...a }) => a),
+      handoverTo: (t) => {
+        const best = pickSuccessor(settings, profileOf(t), accounts, now(), (p) => deps.usable?.(p) ?? true)?.id;
+        return settings.profiles
+          .filter((p) => p.id !== t.profileId && accountKey(p) !== accountKey(profileOf(t)) && (deps.usable?.(p) ?? true) && accountUse(accounts[accountKey(p)], now()).state !== "out")
+          .slice(0, 4)
+          .map((p) => ({ id: p.id, label: p.label, ...(p.id === best ? { recommended: true } : {}) }));
+      },
+    });
+  }
+
+  /**
+   * The user's answer to a card, from any device. The card must still be open
+   * and offer that option: a second answer, or one to an old card, does nothing.
+   */
+  function decide(id: string, input: DecisionInputs, by = "user"): Result {
+    const d = decisions().find((x) => x.id === id);
+    if (!d) return { error: "gone" };
+    const t = get(d.taskId)!;
+    const text = cleanText(input.text, 4000);
+    const option = input.option;
+    if (option !== undefined && !d.options.some((o) => o.id === option)) return { error: "unknown_option" };
+    if (option === undefined && !(text && d.freeText)) return { error: "empty" };
+    const approval = id.startsWith(`${t.id}:approval:`) ? id.slice(`${t.id}:approval:`.length) : "";
+    if (approval) {
+      if (option?.startsWith("pick:")) return answerApproval(approval, { allow: true, pick: Number(option.slice(5)) }, by);
+      if (d.kind === "question") return answerApproval(approval, { allow: true, message: text }, by);
+      return answerApproval(approval, { allow: option === "allow", ...(text ? { message: text } : {}) }, by);
+    }
+    if (d.kind === "question") {
+      const q = t.questions.find((k) => id === `${t.id}:question:${k.id}`)!;
+      const label = option ? q.options![Number(option.slice(7))]!.label : "";
+      return answerQuestion(t, q, [label, text].filter(Boolean).join("\n"), by);
+    }
+    if (option === "session") return { error: "terminal_only" };
+    log(t, "decided", `${by}|${d.kind}|${option ?? text.slice(0, 120)}`);
+    if (option === undefined) return instruct(t.id, text);
+    if (option.startsWith("handoff:")) return handoff(t.id, option.slice(8));
+    switch (option) {
+      case "origin-tell": return originSeen(t.id, true);
+      case "origin-seen": return originSeen(t.id, false);
+      case "cancel": return cancel(t.id);
+      case "fix": return requestFix(t.id);
+      case "recheck": return recheck(t.id);
+      case "accept": return accept(t.id);
+      case "wait": return waitForReset(t.id);
+      case "resume": return resume(t.id);
+      case "start": return startNow(t.id);
+      case "retry": return retry(t.id);
+      default: return { error: "unknown_option" };
+    }
+  }
+
+  function answerQuestion(t: Task, q: TaskQuestion, answer: string, by: string): Result {
+    q.answer = answer;
+    q.answeredAt = now();
+    q.by = by;
+    log(t, "decided", `${by}|question|${answer.slice(0, 200)}`);
+    t.addenda.push({ at: now(), text: `${q.text.split("\n")[0]!.slice(0, 300)} → ${answer}` });
+    const text = `Answer to "${q.text.split("\n")[0]!.slice(0, 200)}": ${answer}`;
+    if (t.questions.some((k) => k.to === "user" && !k.answer)) {
+      // The AI goes on once it has all the answers it asked for.
+      t.outbox.push({ id: deps.newId(), from: "user", kind: "answer", text, at: now() });
+      touch(t);
+    } else post(t, "user", "answer", text);
+    return { ok: true };
   }
 
   async function acceptReport(t: Task, r: TaskReport): Promise<{ text: string } | { error: string }> {
@@ -1470,9 +1698,15 @@ export function createTaskEngine(deps: EngineDeps) {
     const settings = deps.settings();
     const policy = normalizePolicy(input.policy, settings.policy);
     const profile = profileFor(settings, "lead", { profileId: input.profileId });
+    const files = input.attachments ?? [];
+    const kind =
+      WORK_KINDS.find((k) => k === input.kind) ??
+      detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
     const t = newTask(
       {
         id: `T${++seq}`,
+        kind,
+        ...(files.length ? { attachments: files } : {}),
         uid: deps.newId(),
         role: "lead",
         title: cleanText(input.title, 80) || titleFromGoal(goal),
@@ -1491,15 +1725,20 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** Extra instruction, or an answer to an open question. */
-  function instruct(id: string, raw: string, fromTeam = false): Result {
+  function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = []): Result {
     const t = get(id);
-    const text = cleanText(raw, 20_000);
     if (!t) return { error: "not_found" };
+    if (files.length) {
+      const root = rootOf(t);
+      root.attachments = [...(root.attachments ?? []), ...files];
+    }
+    const text = [cleanText(raw, 20_000), ...(files.length ? [`Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`] : [])].filter(Boolean).join("\n\n");
     if (!text) return { error: "empty" };
     for (const q of t.questions) {
       if (q.to === "user" && !q.answer) {
         q.answer = text;
         q.answeredAt = now();
+        q.by = "user";
       }
     }
     log(t, fromTeam ? "origin:told" : "user", fromTeam ? "" : text);
@@ -1555,6 +1794,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (isSettled(x.status) || x.status === "paused") continue;
       if (x.id !== t.id && x.status === "queued") continue; // held by the paused root
       const s = cur(x);
+      if (s) dropApprovals(s.cardId);
       if (s && (x.session === "working" || x.session === "starting")) deps.interrupt(s.cardId);
       markResting(x);
       if (live(x)) x.session = "idle";
@@ -1617,6 +1857,7 @@ export function createTaskEngine(deps: EngineDeps) {
       // Servers and shells it started end with it. The conversation can still be reopened.
       const s = cur(x);
       markResting(x);
+      if (s) dropApprovals(s.cardId);
       if (s && live(x)) {
         x.session = "closed";
         deps.close(s.cardId);
@@ -1672,7 +1913,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!root || root.role !== "lead") return { error: "not_found" };
     if (!root.report) return { error: "no_report" };
     if (root.status !== "waiting" && root.status !== "done") return { error: "busy" };
-    for (const k of ["func", "ui"] as const) {
+    for (const k of QA_KINDS) {
       const q = qaTask(root, k);
       // A reviewer that broke down starts over; one that finished keeps its context.
       if (q && q.status === "failed") for (const s of q.sessions) s.dead = true;
@@ -1829,6 +2070,10 @@ export function createTaskEngine(deps: EngineDeps) {
     recheck,
     requestFix,
     accept,
+    decisions,
+    decide,
+    askApproval,
+    dropApprovals,
     archive,
     takeProposal,
     markShared,
@@ -1851,6 +2096,8 @@ export function createTaskEngine(deps: EngineDeps) {
     dispose(): void {
       for (const h of timers.values()) clearTimeout(h);
       timers.clear();
+      for (const a of approvals.values()) a.resolve(null);
+      approvals.clear();
       deps.save(state());
     },
   };

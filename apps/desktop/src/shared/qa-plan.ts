@@ -7,6 +7,7 @@
  * be told for sure counts as behaviour.
  */
 import type { LocalVerify, QaKind, QaPolicy } from "./task-core";
+import { isDocumentFile, type WorkKind } from "./work-kind";
 
 /** One changed file against the state the task started from. */
 export type FileChange = {
@@ -204,6 +205,10 @@ export type QaInput = {
   tested?: string[];
   /** The user's request and its done criteria. */
   goal?: string;
+  /** What kind of work it was; development when not said. */
+  work?: WorkKind;
+  /** The folder is a code repository: code changed on the way is checked as code too. */
+  code?: boolean;
 };
 
 const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
@@ -212,6 +217,14 @@ const order = (kinds: QaKind[]): QaKind[] => (["func", "ui"] as const).filter((k
 export function planQa(input: QaInput): QaPlan {
   const none = (reason: string): QaPlan => ({ kinds: [], reason, risks: [] });
   if (input.policy === "off") return none("off");
+  if (input.work && input.work !== "dev") {
+    const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(slash(c.path)));
+    const code = input.code ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
+    // An answer without a file is judged by its reader, unless they asked for a check.
+    const look = written.length > 0 || input.policy === "always" || asksForCheck(input.goal ?? "");
+    if (!look) return code;
+    return { kinds: [...code.kinds, "doc"], reason: written.length ? "content" : "asked", risks: code.risks };
+  }
   const files = input.changes.map(classify).filter((f) => !GENERATED_RE.test(f.path));
   if (!files.length) return none("noChanges");
   const risks = uniq(files.flatMap((f) => f.risks));

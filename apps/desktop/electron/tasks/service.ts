@@ -1,7 +1,7 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
 import type { IpcMain } from "electron";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -15,10 +15,16 @@ import {
   type TaskAgent,
   type TaskSettings,
   isQaRole,
+  titleFromGoal,
 } from "../../src/shared/task-core";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree } from "../claude-projects";
-import { createTaskEngine, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
+import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
+import { maskSecrets } from "../../src/shared/task-handoff";
+import type { DocWindow } from "../doc-window";
+import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
+import { createMemoryStore } from "./memory";
+import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
 import { changeDetails, changedFiles, gitPlace, takeSnapshot, testedFiles } from "./git-tree";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
@@ -40,7 +46,14 @@ export type TasksState = {
   agents: Record<TaskAgent, boolean>;
   /** What the CLIs reported about each login (accountKey). */
   accounts: Record<string, AccountState>;
+  /** Everything that waits for the user, most urgent first. */
+  decisions: Decision[];
 };
+
+export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[] };
+
+/** `cwd` may be left out: the task then gets a folder of its own in the user's documents. */
+export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[] };
 
 export type TaskEvidence =
   | { kind: "image"; dataUrl: string; path: string }
@@ -59,7 +72,24 @@ type Deps = {
   notify: (task: Task, kind: TaskNotice) => void;
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
+  docs: DocWindow;
+  /** Where tasks without a folder keep their files. */
+  workFolder: () => string;
+  pickFiles: () => Promise<string[]>;
+  saveCopy: (file: string) => Promise<boolean>;
+  openFile: (file: string) => Promise<boolean>;
 };
+
+const CODE_MARKS = [".git", "package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile", "CMakeLists.txt"];
+/** A folder that holds source code, itself or as part of a repository. */
+export function isCodeFolder(dir: string): boolean {
+  if (CODE_MARKS.some((m) => existsSync(path.join(dir, m)))) return true;
+  for (let d = path.dirname(path.resolve(dir)); d !== path.dirname(d); d = path.dirname(d)) if (existsSync(path.join(d, ".git"))) return true;
+  return false;
+}
+
+/** Files that run when they are opened. */
+const RUNNABLE_RE = /\.(exe|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|msp|scr|pif|lnk|url|hta|cpl|reg|jar|sh|command|app|appref-ms|psm1|desktop)$/i;
 
 type PlanWindow = { usedPercent: number; resetsAt?: number };
 
@@ -124,6 +154,8 @@ export function createTaskService(deps: Deps) {
     return rest;
   };
 
+  const files = createTaskFiles({ filesDir: () => path.join(dir(), "files"), docs: deps.docs });
+  const memory = createMemoryStore(() => path.join(dir(), "memory"));
   const opening = new Map<string, (r: { ok: true } | { error: string }) => void>();
   const usage = createUsageReader();
 
@@ -145,7 +177,8 @@ export function createTaskService(deps: Deps) {
       deps.send("tasks:changed", {
         roots: rootIds.map((id) => ({ id, tasks: engine.family(id).map(view) })),
         accounts: engine.accounts(),
-      });
+        decisions: engine.decisions(),
+      } satisfies TasksChange);
     },
     open: (req) =>
       new Promise((resolve) => {
@@ -200,6 +233,10 @@ export function createTaskService(deps: Deps) {
     // Remote profiles exist in the model only; never run one on this computer instead.
     usable: (p: AgentProfile) => p.runtime.kind === "local" && deps.agentInstalled(p.agent),
     notify: deps.notify,
+    recall: memory.recall,
+    remember: memory.add,
+    keepOutputs: files.keepOutputs,
+    isCode: isCodeFolder,
     newId: randomUUID,
   });
 
@@ -247,6 +284,12 @@ export function createTaskService(deps: Deps) {
       );
       return;
     }
+    if (event === "PermissionRequest") return; // askPermission()
+    // The call ran: its prompt was answered in the terminal.
+    if (event === "PostToolUse" || event === "PostToolUseFailure") {
+      const mark = callMark(raw);
+      engine.dropApprovals(cardId, (a) => a.detail === mark.detail && a.tool === mark.tool);
+    }
     const s: SessionSignal =
       event === "SessionStart"
         ? { type: "idle" }
@@ -258,11 +301,64 @@ export function createTaskService(deps: Deps) {
     engine.signal(cardId, s);
   }
 
+  /** What a tool call does, in one line the user can judge. */
+  function callMark(raw: unknown): { tool: string; detail: string } {
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const i = (o.tool_input && typeof o.tool_input === "object" ? o.tool_input : {}) as Record<string, unknown>;
+    const main = [i.command, i.file_path, i.notebook_path, i.url, i.query, i.path].find((x) => typeof x === "string" && x) as string | undefined;
+    return { tool: String(o.tool_name ?? "?"), detail: maskSecrets(main ?? JSON.stringify(i)).slice(0, 2000) };
+  }
+
+  /**
+   * Claude's official way to let someone else answer its permission prompt. The
+   * reply grants this one call only: no rule is stored and no mode is changed.
+   */
+  async function askPermission(cardId: string, raw: unknown): Promise<object | null> {
+    if (!engine.taskByCard(cardId)) return null;
+    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+    const input = (o.tool_input && typeof o.tool_input === "object" ? o.tool_input : {}) as Record<string, unknown>;
+    const mark = callMark(raw);
+    let question: Approval["question"];
+    let asked = "";
+    if (mark.tool === "ExitPlanMode") return null;
+    if (mark.tool === "AskUserQuestion") {
+      const list = Array.isArray(input.questions) ? (input.questions as Array<Record<string, unknown>>) : [];
+      const q = list[0];
+      // Several questions at once, or several answers to one: only the terminal can show that.
+      if (list.length !== 1 || !q || q.multiSelect === true || typeof q.question !== "string") return null;
+      asked = q.question;
+      const options = (Array.isArray(q.options) ? q.options : []) as Array<Record<string, unknown>>;
+      question = { text: asked, options: options.map((x) => ({ label: String(x.label ?? ""), ...(x.description ? { detail: String(x.description) } : {}) })).filter((x) => x.label) };
+    }
+    const answer = await engine.askApproval(cardId, {
+      ...mark,
+      risks: approvalRisks(mark.tool, mark.detail),
+      ...(typeof input.description === "string" ? { note: input.description.slice(0, 300) } : {}),
+      ...(question ? { question } : {}),
+    });
+    if (!answer) return null;
+    const reply = (decision: object) => ({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
+    if (question) {
+      const text = answer.pick === undefined ? (answer.message ?? "") : (question.options[answer.pick]?.label ?? "");
+      return reply({ behavior: "allow", updatedInput: { ...input, answers: { [asked]: text } } });
+    }
+    return reply(answer.allow ? { behavior: "allow" } : { behavior: "deny", message: answer.message ? `The user said no: ${answer.message}` : "The user said no. Do not try another way to do the same; continue without it or ask." });
+  }
+
+  /** Keys that answer or leave a prompt in the session's own terminal. */
+  const typed = (cardId: string, data: string): void => {
+    if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
+  };
+
   /** One MCP message of a task session. Null = nothing to answer. */
   function rpc(token: string, msg: Record<string, unknown>): Promise<object | null> {
     const t = engine.taskByToken(token);
     return handleRpc(msg, {
-      tools: t ? toolsFor(t.role, t.policy.delegation === "auto") : null,
+      tools: t ? toolsFor(t.role, {
+        delegation: t.policy.delegation === "auto",
+        docs: (rootOf(t).kind ?? "dev") !== "dev" || Boolean(rootOf(t).attachments?.length),
+        memory: settings.memory,
+      }) : null,
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.
         const turn = meta["x-codex-turn-metadata"] as { session_id?: unknown } | undefined;
@@ -272,25 +368,40 @@ export function createTaskService(deps: Deps) {
         }
       },
       call: async (name, args) => {
+        if (name.startsWith("doc_") && t) {
+          const card = t.sessions.at(-1)?.cardId;
+          const r = await files.tool(rootOf(t), t, taskDir(t.id), name, args, async (what) => {
+            // "Ask before every change" covers files Drift writes for the AI too.
+            if (t.policy.permission !== "ask" || !card) return true;
+            return (await engine.askApproval(card, { tool: name, detail: what, risks: [] }))?.allow === true;
+          });
+          if (r.image && isQaRole(t.role)) saveShot(token, t.id, r);
+          return r;
+        }
         if (!name.startsWith("web_")) return engine.callTool(token, name, args);
         const card = t?.sessions.at(-1)?.cardId;
         if (!t || !card) return { error: "No session." };
         const r = await deps.webTool(card, name, args);
-        if (r.image && name === "web_screenshot") {
-          const ext = r.image.mimeType === "image/png" ? "png" : "jpg";
-          const file = path.join(taskDir(t.id), `screen-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
-          try {
-            writeFileSync(file, Buffer.from(r.image.data, "base64"));
-            engine.addEvidence(token, file);
-            r.text = `${r.text ?? ""}\nSaved: ${file}`;
-          } catch (err) {
-            console.error("[tasks] screenshot could not be saved", err);
-          }
-        }
+        if (r.image && name === "web_screenshot") saveShot(token, t.id, r);
         return r;
       },
     });
   }
+
+  /** What a reviewer looked at is kept as evidence. */
+  function saveShot(token: string, taskId: string, r: ToolResult): void {
+    const ext = r.image!.mimeType === "image/png" ? "png" : "jpg";
+    const file = path.join(taskDir(taskId), `screen-${new Date().toISOString().replace(/[:.]/g, "-")}.${ext}`);
+    try {
+      writeFileSync(file, Buffer.from(r.image!.data, "base64"));
+      engine.addEvidence(token, file);
+      r.text = `${r.text ?? ""}\nSaved: ${file}`;
+    } catch (err) {
+      console.error("[tasks] screenshot could not be saved", err);
+    }
+  }
+
+  const rootOf = (t: Task): Task => engine.get(t.rootId) ?? t;
 
   // ── renderer ──────────────────────────────────────────────────────────
 
@@ -315,22 +426,56 @@ export function createTaskService(deps: Deps) {
     }
   }
 
-  const inside = (base: string, file: string): boolean => {
-    try {
-      const rel = path.relative(realpathSync(base), realpathSync(file));
-      return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-    } catch {
-      return false;
+  /** A folder in the user's documents, named after the day and the work. */
+  /** The first words of the request, whole words only: "분기 매출 보고서", not a name cut mid-word. */
+  function shortName(goal: string): string {
+    const words = safeName(titleFromGoal(goal)).split(/\s+/);
+    let out = "";
+    for (const w of words) {
+      if (out && out.length + w.length > 24) break;
+      out = out ? `${out} ${w}` : w.slice(0, 30);
     }
-  };
+    return out.replace(/[\s([{.,'"-]+$/, "");
+  }
+  function newWorkFolder(goal: string): string {
+    const d = new Date();
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const name = `${day} ${shortName(goal)}`.trim();
+    let p = path.join(deps.workFolder(), name);
+    for (let n = 2; existsSync(p); n++) p = path.join(deps.workFolder(), `${name} (${n})`);
+    mkdirSync(p, { recursive: true });
+    return p;
+  }
+
+  /** Start work from any client. Files are copied before the task exists, so a bad one stops it. */
+  function newTask(input: Omit<NewTaskInput, "files">, incoming: IncomingFile[] = []): { ok: true; id: string } | { error: string } {
+    if (!String(input.goal ?? "").trim()) return { error: "empty_goal" };
+    let cwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
+    if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) return { error: "no_folder" };
+    const attachments = files.attach(incoming);
+    if ("error" in attachments) return attachments;
+    cwd ||= newWorkFolder(String(input.goal));
+    return engine.create({ ...input, cwd: path.resolve(cwd), attachments });
+  }
+
+  /** More instructions, with files when there are some. */
+  function instruct(id: string, text: string, incoming: IncomingFile[] = []): { ok: true } | { error: string } {
+    const t = engine.get(id);
+    if (!t) return { error: "not_found" };
+    const first = rootOf(t).attachments?.[0];
+    const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
+    if ("error" in added) return added;
+    return engine.instruct(id, text, false, added);
+  }
+
+  /** A deliverable by the name an AI gave it, or an older version Drift kept. */
+  const outputPath = (id: string, raw: string): string | null => evidencePath(id, raw);
 
   /** Evidence is named by AIs: only files of this task or its project open. */
   function evidencePath(taskId: string, raw: string): string | null {
     const t = engine.get(taskId);
     if (!t) return null;
-    const bases = [path.join(dir(), "files", t.rootId), t.cwd, t.projectDir];
-    const candidates = path.isAbsolute(raw) ? [raw] : [taskDir(t.id), t.cwd].map((b) => path.join(b, raw));
-    return candidates.find((f) => existsSync(f) && bases.some((b) => inside(b, f))) ?? null;
+    return files.find(rootOf(t), t, raw, taskDir(t.id));
   }
 
   async function evidence(taskId: string, raw: string): Promise<TaskEvidence> {
@@ -367,14 +512,45 @@ export function createTaskService(deps: Deps) {
       settings,
       agents: agentsInstalled(),
       accounts: engine.accounts(),
+      decisions: engine.decisions(),
     }));
-    ipc.handle("tasks:create", (_e, input) => {
-      const cwd = typeof input?.cwd === "string" ? input.cwd.trim() : "";
-      if (!cwd || !existsSync(cwd) || !statSync(cwd).isDirectory()) return { error: "no_folder" };
-      return engine.create({ ...input, cwd: path.resolve(cwd) });
+    const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
+    ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
+      const { files: list, ...rest } = input ?? {};
+      return newTask(rest, paths(list));
+    });
+    ipc.handle("tasks:decide", (_e, p: { id: string; option?: string; text?: string }) =>
+      engine.decide(String(p?.id ?? ""), { ...(p?.option === undefined ? {} : { option: String(p.option) }), ...(p?.text ? { text: String(p.text) } : {}) })
+    );
+    ipc.handle("tasks:pick-files", async () =>
+      (await deps.pickFiles()).map((p) => ({ name: path.basename(p), path: p, size: statSync(p).size }))
+    );
+    ipc.handle("tasks:open-output", async (_e, p: { id: string; file: string }) => {
+      const file = outputPath(String(p?.id ?? ""), String(p?.file ?? ""));
+      if (!file) return false;
+      // Written by an AI: a program is shown in its folder, never started.
+      if (RUNNABLE_RE.test(file)) {
+        deps.reveal(file);
+        return true;
+      }
+      return deps.openFile(file);
+    });
+    ipc.handle("tasks:save-output", async (_e, p: { id: string; file: string }) => {
+      const file = outputPath(String(p?.id ?? ""), String(p?.file ?? ""));
+      return file ? deps.saveCopy(file) : false;
+    });
+    ipc.handle("tasks:version-text", async (_e, p: { id: string; n: number; name: string }) => {
+      const t = engine.get(String(p?.id ?? ""));
+      return t ? files.versionText(t, Number(p.n), String(p.name)).catch(() => null) : null;
+    });
+    ipc.handle("tasks:memory", (_e, d: string) => memory.list(String(d)));
+    ipc.handle("tasks:memory-edit", (_e, p: { dir: string; id: string | null; change: { text?: string; kind?: string; pinned?: boolean } }) => {
+      if (p.id) return memory.edit(String(p.dir), p.id, p.change ?? {});
+      memory.add(String(p.dir), p.change?.kind, String(p.change?.text ?? ""), "user");
+      return memory.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string }) => engine.instruct(String(p?.id ?? ""), String(p?.text ?? "")));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[] }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files)));
     ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string }) => engine.handoff(String(p?.id ?? ""), String(p?.profileId ?? "")));
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
@@ -410,6 +586,8 @@ export function createTaskService(deps: Deps) {
   return {
     registerIpc,
     launchFor,
+    askPermission,
+    typed,
     onHook,
     rpc,
     signal: engine.signal,

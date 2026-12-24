@@ -311,6 +311,8 @@ type ClaudeHostDeps = {
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
   flowTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
   /** One MCP message from a personal-workspace task session (electron/tasks). */
+  /** Claude's PermissionRequest hook: resolves with the hook's reply, or null to leave it to the terminal. */
+  askPermission?: (cardId: string, raw: unknown) => Promise<object | null>;
   taskRpc?: (token: string, msg: Record<string, unknown>) => Promise<object | null>;
 };
 
@@ -839,8 +841,10 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           PreToolUse: [{ matcher: "*", hooks: hook }],
           // Edit tools feed the board's same-file conflict warning.
           PostToolUse: [
-            { matcher: "Agent|Edit|Write|MultiEdit|NotebookEdit", hooks: hook },
+            { matcher: task ? "*" : "Agent|Edit|Write|MultiEdit|NotebookEdit", hooks: hook },
           ],
+          // Claude shows its own prompt meanwhile; whoever answers first decides.
+          ...(task ? { PermissionRequest: [{ matcher: "*", hooks: [{ ...hook[0], timeout: 24 * 3600 }] }] } : {}),
           PostToolUseFailure: [{ matcher: "Agent", hooks: hook }],
           SubagentStart: [{ hooks: hook }],
           SubagentStop: [{ hooks: hook }],
@@ -934,6 +938,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         editedFile: agent ? undefined : extractEditedFile(event, raw),
         ...(agent ? { agent, agentSessionId: resumableSessionId(status, raw) } : {}),
       });
+      if (event === "PermissionRequest" && !agent && deps.askPermission) {
+        const reply = await deps.askPermission(cardId, raw);
+        if (!res.destroyed) sendJson(res, 200, reply ?? {});
+        return;
+      }
       sendJson(res, 200, { ok: true });
     } catch (err) {
       sendJson(res, 500, {

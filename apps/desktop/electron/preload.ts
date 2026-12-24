@@ -1,8 +1,9 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
-import type { CreateInput } from "./tasks/engine";
-import type { TaskAction, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
+import type { MemoryNote } from "../src/shared/memory";
+import type { DecisionInputs } from "./tasks/engine";
+import type { NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
 import type { TaskSettings } from "../src/shared/task-core";
 import type {
@@ -1028,9 +1029,18 @@ export type DesktopApi = {
 /** Personal AI workspace (electron/tasks/service.ts). */
 export type TasksBridge = {
   state: () => Promise<TasksState>;
-  create: (input: CreateInput) => Promise<{ ok: true; id: string } | { error: string }>;
+  create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
-  instruct: (id: string, text: string) => Promise<{ ok: true } | { error: string }>;
+  instruct: (id: string, text: string, files?: string[]) => Promise<{ ok: true } | { error: string }>;
+  /** Answer a decision card. Fails with "gone" when it was already settled. */
+  decide: (id: string, input: DecisionInputs) => Promise<{ ok: true } | { error: string }>;
+  pickFiles: () => Promise<Array<{ name: string; path: string; size: number }>>;
+  /** Open a deliverable with the computer's own program, or save a copy elsewhere. */
+  openOutput: (id: string, file: string) => Promise<boolean>;
+  saveOutput: (id: string, file: string) => Promise<boolean>;
+  versionText: (id: string, n: number, name: string) => Promise<string | null>;
+  memory: (dir: string) => Promise<MemoryNote[]>;
+  editMemory: (dir: string, id: string | null, change: { text?: string; kind?: string; pinned?: boolean }) => Promise<MemoryNote[]>;
   /** Give the task to another profile; it goes on from where it stands. */
   handoff: (id: string, profileId: string) => Promise<{ ok: true } | { error: string }>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
@@ -1040,7 +1050,7 @@ export type TasksBridge = {
   reveal: (id: string, file: string) => Promise<boolean>;
   sharePreview: (id: string) => Promise<string>;
   share: (input: { id: string; channel: string; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
-  onChanged: (cb: (p: { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: TasksState["accounts"] }) => void) => () => void;
+  onChanged: (cb: (p: TasksChange) => void) => () => void;
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
   opened: (reqId: string, error?: string) => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
@@ -1643,7 +1653,14 @@ const api: DesktopApi = {
     state: () => ipcRenderer.invoke("tasks:state"),
     create: (input) => ipcRenderer.invoke("tasks:create", input),
     act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
-    instruct: (id, text) => ipcRenderer.invoke("tasks:instruct", { id, text }),
+    instruct: (id, text, files) => ipcRenderer.invoke("tasks:instruct", { id, text, files }),
+    decide: (id, input) => ipcRenderer.invoke("tasks:decide", { id, ...input }),
+    pickFiles: () => ipcRenderer.invoke("tasks:pick-files"),
+    openOutput: (id, file) => ipcRenderer.invoke("tasks:open-output", { id, file }),
+    saveOutput: (id, file) => ipcRenderer.invoke("tasks:save-output", { id, file }),
+    versionText: (id, n, name) => ipcRenderer.invoke("tasks:version-text", { id, n, name }),
+    memory: (dir) => ipcRenderer.invoke("tasks:memory", dir),
+    editMemory: (dir, id, change) => ipcRenderer.invoke("tasks:memory-edit", { dir, id, change }),
     handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),

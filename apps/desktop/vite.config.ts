@@ -105,6 +105,7 @@ export default defineConfig({
     target: "chrome130",
     outDir: "dist",
     emptyOutDir: true,
+    rollupOptions: { input: { index: path.resolve(__dirname, "index.html"), docview: path.resolve(__dirname, "docview.html") } },
   },
   server: {
     port: 5173,
