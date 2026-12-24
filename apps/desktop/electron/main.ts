@@ -86,6 +86,9 @@ import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import { edition, originalDataDir } from "./edition";
 import { createLog } from "./support/log";
+import { createBackground } from "./background";
+import { createMobileService, type MobileService } from "./mobile/service";
+import { originOf, requestOf } from "../src/shared/team-sync";
 import { createSupport } from "./support/service";
 import type { TaskAgent } from "../src/shared/task-core";
 import {
@@ -112,7 +115,7 @@ import { createPdfOcr } from "./pdf-ocr";
 import { createScreenAi } from "./screen-ai";
 import { createDesktopAi } from "./desktop-ai";
 import { createAppControlPolicy } from "./app-control-policy";
-import { randomUUID as webAiRequestId } from "node:crypto";
+import { randomUUID, randomUUID as webAiRequestId } from "node:crypto";
 import { createFlowRunner } from "./flow-runner";
 import { createFlowMcp } from "./flow-mcp";
 import { createNextStepHost } from "./next-step-host";
@@ -228,6 +231,13 @@ let inboxService: InboxService | null = null;
 /** Personal AI workspace (electron/tasks). */
 let taskService: TaskService | null = null;
 let teamService: TeamService | null = null;
+let mobileService: MobileService | null = null;
+const background = createBackground({
+  window: () => mainWindow,
+  icon: () => loadAppIcon(),
+  locale: () => appSettings.locale,
+  busy: () => { const c = taskService?.counts() ?? {}; return Boolean(c.running || c.checking || c.delegated); },
+});
 /** Team room coordinator tools, set once the agent relay is registered. */
 let automationsRendererReady = false;
 
@@ -1299,6 +1309,7 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
+  background.watch(mainWindow);
   // The page is called "Drift"; the window keeps the name of this build.
   mainWindow.on("page-title-updated", (e) => e.preventDefault());
 }
@@ -4106,6 +4117,10 @@ app.whenReady().then(async () => {
   taskService = createTaskService({
     dataDir,
     send: (channel, payload) => {
+      if (channel === "tasks:changed") {
+        mobileService?.tasksChanged();
+        background.tasksChanged();
+      }
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       mainWindow.webContents.send(channel, payload);
       return true;
@@ -4123,8 +4138,10 @@ app.whenReady().then(async () => {
       agent === "claude"
         ? ensureClaudeHost().detectClaudeCli().ok
         : detectAgentCli(agent, localShellEnv()).ok,
-    notify: (task, kind) =>
-      notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind }),
+    notify: (task, kind) => {
+      notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind });
+      mobileService?.notice(task, kind);
+    },
     upload: async (req) => {
       const r = await inboxService!.upload(req);
       return "error" in r && r.error ? { error: String(r.error) } : { ok: true };
@@ -4149,6 +4166,24 @@ app.whenReady().then(async () => {
     openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
+  mobileService = createMobileService({
+    dataDir,
+    secrets,
+    tasks: taskService.client,
+    hostName: os.hostname().slice(0, 60),
+    appVersion: app.getVersion(),
+    locale: () => appSettings.locale,
+    changed: (view) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("mobile:changed", view);
+    },
+    settings: (s) => background.set({ keep: s.on && s.background, awake: s.on && s.awake }),
+    teamRequest: (workspaceId, taskId) => {
+      const copy = teamService?.view().workspaces.find((w) => w.id === workspaceId);
+      const x = copy?.tasks.find((k) => k.id === taskId);
+      return copy && x ? { goal: requestOf(x), origin: originOf(copy, x, randomUUID()) } : null;
+    },
+  });
+  mobileService.registerIpc(ipcMain);
   const findTool = (agent: TaskAgent): string | null => {
     const r = agent === "claude" ? ensureClaudeHost().detectClaudeCli() : detectAgentCli(agent, localShellEnv());
     return r.ok ? r.path : null;
@@ -4202,6 +4237,7 @@ app.whenReady().then(async () => {
   }
   buildApplicationMenu();
   createWindow();
+  void mobileService.start();
   initAutoUpdater(() => mainWindow, { allowed: () => support.allowed("updates"), onError: (err) => appLog.add("update", err) });
   void maybeRunScheduledJournalBackup();
   void watchJournal(() => {
@@ -4239,6 +4275,7 @@ app.on("before-quit", (e) => {
 });
 
 app.on("will-quit", () => {
+  mobileService?.dispose();
   taskService?.dispose();
   teamService?.dispose();
 });

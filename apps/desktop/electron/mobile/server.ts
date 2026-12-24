@@ -1,0 +1,460 @@
+/**
+ * The link between this computer and the user's phones. No service in between: the phone connects
+ * straight to this computer, over the own network or a VPN.
+ *
+ * - TLS with a certificate of this computer; the phone pins it from the QR code.
+ * - A phone gets in only after the user says yes on this computer, and then has a token of its own.
+ * - It can send the commands in COMMANDS and nothing else, each with an id that runs only once.
+ */
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createServer, type Server } from "node:https";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
+import {
+  COMMANDS, isOwnNetwork, LEVELS, LINK_PORT, LINK_PROTOCOL, mayDo, pairingLink,
+  type Alert, type Command, type Level, type MobileLog, type MobileView,
+} from "../../src/shared/mobile";
+import type { SecretStore } from "../secret-store";
+import { fingerprint, makeCertificate } from "./cert";
+
+const PAIR_MS = 5 * 60_000;
+const ASK_MS = 90_000;
+const PING_MS = 15_000;
+const MAX_BODY = 256 * 1024;
+export const MAX_UPLOAD = 100 * 1024 * 1024;
+const UPLOAD_KEEP_MS = 24 * 3_600_000;
+const REMEMBER = 500;
+
+type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
+type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
+export type Reply = Record<string, unknown> | { error: string };
+export type Upload = { name: string; path: string };
+
+export type LinkDeps = {
+  dir: () => string;
+  secrets: Pick<SecretStore, "available" | "get" | "set">;
+  hostName: string;
+  appVersion: string;
+  addresses: () => string[];
+  changed: () => void;
+  /** Reads: name → answer. */
+  read: Record<string, (q: URLSearchParams) => Promise<Reply> | Reply>;
+  /** A file of a task, or null. */
+  file: (q: URLSearchParams) => string | null;
+  /** What a new connection starts with; later only the differences are sent. */
+  snapshot: () => Snapshot;
+  run: (cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
+  now?: () => number;
+};
+export type Snapshot = { rows: Array<{ id: string }>; rest: Record<string, unknown> };
+
+const sha = (s: string): Buffer => createHash("sha256").update(s).digest();
+const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
+
+export function createLink(deps: LinkDeps) {
+  const now = deps.now ?? Date.now;
+  const file = (): string => path.join(deps.dir(), "link.json");
+  const uploadDir = (): string => path.join(deps.dir(), "uploads");
+  const saved: Saved = { on: false, port: 0, background: true, awake: false, devices: [], log: [], alerts: [], alertN: 0, done: {} };
+  try {
+    Object.assign(saved, JSON.parse(readFileSync(file(), "utf8")));
+  } catch { /* first use */ }
+
+  let server: Server | null = null;
+  let problem: MobileView["problem"] = "";
+  let pin = "";
+  let pairing: { code: string; until: number; tries: number } | null = null;
+  let ask: { id: string; name: string; check: string; answer: (level: Level | null) => void } | null = null;
+  const streams = new Set<{ device: string; res: ServerResponse; rows: Map<string, string>; rest: Map<string, string> }>();
+  const running = new Map<string, Promise<Reply>>();
+  const strikes = new Map<string, { n: number; until: number }>();
+  let pushTimer: NodeJS.Timeout | null = null;
+  let saveTimer: NodeJS.Timeout | null = null;
+  let ping: NodeJS.Timeout | null = null;
+
+  function save(): void {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    mkdirSync(deps.dir(), { recursive: true });
+    const text = JSON.stringify(saved);
+    const tmp = `${file()}.tmp`;
+    try {
+      writeFileSync(tmp, text, { mode: 0o600 });
+      renameSync(tmp, file());
+    } catch {
+      // Windows refuses while a virus scanner has the file open.
+      writeFileSync(file(), text, { mode: 0o600 });
+    }
+  }
+  const saveSoon = (): void => { saveTimer ??= setTimeout(save, 2000); };
+
+  // ── state for the settings page ───────────────────────────────────────
+
+  const isOnline = (id: string): boolean => [...streams].some((s) => s.device === id);
+  const view = (): MobileView => ({
+    on: saved.on, running: Boolean(server?.listening), problem, port: saved.port, addresses: deps.addresses(), background: saved.background, awake: saved.awake,
+    devices: saved.devices.map(({ hash: _hash, ...d }) => ({ ...d, online: isOnline(d.id) })),
+    pairing: pairing && pairing.until > now()
+      ? { until: pairing.until, link: pairingLink({ addresses: deps.addresses().map((a) => `${a}:${saved.port}`), pin, code: pairing.code, name: deps.hostName }) }
+      : null,
+    ask: ask ? { id: ask.id, name: ask.name, check: ask.check } : null,
+    log: saved.log.slice(-60).reverse(),
+  });
+
+  function note(device: string, what: string, task: string, ok: boolean): void {
+    saved.log.push({ at: now(), device, what, task, ok });
+    saved.log.splice(0, Math.max(0, saved.log.length - 300));
+    saveSoon();
+    deps.changed();
+  }
+
+  // ── requests ──────────────────────────────────────────────────────────
+
+  function send(res: ServerResponse, status: number, body: unknown): void {
+    if (res.headersSent) return void res.end();
+    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+    res.end(JSON.stringify(body));
+  }
+
+  /** Ten wrong tokens or codes in a minute: that address waits a minute. */
+  function strike(address: string): void {
+    const s = strikes.get(address);
+    if (s && s.until > now()) s.n++;
+    else strikes.set(address, { n: 1, until: now() + 60_000 });
+  }
+  const isOut = (address: string): boolean => { const s = strikes.get(address); return Boolean(s && s.until > now() && s.n >= 10); };
+
+  function deviceOf(req: IncomingMessage): Device | null {
+    const m = /^Bearer ([\w-]{1,64})\.([\w-]{20,100})$/.exec(req.headers.authorization ?? "");
+    const d = m && saved.devices.find((x) => x.id === m[1]);
+    return d && timingSafeEqual(sha(m[2]!), Buffer.from(d.hash, "base64")) ? d : null;
+  }
+
+  async function bodyOf(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+    const parts: Buffer[] = [];
+    let n = 0;
+    for await (const c of req) {
+      n += (c as Buffer).length;
+      if (n > MAX_BODY) return null;
+      parts.push(c as Buffer);
+    }
+    try {
+      const v = JSON.parse(Buffer.concat(parts).toString("utf8")) as unknown;
+      return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The code gets a phone as far as the question on this computer's screen, once. */
+  async function pair(req: IncomingMessage, res: ServerResponse, address: string): Promise<void> {
+    const b = await bodyOf(req);
+    const name = clean(b?.name, 60) || "Phone";
+    const nonce = clean(b?.nonce, 100);
+    if (b?.v !== LINK_PROTOCOL) return send(res, 400, { error: "version" });
+    if (!pairing || pairing.until <= now()) return send(res, 410, { error: "expired" });
+    if (nonce.length < 16 || !timingSafeEqual(sha(String(b.code)), sha(pairing.code))) {
+      strike(address);
+      if (++pairing.tries >= 5) pairing = null;
+      deps.changed();
+      return send(res, 403, { error: "code" });
+    }
+    pairing = null;
+    // The same four digits on both screens: the phone asking is the one in the user's hand.
+    const check = String(sha(`${String(b.code)}:${nonce}`).readUInt32BE(0) % 10_000).padStart(4, "0");
+    const level = await new Promise<Level | null>((resolve) => {
+      const timer = setTimeout(() => ask?.answer(null), ASK_MS);
+      ask = { id: randomUUID(), name, check, answer: (l) => { clearTimeout(timer); ask = null; resolve(l); deps.changed(); } };
+      res.on("close", () => ask?.answer(null));
+      deps.changed();
+    });
+    if (!level || res.destroyed) {
+      note(name, "refused", "", false);
+      return send(res, 403, { error: "refused" });
+    }
+    const secret = randomBytes(32).toString("base64url");
+    const d: Device = { id: randomUUID(), name, level, hash: sha(secret).toString("base64"), pairedAt: now(), lastSeen: now() };
+    saved.devices.push(d);
+    save();
+    note(name, "paired", "", true);
+    send(res, 200, { token: `${d.id}.${secret}`, level, name: deps.hostName });
+  }
+
+  function events(req: IncomingMessage, res: ServerResponse, d: Device, q: URLSearchParams): void {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+    const s = { device: d.id, res, rows: new Map<string, string>(), rest: new Map<string, string>() };
+    streams.add(s);
+    res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now() })}\n\n`);
+    deliver(s, deps.snapshot());
+    // -1: the phone has just been added, old news is not news to it.
+    const after = Number(q.get("after") ?? -1);
+    if (after >= 0) for (const a of saved.alerts) if (a.n > after) res.write(`event: alert\ndata: ${JSON.stringify(a)}\n\n`);
+    req.on("close", () => { streams.delete(s); d.lastSeen = now(); saveSoon(); deps.changed(); });
+    deps.changed();
+  }
+
+  /** Only what is different from what this connection has seen. */
+  function deliver(s: { res: ServerResponse; rows: Map<string, string>; rest: Map<string, string> }, snap: Snapshot): void {
+    const out: Record<string, unknown> = {};
+    const first = s.rest.size === 0;
+    const rows = snap.rows.filter((r) => { const j = JSON.stringify(r); if (s.rows.get(r.id) === j) return false; s.rows.set(r.id, j); return true; });
+    const ids = new Set(snap.rows.map((r) => r.id));
+    const gone = [...s.rows.keys()].filter((id) => !ids.has(id));
+    for (const id of gone) s.rows.delete(id);
+    if (rows.length || first) out.rows = rows;
+    if (gone.length) out.gone = gone;
+    for (const [k, v] of Object.entries(snap.rest)) {
+      const j = JSON.stringify(v);
+      if (s.rest.get(k) !== j) { s.rest.set(k, j); out[k] = v; }
+    }
+    if (Object.keys(out).length) s.res.write(`event: state\ndata: ${JSON.stringify(out)}\n\n`);
+  }
+
+  function push(): void {
+    if (!streams.size || pushTimer) return;
+    pushTimer = setTimeout(() => {
+      pushTimer = null;
+      const snap = deps.snapshot();
+      for (const s of streams) deliver(s, snap);
+    }, 300);
+  }
+
+  /** Files from a phone wait here until a command uses them; after a day they go. */
+  const uploads = (d: Device) => (ids: unknown): Upload[] | null => {
+    if (ids === undefined) return [];
+    if (!Array.isArray(ids) || ids.length > 30) return null;
+    const out: Upload[] = [];
+    for (const id of ids) {
+      const dir = path.join(uploadDir(), d.id, String(id));
+      if (!/^[\w-]{36}$/.test(String(id)) || !existsSync(dir)) return null;
+      const name = readdirSync(dir)[0];
+      if (!name) return null;
+      out.push({ name, path: path.join(dir, name) });
+    }
+    return out;
+  };
+
+  async function upload(req: IncomingMessage, res: ServerResponse, d: Device, q: URLSearchParams): Promise<void> {
+    const name = path.basename(clean(q.get("name"), 160).replace(/[<>:"/\\|?*]/g, "_")).replace(/^\.+/, "").replace(/[. ]+$/, "") || "file";
+    const id = randomUUID();
+    const dir = path.join(uploadDir(), d.id, id);
+    mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, name);
+    let n = 0;
+    try {
+      await pipeline(req, async function* (src) {
+        for await (const c of src) {
+          n += (c as Buffer).length;
+          if (n > MAX_UPLOAD) throw new Error("too big");
+          yield c;
+        }
+      }, createWriteStream(target));
+    } catch {
+      rmSync(dir, { recursive: true, force: true });
+      return send(res, 413, { error: "attachment_too_big" });
+    }
+    send(res, 200, { id, name });
+  }
+
+  function clearUploads(): void {
+    try {
+      for (const d of readdirSync(uploadDir()))
+        for (const id of readdirSync(path.join(uploadDir(), d))) {
+          const dir = path.join(uploadDir(), d, id);
+          if (now() - statSync(dir).mtimeMs > UPLOAD_KEEP_MS) rmSync(dir, { recursive: true, force: true });
+        }
+    } catch { /* nothing uploaded yet */ }
+  }
+
+  /** The phone repeats a command when it got no answer. The id decides: once run, it only gets the answer again. */
+  async function command(req: IncomingMessage, res: ServerResponse, d: Device): Promise<void> {
+    const b = await bodyOf(req);
+    const cmd = b?.cmd as Command;
+    const args = (b?.args && typeof b.args === "object" ? b.args : {}) as Record<string, unknown>;
+    if (!b || typeof b.id !== "string" || !/^[\w-]{16,64}$/.test(b.id) || !Object.hasOwn(COMMANDS, cmd)) return send(res, 400, { error: "bad_request" });
+    if (!mayDo(d.level, cmd)) {
+      note(d.name, String(cmd), clean(args.id, 80), false);
+      return send(res, 403, { error: "level" });
+    }
+    const key = `${d.id}:${b.id}`;
+    const past = saved.done[key];
+    // Started before a restart and never finished: whether it ran is not known, so it is not run again.
+    if (past) return send(res, 200, running.has(key) ? await running.get(key) : (past.result ?? { error: "unknown_result" }));
+    saved.done[key] = { at: now(), result: null };
+    save();
+    const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => ({ error: err instanceof Error ? err.message.slice(0, 200) : "failed" }));
+    running.set(key, work);
+    const result = await work;
+    saved.done[key] = { at: now(), result };
+    running.delete(key);
+    const old = Object.entries(saved.done).filter(([k]) => !running.has(k)).sort((a, z) => a[1].at - z[1].at);
+    for (const [k] of old.slice(0, Math.max(0, old.length - REMEMBER))) delete saved.done[k];
+    save();
+    note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id ?? ("id" in result ? result.id : ""), 80), !("error" in result));
+    send(res, 200, result);
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const address = req.socket.remoteAddress ?? "";
+    // A page in a browser has no business here, whatever network it comes from.
+    if (!isOwnNetwork(address) || req.headers.origin) return void req.socket.destroy();
+    if (isOut(address)) return send(res, 429, { error: "too_many_tries" });
+    const url = new URL(req.url ?? "/", "https://drift");
+    const at = `${req.method} ${url.pathname}`;
+    if (at === "POST /pair") return pair(req, res, address);
+    const d = deviceOf(req);
+    if (!d) {
+      strike(address);
+      return send(res, 401, { error: "unknown_device" });
+    }
+    d.lastSeen = now();
+    if (at === "GET /events") return events(req, res, d, url.searchParams);
+    if (at === "POST /cmd") return command(req, res, d);
+    if (at === "POST /upload") return mayDo(d.level, "instruct") ? upload(req, res, d, url.searchParams) : send(res, 403, { error: "level" });
+    if (at === "POST /leave") {
+      send(res, 200, { ok: true });
+      return remove(d.id);
+    }
+    if (at === "GET /file") {
+      const f = deps.file(url.searchParams);
+      if (!f || !statSync(f).isFile()) return send(res, 404, { error: "not_found" });
+      res.writeHead(200, { "content-type": "application/octet-stream", "content-length": statSync(f).size, "cache-control": "no-store" });
+      return pipeline(createReadStream(f), res).catch(() => undefined);
+    }
+    const read = req.method === "GET" && Object.hasOwn(deps.read, url.pathname.slice(1)) ? deps.read[url.pathname.slice(1)] : undefined;
+    if (!read) return send(res, 404, { error: "not_found" });
+    const r = await read(url.searchParams);
+    send(res, "error" in r ? 404 : 200, r);
+  }
+
+  // ── on and off ────────────────────────────────────────────────────────
+
+  function drop(deviceId?: string): void {
+    for (const s of [...streams]) if (!deviceId || s.device === deviceId) { streams.delete(s); s.res.destroy(); }
+  }
+
+  function remove(id: string): void {
+    const d = saved.devices.find((x) => x.id === id);
+    if (!d) return;
+    saved.devices = saved.devices.filter((x) => x.id !== id);
+    for (const k of Object.keys(saved.done)) if (k.startsWith(`${id}:`)) delete saved.done[k];
+    rmSync(path.join(uploadDir(), id), { recursive: true, force: true });
+    save();
+    drop(id);
+    note(d.name, "removed", "", true);
+  }
+
+  function certificate(): { key: string; cert: string } | null {
+    const certFile = path.join(deps.dir(), "cert.pem");
+    const key = deps.secrets.get("mobile-key");
+    if (key && existsSync(certFile)) return { key, cert: readFileSync(certFile, "utf8") };
+    const made = makeCertificate();
+    if (!deps.secrets.available() || !deps.secrets.set("mobile-key", made.key)) return null;
+    mkdirSync(deps.dir(), { recursive: true });
+    writeFileSync(certFile, made.cert);
+    return made;
+  }
+
+  const listen = (s: Server, port: number): Promise<string> =>
+    new Promise((resolve) => {
+      const bad = (err: NodeJS.ErrnoException): void => resolve(err.code ?? "failed");
+      s.once("error", bad);
+      s.listen(port, "0.0.0.0", () => { s.off("error", bad); resolve(""); });
+    });
+
+  async function start(): Promise<void> {
+    if (server) return;
+    const c = certificate();
+    if (!c) { problem = "secrets"; return deps.changed(); }
+    pin = fingerprint(c.cert);
+    const s = createServer({ ...c, minVersion: "TLSv1.2" }, (req, res) => {
+      handle(req, res).catch((err: unknown) => {
+        console.warn("[mobile]", err);
+        send(res, 500, { error: "failed" });
+      });
+    });
+    s.headersTimeout = 10_000;
+    s.requestTimeout = 10 * 60_000; // a large photo over a slow network
+    s.maxConnections = 100;
+    server = s;
+    // The port stays once it is chosen: paired phones know it.
+    const ports = saved.port ? [saved.port] : Array.from({ length: 10 }, (_, i) => LINK_PORT + i);
+    let failed = "";
+    for (const p of ports) {
+      failed = await listen(s, p);
+      if (!failed) { saved.port = p; break; }
+      if (failed !== "EADDRINUSE" && failed !== "EACCES") break;
+    }
+    if (server !== s) return void s.close(); // turned off meanwhile
+    problem = !failed ? "" : failed === "EADDRINUSE" || failed === "EACCES" ? "port" : "failed";
+    if (failed) server = null;
+    else {
+      s.on("error", (err) => console.warn("[mobile]", err));
+      clearUploads();
+      ping = setInterval(() => { for (const x of streams) x.res.write(": \n\n"); }, PING_MS);
+    }
+    save();
+    deps.changed();
+  }
+
+  function stop(): void {
+    pairing = null;
+    ask?.answer(null);
+    drop();
+    if (ping) clearInterval(ping);
+    ping = null;
+    server?.close();
+    server?.closeAllConnections();
+    server = null;
+    problem = "";
+  }
+
+  return {
+    view, push, remove,
+    settings: (): Pick<Saved, "on" | "background" | "awake"> => saved,
+    start: (): Promise<void> => (saved.on ? start() : Promise.resolve()),
+    async set(p: { on?: boolean; background?: boolean; awake?: boolean }): Promise<void> {
+      if (typeof p.background === "boolean") saved.background = p.background;
+      if (typeof p.awake === "boolean") saved.awake = p.awake;
+      if (typeof p.on === "boolean") saved.on = p.on;
+      save();
+      if (p.on === true) await start();
+      if (p.on === false) stop();
+      deps.changed();
+    },
+    beginPairing(): void {
+      if (!server?.listening) return;
+      ask?.answer(null);
+      pairing = { code: randomBytes(16).toString("base64url"), until: now() + PAIR_MS, tries: 0 };
+      deps.changed();
+    },
+    endPairing(): void { pairing = null; deps.changed(); },
+    answer(id: string, level: unknown): void {
+      if (ask?.id === id) ask.answer(LEVELS.includes(level as Level) ? (level as Level) : null);
+    },
+    setLevel(id: string, level: unknown): void {
+      const d = saved.devices.find((x) => x.id === id);
+      if (!d || !LEVELS.includes(level as Level)) return;
+      d.level = level as Level;
+      save();
+      drop(id); // it comes back and is told its new level
+      deps.changed();
+    },
+    alert(a: Omit<Alert, "n" | "at">): void {
+      if (!saved.on || !saved.devices.length) return;
+      const x: Alert = { ...a, n: ++saved.alertN, at: now() };
+      saved.alerts.push(x);
+      saved.alerts.splice(0, Math.max(0, saved.alerts.length - 100));
+      saveSoon();
+      for (const s of streams) s.res.write(`event: alert\ndata: ${JSON.stringify(x)}\n\n`);
+    },
+    dispose(): void {
+      if (pushTimer) clearTimeout(pushTimer);
+      if (saveTimer) save();
+      stop();
+    },
+  };
+}
+export type Link = ReturnType<typeof createLink>;

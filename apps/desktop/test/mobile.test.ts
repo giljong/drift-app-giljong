@@ -1,0 +1,326 @@
+import { X509Certificate } from "node:crypto";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fingerprint, makeCertificate } from "../electron/mobile/cert";
+import { createLink, type Link, type LinkDeps } from "../electron/mobile/server";
+import { shownFiles } from "../electron/mobile/service";
+import { decisionView } from "../electron/mobile/view";
+import { isOwnNetwork, mayDo, pairingLink } from "../src/shared/mobile";
+import type { Decision } from "../src/shared/decisions";
+import type { TaskView } from "../electron/tasks/service";
+
+let dir = "";
+let link: Link;
+let ran: Array<{ cmd: string; args: Record<string, unknown>; device: string }> = [];
+let rows = [{ id: "T-1", title: "One" }];
+let gate: Promise<void> | null = null;
+let clock = 0;
+const keys = new Map<string, string>();
+
+function make(over: Partial<LinkDeps> = {}): Link {
+  return createLink({
+    dir: () => dir,
+    secrets: { available: () => true, get: (n) => keys.get(n) ?? "", set: (n, v) => { keys.set(n, v); return true; } },
+    hostName: "PC", appVersion: "1", addresses: () => ["127.0.0.1"], changed: () => undefined,
+    read: { task: (q) => (q.get("id") === "T-1" ? { id: "T-1" } : { error: "not_found" }) },
+    file: (q) => (q.get("ref") === "ok" ? path.join(dir, "cert.pem") : null),
+    snapshot: () => ({ rows, rest: { decisions: [] } }),
+    run: async (cmd, args, from) => {
+      if (gate) await gate;
+      const files = from.uploads(args.files);
+      ran.push({ cmd, args: { ...args, got: files?.map((f) => readFileSync(f.path, "utf8")) }, device: from.device });
+      return files ? { ok: true, n: ran.length } : { error: "attachment_missing" };
+    },
+    now: () => Date.now() + clock,
+    ...over,
+  });
+}
+
+/** A resumed TLS session does not show the certificate again. */
+const fresh = new https.Agent({ maxCachedSessions: 0 });
+type Res = { status: number; body: Record<string, unknown>; pin: string };
+function call(method: string, at: string, opts: { token?: string; body?: unknown; raw?: string; headers?: Record<string, string> } = {}): Promise<Res> {
+  return new Promise((resolve, reject) => {
+    const req = https.request({ host: "127.0.0.1", port: link.view().port, path: at, method, rejectUnauthorized: false, agent: fresh, headers: { ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}), ...opts.headers } }, (res) => {
+      const pin = fingerprint(new X509Certificate((res.socket as import("node:tls").TLSSocket).getPeerCertificate().raw).toString());
+      let s = "";
+      res.on("data", (c) => (s += c));
+      res.on("end", () => resolve({ status: res.statusCode!, body: (s.startsWith("{") ? JSON.parse(s) : {}) as Record<string, unknown>, pin }));
+    });
+    req.on("error", reject);
+    req.end(opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)));
+  });
+}
+function listen(token: string, after = -1): Promise<{ events: Array<{ type: string; data: Record<string, unknown> }>; closed: () => boolean; close: () => void }> {
+  return new Promise((resolve, reject) => {
+    const events: Array<{ type: string; data: Record<string, unknown> }> = [];
+    let closed = false;
+    const req = https.request({ host: "127.0.0.1", port: link.view().port, path: `/events?after=${after}`, rejectUnauthorized: false, headers: { authorization: `Bearer ${token}` } }, (res) => {
+      let buf = "";
+      res.on("data", (c) => {
+        buf += c;
+        for (let i = buf.indexOf("\n\n"); i >= 0; i = buf.indexOf("\n\n")) {
+          const m = /^event: (\w+)\ndata: (.*)$/s.exec(buf.slice(0, i));
+          buf = buf.slice(i + 2);
+          if (m) events.push({ type: m[1]!, data: JSON.parse(m[2]!) as Record<string, unknown> });
+        }
+      });
+      res.on("error", () => undefined);
+      res.on("close", () => { closed = true; });
+      resolve({ events, closed: () => closed, close: () => req.destroy() });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+const until = async (ok: () => boolean): Promise<void> => {
+  for (let i = 0; i < 200 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+  expect(ok()).toBe(true);
+};
+const codeNow = (): string => new URL(link.view().pairing!.link).searchParams.get("c")!;
+const NONCE = "n".repeat(22);
+const ID = (n: number): string => `command-id-000000-${n}`;
+
+async function pair(level = "full", name = "Phone A"): Promise<string> {
+  link.beginPairing();
+  const answer = call("POST", "/pair", { body: { v: 1, code: codeNow(), nonce: NONCE, name } });
+  await until(() => link.view().ask !== null);
+  link.answer(link.view().ask!.id, level);
+  return String((await answer).body.token);
+}
+
+beforeEach(async () => {
+  dir = mkdtempSync(path.join(os.tmpdir(), "drift-link-"));
+  // Away from the port of a running Drift.
+  writeFileSync(path.join(dir, "link.json"), JSON.stringify({ port: 20_000 + Math.floor(Math.random() * 20_000) }));
+  ran = [];
+  gate = null;
+  clock = 0;
+  rows = [{ id: "T-1", title: "One" }];
+  keys.clear();
+  link = make();
+  await link.set({ on: true });
+  expect(link.view()).toMatchObject({ running: true, problem: "" });
+});
+afterEach(() => link.dispose());
+
+describe("certificate", () => {
+  it("is a valid one that signs itself, new for each computer", () => {
+    const a = makeCertificate();
+    const x = new X509Certificate(a.cert);
+    expect(x.verify(x.publicKey)).toBe(true);
+    expect(x.subject).toBe("CN=Drift");
+    expect(new Date(x.validTo).getTime()).toBeGreaterThan(Date.now() + 19 * 365 * 86_400_000);
+    expect(fingerprint(a.cert)).not.toBe(fingerprint(makeCertificate().cert));
+  });
+
+  it("stays the same after a restart, and its key is only in the protected storage", async () => {
+    link.beginPairing();
+    const pin = new URL(link.view().pairing!.link).searchParams.get("p");
+    expect((await call("GET", "/task")).pin).toBe(pin);
+    link.dispose();
+    link = make();
+    await link.start();
+    expect((await call("GET", "/task")).pin).toBe(pin);
+    expect(keys.get("mobile-key")).toContain("PRIVATE KEY");
+    expect(readFileSync(path.join(dir, "cert.pem"), "utf8")).not.toContain("PRIVATE KEY");
+  });
+
+  it("stays off without protected storage", async () => {
+    link.dispose();
+    link = make({ secrets: { available: () => false, get: () => "", set: () => false } });
+    await link.set({ on: true });
+    expect(link.view()).toMatchObject({ running: false, problem: "secrets" });
+  });
+});
+
+describe("adding a phone", () => {
+  it("needs the code and then a yes on the computer, with the same number on both", async () => {
+    link.beginPairing();
+    const code = codeNow();
+    let done = false;
+    const answer = call("POST", "/pair", { body: { v: 1, code, nonce: NONCE, name: "My\nphone" } }).then((r) => { done = true; return r; });
+    await until(() => link.view().ask !== null);
+    expect(link.view().ask).toMatchObject({ name: "My phone", check: expect.stringMatching(/^\d{4}$/) });
+    expect(link.view().pairing).toBeNull();
+    expect(done).toBe(false);
+    link.answer(link.view().ask!.id, "answer");
+    const r = await answer;
+    expect(r).toMatchObject({ status: 200, body: { level: "answer", name: "PC" } });
+    // Only a hash of the token stays here.
+    expect(readFileSync(path.join(dir, "link.json"), "utf8")).not.toContain(String(r.body.token).split(".")[1]);
+    expect((await call("GET", "/task?id=T-1", { token: String(r.body.token) })).status).toBe(200);
+    // The code was for one phone.
+    expect((await call("POST", "/pair", { body: { v: 1, code, nonce: NONCE } })).body).toEqual({ error: "expired" });
+  });
+
+  it("ends with a no, a wrong code, or too late", async () => {
+    link.beginPairing();
+    const no = call("POST", "/pair", { body: { v: 1, code: codeNow(), nonce: NONCE } });
+    await until(() => link.view().ask !== null);
+    link.answer(link.view().ask!.id, null);
+    expect(await no).toMatchObject({ status: 403, body: { error: "refused" } });
+
+    link.beginPairing();
+    const good = codeNow();
+    for (let i = 0; i < 5; i++) expect((await call("POST", "/pair", { body: { v: 1, code: "wrong", nonce: NONCE } })).body).toEqual({ error: "code" });
+    expect((await call("POST", "/pair", { body: { v: 1, code: good, nonce: NONCE } })).body).toEqual({ error: "expired" });
+
+    link.beginPairing();
+    const late = codeNow();
+    clock = 6 * 60_000;
+    expect(link.view().pairing).toBeNull();
+    expect((await call("POST", "/pair", { body: { v: 1, code: late, nonce: NONCE } })).body).toEqual({ error: "expired" });
+    expect(link.view().devices).toEqual([]);
+  });
+});
+
+describe("who gets in", () => {
+  it("nobody without a token, and guessing is stopped", async () => {
+    const token = await pair();
+    const [id] = token.split(".");
+    expect((await call("GET", "/events")).status).toBe(401);
+    expect((await call("POST", "/cmd", { body: { id: ID(1), cmd: "act", args: {} } })).status).toBe(401);
+    for (let i = 0; i < 8; i++) await call("GET", "/task", { token: `${id}.${"x".repeat(43)}` });
+    expect((await call("GET", "/task?id=T-1", { token })).status).toBe(429);
+    clock = 61_000;
+    expect((await call("GET", "/task?id=T-1", { token })).status).toBe(200);
+    expect(ran).toEqual([]);
+  });
+
+  it("no web page", async () => {
+    const token = await pair();
+    await expect(call("GET", "/task?id=T-1", { token, headers: { origin: "https://evil.example" } })).rejects.toThrow();
+  });
+
+  it("only own networks", () => {
+    for (const a of ["192.168.0.3", "10.1.2.3", "172.20.1.1", "100.101.2.3", "127.0.0.1", "::ffff:192.168.0.3", "fd7a:115c::1", "fe80::1"]) expect(isOwnNetwork(a), a).toBe(true);
+    for (const a of ["8.8.8.8", "172.32.0.1", "100.128.0.1", "2001:db8::1", "", "evil"]) expect(isOwnNetwork(a), a).toBe(false);
+  });
+
+  it("not after it was removed, and an open connection ends at once", async () => {
+    const token = await pair();
+    const other = await pair("full", "Phone B");
+    const s = await listen(token);
+    await until(() => s.events.length > 0);
+    expect(link.view().devices.map((d) => d.online)).toEqual([true, false]);
+    link.remove(link.view().devices[0]!.id);
+    await until(s.closed);
+    expect((await call("GET", "/task?id=T-1", { token })).status).toBe(401);
+    expect((await call("POST", "/cmd", { token, body: { id: ID(1), cmd: "pause", args: { id: "T-1" } } })).status).toBe(401);
+    expect((await call("GET", "/task?id=T-1", { token: other })).status).toBe(200);
+    expect(ran).toEqual([]);
+  });
+});
+
+describe("commands", () => {
+  it("follow the level given on the computer", async () => {
+    expect([mayDo("view", "decide"), mayDo("answer", "decide"), mayDo("answer", "create"), mayDo("full", "create")]).toEqual([false, true, false, true]);
+    const token = await pair("view");
+    expect((await call("POST", "/cmd", { token, body: { id: ID(1), cmd: "decide", args: {} } })).status).toBe(403);
+    link.setLevel(link.view().devices[0]!.id, "answer");
+    expect((await call("POST", "/cmd", { token, body: { id: ID(2), cmd: "decide", args: { id: "d" } } })).body).toMatchObject({ ok: true });
+    expect((await call("POST", "/cmd", { token, body: { id: ID(3), cmd: "create", args: {} } })).status).toBe(403);
+    expect((await call("POST", "/upload?name=a.txt", { token, raw: "x" })).status).toBe(403);
+    for (const cmd of ["toString", "settings", "__proto__", ""]) expect((await call("POST", "/cmd", { token, body: { id: ID(4), cmd, args: {} } })).status).toBe(400);
+    expect(ran.map((r) => [r.cmd, r.device])).toEqual([["decide", "Phone A"]]);
+  });
+
+  it("run once, however often they arrive, also after a restart", async () => {
+    const token = await pair();
+    let open = (): void => undefined;
+    gate = new Promise((r) => { open = r; });
+    const body = { id: ID(1), cmd: "act", args: { id: "T-1", action: "retry" } };
+    const twice = [call("POST", "/cmd", { token, body }), call("POST", "/cmd", { token, body })];
+    await new Promise((r) => setTimeout(r, 80));
+    open();
+    const [a, b] = await Promise.all(twice);
+    expect(a!.body).toEqual({ ok: true, n: 1 });
+    expect(b!.body).toEqual(a!.body);
+    link.dispose();
+    link = make();
+    await link.start();
+    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, n: 1 });
+    expect(ran).toHaveLength(1);
+    // Cut off in the middle: not run again, and said so.
+    link.dispose();
+    const saved = JSON.parse(readFileSync(path.join(dir, "link.json"), "utf8")) as { done: Record<string, { result: unknown }> };
+    Object.values(saved.done)[0]!.result = null;
+    writeFileSync(path.join(dir, "link.json"), JSON.stringify(saved));
+    link = make();
+    await link.start();
+    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "unknown_result" });
+    expect(ran).toHaveLength(1);
+  });
+
+  it("use only files the same phone sent", async () => {
+    const token = await pair();
+    const other = await pair("full", "Phone B");
+    const up = await call("POST", `/upload?name=${encodeURIComponent("..\\..\\메모.txt")}`, { token, raw: "hello" });
+    expect(up.body.name).not.toMatch(/[\\/]|^\./);
+    const files = [up.body.id];
+    expect((await call("POST", "/cmd", { token: other, body: { id: ID(1), cmd: "create", args: { files } } })).body).toEqual({ error: "attachment_missing" });
+    expect((await call("POST", "/cmd", { token, body: { id: ID(2), cmd: "create", args: { files: ["../../link.json"] } } })).body).toEqual({ error: "attachment_missing" });
+    expect((await call("POST", "/cmd", { token, body: { id: ID(3), cmd: "create", args: { files } } })).body).toMatchObject({ ok: true });
+    expect(ran.at(-1)!.args.got).toEqual(["hello"]);
+  });
+});
+
+describe("what a phone sees", () => {
+  it("starts with everything, then only what changed", async () => {
+    const token = await pair();
+    rows = [{ id: "T-1", title: "One" }, { id: "T-2", title: "Two" }];
+    const s = await listen(token);
+    await until(() => s.events.length === 2);
+    expect(s.events[0]).toMatchObject({ type: "hello", data: { name: "PC", level: "full" } });
+    expect(s.events[1]!.data).toEqual({ rows, decisions: [] });
+    rows = [{ id: "T-2", title: "Two!" }];
+    link.push();
+    await until(() => s.events.length === 3);
+    expect(s.events[2]!.data).toEqual({ rows: [{ id: "T-2", title: "Two!" }], gone: ["T-1"] });
+    link.push();
+    await new Promise((r) => setTimeout(r, 400));
+    expect(s.events).toHaveLength(3);
+    s.close();
+  });
+
+  it("gets the news it missed once it is back, and no old news at first", async () => {
+    const token = await pair();
+    const alert = { kind: "done" as const, taskId: "T-1", title: "One", text: "done", folder: "/p" };
+    link.alert(alert);
+    const first = await listen(token);
+    await until(() => first.events.length === 2);
+    expect(first.events[0]!.data.alertN).toBe(1);
+    first.close();
+    link.alert(alert);
+    link.alert(alert);
+    const back = await listen(token, 1);
+    await until(() => back.events.length === 4);
+    expect(back.events.filter((e) => e.type === "alert").map((e) => e.data.n)).toEqual([2, 3]);
+    back.close();
+  });
+
+  it("files a task shows, no others", async () => {
+    const token = await pair();
+    expect((await call("GET", "/file?id=T-1&ref=secret", { token })).status).toBe(404);
+    expect((await call("GET", "/file?id=T-1&ref=ok", { token })).status).toBe(200);
+    const x = { report: { changedFiles: ["src/a.ts"], artifacts: [] }, versions: [{ files: [{ path: "/out/r.docx" }] }], attachments: [{ path: "/in/b.png" }], qa: [{ results: { code: { evidence: ["shot.png"] } } }] } as unknown as TaskView;
+    expect([...shownFiles([x])]).toEqual(["src/a.ts", "/out/r.docx", "/in/b.png", "shot.png"]);
+    expect(shownFiles([x]).has(".env")).toBe(false);
+  });
+
+  it("never offers what only the terminal can answer", () => {
+    const d: Decision = { id: "T-1:approval:1", kind: "approval", taskId: "T-1", rootId: "T-1", taskTitle: "One", at: 1, text: "", reason: "tool", options: [{ id: "session" }, { id: "allow", tone: "primary" }], terminalOnly: true };
+    const v = decisionView(d);
+    expect(v.options.map((o) => o.id)).toEqual(["allow"]);
+    expect(v.note).not.toBe("");
+  });
+});
+
+it("puts everything a phone needs into the QR code", () => {
+  const u = new URL(pairingLink({ addresses: ["192.168.0.2:47830", "100.64.1.2:47830"], pin: "p-_", code: "c", name: "내 PC & 1" }));
+  expect([u.protocol, u.host, u.searchParams.get("a"), u.searchParams.get("p"), u.searchParams.get("n")]).toEqual(["drift:", "pair", "192.168.0.2:47830,100.64.1.2:47830", "p-_", "내 PC & 1"]);
+});

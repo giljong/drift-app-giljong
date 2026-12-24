@@ -1,0 +1,279 @@
+/**
+ * What a phone shows of this computer's tasks. The words, colours and order come from the same
+ * functions as in the window (src/renderer/tasks-format.ts), so the app on the phone only draws.
+ */
+import path from "node:path";
+import type { Decision } from "../../src/shared/decisions";
+import {
+  accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
+  type AgentProfile, type QaKind, type QaRound, type Task,
+} from "../../src/shared/task-core";
+import type { PhoneAction } from "../../src/shared/mobile";
+import { getLocale, t } from "../../src/renderer/i18n.js";
+import {
+  agentName, clockTime, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, reasonText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+} from "../../src/renderer/tasks-format.js";
+import type { TasksState, TaskView } from "../tasks/service";
+import type { TaskUsage } from "../tasks/usage";
+
+export type Pill = { text: string; tone: Tone };
+export type Block =
+  | { t: "md" | "p" | "h" | "hint" | "code"; text: string }
+  | { t: "list"; items: string[] }
+  | { t: "facts"; rows: Array<[string, string]> }
+  | { t: "rows"; items: Array<{ title: string; sub?: string; pill?: Pill; side?: string; open?: string }> }
+  | { t: "files"; task: string; items: Array<{ name: string; ref: string; size?: number; image: boolean }> }
+  | { t: "propose"; id: string; title: string; text: string; taken: boolean }
+  | { t: "share"; text: string; files: string[]; channel: string; again: boolean }
+  | { t: "fold"; title: string; blocks: Block[] };
+export type Section = { id: string; title: string; open: boolean; blocks: Block[] };
+export type DecisionView = {
+  id: string; kind: Decision["kind"]; taskId: string; rootId: string; title: string; task: string; at: number; line: string;
+  text: string; code: string; risks: string; facts: Array<[string, string]>; consent: string; write: string; note: string;
+  options: Array<{ id: string; label: string; detail: string; tone: "primary" | "danger" | ""; recommended: boolean }>;
+};
+export type TaskRow = {
+  id: string; title: string; status: Pill; note: string; who: string; folder: string; project: string; done: number; total: number; waiting: number;
+  updatedAt: number; workedMs: number; workingSince: number; finished: boolean; archived: boolean; team: string;
+};
+export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string };
+export type TaskDetail = {
+  id: string; rootId: string; parent: { id: string; title: string } | null; title: string; status: Pill; who: string; session: string;
+  workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
+  handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; sections: Section[];
+};
+
+const asTask = (x: TaskView): Task => x as Task;
+const isImage = (f: string): boolean => /\.(png|jpe?g|gif|webp)$/i.test(f);
+const base = (f: string): string => f.split(/[\\/]/).pop() || f;
+const fileBlock = (task: string, refs: string[]): Block[] =>
+  refs.length ? [{ t: "files", task, items: refs.map((ref) => ({ name: base(ref), ref, image: isImage(ref) })) }] : [];
+const listBlock = (title: string, items: string[]): Block[] => (items.length ? [{ t: "h", text: title }, { t: "list", items }] : []);
+const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+
+export function decisionView(d: Decision): DecisionView {
+  const facts: Array<[string, string]> = [];
+  for (const [k, v] of [["background", d.background], ["why", d.why], ["impact", d.impact]] as const) if (v) facts.push([t(`task.dec.${k}`), v]);
+  const long = d.kind === "question" || d.kind === "stuck" || d.kind === "origin" || (d.kind === "qa" && d.text) || (d.kind === "approval" && d.tool);
+  return {
+    id: d.id, kind: d.kind, taskId: d.taskId, rootId: d.rootId, title: decisionTitle(d), task: d.taskTitle, at: d.at,
+    line: plain(decisionLine(d)),
+    text: long ? d.text : "",
+    code: d.tool?.detail ?? "",
+    risks: (d.tool?.risks ?? []).map((r) => t(`task.dec.risk.${r}`)).join(" · "),
+    facts,
+    consent: d.consent && d.kind === "question" ? t("task.dec.consent") : "",
+    write: d.freeText ? t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change") : "",
+    // What only the AI tool's own terminal can answer is not offered here, it is said.
+    note: d.terminalOnly || d.options.some((o) => o.id === "session") ? t("phone.onlyPc") : "",
+    options: d.options.filter((o) => o.id !== "session").map((o) => ({ id: o.id, label: optionText(d, o), detail: o.detail ?? "", tone: o.tone ?? "", recommended: Boolean(o.recommended) })),
+  };
+}
+
+export function createView(state: () => TasksState) {
+  const family = (s: TasksState, rootId: string): TaskView[] => s.tasks.filter((x) => x.rootId === rootId);
+  const profile = (s: TasksState, x: Pick<TaskView, "profileId" | "agent">): string => s.settings.profiles.find((p) => p.id === x.profileId)?.label ?? agentName(x.agent);
+  const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = statusOf(asTask(x), root); return { text, tone }; };
+
+  function row(s: TasksState, x: TaskView): TaskRow {
+    const all = family(s, x.id);
+    const kids = all.filter((k) => k.id !== x.id && !isQaRole(k.role) && k.status !== "cancelled");
+    const p = progressOf(asTask(x), kids.map(asTask));
+    const st = statusOf(asTask(x));
+    return {
+      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain(st.note.split("\n")[0]!).slice(0, 200), who: profile(s, x),
+      folder: x.projectDir, project: base(x.projectDir), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
+      waiting: s.decisions.filter((d) => d.rootId === x.id).length,
+      updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
+      finished: isFinished(x.status), archived: Boolean(x.archived), team: x.origin?.kind === "team" ? x.origin.channel : "",
+    };
+  }
+
+  function round(s: TasksState, root: TaskView, r: QaRound, only?: QaKind): Block[] {
+    const kinds = only ? [only] : [...r.carried, ...r.kinds];
+    const out: Block[] = [];
+    if (!only && r.verify && r.verify.status !== "skipped") {
+      const ok = r.verify.status === "passed";
+      out.push({ t: "rows", items: [{ title: t("task.qa.verify"), sub: r.verify.summary, pill: { text: t(ok ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), tone: ok ? "ok" : "bad" } }] });
+      if (r.verify.detail && !ok) out.push({ t: "code", text: r.verify.detail });
+    }
+    for (const k of kinds) {
+      const res = r.results[k];
+      const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
+      out.push({ t: "rows", items: [{ title: t(`task.role.qa-${k}`), ...(res ? { sub: res.summary } : {}), pill: { text: t(`task.verdict.${v}`), tone: verdictTone(v) } }] });
+      if (!res) continue;
+      if (res.adjusted) out.push({ t: "hint", text: t(`task.adjusted.${res.adjusted}`) });
+      for (const d of res.defects)
+        out.push({ t: "fold", title: `${t("task.sec.defects")}: ${d.title}`, blocks: [{ t: "facts", rows: (["steps", "expected", "actual", "cause", "evidence"] as const).filter((f) => d[f]).map((f) => [t(`task.defect.${f}`), d[f]!]) }] });
+      if (res.cases.length)
+        out.push({ t: "fold", title: `${t("task.sec.cases")} ${res.cases.filter((c) => c.result === "pass").length}/${res.cases.length}`, blocks: [{ t: "rows", items: res.cases.map((c) => ({ title: c.name, ...(c.evidence ? { sub: c.evidence } : {}), pill: { text: c.result === "pass" ? "✓" : c.result === "fail" ? "✕" : "?", tone: c.result === "pass" ? "ok" : c.result === "fail" ? "bad" : "need" } })) }] });
+      out.push(...listBlock(t("task.sec.unverified"), res.unverified));
+      const reviewer = s.tasks.find((x) => x.rootId === root.id && x.role === qaRole(k));
+      if (res.evidence.length) out.push({ t: "h", text: t("task.sec.evidence") }, ...fileBlock(reviewer?.id ?? root.id, res.evidence));
+    }
+    return out;
+  }
+  const roundTitle = (r: QaRound): string => `${t("task.qa.round", { n: String(r.n) })} · ${t(`task.verdict.${r.verdict ?? "running"}`)}`;
+
+  function actions(x: TaskView, root: TaskView): ActionView[] {
+    const isRoot = x.id === x.rootId;
+    const out: ActionView[] = [];
+    const add = (id: PhoneAction, tone: ActionView["tone"] = "", confirm = "", label = t(`task.act.${id}`)): void => { if (!out.some((a) => a.id === id)) out.push({ id, label, tone, confirm }); };
+    const live = !isFinished(root.status) || isRoot;
+    if (live && x.hold) {
+      if (x.hold.resetsAt && !x.hold.auto && x.hold.resetsAt > Date.now()) add("wait");
+      add("resume", "", "", t("task.act.tryNow"));
+    } else if (live && x.status === "paused") add("resume", "primary");
+    else if (live && x.status === "queued" && x.statusReason === "files") add("start", "primary");
+    else if (live && x.waitingFor === "decision") {
+      const failed = x.qa.at(-1)?.verdict === "fail";
+      if (failed) add("fix", "primary");
+      add("recheck", failed ? "" : "primary");
+      add("accept");
+    } else if (live && (x.status === "failed" || x.status === "blocked")) {
+      add("retry", "primary");
+      if (x.status === "blocked") add("accept");
+    }
+    if (!isSettled(x.status) && x.status !== "paused") add("pause");
+    if (isRoot && x.report && (x.status === "done" || x.status === "waiting")) add("recheck");
+    if (x.status === "cancelled") add("retry");
+    if (isRoot && isFinished(x.status)) add(x.archived ? "unarchive" : "archive");
+    if (!isFinished(x.status)) add("cancel", "danger", t("task.cancelConfirm"));
+    return out;
+  }
+
+  function profiles(s: TasksState): Array<{ id: string; label: string; ready: boolean }> {
+    const use = (p: AgentProfile): string => {
+      const u = accountUse(s.accounts[accountKey(p)], Date.now());
+      return u.state === "out" ? (u.resetsAt ? t("task.use.out", { time: clockTime(u.resetsAt) }) : t("task.use.broken")) : u.left === undefined ? "" : t("task.use.left", { n: String(Math.round(u.left)) });
+    };
+    return s.settings.profiles
+      .filter((p) => p.runtime.kind === "local")
+      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && (!p.connection || s.services[p.connection]?.state === "ready") }));
+  }
+
+  return {
+    rows: (s: TasksState): TaskRow[] => {
+      const roots = s.tasks.filter((x) => x.id === x.rootId);
+      const old = Date.now() - 60 * 86_400_000;
+      return roots.filter((x) => !x.archived || x.updatedAt > old).map((x) => row(s, x)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200);
+    },
+    decisions: (s: TasksState): DecisionView[] => s.decisions.map(decisionView),
+    profiles,
+
+    detail(id: string, shareText: (id: string) => string): TaskDetail | null {
+      const s = state();
+      const x = s.tasks.find((k) => k.id === id);
+      const root = x && s.tasks.find((k) => k.id === x.rootId);
+      if (!x || !root) return null;
+      const isRoot = x === root;
+      const qa = isQaRole(x.role);
+      const sections: Section[] = [];
+      const add = (key: string, title: string, blocks: Block[], open = true): void => { if (blocks.length) sections.push({ id: key, title, open, blocks }); };
+
+      const r = x.report;
+      const last = x.versions?.at(-1);
+      if (r) {
+        const kept = new Set((last?.files ?? []).map((f) => f.name));
+        add("result", t("task.sec.result"), [
+          { t: "md", text: r.summary },
+          ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),
+          ...(r.artifacts.some((a) => !kept.has(base(a))) ? [{ t: "h", text: t("task.sec.artifacts") } as Block, ...fileBlock(x.id, r.artifacts.filter((a) => !kept.has(base(a))))] : []),
+          ...listBlock(t("task.sec.checks"), r.checks),
+          ...listBlock(t("task.sec.unverified"), r.unverified),
+        ]);
+      }
+      if (last) add("outputs", t("task.sec.outputs"), [{ t: "files", task: x.id, items: last.files.map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]);
+      const kids = family(s, x.id).filter((k) => k.id !== x.id);
+      if (isRoot && kids.length)
+        add("team", t("task.sec.team"), [{ t: "rows", items: kids.map((k) => ({
+          title: isQaRole(k.role) ? t(`task.role.${k.role}`) : k.title,
+          sub: [isQaRole(k.role) ? "" : t(`task.role.${k.role}`), profile(s, k), k.dependsOn.length ? t("task.meta.after", { ids: k.dependsOn.join(", ") }) : ""].filter(Boolean).join(" · "),
+          pill: pillOf(k, root), side: taskClock(asTask(k)), open: k.id,
+        })) }]);
+      if (isRoot && x.qa.length) {
+        const [now, ...older] = [...x.qa].reverse();
+        add("qa", t("task.sec.qa"), [
+          ...(x.qaStale ? [{ t: "hint", text: t("task.qa.stale") } as Block] : []),
+          { t: "h", text: roundTitle(now!) },
+          ...round(s, x, now!),
+          ...older.map((o): Block => ({ t: "fold", title: roundTitle(o), blocks: round(s, x, o) })),
+        ]);
+      }
+      if (qa && root.qa.length) add("qa", t("task.sec.qa"), round(s, root, root.qa.at(-1)!, qaKindOf(x.role)));
+      if (x.handoffs.length)
+        add("workers", t("task.sec.workers"), x.handoffs.flatMap((h): Block[] => [
+          { t: "rows", items: [{ title: `${h.from.model ? `${profile(s, h.from)} · ${h.from.model}` : profile(s, h.from)} → ${profile(s, h.to)}`, sub: `${clockTime(h.at)} · ${t(`task.handoff.${h.by === "policy" ? "auto" : "user"}`, { why: t(`task.handoff.why.${h.reason}`) })} · ${t("task.handoff.files", { n: String(h.files.length) })}` }] },
+          { t: "fold", title: t("task.handoff.note"), blocks: [{ t: "code", text: h.note }] },
+        ]));
+      const o = x.origin;
+      if (o)
+        add("origin", t("task.sec.team-origin"), [
+          { t: "p", text: o.title },
+          { t: "hint", text: o.shared ? t("task.origin.shared", { channel: o.shared.channel, time: clockTime(o.shared.at) }) : o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel },
+          ...(o.kind === "team" && r && x.status === "done" ? [{ t: "share", text: shareText(x.id), files: (last?.files ?? []).map((f) => f.path), channel: o.channel, again: Boolean(o.shared) } as Block] : []),
+        ]);
+      add("proposals", t("task.sec.proposals"), x.proposals.map((p): Block => ({ t: "propose", id: p.id, title: p.title, text: p.reason, taken: Boolean(p.taken) })));
+      if (!qa)
+        add("goal", t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), [
+          { t: "md", text: x.goal },
+          ...(x.attachments?.length ? [{ t: "h", text: t("task.sec.attachments") } as Block, { t: "files", task: x.id, items: x.attachments.map((a) => ({ name: a.name, ref: a.path, size: a.size, image: isImage(a.name) })) } as Block] : []),
+          ...listBlock(t("task.sec.done"), x.doneCriteria),
+          ...listBlock(t("task.sec.addenda"), x.addenda.map((a) => a.text)),
+        ], !r);
+      const qs = x.questions.filter((k) => k.answer && k.answer !== "-");
+      add("questions", t("task.sec.questions"), qs.length ? [{ t: "facts", rows: qs.map((k) => [k.text, k.answer!]) }] : [], false);
+      const facts: Array<[string, string]> = [[t("task.new.folder"), shortPath(x.cwd, 3)]];
+      if (x.worktree) facts.push([t("task.meta.worktree"), x.worktree.branch]);
+      if (x.scope.length) facts.push([t("task.meta.scope"), x.scope.join(", ")]);
+      facts.push([t("task.meta.time"), [taskClock(asTask(x)), x.startedAt ? t("task.meta.elapsed", { time: elapsed((x.finishedAt ?? Date.now()) - x.startedAt) }) : ""].filter(Boolean).join(" · ")]);
+      add("details", t("task.sec.details"), [{ t: "facts", rows: facts }], false);
+      add("activity", t("task.sec.activity"), ((): Block[] => {
+        const events = x.events.map((e) => ({ title: eventText(e), side: clockTime(e.at) })).filter((e) => e.title).reverse().slice(0, 60);
+        return events.length ? [{ t: "rows", items: events }] : [];
+      })(), false);
+
+      const closed = x.status === "cancelled" || root.archived || (!isRoot && isFinished(root.status)) || (qa && root.status !== "checking");
+      const mine = s.decisions.filter((d) => (isRoot ? d.rootId === x.id : d.taskId === x.id)).map(decisionView);
+      const st = pillOf(x, root);
+      return {
+        id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
+        who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: t(`task.session.${x.session}`),
+        workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
+        // A reviewer is briefed by Drift only, so nobody steers its verdict.
+        say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
+        actions: actions(x, root), decisions: mine,
+        need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
+        handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId).map(({ id: pid, label }) => ({ id: pid, label })),
+        git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, sections,
+      };
+    },
+
+    usage(u: TaskUsage): Section[] {
+      const s = state();
+      const from = new Date(Date.now() - 29 * 86_400_000);
+      const day = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
+      const rows = u.rows.filter((r) => r.day >= day);
+      const usd = Object.values(u.estimatedUsd).reduce((a, b) => a + b, 0);
+      const limits = s.settings.profiles.filter((p) => s.agents[p.agent] && p.runtime.kind === "local").map((p) => ({ p, a: s.accounts[accountKey(p)] })).filter((k) => k.a?.windows?.length);
+      const name = (id: string): string => { const x = s.tasks.find((k) => k.id === id); return x ? `${id} ${x.title}` : id; };
+      const missing = [...new Set(u.missing.map((m) => t(`task.use.missing.${m.why}`, { agent: agentName(m.agent as "claude") })))];
+      return [
+        { id: "limits", title: t("task.use.limits"), open: true, blocks: limits.length
+          ? [{ t: "rows", items: limits.flatMap(({ p, a }) => a!.windows!.map((w) => ({ title: `${p.label} · ${w.name}`, side: `${Math.max(0, Math.round(100 - w.usedPercent))}%`, ...(w.resetsAt ? { sub: t("task.hold.reset", { time: clockTime(w.resetsAt) }) } : {}) }))) }]
+          : [{ t: "hint", text: t("task.use.limitsNone") }] },
+        { id: "tokens", title: `${t("task.use.tokens")} · ${t("task.use.period.30")}`, open: true, blocks: [
+          { t: "facts", rows: [[t("task.use.tokens"), compact(rows.reduce((n, r) => n + totalTokens(r), 0))], ...(usd > 0 ? [[t("task.use.estimate"), `≈ $${usd.toFixed(2)}`] as [string, string]] : [])] },
+          { t: "h", text: t("task.use.by.model") },
+          { t: "rows", items: groupUsage(rows, "model").slice(0, 8).map((g) => ({ title: g.key.replace(/^\w+:/, ""), side: compact(g.total) })) },
+          { t: "h", text: t("task.use.by.rootId") },
+          { t: "rows", items: groupUsage(rows, "rootId").slice(0, 20).map((g) => ({ title: name(g.key), side: compact(g.total) })) },
+          ...(missing.length ? [{ t: "hint", text: t("task.use.missing", { list: missing.join(", ") }) } as Block] : []),
+        ] },
+      ];
+    },
+    locale: getLocale,
+    folderName: (p: string): string => path.basename(p),
+  };
+}
+export type PhoneView = ReturnType<typeof createView>;

@@ -4,6 +4,7 @@ import {
   Users,
   Bot,
   Gamepad2,
+  Smartphone,
   ShieldCheck,
   KeyRound,
   Check,
@@ -222,5 +223,6 @@ export const icons = {
   upload: (size = 14) => lucideSvg(Upload, { size }),
   checkCircle: (size = 14) => lucideSvg(CircleCheck, { size }),
   help: (size = 14) => lucideSvg(CircleHelp, { size }),
+  phone: (size = 14) => lucideSvg(Smartphone, { size }),
   alert: (size = 14) => lucideSvg(TriangleAlert, { size }),
 };

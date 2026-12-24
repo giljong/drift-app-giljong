@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { Level, MobileView } from "../src/shared/mobile";
 import type { FeedbackView, SupportState } from "./support/service";
 import type { AiTool, ExternalId, Feedback, FeedbackInput, FeedbackState, Health } from "../src/shared/support";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
@@ -1027,6 +1028,7 @@ export type DesktopApi = {
   tasks: TasksBridge;
   team: TeamBridge;
   support: SupportBridge;
+  mobile: MobileBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1088,6 +1090,19 @@ export type SupportBridge = {
   exportFeedback: (id: string) => Promise<boolean>;
   openLicenses: () => Promise<void>;
   logError: (text: string) => void;
+};
+
+/** The user's phones (electron/mobile/service.ts). */
+export type MobileBridge = {
+  state: () => Promise<MobileView>;
+  set: (p: { on?: boolean; background?: boolean; awake?: boolean }) => Promise<MobileView>;
+  pair: () => Promise<MobileView>;
+  endPairing: () => Promise<MobileView>;
+  /** null: no. */
+  answer: (id: string, level: Level | null) => Promise<MobileView>;
+  setLevel: (id: string, level: Level) => Promise<MobileView>;
+  remove: (id: string) => Promise<MobileView>;
+  onChanged: (cb: (v: MobileView) => void) => () => void;
 };
 
 /** Team server (electron/team/service.ts). */
@@ -1740,6 +1755,20 @@ const api: DesktopApi = {
     download: (p) => ipcRenderer.invoke("team:download", p),
     onChanged: (cb) => subscribe("team:changed", cb),
     onFocus: (cb) => subscribe("team:focus", cb),
+  },
+  mobile: {
+    state: () => ipcRenderer.invoke("mobile:state"),
+    set: (p) => ipcRenderer.invoke("mobile:set", p),
+    pair: () => ipcRenderer.invoke("mobile:pair"),
+    endPairing: () => ipcRenderer.invoke("mobile:pair-end"),
+    answer: (id, level) => ipcRenderer.invoke("mobile:answer", { id, level }),
+    setLevel: (id, level) => ipcRenderer.invoke("mobile:level", { id, level }),
+    remove: (id) => ipcRenderer.invoke("mobile:remove", id),
+    onChanged: (cb) => {
+      const h = (_e: unknown, v: MobileView) => cb(v);
+      ipcRenderer.on("mobile:changed", h);
+      return () => ipcRenderer.removeListener("mobile:changed", h);
+    },
   },
   support: {
     state: () => ipcRenderer.invoke("support:state"),

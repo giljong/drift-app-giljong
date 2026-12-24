@@ -5,7 +5,7 @@
 import type { TeamView } from "../../electron/team/service";
 import type { TaskOrigin } from "../shared/task-core.js";
 import {
-  isActive, requestOf, teamEntryId,
+  isActive, originOf, requestOf, teamEntryId,
   type Actor, type Member, type Op, type SessionInfo, type TeamActivity, type TeamCopy, type TeamStatus, type TeamTask,
 } from "../shared/team-sync.js";
 import { askFsConfirm } from "./files-tree.js";
@@ -522,7 +522,7 @@ export function mountTeamPane(deps: {
         if (!w || !x) return;
         return deps.delegate({
           goal: requestOf(x),
-          origin: { kind: "team", entryId: teamEntryId(x.id), channel: w.name, title: x.title, from: nameOf(x.requesterId), text: requestOf(x), at: Date.now(), team: { workspaceId: w.id, taskId: x.id, runId: crypto.randomUUID() } },
+          origin: originOf(w, x, crypto.randomUUID()),
         });
       case "file": {
         const r = await api.download({ workspaceId: w!.id, fileId: arg, name: el.dataset.name ?? "file" });

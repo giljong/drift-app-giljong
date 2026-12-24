@@ -77,6 +77,7 @@ import { mountRailLayout, type RailController, type RailNavId, type WorkMode } f
 import { mountTaskSettings } from "./tasks-settings.js";
 import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountSupport, type SupportUi } from "./support-ui.js";
+import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -751,6 +752,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.bot(15)}</span>
             <span data-i18n="task.set.title">AI team</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="mobile">
+            <span class="settings-side-ico" aria-hidden="true">${icons.phone(15)}</span>
+            <span data-i18n="settings.cat.mobile">Phone</span>
+          </button>
           <button type="button" class="settings-side-item" data-settings-cat="permissions">
             <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
             <span data-i18n="settings.cat.permissions">Permissions</span>
@@ -972,6 +977,7 @@ app.innerHTML = `
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
         <div class="settings-pane hidden" data-settings-pane="tasks" id="settings-tasks"></div>
+        <div class="settings-pane hidden sp-help" data-settings-pane="mobile" id="settings-mobile"></div>
         <div class="settings-pane hidden sp-help" data-settings-pane="help" id="settings-help"></div>
 
         <div class="settings-pane hidden" data-settings-pane="permissions">
@@ -1471,6 +1477,7 @@ function applyUiLocale(): void {
   tasksUi?.relabel();
   teamPane?.relabel();
   supportUi?.relabel();
+  mobileUi?.show();
 }
 
 async function applyLocale(next: AppLocale): Promise<void> {
@@ -4548,7 +4555,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "permissions" | "updates" | "help";
+type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "mobile" | "permissions" | "updates" | "help";
 
 let activeNav: NavId = "sessions";
 let workMode: WorkMode = "team";
@@ -4558,6 +4565,7 @@ try {
 let tasksUi: TasksUi | null = null;
 let teamPane: TeamPane | null = null;
 let supportUi: SupportUi | null = null;
+let mobileUi: MobileUi | null = null;
 const modeCounts: Record<WorkMode, Record<string, number>> = { team: {}, personal: {} };
 let taskSettings: ReturnType<typeof mountTaskSettings> | null = null;
 let settingsModalOpen = false;
@@ -4612,6 +4620,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
   if (cat === "permissions") void renderSettingsPermissions();
   if (cat === "tasks") void taskSettings?.show();
   if (cat === "help") supportUi?.showHelp();
+  if (cat === "mobile") mobileUi?.show();
 }
 
 function openSettingsModal(category?: SettingsCategory): void {
@@ -4815,6 +4824,9 @@ teamPane = mountTeamPane({
     tasksUi?.open(id);
   },
 });
+
+// 휴대폰 연결 (mobile-ui.ts)
+mobileUi = mountMobile(document.getElementById("settings-mobile")!, api.mobile);
 
 // 시작 안내, 상태 점검, 피드백 (support-ui.ts)
 supportUi = mountSupport(document.getElementById("settings-help")!, {

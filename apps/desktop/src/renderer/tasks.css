@@ -585,6 +585,9 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .sp-row > select { width: auto; height: 26px; font-size: 0.74rem; }
 .sp-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .sp-help { gap: 1.6rem; max-width: 520px; }
+.mb-qr { justify-self: center; width: 232px; padding: 10px; border-radius: 12px; background: #fff; line-height: 0; }
+.mb-qr svg { width: 100%; height: auto; }
+.mb-check { font-size: 1.5rem; font-variant-numeric: tabular-nums; letter-spacing: 0.18em; }
 .sp-help section { display: grid; gap: 8px; min-width: 0; }
 .sp-help h3 { margin: 0; font-size: 0.86rem; }
 .sp-help h4 { margin: 8px 0 0; font-size: 0.78rem; }

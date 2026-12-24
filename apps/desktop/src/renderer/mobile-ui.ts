@@ -1,0 +1,86 @@
+/** Settings › Phone: turn the link on, add a phone by QR code, what each phone may do, history. */
+import qrcode from "qrcode-generator";
+import type { MobileBridge } from "../../electron/preload";
+import { LEVELS, type Level, type MobileView } from "../shared/mobile.js";
+import { askFsConfirm } from "./files-tree.js";
+import { t } from "./i18n.js";
+import { icons } from "./icons.js";
+import { clockTime, esc } from "./tasks-format.js";
+import { showToast } from "./toast.js";
+
+export type MobileUi = { show: () => void };
+
+function qr(text: string): string {
+  const q = qrcode(0, "M");
+  q.addData(text);
+  q.make();
+  return q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+}
+
+export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
+  let v: MobileView | null = null;
+  let timer = 0;
+  const seen = (): boolean => host.offsetParent !== null;
+  const levels = (attr: string, now: Level): string =>
+    `<select ${attr} aria-label="${esc(t("mb.level"))}">${LEVELS.map((l) => `<option value="${l}"${l === now ? " selected" : ""}>${esc(t(`mb.level.${l}`))}</option>`).join("")}</select>`;
+  const check = (attr: string, on: boolean, title: string, hint = ""): string =>
+    `<label class="tk-check"><input type="checkbox" ${attr}${on ? " checked" : ""} /><span>${esc(title)}</span></label>${hint ? `<p class="tk-hint">${esc(hint)}</p>` : ""}`;
+  const what = (w: string): string => { const own = t(`mb.log.${w}`); return own === `mb.log.${w}` ? t(`task.act.${w}`) : own; };
+
+  function paint(): void {
+    if (!v || !seen()) return;
+    const x = v;
+    const asked = x.ask;
+    host.innerHTML = `
+      <section><p class="tk-hint">${esc(t("mb.sub"))}</p>
+        ${check("data-on", x.on, t("mb.on"), t("mb.on.hint"))}
+        ${x.problem ? `<p class="sp-note">${esc(t(`mb.problem.${x.problem}`, { port: String(x.port) }))}</p>` : ""}
+      </section>
+      ${asked ? `<section class="sp-note" role="alertdialog" aria-label="${esc(t("mb.ask", { name: asked.name }))}"><b>${esc(t("mb.ask", { name: asked.name }))}</b><span class="mb-check">${esc(asked.check)}</span><p>${esc(t("mb.ask.sub"))}</p>
+        <div class="sp-actions">${levels("data-ask-level", "full")}<button type="button" class="primary tk-btn" data-do="allow">${esc(t("mb.allow"))}</button><button type="button" class="ghost tk-btn" data-do="deny">${esc(t("mb.deny"))}</button></div><p class="tk-hint">${esc(t("mb.level.hint"))}</p></section>` : ""}
+      ${x.running ? `<section><h3>${esc(t("mb.devices"))}</h3>
+        ${x.devices.length ? `<ul class="sp-list">${x.devices.map((d) => `<li class="sp-row" data-device="${esc(d.id)}"><b>${esc(d.name)}</b><small>${esc(d.online ? t("mb.online") : t("mb.seen", { time: clockTime(d.lastSeen) }))}</small>${levels("data-level", d.level)}<button type="button" class="icon ghost" data-do="remove" title="${esc(t("mb.remove"))}" aria-label="${esc(t("mb.remove"))}">${icons.trash(13)}</button></li>`).join("")}</ul><p class="tk-hint">${esc(t("mb.level.hint"))}</p>` : asked ? "" : `<p class="tk-hint">${esc(t("mb.none"))}</p>`}
+        ${x.pairing ? `<div class="mb-qr" role="img" aria-label="QR">${qr(x.pairing.link)}</div><p class="tk-hint">${esc(t("mb.scan"))}</p><div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="copy">${icons.copy(12)} ${esc(t("mb.copy"))}</button><button type="button" class="ghost tk-btn" data-do="end">${esc(t("mb.cancel"))}</button></div>`
+          : !x.addresses.length ? `<p class="sp-note">${esc(t("mb.noAddress"))}</p>` : asked ? "" : `<div class="sp-actions"><button type="button" class="tk-btn" data-do="add">${icons.phone(13)} ${esc(t("mb.add"))}</button></div>`}
+        ${x.addresses.length ? `<p class="tk-hint">${esc(t("mb.addresses", { list: x.addresses.map((a) => `${a}:${x.port}`).join(", ") }))}</p>` : ""}
+      </section>
+      <section>${check("data-background", x.background, t("mb.background"), t("mb.background.hint"))}${check("data-awake", x.awake, t("mb.awake"))}</section>` : ""}
+      ${x.log.length ? `<details><summary><h3>${esc(t("mb.log"))}</h3></summary><ul class="sp-list">${x.log.map((l) => `<li class="sp-row"><b>${esc(what(l.what))}${l.task ? ` ${esc(l.task.split(":")[0]!)}` : ""}</b><small>${esc(l.device)} · ${esc(clockTime(l.at))}${l.ok || l.what === "refused" ? "" : ` · ${esc(t("mb.log.failed"))}`}</small></li>`).join("")}</ul></details>` : ""}`;
+    window.clearTimeout(timer);
+    // A code past its time goes from the screen by itself.
+    if (x.pairing) timer = window.setTimeout(() => void api.state().then(take), Math.max(500, x.pairing.until - Date.now() + 200));
+  }
+  function take(next: MobileView): void {
+    const open = host.querySelector("details")?.open;
+    v = next;
+    paint();
+    const log = host.querySelector("details");
+    if (log && open) log.open = true;
+  }
+
+  host.addEventListener("change", (e) => {
+    const el = e.target as HTMLInputElement & HTMLSelectElement;
+    if (el.matches("[data-on]")) void api.set({ on: el.checked }).then(take);
+    else if (el.matches("[data-background]")) void api.set({ background: el.checked }).then(take);
+    else if (el.matches("[data-awake]")) void api.set({ awake: el.checked }).then(take);
+    else if (el.matches("[data-level]")) void api.setLevel(el.closest<HTMLElement>("[data-device]")!.dataset.device!, el.value as Level).then(take);
+  });
+  host.addEventListener("click", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-do]");
+    if (!el || !v) return;
+    const ask = v.ask;
+    switch (el.dataset.do) {
+      case "add": return void api.pair().then(take);
+      case "end": return void api.endPairing().then(take);
+      case "copy": return void navigator.clipboard.writeText(v.pairing?.link ?? "").then(() => showToast(t("mb.copied"), "ok"));
+      case "allow": return void (ask && api.answer(ask.id, host.querySelector<HTMLSelectElement>("[data-ask-level]")!.value as Level).then(take));
+      case "deny": return void (ask && api.answer(ask.id, null).then(take));
+      case "remove": {
+        const d = v.devices.find((x) => x.id === el.closest<HTMLElement>("[data-device]")?.dataset.device);
+        if (d) void askFsConfirm({ title: t("mb.remove"), body: t("mb.remove.confirm", { name: d.name }), okLabel: t("mb.remove"), cancelLabel: t("mb.cancel"), danger: true }).then((yes) => { if (yes) void api.remove(d.id).then(take); });
+      }
+    }
+  });
+  api.onChanged((next) => { if (seen()) take(next); });
+  return { show: () => { if (seen()) void api.state().then(take); } };
+}

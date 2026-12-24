@@ -168,6 +168,12 @@ export type TeamRef = NonNullable<TaskOrigin["team"]>;
 export const teamEntryId = (taskId: string): string => `team:${taskId}`;
 export const requestOf = (t: Pick<TeamTask, "title" | "body">): string => (t.body.trim() ? `${t.title}\n\n${t.body.trim()}` : t.title);
 
+/** A team task as the starting point of a personal one. */
+export const originOf = (copy: TeamCopy, t: TeamTask, runId: string): TaskOrigin => ({
+  kind: "team", entryId: teamEntryId(t.id), channel: copy.name, title: t.title, from: copy.members.find((m) => m.id === t.requesterId)?.name ?? "?",
+  text: requestOf(t), at: Date.now(), team: { workspaceId: copy.id, taskId: t.id, runId },
+});
+
 /** The only thing about a personal task that the team learns without being told. */
 export function runStateOf(t: Pick<Task, "status">): RunState {
   if (t.status === "done") return "done";
