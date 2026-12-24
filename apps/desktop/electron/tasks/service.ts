@@ -186,7 +186,7 @@ export function createTaskService(deps: Deps) {
   async function saveConnection(raw: unknown, key?: string): Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }> {
     const [c] = normalizeConnections([raw]);
     if (!c) return { error: "bad_address" };
-    if (key !== undefined && !deps.secrets.set(secretName(c.id), key.trim())) return { error: "no_key_store" };
+    if (key !== undefined && !(await deps.secrets.set(secretName(c.id), key.trim()))) return { error: "no_key_store" };
     const before = settings.connections.find((x) => x.id === c.id);
     // A stored key goes only where the user entered it for.
     if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && deps.secrets.has(secretName(c.id))) return { error: "key_again" };
@@ -197,7 +197,7 @@ export function createTaskService(deps: Deps) {
     return { settings, services: services() };
   }
   function removeConnection(id: string): { settings: TaskSettings; services: Record<string, ServiceInfo> } {
-    deps.secrets.set(secretName(id), "");
+    void deps.secrets.set(secretName(id), "");
     relay.forget(id);
     saveSettings({ ...settings, connections: settings.connections.filter((c) => c.id !== id), profiles: settings.profiles.filter((p) => p.connection !== id) });
     return { settings, services: services() };

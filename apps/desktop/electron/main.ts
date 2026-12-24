@@ -111,7 +111,7 @@ import {
 import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createDocWindow } from "./doc-window";
-import { createSecretStore } from "./secret-store";
+import { createSecretStore, type SecretState } from "./secret-store";
 import { createQaBrowsers } from "./qa-browser";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
@@ -4116,7 +4116,12 @@ app.whenReady().then(async () => {
     listClaudeSessions: () => [...claudeSessions.values()],
   });
   const { runChecks } = registerVerifyIpc(ipcMain, { dataDir });
-  const secrets = createSecretStore(() => path.join(dataDir(), "secrets"));
+  let secretState: SecretState = "";
+  const secrets = createSecretStore(() => path.join(dataDir(), "secrets"), (s) => {
+    secretState = s;
+    mainWindow?.webContents.send("support:key-store", s);
+  });
+  ipcMain.handle("support:key-store", () => secretState);
   teamService = createTeamService({
     dir: () => path.join(dataDir(), "team"),
     secrets,
@@ -4280,6 +4285,7 @@ app.whenReady().then(async () => {
   }
   buildApplicationMenu();
   createWindow();
+  void secrets.ready();
   void mobileService.start();
   initAutoUpdater(() => mainWindow, { allowed: () => support.allowed("updates"), onError: (err) => appLog.add("update", err) });
   void maybeRunScheduledJournalBackup();

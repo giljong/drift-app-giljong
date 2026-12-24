@@ -36,6 +36,11 @@ const pill = (tone: string, text: string): string => `<span class="tk-pill tk-${
 
 export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportUi {
   let tools: AiTool[] | null = null;
+  deps.api.onKeyStore((s) => {
+    const mac = /Mac/i.test(navigator.platform);
+    if (s === "waiting" && mac) showToast(t("keys.waiting"), "info", { detail: t("keys.waiting.sub"), ms: 45_000 });
+    if (s === "refused") showToast(t("keys.refused"), "error", { detail: t(mac ? "keys.refused.mac" : "keys.refused.sub"), ms: 15_000 });
+  });
 
   const toolRow = (x: AiTool): string => {
     const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";

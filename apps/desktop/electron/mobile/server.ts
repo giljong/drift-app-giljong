@@ -37,7 +37,7 @@ export type Upload = { name: string; path: string };
 
 export type LinkDeps = {
   dir: () => string;
-  secrets: Pick<SecretStore, "available" | "get" | "set">;
+  secrets: Pick<SecretStore, "ready" | "has" | "get" | "set">;
   hostName: string;
   appVersion: string;
   addresses: () => string[];
@@ -334,7 +334,7 @@ export function createLink(deps: LinkDeps) {
       if (!mayDo(d.level, PREVIEW_AS)) return send(res, 403, { error: "level" });
       const task = clean(url.searchParams.get("id"), 80);
       if (url.searchParams.has("still")) return send(res, 200, { open: preview.isOpen(d.id, task) });
-      const r = await preview.open(d.id, task, certificate(), saved.port + 20);
+      const r = await preview.open(d.id, task, await certificate(), saved.port + 20);
       note(d.name, "preview", task, !("error" in r));
       return send(res, "error" in r ? 404 : 200, r);
     }
@@ -368,12 +368,15 @@ export function createLink(deps: LinkDeps) {
     note(d.name, "removed", "", true);
   }
 
-  function certificate(): { key: string; cert: string } | null {
+  async function certificate(): Promise<{ key: string; cert: string } | null> {
+    await deps.secrets.ready();
     const certFile = path.join(deps.dir(), "cert.pem");
     const key = deps.secrets.get("mobile-key");
     if (key && existsSync(certFile)) return { key, cert: readFileSync(certFile, "utf8") };
+    // There, but the system does not let us read it: a new one would lock out every paired phone.
+    if (existsSync(certFile) && deps.secrets.has("mobile-key")) return null;
     const made = makeCertificate();
-    if (!deps.secrets.available() || !deps.secrets.set("mobile-key", made.key)) return null;
+    if (!(await deps.secrets.set("mobile-key", made.key))) return null;
     mkdirSync(deps.dir(), { recursive: true });
     writeFileSync(certFile, made.cert);
     return made;
@@ -388,7 +391,9 @@ export function createLink(deps: LinkDeps) {
 
   async function start(): Promise<void> {
     if (server) return;
-    const c = certificate();
+    const c = await certificate();
+    // Turned off, or started by another call, while the system asked the user for the key.
+    if (server || !saved.on) return;
     if (!c) { problem = "secrets"; return deps.changed(); }
     pin = fingerprint(c.cert);
     const s = createServer({ ...c, minVersion: "TLSv1.2" }, (req, res) => {

@@ -49,7 +49,7 @@ export type SupportDeps = {
   /** Tools or sign-ins may be others than before. */
   toolsChanged: () => void;
   env: () => NodeJS.ProcessEnv;
-  secretsAvailable: () => boolean;
+  secretsAvailable: () => Promise<boolean>;
   workFolder: () => string;
   team: TeamService;
   /** Counts only. */
@@ -126,7 +126,9 @@ export function createSupport(deps: SupportDeps) {
   }
 
   async function health(): Promise<Health> {
-    const [found, git] = await Promise.all([tools(), answerOf("git", ["--version"], deps.env(), 6000)]);
+    // The system may be asking the user about its key store right now: the rest does not wait for that.
+    const secrets = Promise.race([deps.secretsAvailable(), new Promise<boolean>((r) => setTimeout(r, 4000, false).unref())]);
+    const [found, git, safe] = await Promise.all([tools(), answerOf("git", ["--version"], deps.env(), 6000), secrets]);
     const folder = deps.workFolder();
     const writable = ((): boolean => {
       try {
@@ -139,7 +141,7 @@ export function createSupport(deps: SupportDeps) {
     const t = deps.team.view();
     const items: HealthItem[] = [
       { id: "folder", ok: writable, detail: folder },
-      { id: "secrets", ok: deps.secretsAvailable(), detail: "" },
+      { id: "secrets", ok: safe, detail: "" },
       { id: "git", ok: git.code === 0, detail: /\d+(\.\d+)+/.exec(git.text)?.[0] ?? "" },
       { id: "team", ok: t.link.state === "online" || !t.server, detail: t.server ? t.link.state : "not set up" },
       { id: "updates", ok: true, detail: allowed("updates") ? deps.edition.updates.kind : "off" },

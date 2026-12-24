@@ -110,7 +110,7 @@ describe("support service", () => {
     const handlers = new Map<string, (e: unknown, ...a: any[]) => any>();
     const s = createSupport({
       dataDir: () => path.join(dir, "drift"), edition, originalDir: original, version: "1.0.0", os: "win32", locale: () => "en",
-      log: createLog(() => path.join(dir, "logs")), findTool: (a) => tool(a), pickTool: async () => picked, forgetPath: () => { calls.push("path"); }, toolsChanged: () => { calls.push("changed"); }, env: () => process.env, secretsAvailable: () => true,
+      log: createLog(() => path.join(dir, "logs")), findTool: (a) => tool(a), pickTool: async () => picked, forgetPath: () => { calls.push("path"); }, toolsChanged: () => { calls.push("changed"); }, env: () => process.env, secretsAvailable: async () => true,
       workFolder: () => path.join(dir, "docs", "Drift"), team: team as never, taskCounts: () => ({ done: 2 }), capture: async () => null,
       savePath: async () => path.join(dir, "out.zip"), reveal: () => {}, openLicenses: () => {}, relaunch: () => { calls.push("relaunch"); },
     });

@@ -24,7 +24,7 @@ const keys = new Map<string, string>();
 function make(over: Partial<LinkDeps> = {}): Link {
   return createLink({
     dir: () => dir,
-    secrets: { available: () => true, get: (n) => keys.get(n) ?? "", set: (n, v) => { keys.set(n, v); return true; } },
+    secrets: { ready: async () => undefined, has: (n) => keys.has(n), get: (n) => keys.get(n) ?? "", set: async (n, v) => { keys.set(n, v); return true; } },
     hostName: "PC", appVersion: "1", addresses: () => ["127.0.0.1"], changed: () => undefined,
     read: { task: (q) => (q.get("id") === "T-1" ? { id: "T-1" } : { error: "not_found" }) },
     file: (q) => (q.get("ref") === "ok" ? path.join(dir, "cert.pem") : null),
@@ -109,6 +109,19 @@ beforeEach(async () => {
 });
 afterEach(() => link.dispose());
 
+describe("a key the system does not let us read", () => {
+  it("keeps the connection off and the certificate as it is, so that paired phones still know this computer", async () => {
+    const before = readFileSync(path.join(dir, "cert.pem"), "utf8");
+    const own = keys.get("mobile-key");
+    link.dispose();
+    link = make({ secrets: { ready: async () => undefined, has: () => true, get: () => "", set: async (n, v) => { keys.set(n, v); return true; } } });
+    await link.start();
+    expect(link.view()).toMatchObject({ on: true, running: false, problem: "secrets" });
+    expect(readFileSync(path.join(dir, "cert.pem"), "utf8")).toBe(before);
+    expect(keys.get("mobile-key")).toBe(own);
+  });
+});
+
 describe("a private network turned on later", () => {
   it("reaches paired phones by itself: they reconnect and are told the new address", async () => {
     const at = ["192.168.0.2"];
@@ -156,7 +169,7 @@ describe("certificate", () => {
 
   it("stays off without protected storage", async () => {
     link.dispose();
-    link = make({ secrets: { available: () => false, get: () => "", set: () => false } });
+    link = make({ secrets: { ready: async () => undefined, has: () => false, get: () => "", set: async () => false } });
     await link.set({ on: true });
     expect(link.view()).toMatchObject({ running: false, problem: "secrets" });
   });
@@ -367,7 +380,7 @@ describe("new work and project notes from a phone", () => {
     const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], accounts: {}, decisions: [] } as unknown as TasksState;
     link.dispose();
     const service = createMobileService({
-      dataDir: () => dir, secrets: { available: () => true, get: (n: string) => keys.get(n) ?? "", set: (n: string, v: string) => { keys.set(n, v); return true; } } as never,
+      dataDir: () => dir, secrets: { ready: async () => undefined, has: (n: string) => keys.has(n), get: (n: string) => keys.get(n) ?? "", set: async (n: string, v: string) => { keys.set(n, v); return true; } } as never,
       tasks: {
         state: () => state,
         begin: async (input: Record<string, unknown>) => { began.push(input); return { ok: true, id: "T-1" }; },

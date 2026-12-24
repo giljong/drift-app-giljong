@@ -1085,6 +1085,8 @@ export type SupportBridge = {
   tools: (again?: boolean) => Promise<AiTool[]>;
   /** Asks one tool about its sign-in. */
   signedIn: (agent: TaskAgent) => Promise<boolean>;
+  /** The system asks the user for its key store ("waiting"), or did not open it ("refused"). */
+  onKeyStore: (cb: (state: "" | "waiting" | "refused") => void) => void;
   /** Opens the file dialog for the program of an AI tool, or goes back to finding it. */
   setTool: (agent: TaskAgent, clear?: boolean) => Promise<{ tools: AiTool[]; error?: string }>;
   health: () => Promise<Health>;
@@ -1796,6 +1798,10 @@ const api: DesktopApi = {
     setExternal: (id, on) => ipcRenderer.invoke("support:external", { id, on }),
     tools: (again) => ipcRenderer.invoke("support:tools", again),
     signedIn: (agent) => ipcRenderer.invoke("support:signed-in", agent),
+    onKeyStore: (cb) => {
+      ipcRenderer.on("support:key-store", (_e, s) => cb(s));
+      void ipcRenderer.invoke("support:key-store").then((s) => { if (s) cb(s); });
+    },
     setTool: (agent, clear) => ipcRenderer.invoke("support:tool-path", { agent, clear }),
     health: () => ipcRenderer.invoke("support:health"),
     diagnostics: () => ipcRenderer.invoke("support:diagnostics"),

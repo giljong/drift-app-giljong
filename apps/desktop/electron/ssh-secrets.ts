@@ -21,8 +21,8 @@ export async function loadSshPassword(sessionId: string): Promise<string> {
   if (!sessionId.trim()) return "";
   try {
     const buf = await readFile(passwordPath(sessionId));
-    if (safeStorage.isEncryptionAvailable()) {
-      return safeStorage.decryptString(buf);
+    if (await safeStorage.isAsyncEncryptionAvailable()) {
+      return (await safeStorage.decryptStringAsync(buf)).result;
     }
     return buf.toString("utf8");
   } catch {
@@ -43,8 +43,8 @@ export async function saveSshPassword(
   }
   await mkdir(secretsDir(), { recursive: true });
   const file = passwordPath(id);
-  if (safeStorage.isEncryptionAvailable()) {
-    await writeFile(file, safeStorage.encryptString(value));
+  if (await safeStorage.isAsyncEncryptionAvailable()) {
+    await writeFile(file, await safeStorage.encryptStringAsync(value));
   } else {
     await writeFile(file, value, { encoding: "utf8", mode: 0o600 });
   }

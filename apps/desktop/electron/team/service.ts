@@ -84,8 +84,8 @@ export function createTeamService(deps: Deps) {
 
   let account = read<Account>("account.json");
   let store = account?.user ? { ...blank(), ...read<Store>(`${keyOf(account)}.json`) } : blank();
-  let token = account?.user ? deps.secrets.get("team-session") : "";
-  let link: TeamLinkState = account?.user && !token ? { state: "signed_out", why: "expired" } : { state: "connecting" };
+  let token = "";
+  let link: TeamLinkState = { state: "connecting" };
   let online: Record<string, string[]> = {};
   let socket: Socket | null = null;
   /** Counts sign-ins and sign-outs: an answer that belongs to an earlier one is dropped. */
@@ -153,7 +153,7 @@ export function createTeamService(deps: Deps) {
   function signedOut(why: "expired" | "disabled"): void {
     closeSocket();
     token = "";
-    deps.secrets.set("team-session", "");
+    void deps.secrets.set("team-session", "");
     if (why === "disabled") wipe();
     setLink({ state: "signed_out", why });
   }
@@ -467,7 +467,7 @@ export function createTeamService(deps: Deps) {
   async function signIn(raw: string, p: SignIn): Promise<{ ok: true } | Failure> {
     const found = await probe(raw);
     if ("error" in found) return found;
-    if (!deps.secrets.available()) return { error: "no_secret_store" };
+    if (!(await deps.secrets.available())) return { error: "no_secret_store" };
     const { call } = createApi(deps.fetch, found.url, () => "");
     const device = deps.device();
     signingIn?.abort();
@@ -495,7 +495,7 @@ export function createTeamService(deps: Deps) {
     closeSocket();
     account = { url: found.url, info: found.info, user: r.user };
     token = r.token;
-    deps.secrets.set("team-session", token);
+    await deps.secrets.set("team-session", token);
     api = createApi(deps.fetch, found.url, () => token);
     store = { ...blank(), ...read<Store>(`${keyOf(account)}.json`) };
     store.copies = r.workspaces.map((w) => copyOf(w.id) ?? emptyCopy(w.id, w.name));
@@ -517,7 +517,7 @@ export function createTeamService(deps: Deps) {
     closeSocket();
     if (timer) clearTimeout(timer);
     token = "";
-    deps.secrets.set("team-session", "");
+    void deps.secrets.set("team-session", "");
     wipe();
     if (forget) {
       account = null;
@@ -574,7 +574,16 @@ export function createTeamService(deps: Deps) {
     }
   }
 
-  if (token) kick();
+  if (account?.user) {
+    const mine = era;
+    void deps.secrets.ready().then(() => {
+      // Signed in or out by hand meanwhile.
+      if (era !== mine || token) return;
+      token = deps.secrets.get("team-session");
+      if (token) kick();
+      else setLink({ state: "signed_out", why: "expired" });
+    });
+  }
 
   return {
     view, probe, signIn, signOut, change, settle, claim, noteTasks, ask, download,

@@ -186,7 +186,8 @@ export function createPotomonService(opts: {
   let auth: { id: string; status: string; admin: boolean; name: string } = { id: "", status: "offline", admin: false, name: "" };
   const canSpray = () => auth.admin && auth.status === "approved";
 
-  const deviceKeyP = loadDeviceKey();
+  // Only when it is needed: reading it can make the system ask the user for the key store.
+  let deviceKeyP: ReturnType<typeof loadDeviceKey> | null = null;
   let deviceKey: { pub: string; priv: crypto.KeyObject } | null = null;
   let deviceID = "";
 
@@ -233,12 +234,14 @@ export function createPotomonService(opts: {
       } catch (e) {
         console.warn("potomon: 기기 키를 읽지 못해 새로 만듭니다", (e as Error).message);
       }
-      fs.renameSync(keyPath, `${keyPath}.bad-${Date.now()}`);
+      // The key store is closed for now: the key stays for next time, this run uses one of its own.
+      if (encAvailable) fs.renameSync(keyPath, `${keyPath}.bad-${Date.now()}`);
     }
     const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+    const locked = !encAvailable && fs.existsSync(keyPath);
     const pub = publicKey.export({ type: "spki", format: "der" }).toString("base64");
     const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    await saveKey(pub, privPem);
+    if (!locked) await saveKey(pub, privPem);
     return { pub, priv: crypto.createPrivateKey(privPem) };
   }
   // 기기 키 해시 앞 4글자 (익명 이름용, 개인 정보 없음)
@@ -252,7 +255,7 @@ export function createPotomonService(opts: {
     });
 
   async function authenticate(rawName: string) {
-    const key = deviceKey ?? (deviceKey = await deviceKeyP);
+    const key = deviceKey ?? (deviceKey = await (deviceKeyP ??= loadDeviceKey()));
     deviceID = crypto.createHash("sha256").update(Buffer.from(key.pub, "base64")).digest("hex").slice(0, 16);
     const name = rawName.trim().slice(0, 30) || anonymousName(key.pub);
     helloName = name;
