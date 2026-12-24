@@ -24,7 +24,7 @@ export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms
 
 const STATUS: Partial<Record<TaskAgent, string[]>> = { claude: ["auth", "status"], codex: ["login", "status"], cursor: ["status"] };
 
-async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.ProcessEnv): Promise<LoginState> {
+export async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.ProcessEnv): Promise<LoginState> {
   const args = STATUS[agent];
   if (args) {
     const r = await answerOf(cli, args, env);

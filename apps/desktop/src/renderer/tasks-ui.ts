@@ -101,6 +101,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let settings: TaskSettings | null = null;
   let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true, cursor: true };
   let accounts: TasksState["accounts"] = {};
+  let signedOut: string[] = [];
   let decisions: Decision[] = [];
   let sel: string | null = null;
   let view: "task" | "usage" | "decisions" | "memory" = "task";
@@ -149,7 +150,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function handoffSelect(x: TaskView, primary = false): string {
     const root = tasks.get(x.rootId);
     const closed = x.status === "cancelled" || root?.archived || (x.id !== x.rootId && (!root || isFinished(root.status))) || (isQaRole(x.role) && root?.status !== "checking");
-    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && p.runtime.kind === "local" && agents[p.agent]);
+    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && p.runtime.kind === "local" && agents[p.agent] && !signedOut.includes(p.id));
     if (closed || !others.length) return "";
     return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
       <option value="">${esc(t("task.act.handoff"))}</option>
@@ -225,9 +226,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
       settings.profiles
         .filter((p) => agents[p.agent])
-        .map((p) => `<option value="${esc(p.id)}">${esc(p.label)}${p.model ? ` · ${esc(p.model)}` : ""}</option>`)
+        .map((p) => `<option value="${esc(p.id)}"${signedOut.includes(p.id) ? " disabled" : ""}>${esc([p.label, p.model, signedOut.includes(p.id) ? t("ai.state.out") : ""].filter(Boolean).join(" · "))}</option>`)
         .join("");
-    leadEl.value = [...leadEl.options].some((x) => x.value === keep) && keep ? keep : base;
+    const open = (id: string): boolean => [...leadEl.options].some((x) => x.value === id && !x.disabled);
+    leadEl.value = open(keep) ? keep : open(base) ? base : AUTO_PROFILE;
     if (!leadEl.value && leadEl.options.length) leadEl.selectedIndex = 0;
     const p = settings.policy;
     q("[data-options-label]").textContent = [
@@ -330,7 +332,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         if (await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") })) await start(true);
         return;
       }
-      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : r.error });
+      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error === "ai_signed_out" ? t("task.new.signedOut") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : r.error });
       return;
     }
     if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
@@ -1048,6 +1050,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const ready = api.state().then((s) => {
     settings = s.settings;
     agents = s.agents;
+    signedOut = s.signedOut;
     accounts = s.accounts;
     decisions = s.decisions;
     for (const x of s.tasks) {
@@ -1067,6 +1070,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderComposer();
       void api.state().then((s) => {
         agents = s.agents;
+        signedOut = s.signedOut;
         settings = s.settings;
         accounts = s.accounts;
         renderComposer();

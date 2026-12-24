@@ -57,6 +57,7 @@ module.exports = {
   win: { executableName: "DriftWorkspace", },
   nsis: { shortcutName: NAME, uninstallDisplayName: `${NAME} \${version}`, deleteAppDataOnUninstall: false },
   artifactName: "Drift-Workspace-${version}-${os}-${arch}.${ext}",
+  dmg: { artifactName: "Drift-Workspace-${version}-${os}-${arch}.${ext}" },
   // The original's release address must never end up in this build. Not a list: electron-builder
   // would add it to the list of the base file, and the first entry is where the app looks for updates.
   publish: updateUrl ? { provider: "generic", url: updateUrl, channel: "latest" } : null,

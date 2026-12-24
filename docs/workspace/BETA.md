@@ -73,7 +73,7 @@ npm run dist:beta:mac     # macOS에서 실행
 
 - 배포할 때마다 `apps/desktop/electron-builder.beta.cjs`의 `BETA` 번호를 올립니다. 버전은 `<원본 버전>-beta.<번호>`입니다.
 - Windows에 Visual Studio C++ 도구가 없으면 `npm install`이 실패합니다. 대신 `npm ci --ignore-scripts`와 `npx install-electron`을 실행하세요. `node-pty`는 패키지에 들어 있는 미리 빌드된 파일을 씁니다.
-- macOS에서는 `.dmg`와 `.zip`이 나옵니다. 공증이 없어 처음 열 때 `시스템 설정 → 개인정보 보호 및 보안`에서 허용해야 합니다. macOS 베타는 아직 빌드하거나 실행해 보지 못했습니다([인수인계](HANDOVER.md#7-macos-설정-실행-빌드)).
+- macOS에서는 `.dmg`와 `.zip`이 나옵니다. 공증이 없어 처음 열 때 `시스템 설정 → 개인정보 보호 및 보안`에서 허용해야 합니다.
 - 빌드한 뒤 `git checkout -- apps/desktop/dist-electron`으로 커밋된 빌드 산출물을 되돌립니다.
 - 스마트 앱 컨트롤이나 조직 정책이 서명 없는 실행 파일을 막는 PC에서도 빌드됩니다. 이때 제거 프로그램은 실행하지 않고 파일에서 꺼냅니다. 다만 그런 PC에는 서명 없는 설치 파일을 **설치할 수 없습니다.** 이 보호 기능을 끄지 말고 서명한 설치 파일을 배포하세요.
 - 오픈소스 고지는 `dist:beta:*`가 만들어 설치 파일에 넣습니다. 따로 만들려면 `npm run notices -w @drift/desktop`을 실행합니다.

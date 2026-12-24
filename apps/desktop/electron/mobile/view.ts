@@ -149,7 +149,7 @@ export function createView(state: () => TasksState) {
     };
     return s.settings.profiles
       .filter((p) => p.runtime.kind === "local")
-      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && (!p.connection || s.services[p.connection]?.state === "ready") }));
+      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
   }
 
   return {

@@ -8,6 +8,7 @@ import path from "node:path";
 import {
   normalizeSettings,
   AGENT_NAMES,
+  TASK_AGENTS,
   shareText,
   type AccountState,
   type AgentProfile,
@@ -50,6 +51,8 @@ export type TasksState = {
   services: Record<string, ServiceInfo>;
   /** Installed CLIs on this computer. */
   agents: Record<TaskAgent, boolean>;
+  /** Profiles whose CLI says nobody is signed in. Not chosen by themselves, and not started. */
+  signedOut: string[];
   /** What the CLIs reported about each login (accountKey). */
   accounts: Record<string, AccountState>;
   /** Everything that waits for the user, most urgent first. */
@@ -75,6 +78,8 @@ type Deps = {
   verify: (cwd: string) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
   agentInstalled: (agent: TaskAgent) => boolean;
+  /** The CLI's own status command says that nobody is signed in. Uses no AI. */
+  signedOut: (agent: TaskAgent) => Promise<boolean>;
   notify: (task: Task, kind: TaskNotice) => void;
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
@@ -300,7 +305,7 @@ export function createTaskService(deps: Deps) {
     // Remote profiles exist in the model only; never run one on this computer instead.
     usable: (p: AgentProfile) => {
       const c = connectionOf(p);
-      return p.runtime.kind === "local" && deps.agentInstalled(p.agent) && (!p.connection || Boolean(c && stateOf(c) === "ready" && !relay.overLimit(c)));
+      return p.runtime.kind === "local" && deps.agentInstalled(p.agent) && !isOut(p) && (!p.connection || Boolean(c && stateOf(c) === "ready" && !relay.overLimit(c)));
     },
     traits: (p: AgentProfile) => {
       const c = connectionOf(p);
@@ -537,6 +542,11 @@ export function createTaskService(deps: Deps) {
 
   /** A new task; one made from a team task first tells the team who takes it. */
   async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
+    // Somebody who has just signed in must not be told otherwise by an old answer.
+    await checkSignIns(out.size ? 0 : 30_000);
+    const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
+    const chosen = settings.profiles.find((p) => p.id === wanted);
+    if (chosen && isOut(chosen)) return { error: "ai_signed_out" };
     const ref = input.origin?.team;
     if (!ref) return newTask(input, incoming);
     const lead = settings.profiles.find((p) => p.id === (input.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
@@ -568,6 +578,7 @@ export function createTaskService(deps: Deps) {
     settings,
     services: services(),
     agents: agentsInstalled(),
+    signedOut: settings.profiles.filter(isOut).map((p) => p.id),
     accounts: engine.accounts(),
     decisions: engine.decisions(),
   });
@@ -617,8 +628,24 @@ export function createTaskService(deps: Deps) {
         cursor: deps.agentInstalled("cursor"),
       };
       agents = { at: Date.now(), value };
+      void checkSignIns();
     }
     return agents.value;
+  }
+
+  const out = new Set<TaskAgent>();
+  let checked = { at: 0, done: Promise.resolve() };
+  /** Only the CLI's normal login is known; other accounts and connected services have their own. */
+  function isOut(p: AgentProfile): boolean {
+    return !p.connection && !p.configDir && out.has(p.agent);
+  }
+  function checkSignIns(olderThan = 30_000): Promise<void> {
+    if (Date.now() - checked.at < olderThan) return checked.done;
+    const done = Promise.all(
+      TASK_AGENTS.filter((a) => deps.agentInstalled(a)).map(async (a) => ((await deps.signedOut(a).catch(() => false)) ? out.add(a) : out.delete(a)))
+    ).then(() => undefined);
+    checked = { at: Date.now(), done };
+    return done;
   }
 
   function registerIpc(ipc: IpcMain): void {

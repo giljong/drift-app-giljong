@@ -193,6 +193,7 @@
     <string name="err_code">맞지 않는 코드입니다.</string>
     <string name="err_tries">시도가 너무 많습니다. 몇 분 뒤에 다시 하세요.</string>
     <string name="err_folder">PC에서 쓸 수 없는 폴더입니다.</string>
+    <string name="err_ai_signed_out">PC에서 이 AI에 로그인되어 있지 않습니다. PC에서 로그인하거나 다른 AI를 고르세요.</string>
     <string name="err_too_big">파일이 너무 큽니다.</string>
     <string name="err_file">읽을 수 없는 파일이 있습니다.</string>
     <string name="err_team_unknown">이 PC의 Drift가 이 워크스페이스에 로그인하지 않았거나 아직 업무를 받지 못했습니다.</string>

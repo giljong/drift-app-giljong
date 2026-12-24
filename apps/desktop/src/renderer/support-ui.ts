@@ -65,11 +65,22 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   let guideEl: HTMLElement | null = null;
   const g = { step: 0, team: false, cwd: "", settings: null as TaskSettings | null, state: null as SupportState | null, folder: "", busy: false };
 
+  /** A first task given to an AI that cannot start it would be a bad beginning. */
+  async function preferReady(): Promise<void> {
+    const s = g.settings;
+    const now = s?.profiles.find((p) => p.id === s.defaultProfileId);
+    const tool = now && !now.connection && !now.configDir ? tools?.find((x) => x.agent === now.agent) : undefined;
+    if (!tool || (tool.installed && tool.login !== "out")) return;
+    const ready = s!.profiles.find((p) => !p.connection && !p.configDir && tools!.some((x) => x.agent === p.agent && x.installed && x.login === "in"));
+    if (ready) await saveSettings((k) => ({ ...k, defaultProfileId: ready.id }));
+  }
+
   async function loadTools(): Promise<void> {
     tools = null;
     paintGuide();
     paintHelp();
     tools = await deps.api.tools();
+    if (guideEl) await preferReady();
     paintGuide();
     paintHelp();
   }
@@ -104,6 +115,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   function paintGuide(): void {
     if (!guideEl) return;
     const last = g.step === STEPS.length - 1;
+    const focused = guideEl.contains(document.activeElement);
     guideEl.innerHTML = `<div class="modal sp-guide" role="dialog" aria-modal="true" aria-label="${esc(t("guide.title"))}" tabindex="-1">
       <div class="sp-guide-head"><h2>${esc(t("guide.title"))}</h2><small>${g.step + 1} / ${STEPS.length}</small></div>
       <div class="sp-guide-body">${guideBody()}</div>
@@ -111,6 +123,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
         ${g.step ? `<button type="button" class="ghost" data-do="back">${esc(t("guide.back"))}</button>` : ""}
         ${last ? "" : `<button type="button" class="primary" data-do="next">${esc(t("guide.next"))}</button>`}</div>
     </div>`;
+    if (focused) focusGuide();
   }
 
   function closeGuide(): void {
@@ -178,6 +191,13 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       if (document.activeElement === edge) { e.preventDefault(); (e.shiftKey ? all.at(-1) : all[0])?.focus(); }
     });
     document.body.append(guideEl);
+    // A terminal that has just started takes the keyboard; what is typed belongs to the guide.
+    const own = guideEl;
+    const keepFocus = (e: FocusEvent): void => {
+      if (guideEl !== own) return document.removeEventListener("focusin", keepFocus);
+      if (!own.contains(e.target as Node)) focusGuide();
+    };
+    document.addEventListener("focusin", keepFocus);
     paintGuide();
     focusGuide();
     void Promise.all([deps.api.state(), deps.tasks.state(), deps.api.health()]).then(([s, k, h]) => {
@@ -185,7 +205,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       g.settings = k.settings;
       g.folder = h.items.find((i) => i.id === "folder")?.detail ?? "";
       tools = h.tools;
-      paintGuide();
+      return preferReady().then(paintGuide);
     });
   }
 

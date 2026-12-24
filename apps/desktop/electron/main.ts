@@ -45,6 +45,7 @@ import {
   createLocalPty,
   detectWindowsShells,
   localShellEnv,
+  readProcessCwds,
   type LocalPtyBackend,
 } from "@drift/host-local";
 import {
@@ -85,6 +86,7 @@ import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import { edition, originalDataDir } from "./edition";
+import { loginOf } from "./support/health";
 import { createLog } from "./support/log";
 import { createBackground } from "./background";
 import { createMobileService, type MobileService } from "./mobile/service";
@@ -191,6 +193,8 @@ type Tab = {
   ready: boolean;
   buffer: string[];
   lastCwd?: string;
+  /** Its shell reports every change of folder itself (OSC 7). */
+  tellsCwd?: boolean;
   lastCols?: number;
   lastRows?: number;
   oscBuf?: string;
@@ -1313,6 +1317,12 @@ function createWindow(): void {
     mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
   background.watch(mainWindow);
+  // Terminals nobody can see are not painted; their sessions go on. See `.unseen` in styles.css.
+  const seen = (now: boolean) => (): void => opened.webContents.send("app:seen", now);
+  opened.on("hide", seen(false));
+  opened.on("minimize", seen(false));
+  opened.on("show", seen(true));
+  opened.on("restore", seen(true));
   // The page is called "Drift"; the window keeps the name of this build.
   mainWindow.on("page-title-updated", (e) => e.preventDefault());
 }
@@ -1400,7 +1410,10 @@ function consumeOsc7(tab: Tab, chunk: string): void {
   if (lastBell >= 0) {
     tab.oscBuf = tab.oscBuf.slice(lastBell + 1);
   }
-  if (lastPath) emitTabCwd(tab.id, lastPath);
+  if (lastPath) {
+    tab.tellsCwd = true;
+    emitTabCwd(tab.id, lastPath);
+  }
   // The shell prompt is back: the CLI of this card has exited. Nothing may be
   // typed into it as a message any more (the shell would run it).
   if (lastPath) {
@@ -1519,18 +1532,26 @@ async function pollTabCwd(tabId: string): Promise<void> {
   }
 }
 
+/** For shells and CLIs that do not say where they are. Asking the system costs a process each time. */
+const CWD_POLL_MS = 2000;
 function ensureCwdPolling(): void {
   if (cwdPollTimer) return;
+  let asking = false;
   cwdPollTimer = setInterval(() => {
     if (tabs.size === 0) {
       if (cwdPollTimer) clearInterval(cwdPollTimer);
       cwdPollTimer = null;
       return;
     }
-    for (const id of tabs.keys()) {
-      void pollTabCwd(id);
-    }
-  }, 600);
+    if (asking || !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+    const ask = new Map<number, string>();
+    for (const [id, tab] of tabs) if (tab.backend?.target.kind === "local" && !tab.tellsCwd) ask.set((tab.backend as LocalPtyBackend).pid, id);
+    if (!ask.size) return;
+    asking = true;
+    void readProcessCwds([...ask.keys()])
+      .then((found) => { for (const [pid, cwd] of found) emitTabCwd(ask.get(pid)!, cwd); })
+      .finally(() => { asking = false; });
+  }, CWD_POLL_MS);
 }
 
 type FsListEntry = {
@@ -4141,6 +4162,10 @@ app.whenReady().then(async () => {
       agent === "claude"
         ? ensureClaudeHost().detectClaudeCli().ok
         : detectAgentCli(agent, localShellEnv()).ok,
+    signedOut: async (agent) => {
+      const cli = findTool(agent);
+      return cli !== null && (await loginOf(agent, cli, { ...localShellEnv(), ...process.env })) === "out";
+    },
     notify: (task, kind) => {
       notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind });
       mobileService?.notice(task, kind);

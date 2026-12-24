@@ -175,4 +175,12 @@
 - `./scripts/verify.sh` 통과: 데스크톱 52파일 529개 통과·2개 건너뜀(Windows 전용), 서버 24개 건너뜀(DB 없음), 빌드 성공, 작업 트리 깨끗함.
 - Android: `JAVA_HOME=/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home ./gradlew testDebugUnitTest assembleDebug` 통과(17개), 디버그 APK 생성.
 - 서명 키 복원용 `7zz`(Homebrew `sevenzip`) 설치. Docker는 없다(협업 서버 검증 때 필요).
-- 아직 앱 실행, 패키징, 실제 AI 업무, 휴대폰 연결은 확인하지 않았다.
+- 실제 앱과 만든 베타 앱에서 확인: 새 데이터 폴더로 시작, 시작 안내, 서버 없는 개인 모드, 로컬 터미널과 한글, 최소 `PATH`에서 `claude`·`codex` 찾기(Finder로 연 것과 같은 조건), 같은 데이터로 두 번 실행 막기, 창 닫기와 Dock으로 다시 열기(전체 화면 포함), 완전 종료.
+- `npm run dist:beta:mac` 성공(`.dmg` 167MB, `.zip` 162MB, arm64, ad-hoc 서명, 공증 없음). 내려받은 파일을 처음 여는 Gatekeeper 절차는 확인하지 않았다.
+- macOS에서 고친 것: 창을 닫으면 터미널과 AI 세션이 끝나던 것(앱은 Dock에 남아 있는데 세션만 사라졌다)을 숨기기로 바꿈, 숨긴 창이 Dock으로 열리지 않던 것, 업데이트할 때 창 닫기가 종료를 막던 것(코드로만 확인), 트레이 안내 문구.
+- 실제 Codex 업무는 폴더 신뢰 확인에서 멈추고 `세션 열기` 카드가 뜨는 것까지 확인했다. 끝까지의 실행은 사용자의 신뢰 승인 뒤에 한다. Claude Code는 이 Mac에서 로그아웃 상태다.
+- 온보딩: 로그인하지 않은 AI가 기본 담당으로 잡혀 첫 업무가 막히던 것을 고쳤다. 로그인되지 않은 CLI는 자동 배정에서 빠지고, 고르면 이유를 알려 준다. 시작 안내 뒤의 터미널이 키보드를 가져가던 것도 고쳤다.
+
+## 4차-1 터미널 성능 (이슈 #4)
+
+측정, 전후 비교, 엔진을 바꾸지 않은 이유는 [PERFORMANCE.md](PERFORMANCE.md).

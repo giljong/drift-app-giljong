@@ -97,6 +97,7 @@ import { createFlowEditor } from "./flow-editor.js";
 import { createMcpPane } from "./claude-mcp-pane.js";
 import { createPipelinePanel } from "./pipeline-panel.js";
 import { installXtermImeFixes } from "./xterm-ime.js";
+import { installXtermPaintFix } from "./xterm-paint.js";
 import type { FlowDef, FlowEvent, FlowTag } from "@drift/core";
 import { openTagManager, openTagPicker, tagChipsHtml, type FlowTagApi } from "./flow-tags.js";
 
@@ -5852,6 +5853,7 @@ function mountTabView(
   term.loadAddon(unicode11);
   term.open(el);
   installXtermImeFixes(term);
+  installXtermPaintFix(term);
   attachTerminalLinkHandlers(term, {
     onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
@@ -6204,6 +6206,7 @@ function mountClaudeTabView(
   term.loadAddon(unicode11);
   term.open(el);
   installXtermImeFixes(term);
+  installXtermPaintFix(term);
   attachTerminalLinkHandlers(term, {
     onWebUrl: (href, ev) => void handleTerminalWebLink(href, tabId, ev),
     onPath: (text, ev) => void handleTerminalPathLink(tabId, text, ev),
@@ -8392,6 +8395,7 @@ document.querySelectorAll<HTMLButtonElement>(".rail-btn[data-nav]").forEach((btn
 });
 
 api.onShortcut((payload) => handleShortcut(payload));
+api.onSeen((seen) => document.documentElement.classList.toggle("unseen", !seen));
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && closeTopModal()) {

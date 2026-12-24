@@ -194,6 +194,7 @@
     <string name="err_code">This code is not valid.</string>
     <string name="err_tries">Too many tries. Wait a few minutes.</string>
     <string name="err_folder">The computer cannot use this folder.</string>
+    <string name="err_ai_signed_out">This AI is not signed in on the computer. Sign in there or choose another AI.</string>
     <string name="err_too_big">The file is too big.</string>
     <string name="err_file">A file could not be read.</string>
     <string name="err_team_unknown">Drift on this computer is not signed in to this workspace, or has not loaded the task yet.</string>

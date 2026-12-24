@@ -5130,6 +5130,12 @@ body.is-resizing-col {
   display: none !important;
 }
 
+/* The window is hidden or minimised: xterm goes on reading and keeping the output, and stops painting it
+   (its IntersectionObserver no longer sees the screen). It paints once more when the window is back. */
+.unseen .xterm {
+  content-visibility: hidden;
+}
+
 .board-term-host .xterm {
   width: 100%;
   height: 100%;

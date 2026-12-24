@@ -481,6 +481,8 @@ export type DesktopApi = {
     editorId: string,
     targetPath: string
   ) => Promise<{ ok: true } | { ok: false; error?: string }>;
+  /** Whether the window can be seen: false while it is hidden or minimised. */
+  onSeen: (cb: (seen: boolean) => void) => void;
   onShortcut: (
     cb: (payload: { action: string; index?: number }) => void
   ) => () => void;
@@ -1466,6 +1468,7 @@ const api: DesktopApi = {
   listEditors: () => ipcRenderer.invoke("shell:list-editors"),
   openInEditor: (editorId, targetPath) =>
     ipcRenderer.invoke("shell:open-in-editor", editorId, targetPath),
+  onSeen: (cb) => void ipcRenderer.on("app:seen", (_e, seen: boolean) => cb(seen)),
   onShortcut: (cb) => {
     const listener = (
       _e: Electron.IpcRendererEvent,

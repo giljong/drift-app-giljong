@@ -549,24 +549,39 @@ export async function readProcessCwd(pid: number): Promise<string | null> {
       return null;
     }
   }
-  if (process.platform === "darwin") {
-    return await new Promise((resolve) => {
-      const child = spawn("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
-        env: process.env,
-      });
-      let out = "";
-      child.stdout.on("data", (d: Buffer) => {
-        out += d.toString("utf8");
-      });
-      child.on("close", () => {
-        const line = out.split("\n").find((l) => l.startsWith("n"));
-        resolve(line ? decodeLsofPath(line.slice(1)) : null);
-      });
-      child.on("error", () => resolve(null));
-    });
-  }
+  if (process.platform === "darwin") return (await readProcessCwds([pid])).get(pid) ?? null;
   // Windows: rely on OSC 7 from the PowerShell prompt (parsed in the app).
   return null;
+}
+
+/** Working directories of several processes. macOS: one `lsof` for all of them, as each start costs about 14 ms of CPU. */
+export async function readProcessCwds(pids: number[]): Promise<Map<number, string>> {
+  const list = pids.filter((p) => p > 0);
+  if (!list.length) return new Map();
+  if (process.platform !== "darwin") {
+    const all = await Promise.all(list.map(async (p) => [p, await readProcessCwd(p)] as const));
+    return new Map(all.filter((x): x is readonly [number, string] => x[1] !== null));
+  }
+  return await new Promise((resolve) => {
+    const child = spawn("lsof", ["-a", "-p", list.join(","), "-d", "cwd", "-Fpn"], { env: process.env });
+    let out = "";
+    child.stdout.on("data", (d: Buffer) => {
+      out += d.toString("utf8");
+    });
+    child.on("close", () => resolve(parseLsofCwds(out)));
+    child.on("error", () => resolve(new Map()));
+  });
+}
+
+/** `lsof -Fpn`: a line `p<pid>`, then the files of that process as `n<name>`. */
+export function parseLsofCwds(out: string): Map<number, string> {
+  const found = new Map<number, string>();
+  let pid = 0;
+  for (const line of out.split("\n")) {
+    if (line.startsWith("p")) pid = Number(line.slice(1));
+    else if (line.startsWith("n") && pid && !found.has(pid)) found.set(pid, decodeLsofPath(line.slice(1)));
+  }
+  return found;
 }
 
 function runDetached(

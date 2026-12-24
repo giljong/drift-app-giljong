@@ -6,6 +6,7 @@
 | --- | --- |
 | 이 문서 | 현재 상태, 미검증 항목, 알려진 결함, 환경 설정, 다음 순서 |
 | [PROGRESS.md](PROGRESS.md) | 요구사항 기준, 설계 결정과 이유, 코드 위치, 단계별 검증 기록 |
+| [PERFORMANCE.md](PERFORMANCE.md) | 터미널 성능 측정과 엔진 판단(#4) |
 | [BETA.md](BETA.md) | 데스크톱 베타의 설치·업데이트·외부 연결·빌드 |
 | [apps/server/README.md](../../apps/server/README.md) | 협업 서버의 설치·설정·SSO·백업·장애 대응 |
 | [apps/mobile/README.md](../../apps/mobile/README.md) | Android 앱의 설치·연결·빌드·서명 |
@@ -17,7 +18,7 @@
 
 - 저장소 `https://github.com/giljong/drift-app-giljong`, 브랜치 `feature/personal-ai-workspace`. `main`은 원본 Drift 0.40.2이고 병합하지 않았다.
 - 1차, 2차, 3차, Android 앱의 구현을 마쳤다. 모든 변경은 푸시되어 있다.
-- 개발과 검증은 **Windows 11에서만** 했다. macOS에서는 한 번도 실행하지 않았다.
+- 1~3차는 Windows 11에서 개발했다. 4차부터 macOS(Apple Silicon)에서 이어 간다. macOS에서 확인한 것은 [PROGRESS.md](PROGRESS.md#macos-개발-환경-2026-12-24)에 있다.
 - 설치 파일은 배포하지 않았다. 외부 릴리스도 하지 않았다.
 
 사용자가 정한 규칙(계속 유효):
@@ -98,7 +99,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 
 | 항목 | 이유 | 확인 방법 |
 | --- | --- | --- |
-| **macOS 전체**: 설치, 실행, 테스트, 베타 빌드 | Windows에서만 개발 | [7장](#7-macos-설정-실행-빌드) |
+| **macOS의 실제 AI 업무**(실행·검수·이어받기), 내려받은 `.dmg`를 처음 여는 절차, 업데이트 적용 | Claude Code 로그인과 Codex 폴더 신뢰가 필요 | [7장](#7-macos-설정-실행-빌드) |
 | **실제 휴대폰, 카메라 QR, 음성 입력, 오래 방치한 뒤의 알림** | 기기 없음 | [8장](#8-android-앱-빌드와-pc-연결) |
 | **Tailscale과 모바일 데이터 연결** | 기기 없음. 이슈 #10의 베타 필수 관문 | [8장](#8-android-앱-빌드와-pc-연결). 휴대폰의 Wi-Fi를 끄고 확인 |
 | Windows 설치 파일의 설치·업데이트 적용·제거 | 스마트 앱 컨트롤이 서명 없는 파일을 막음 | 코드 서명을 하거나 이 기능이 꺼진 PC에서 [BETA.md](BETA.md) 순서대로 |
@@ -114,8 +115,6 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 
 | 구분 | 내용 | 위치 |
 | --- | --- | --- |
-| 결함(macOS) | 창을 숨긴 채 계속 실행하는 중에 Dock 아이콘을 눌러도 창이 나오지 않을 것이다. `activate`가 창이 없을 때만 새로 만들고, 숨긴 창은 보여 주지 않는다. 코드에서 찾았고 실행해 보지는 못했다. 메뉴 막대 아이콘의 "열기"로는 열린다 | `apps/desktop/electron/main.ts`의 `app.on("activate")` |
-| 결함(macOS) | 계속 실행 알림이 "작업 표시줄의 트레이"라고 안내한다. macOS에 맞는 말이 아니다 | `apps/desktop/electron/background.ts` |
 | 결함(Windows) | Visual Studio C++ 도구가 없으면 `npm install`이 `node-pty` 재빌드에서 실패한다. 우회 방법은 [10장](#10-환경별-설정과-주의사항) | 루트 `package.json`의 `postinstall` |
 | 제한 | 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있다. 외부 푸시를 쓰지 않기로 한 결과다 | `apps/mobile` |
 | 제한 | 협업 서버는 한 대로만 운영한다 | `apps/server` |
@@ -126,7 +125,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 
 ## 7. macOS 설정, 실행, 빌드
 
-아래 명령은 `package.json`과 스크립트에서 확인했지만 macOS에서 실행해 보지는 못했다.
+2026-12-24에 Apple Silicon Mac에서 아래 설치·검증·베타 빌드를 실행해 통과했다.
 
 ### 준비
 
@@ -169,7 +168,7 @@ git checkout -- apps/desktop/dist-electron   # 끝나면 되돌린다
 1. 새 데이터 폴더로 켜서 시작 안내가 뜨고, 서버와 로그인 없이 업무가 만들어지는지.
 2. 터미널 카드, Claude Code와 Codex 카드. Finder에서 연 앱이 CLI를 찾는지(셸과 `PATH`가 다르다).
 3. 실제 업무 하나를 실행, 승인, 검수, 완료까지. 앱을 껐다 켠 뒤 이어지는지.
-4. 창 닫기, Dock 아이콘, 메뉴 막대 아이콘, 완전 종료. 6장의 결함 두 개를 함께 고친다.
+4. 창 닫기(macOS에서는 항상 숨기고 세션을 유지한다), Dock 아이콘, 메뉴 막대 아이콘, 완전 종료.
 
 ### 베타 빌드
 
