@@ -12,5 +12,6 @@
     "experimentalDecorators": true,
     "noEmit": true
   },
-  "include": ["src", "test", "drizzle.config.ts", "vitest.config.ts"]
+  "include": ["src", "test", "drizzle.config.ts", "vitest.config.ts"],
+  "exclude": ["test/desktop-client.test.ts"]
 }

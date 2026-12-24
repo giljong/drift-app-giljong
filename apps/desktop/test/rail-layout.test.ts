@@ -11,7 +11,7 @@ describe("normalizeLayout", () => {
       rail: ["files", "sessions"],
       more: ["inbox", "projects", "flows", "automations", "journal", "meetings"],
     });
-    expect(l.rail).toEqual(["files", "sessions"]);
+    expect(l.rail).toEqual(["files", "sessions", "team"]);
     expect(l.more[0]).toBe("inbox");
   });
   it("drops unknown and duplicate ids", () => {
@@ -22,16 +22,16 @@ describe("normalizeLayout", () => {
   });
   it("puts tabs missing from an older save back where they default to", () => {
     const l = normalizeLayout({ rail: ["sessions"], more: ["journal"] });
-    expect(l.rail).toEqual(["sessions", "inbox", "projects", "files"]);
+    expect(l.rail).toEqual(["sessions", "team", "inbox", "projects", "files"]);
     expect(l.more).toEqual(["journal", "flows", "automations", "meetings"]);
-    expect(new Set([...l.rail, ...l.more]).size).toBe(8);
+    expect(new Set([...l.rail, ...l.more]).size).toBe(9);
   });
 });
 
 describe("moveTab", () => {
   it("reorders within the rail", () => {
     const l = moveTab(DEFAULT_LAYOUT, "files", "rail", 0);
-    expect(l.rail).toEqual(["files", "inbox", "sessions", "projects"]);
+    expect(l.rail).toEqual(["files", "team", "inbox", "sessions", "projects"]);
   });
   it("moves from the rail into the popover at a position", () => {
     const l = moveTab(DEFAULT_LAYOUT, "inbox", "more", 1);
@@ -39,13 +39,13 @@ describe("moveTab", () => {
     expect(l.more).toEqual(["flows", "inbox", "automations", "journal", "meetings"]);
   });
   it("moves from the popover onto the rail", () => {
-    const l = moveTab(DEFAULT_LAYOUT, "journal", "rail", 4);
-    expect(l.rail).toEqual(["inbox", "sessions", "projects", "files", "journal"]);
+    const l = moveTab(DEFAULT_LAYOUT, "journal", "rail", 5);
+    expect(l.rail).toEqual(["team", "inbox", "sessions", "projects", "files", "journal"]);
     expect(l.more).not.toContain("journal");
   });
   it("clamps an out-of-range index and never duplicates a tab", () => {
     const l = moveTab(DEFAULT_LAYOUT, "flows", "more", 99);
     expect(l.more.at(-1)).toBe("flows");
-    expect([...l.rail, ...l.more]).toHaveLength(8);
+    expect([...l.rail, ...l.more]).toHaveLength(9);
   });
 });

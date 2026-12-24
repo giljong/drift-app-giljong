@@ -29,7 +29,7 @@ curl http://127.0.0.1:3900/health   # {"ok":true}
 docker compose exec server node dist/cli.js invite "제품팀"
 ```
 
-없던 Workspace면 새로 만들고, 한 번만 쓸 수 있는 초대 코드를 보여 줍니다. Drift의 **협업 → 팀 서버**에서 서버 주소와 이 코드를 넣고 가입합니다. 그다음부터는 구성원 누구나 Drift에서 초대 코드를 만들 수 있습니다.
+없던 Workspace면 새로 만들고, 한 번만 쓸 수 있는 초대 코드를 보여 줍니다. Drift의 **협업 → 팀 업무**에서 서버 주소와 이 코드를 넣고 가입합니다. 그다음부터는 구성원 누구나 Drift에서 초대 코드를 만들 수 있습니다.
 
 | 명령 (`docker compose exec server node dist/cli.js …`) | 하는 일 |
 | --- | --- |

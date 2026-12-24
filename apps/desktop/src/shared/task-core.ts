@@ -324,8 +324,13 @@ export type TaskHandoff = {
 export type TaskProposal = { id: string; title: string; reason: string; at: number; taken?: boolean };
 
 /** Where a team task came from (inbox entry) and what was shared back. */
+/** What people call the AI behind a session. */
+export const AGENT_NAMES: Record<TaskAgent, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", cursor: "Cursor" };
+
 export type TaskOrigin = {
-  kind: "inbox";
+  kind: "inbox" | "team";
+  /** A task on a team server; `channel` is then the name of its workspace. */
+  team?: { workspaceId: string; taskId: string; runId: string };
   entryId: string;
   channel: string;
   title: string;
@@ -1276,7 +1281,8 @@ function progressText(root: Task): string {
 
 /** Result the user may send back to the team: no prompts, sessions or usage. */
 export function shareText(root: Task): string {
-  const mark = root.uid ? `\n${RESULT_MARK}${root.uid} -->\n` : "";
+  // Only an inbox has to tell results from requests by their text.
+  const mark = root.uid && root.origin?.kind !== "team" ? `\n${RESULT_MARK}${root.uid} -->\n` : "";
   return resultText(root) + mark;
 }
 

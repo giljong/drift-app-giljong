@@ -34,7 +34,7 @@ export function originNews(origin: TaskOrigin, list: RequestList, now: number, o
   const known = origin.change;
   if (!req) {
     const channels = origin.channel.split(",").map((c) => c.trim()).filter(Boolean);
-    const readable = channels.every((c) => list.channels.includes(c));
+    const readable = origin.team ? list.channels.includes(origin.team.workspaceId) : channels.every((c) => list.channels.includes(c));
     // Requests also disappear by age; that is no withdrawal.
     const young = origin.at !== undefined && now - origin.at < list.keepMs - 3_600_000;
     if (!open || !readable || !young || known?.kind === "withdrawn" || origin.seen === "withdrawn") return null;

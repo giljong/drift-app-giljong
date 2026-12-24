@@ -11,6 +11,7 @@ import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 
 export type RailNavId =
+  | "team"
   | "inbox"
   | "sessions"
   | "projects"
@@ -25,6 +26,7 @@ type Def = { id: RailNavId; icon: (size?: number) => string; label: string; i18n
 
 const DEFS: Def[] = [
   { id: "tasks", icon: icons.list, label: "Tasks", i18n: "nav.tasks" },
+  { id: "team", icon: icons.users, label: "Team tasks", i18n: "nav.team" },
   { id: "inbox", icon: icons.inbox, label: "수신함" },
   { id: "sessions", icon: icons.server, label: "Sessions", i18n: "nav.sessions" },
   { id: "projects", icon: icons.bot, label: "Projects", i18n: "nav.projects" },
@@ -38,14 +40,14 @@ const DEFS: Def[] = [
 export type RailLayout = { rail: RailNavId[]; more: RailNavId[] };
 
 export const DEFAULT_LAYOUT: RailLayout = {
-  rail: ["inbox", "sessions", "projects", "files"],
+  rail: ["team", "inbox", "sessions", "projects", "files"],
   more: ["flows", "automations", "journal", "meetings"],
 };
 
 /** Personal AI workspace: same tabs, tasks first and the team inbox tucked away. */
 export const PERSONAL_LAYOUT: RailLayout = {
   rail: ["tasks", "sessions", "projects", "files"],
-  more: ["inbox", "flows", "automations", "journal", "meetings"],
+  more: ["team", "inbox", "flows", "automations", "journal", "meetings"],
 };
 
 export type WorkMode = "team" | "personal";

@@ -1,5 +1,6 @@
 import { labelWithChord } from "./shortcuts.js";
 import { tasksEn, tasksKo } from "./tasks-i18n.js";
+import { teamEn, teamKo } from "./team-i18n.js";
 
 export type AppLocale = "ko" | "en";
 
@@ -7,6 +8,7 @@ type Dict = Record<string, string>;
 
 const en: Dict = {
   ...tasksEn,
+  ...teamEn,
   "brand.name": "Drift",
   "brand.sub": "Shell + agent",
   "chrome.toggleNav": "Toggle sidebar",
@@ -1133,6 +1135,7 @@ const en: Dict = {
 
 const ko: Dict = {
   ...tasksKo,
+  ...teamKo,
   "brand.name": "Drift",
   "brand.sub": "셸 + 에이전트",
   "chrome.toggleNav": "사이드바 토글",

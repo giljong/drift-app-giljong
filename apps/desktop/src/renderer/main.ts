@@ -75,6 +75,7 @@ import { mountInboxPane, type InboxPane } from "./inbox-pane.js";
 import { mountAutomationsPane } from "./automations-pane.js";
 import { mountRailLayout, type RailController, type RailNavId, type WorkMode } from "./rail-layout.js";
 import { mountTaskSettings } from "./tasks-settings.js";
+import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -312,6 +313,7 @@ type NavId =
   | "files"
   | "flows"
   | "automations"
+  | "team"
   | "inbox"
   | "tasks"
   | "meetings"
@@ -388,6 +390,7 @@ app.innerHTML = `
             <img class="rail-brand-mark" src="./brand/logo-mark.png" alt="" width="22" height="13" draggable="false" />
           </button>
           <div class="rail-group">
+            <button type="button" class="rail-btn" data-nav="team" data-i18n-title="nav.team" title="Team tasks" aria-label="Team tasks">${icons.users(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn" data-nav="inbox" title="수신함" aria-label="수신함">${icons.inbox(17)}<span class="rail-btn-badge ib-rail-badge hidden" id="rail-inbox-badge" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn rail-off" data-nav="tasks" data-i18n-title="nav.tasks" title="Tasks" aria-label="Tasks">${icons.list(17)}<span class="rail-btn-badge hidden" aria-hidden="true"></span></button>
             <button type="button" class="rail-btn active" data-nav="sessions" data-i18n-title="nav.sessions" title="Sessions" aria-label="Sessions">${icons.server(17)}</button>
@@ -612,6 +615,7 @@ app.innerHTML = `
           <div class="journal-list" id="journal-list"></div>
         </section>
 
+        <section class="nav-view hidden" data-view="team" id="team-list-host"></section>
         <section class="nav-view hidden" data-view="inbox" id="inbox-list-host"></section>
         <section class="nav-view hidden" data-view="tasks" id="tasks-list-host"></section>
 
@@ -694,6 +698,7 @@ app.innerHTML = `
           <div class="inbox-stage hidden" id="inbox-stage"></div>
           <div class="inbox-stage git-stage" id="git-stage"></div>
           <div class="inbox-stage task-stage" id="task-stage"></div>
+          <div class="inbox-stage task-stage hidden" id="team-stage"></div>
           <div class="meeting-stage hidden" id="meeting-stage">
             <div class="meeting-stage-empty" id="meeting-stage-empty">
               <div class="meeting-stage-empty-ico">${icons.mic(28)}</div>
@@ -1453,6 +1458,7 @@ function applyUiLocale(): void {
   updateSessionEmpty();
   board?.syncEmpty();
   tasksUi?.relabel();
+  teamPane?.relabel();
 }
 
 async function applyLocale(next: AppLocale): Promise<void> {
@@ -4538,6 +4544,8 @@ try {
   if (localStorage.getItem("drift.mode") === "personal") workMode = "personal";
 } catch { /* 저장소를 못 읽으면 협업 모드 */ }
 let tasksUi: TasksUi | null = null;
+let teamPane: TeamPane | null = null;
+const modeCounts: Record<WorkMode, Record<string, number>> = { team: {}, personal: {} };
 let taskSettings: ReturnType<typeof mountTaskSettings> | null = null;
 let settingsModalOpen = false;
 let navBeforeSettings: Exclude<NavId, "settings"> = "sessions";
@@ -4740,6 +4748,7 @@ tasksUi = mountTasksUi({
   onChange: () => {
     board.refreshLinks();
     inboxPane?.refreshLinked();
+    teamPane?.refreshLinked();
   },
   limits: () => [
     ...(claudeStripUsage?.fiveHour ? [{ label: `Claude ${t("claude.usage.fiveHour")}`, left: 100 - claudeStripUsage.fiveHour.usedPercent }] : []),
@@ -4772,13 +4781,34 @@ api.tasks.onOpen((req) => {
   })();
 });
 
+// 팀 서버의 업무: 왼쪽 목록 + 오른쪽 상세 (team-pane.ts). 서버가 없으면 연결 안내만 보인다.
+teamPane = mountTeamPane({
+  listHost: document.getElementById("team-list-host")!,
+  stageHost: document.getElementById("team-stage")!,
+  onBadge: (n) => {
+    rail?.setBadge("team", n);
+    setModeBadge("team", n, "team");
+  },
+  show: () => {
+    if (workMode !== "team") setWorkMode("team");
+    if (activeNav !== "team") setNav("team");
+  },
+  delegate: (seed) => tasksUi?.compose(seed),
+  linkedTask: (entryId) => tasksUi?.linkedTo(entryId) ?? null,
+  openTask: (id) => {
+    if (workMode !== "personal") setWorkMode("personal");
+    setNav("tasks");
+    tasksUi?.open(id);
+  },
+});
+
 // 수신함: 왼쪽 목록 + 가운데 미리보기 + 보내기 창 + 설정 › 수신함 (inbox-pane.ts)
 inboxPane = mountInboxPane({
   listHost: document.getElementById("inbox-list-host")!,
   stageHost: document.getElementById("inbox-stage")!,
   onBadge: (n) => {
     rail?.setBadge("inbox", n);
-    setModeBadge("team", n);
+    setModeBadge("team", n, "inbox");
   },
   delegate: (seed) => tasksUi?.compose(seed),
   linkedTask: (entryId) => tasksUi?.linkedTo(entryId) ?? null,
@@ -5038,7 +5068,7 @@ window.cursorTerm.potomon.onEvent((ev, data) => {
 
 /** 껐다 켜도 돌아올 탭. 보드를 가리거나 임시로 뜨는 화면(회의·에이전트·설정·게임)은 뺀다. */
 const LAST_NAV_KEY = "drift.lastNav";
-const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox", "tasks"]);
+const RESTORABLE_NAVS = new Set<NavId>(["sessions", "projects", "files", "flows", "automations", "journal", "inbox", "team", "tasks"]);
 
 function restoreLastNav(): void {
   let saved: string | null = null;
@@ -5064,7 +5094,7 @@ function setWorkMode(next: WorkMode): void {
   } catch { /* 저장 못 해도 동작에는 영향 없음 */ }
   syncModeSwitch();
   rail?.setMode(next);
-  const nav = lastNavByMode.get(next) ?? (next === "personal" ? "tasks" : "inbox");
+  const nav = lastNavByMode.get(next) ?? (next === "personal" ? "tasks" : teamPane?.configured() || !inboxPane?.configured() ? "team" : "inbox");
   setNav(rail?.has(nav as RailNavId) ? nav : "sessions");
 }
 
@@ -5076,7 +5106,9 @@ function syncModeSwitch(): void {
 }
 
 /** What needs the user in the other mode stays visible on the switch. */
-function setModeBadge(mode: WorkMode, n: number): void {
+function setModeBadge(mode: WorkMode, count: number, from = "tasks"): void {
+  modeCounts[mode][from] = count;
+  const n = Object.values(modeCounts[mode]).reduce((a, b) => a + b, 0);
   const el = document.querySelector<HTMLElement>(`[data-mode-badge="${mode}"]`);
   if (el) el.textContent = n > 0 ? (n > 99 ? "99+" : String(n)) : "";
 }
@@ -5113,14 +5145,16 @@ function setNav(id: NavId): void {
   });
   const meetings = id === "meetings";
   const inbox = id === "inbox";
-  document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox);
+  const team = id === "team";
+  document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox || team);
+  teamPane?.setActive(team);
   tasksUi?.setActive(id === "tasks");
   // 수신함은 보드 위 창으로 뜬다. 보드는 그대로 둔다.
   els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);
   document.getElementById("inbox-stage")?.classList.toggle("hidden", !inbox);
   // Git 서랍은 탭과 따로 열려 있지만, 같은 자리를 쓰는 창이 뜨는 동안은 비켜 준다.
-  document.getElementById("git-stage")?.classList.toggle("hidden", meetings || inbox);
+  document.getElementById("git-stage")?.classList.toggle("hidden", meetings || inbox || team);
   const mainStage = document.getElementById("main-stage");
   mainStage?.classList.toggle("mode-meetings", meetings);
   inboxPane?.setActive(inbox);

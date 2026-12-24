@@ -1,6 +1,7 @@
 import type { IconNode } from "lucide";
 import {
   History,
+  Users,
   Bot,
   Gamepad2,
   ShieldCheck,
@@ -156,6 +157,7 @@ export const icons = {
   pin: (size = 14) => lucideSvg(Pin, { size }),
   chevronRight: (size = 12) => lucideSvg(ChevronRight, { size, strokeWidth: 2 }),
   sparkles: (size = 14) => lucideSvg(Sparkles, { size }),
+  users: (size = 14) => lucideSvg(Users, { size }),
   bot: (size = 14) => lucideSvg(Bot, { size }),
   message: (size = 14) => lucideSvg(MessageCircle, { size }),
   history: (size = 14) => lucideSvg(History, { size }),

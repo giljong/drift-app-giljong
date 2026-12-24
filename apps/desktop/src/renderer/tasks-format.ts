@@ -1,11 +1,11 @@
 /** Task state → short labels and colours, shared by cards, list and drawer. */
-import type { Task, TaskAgent } from "../shared/task-core.js";
+import { AGENT_NAMES, type Task, type TaskAgent } from "../shared/task-core.js";
 import { getLocale, t } from "./i18n.js";
 
 export const esc = (s: string): string =>
   String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 
-export const agentName = (a: TaskAgent): string => ({ claude: "Claude Code", codex: "Codex", gemini: "Gemini", cursor: "Cursor" })[a];
+export const agentName = (a: TaskAgent): string => AGENT_NAMES[a];
 
 export type Tone = "work" | "review" | "need" | "bad" | "ok" | "rest";
 

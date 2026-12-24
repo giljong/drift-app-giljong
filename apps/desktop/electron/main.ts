@@ -34,6 +34,7 @@ import {
 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
 import os from "node:os";
+import { getCACertificates } from "node:tls";
 import {
   SessionStore,
   newId,
@@ -122,7 +123,7 @@ import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
-import { notifyClaudeStatus, notifyTask } from "./claude-notify";
+import { notifyClaudeStatus, notifyTask, notifyTeam } from "./claude-notify";
 import {
   createRun as createPipelineRun,
   deleteRun as deletePipelineRun,
@@ -170,6 +171,8 @@ import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
 import { createTaskService, type TaskService } from "./tasks/service";
+import { createTeamService, type TeamService } from "./team/service";
+import { registerTeamIpc } from "./team/ipc";
 import { codexState } from "./tasks/launch";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
@@ -220,6 +223,7 @@ let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
 /** Personal AI workspace (electron/tasks). */
 let taskService: TaskService | null = null;
+let teamService: TeamService | null = null;
 /** Team room coordinator tools, set once the agent relay is registered. */
 let automationsRendererReady = false;
 
@@ -4056,6 +4060,29 @@ app.whenReady().then(async () => {
     listClaudeSessions: () => [...claudeSessions.values()],
   });
   const { runChecks } = registerVerifyIpc(ipcMain, { dataDir });
+  const secrets = createSecretStore(() => path.join(dataDir(), "secrets"));
+  teamService = createTeamService({
+    dir: () => path.join(dataDir(), "team"),
+    secrets,
+    // The system's certificates and proxy apply, as in a browser.
+    fetch: (url, init) => net.fetch(url, init),
+    device: () => os.hostname().slice(0, 80),
+    // Node's sockets do not look there by themselves.
+    ca: () => (["default", "system"] as const).flatMap((k) => { try { return getCACertificates(k); } catch { return []; } }),
+    openExternal: (url) => void shell.openExternal(url),
+    changed: (view) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("team:changed", view);
+    },
+    notify: (n) => notifyTeam({ win: mainWindow, ...n }),
+    onRequests: (list) => taskService?.syncOrigins(list),
+  });
+  registerTeamIpc(ipcMain, teamService, {
+    savePath: async (name) => {
+      const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: path.join(app.getPath("downloads"), path.basename(name)) });
+      return r.canceled || !r.filePath ? null : r.filePath;
+    },
+  });
+  powerMonitor.on("resume", () => teamService?.refresh());
   taskService = createTaskService({
     dataDir,
     send: (channel, payload) => {
@@ -4086,7 +4113,8 @@ app.whenReady().then(async () => {
     docs: createDocWindow({
       viewer: () => (process.env.VITE_DEV_SERVER_URL ? new URL("docview.html", process.env.VITE_DEV_SERVER_URL).href : pathToFileURL(path.join(__dirname, "../dist/docview.html")).href),
     }),
-    secrets: createSecretStore(() => path.join(dataDir(), "secrets")),
+    secrets,
+    team: teamService,
     workFolder: () => path.join(app.getPath("documents"), "Drift"),
     pickFiles: async () => {
       const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile", "multiSelections"] });
@@ -4157,6 +4185,7 @@ app.on("before-quit", (e) => {
 
 app.on("will-quit", () => {
   taskService?.dispose();
+  teamService?.dispose();
 });
 
 app.on("window-all-closed", () => {

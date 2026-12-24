@@ -50,6 +50,21 @@ export function notifyTask(input: {
   n.show();
 }
 
+/** News from the team server. */
+export function notifyTeam(input: { win: BrowserWindow | null; title: string; body: string; workspaceId: string; taskId: string | null }): void {
+  const { win } = input;
+  if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
+  const n = new Notification({ title: input.title, body: input.body });
+  n.on("click", () => {
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send("team:focus", { workspaceId: input.workspaceId, taskId: input.taskId });
+  });
+  n.show();
+}
+
 export function notifyClaudeStatus(input: {
   win: BrowserWindow | null;
   locale: Locale;

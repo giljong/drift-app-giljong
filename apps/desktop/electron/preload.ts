@@ -4,6 +4,8 @@ import type { ClaudeModelCatalog } from "./claude-models";
 import type { MemoryNote } from "../src/shared/memory";
 import type { DecisionInputs } from "./tasks/engine";
 import type { Connection } from "../src/shared/connections";
+import type { Failure, SignIn, TeamChange, TeamView } from "./team/service";
+import type { ServerInfo } from "../src/shared/team-sync";
 import type { ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
 import type { TaskSettings } from "../src/shared/task-core";
@@ -1021,6 +1023,7 @@ export type DesktopApi = {
   subagent: SubagentBridge;
   verify: VerifyBridge;
   tasks: TasksBridge;
+  team: TeamBridge;
   permissions: {
     status: () => Promise<PermissionStatus>;
     request: (kind: "screen" | "accessibility") => Promise<PermissionStatus>;
@@ -1030,7 +1033,7 @@ export type DesktopApi = {
 /** Personal AI workspace (electron/tasks/service.ts). */
 export type TasksBridge = {
   state: () => Promise<TasksState>;
-  create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string }>;
+  create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
   instruct: (id: string, text: string, files?: string[]) => Promise<{ ok: true } | { error: string }>;
   /** Answer a decision card. Fails with "gone" when it was already settled. */
@@ -1053,11 +1056,28 @@ export type TasksBridge = {
   evidence: (id: string, file: string) => Promise<TaskEvidence>;
   reveal: (id: string, file: string) => Promise<boolean>;
   sharePreview: (id: string) => Promise<string>;
-  share: (input: { id: string; channel: string; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
+  share: (input: { id: string; channel: string; name: string; text: string; files?: string[] }) => Promise<{ ok: true } | { error: string }>;
   onChanged: (cb: (p: TasksChange) => void) => () => void;
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
   opened: (reqId: string, error?: string) => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
+};
+
+/** Team server (electron/team/service.ts). */
+export type TeamBridge = {
+  state: () => Promise<TeamView>;
+  probe: (url: string) => Promise<{ url: string; info: ServerInfo } | Failure>;
+  signIn: (url: string, how: SignIn) => Promise<{ ok: true } | Failure>;
+  cancelSignIn: () => Promise<void>;
+  /** `forget`: the server's address goes, too. */
+  signOut: (forget: boolean) => Promise<void>;
+  change: (c: TeamChange) => Promise<{ ok: true; waiting: boolean } | Failure>;
+  settle: (id: string, again: boolean) => Promise<void>;
+  ask: (what: string, args?: unknown) => Promise<{ ok: true; value: unknown } | Failure>;
+  refresh: () => Promise<void>;
+  download: (p: { workspaceId: string; fileId: string; name: string }) => Promise<{ ok: true; path: string } | Failure>;
+  onChanged: (cb: (v: TeamView) => void) => () => void;
+  onFocus: (cb: (p: { workspaceId: string; taskId: string | null }) => void) => () => void;
 };
 
 // 넘기기 (electron/handoff.ts 와 짝)
@@ -1679,6 +1699,20 @@ const api: DesktopApi = {
     onOpen: (cb) => subscribe("tasks:open", cb),
     opened: (reqId, error) => ipcRenderer.send("tasks:opened", { reqId, error }),
     onFocus: (cb) => subscribe("tasks:focus", cb),
+  },
+  team: {
+    state: () => ipcRenderer.invoke("team:state"),
+    probe: (url) => ipcRenderer.invoke("team:probe", url),
+    signIn: (url, how) => ipcRenderer.invoke("team:sign-in", { url, how }),
+    cancelSignIn: () => ipcRenderer.invoke("team:cancel-sign-in"),
+    signOut: (forget) => ipcRenderer.invoke("team:sign-out", forget),
+    change: (c) => ipcRenderer.invoke("team:change", c),
+    settle: (id, again) => ipcRenderer.invoke("team:settle", { id, again }),
+    ask: (what, args) => ipcRenderer.invoke("team:ask", { what, args }),
+    refresh: () => ipcRenderer.invoke("team:refresh"),
+    download: (p) => ipcRenderer.invoke("team:download", p),
+    onChanged: (cb) => subscribe("team:changed", cb),
+    onFocus: (cb) => subscribe("team:focus", cb),
   },
   permissions: {
     status: () => ipcRenderer.invoke("permissions:status"),

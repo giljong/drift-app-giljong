@@ -7,6 +7,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import {
   normalizeSettings,
+  AGENT_NAMES,
   shareText,
   type AccountState,
   type AgentProfile,
@@ -20,6 +21,7 @@ import {
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree } from "../claude-projects";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
+import type { TeamService } from "../team/service";
 import { maskSecrets } from "../../src/shared/task-handoff";
 import type { DocWindow } from "../doc-window";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
@@ -57,7 +59,7 @@ export type TasksState = {
 export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[] };
 
 /** `cwd` may be left out: the task then gets a folder of its own in the user's documents. */
-export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[] };
+export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[]; /** Take a team task over from another person's AI. */ takeOver?: boolean };
 
 export type TaskEvidence =
   | { kind: "image"; dataUrl: string; path: string }
@@ -83,6 +85,8 @@ type Deps = {
   pickFiles: () => Promise<string[]>;
   saveCopy: (file: string) => Promise<boolean>;
   openFile: (file: string) => Promise<boolean>;
+  /** The team server, for tasks that came from one. */
+  team: Pick<TeamService, "claim" | "release" | "noteTasks" | "change">;
 };
 
 const CODE_MARKS = [".git", "package.json", "pyproject.toml", "requirements.txt", "go.mod", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "composer.json", "Gemfile", "CMakeLists.txt"];
@@ -236,6 +240,7 @@ export function createTaskService(deps: Deps) {
       saveTimer ??= setTimeout(flushSave, 300);
     },
     changed: (rootIds) => {
+      deps.team.noteTasks(rootIds.flatMap((id) => engine.get(id) ?? []), (t) => AGENT_NAMES[t.agent]);
       deps.send("tasks:changed", {
         roots: rootIds.map((id) => ({ id, tasks: engine.family(id).map(view) })),
         accounts: engine.accounts(),
@@ -589,9 +594,17 @@ export function createTaskService(deps: Deps) {
       decisions: engine.decisions(),
     }));
     const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
-    ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
-      const { files: list, ...rest } = input ?? {};
-      return newTask(rest, paths(list));
+    ipc.handle("tasks:create", async (_e, input: NewTaskInput) => {
+      const { files: list, takeOver, ...rest } = input ?? {};
+      const ref = rest.origin?.team;
+      if (!ref) return newTask(rest, paths(list));
+      const lead = settings.profiles.find((p) => p.id === (rest.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
+      const name = lead ? AGENT_NAMES[lead] : "AI";
+      const claimed = await deps.team.claim(ref, name, takeOver === true);
+      if ("error" in claimed) return claimed;
+      const r = newTask(rest, paths(list));
+      if ("error" in r) deps.team.release(ref, name);
+      return r;
     });
     ipc.handle("tasks:decide", (_e, p: { id: string; option?: string; text?: string }) =>
       engine.decide(String(p?.id ?? ""), { ...(p?.option === undefined ? {} : { option: String(p.option) }), ...(p?.text ? { text: String(p.text) } : {}) })
@@ -644,7 +657,15 @@ export function createTaskService(deps: Deps) {
       return t ? shareText(t) : "";
     });
     // Only what the user saw and confirmed in the preview leaves this computer.
-    ipc.handle("tasks:share", async (_e, p: { id: string; channel: string; name: string; text: string }) => {
+    ipc.handle("tasks:share", async (_e, p: { id: string; channel: string; name: string; text: string; files?: string[] }) => {
+      const t = engine.get(String(p.id));
+      const o = t?.origin;
+      if (t && o?.team) {
+        const files = (p.files ?? []).map((f) => outputPath(t.id, String(f)));
+        if (files.some((f) => !f)) return { error: "file" };
+        const r = deps.team.change({ workspaceId: o.team.workspaceId, kind: "result", taskId: o.team.taskId, text: String(p.text), files: files as string[], agent: AGENT_NAMES[t.agent] });
+        return "error" in r ? r : engine.markShared(t.id, { at: Date.now(), channel: o.channel, name: "" });
+      }
       const r = await deps.upload({ channels: [String(p.channel)], name: String(p.name), text: String(p.text) });
       if ("error" in r) return r;
       return engine.markShared(p.id, { at: Date.now(), channel: p.channel, name: p.name });

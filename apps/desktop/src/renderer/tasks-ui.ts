@@ -315,20 +315,24 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   let starting = false;
-  async function start(): Promise<void> {
+  async function start(takeOver = false): Promise<void> {
     const goal = goalEl.value.trim();
     if (!goal || starting) return;
     const cwd = cwdNow();
     starting = true;
     startEl.disabled = true;
-    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && worktree });
+    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && worktree, ...(takeOver ? { takeOver } : {}) });
     starting = false;
     if ("error" in r) {
       startEl.disabled = false;
+      if (r.error === "busy") {
+        if (await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") })) await start(true);
+        return;
+      }
       showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : r.error });
       return;
     }
-    if (origin) void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
+    if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
     if (cwd) setFolder(cwd);
     files = [];
     kind = "";

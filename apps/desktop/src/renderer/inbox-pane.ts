@@ -72,6 +72,8 @@ export type InboxPane = {
   dropOnCard: (entryId: string, cardId: string, run: boolean) => Promise<void>;
   /** ⌘F: 미리보기 창이 열려 있으면 본문 찾기를 열고 true */
   find: () => boolean;
+  /** 수신함 서버가 설정돼 있는지 */
+  configured: () => boolean;
   /** 개인 업무 상태가 바뀜 */
   refreshLinked: () => void;
 };
@@ -1043,6 +1045,7 @@ export function mountInboxPane(opts: {
     openSend,
     mountSettings,
     find: openFind,
+    configured: () => Boolean(st && st.conn !== "unconfigured" && st.conn !== "hidden"),
     refreshLinked() {
       const host = stageEl.querySelector<HTMLElement>("[data-ib-linked]");
       if (host && selId) host.innerHTML = linkedHtml(selId);
