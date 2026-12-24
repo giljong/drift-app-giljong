@@ -1260,7 +1260,10 @@ function createWindow(): void {
   });
   // Automations may open cards only after the renderer mounted its listeners.
   automationsRendererReady = false;
+  const opened = mainWindow;
   mainWindow.on("closed", () => {
+    // Timers and sessions that end later still look here for a window to tell.
+    if (mainWindow === opened) mainWindow = null;
     automationsRendererReady = false;
     // Hidden windows would keep the app from ending with its last visible one.
     qaBrowsers.closeAll();

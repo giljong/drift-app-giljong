@@ -39,6 +39,25 @@ describe("identity of the build", () => {
     expect([e.custom, e.appId, e.name, e.updates.kind]).toEqual([true, beta.appId, beta.productName, "manual"]);
   });
 
+  it("looks for updates only at the address it was built with", async () => {
+    const req = createRequire(import.meta.url);
+    const file = req.resolve("../electron-builder.beta.cjs");
+    const { getConfig } = req("app-builder-lib/out/util/config/config");
+    const publish = async (url: string): Promise<unknown> => {
+      process.env.DRIFT_UPDATE_URL = url;
+      delete req.cache[file];
+      // As electron-builder reads it, together with the base file.
+      return (await getConfig(path.dirname(file), file, null)).publish;
+    };
+    try {
+      expect(await publish("https://files.corp.example/drift")).toEqual({ provider: "generic", url: "https://files.corp.example/drift", channel: "latest" });
+      expect(await publish("")).toBeNull();
+    } finally {
+      delete process.env.DRIFT_UPDATE_URL;
+      delete req.cache[file];
+    }
+  });
+
   it("ignores connections it does not know", () => {
     expect(readExternalOff(["creatures", "everything"])).toEqual(["creatures"]);
     expect(readExternalOff("updates")).toEqual([]);

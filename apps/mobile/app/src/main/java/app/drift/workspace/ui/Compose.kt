@@ -93,7 +93,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         if (pcs.size == 1) { Field(R.string.new_pc) { Text(p.pc.name) } } else Field(R.string.new_pc) { Picker("${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { it.pc.id to it.pc.name }) { pcId = it } }
         Field(R.string.new_folder) {
             val none = stringResource(R.string.new_folder_none)
-            Picker(folderNow?.name ?: none, listOf("" to none) + snap.folders.map { it.path to "${it.name}\n${it.path.takeLast(60)}" }) { folder = it }
+            Picker(folderNow?.name ?: none, listOf("" to none) + snap.folders.map { it.path to "${it.name}\n${it.path}" }) { folder = it }
         }
         Field(R.string.new_ai) { Picker(profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { it.id to it.label }) { profile = it } }
         Hint(stringResource(R.string.new_policy))

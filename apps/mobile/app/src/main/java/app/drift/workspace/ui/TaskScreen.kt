@@ -174,7 +174,7 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
         OutlinedButton({ open = true }, enabled = enabled) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) }
-        DropdownMenu(open, { open = false }) { for ((id, text) in items) DropdownMenuItem({ Text(text) }, { open = false; pick(id) }) }
+        DropdownMenu(open, { open = false }) { for ((id, text) in items) DropdownMenuItem({ Column { Text(text.substringBefore('\n')); if ('\n' in text) Text(text.substringAfter('\n'), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.StartEllipsis) } }, { open = false; pick(id) }) }
     }
 }
 

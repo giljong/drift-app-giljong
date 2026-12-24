@@ -462,6 +462,8 @@ export function initAutoUpdater(
   // Dev / unpackaged, or a build without an update address: IPC only. No network update checks.
   if (!app.isPackaged || edition.updates.kind === "manual") return;
 
+  // Said here as well, and not left to app-update.yml: a custom build must never be replaced by the original.
+  if (edition.updates.kind === "feed") autoUpdater.setFeedURL({ provider: "generic", url: edition.updates.url, channel: "latest" });
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin";
   autoUpdater.allowPrerelease = edition.custom;

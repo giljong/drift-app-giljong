@@ -20,6 +20,8 @@ macOS의 데이터 위치는 `~/Library/Application Support/Drift Workspace`입�
 
 AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor CLI의 설치와 로그인 상태를 앱이 확인합니다. 로그인은 각 도구가 직접 처리하며 Drift는 그 내용을 보지 않습니다.
 
+휴대폰에서도 쓰려면 `Drift-Mobile-<버전>.apk`를 설치합니다. 방법은 [휴대폰 앱 설명](../../apps/mobile/README.md)에 있습니다.
+
 ## 기존 Drift의 데이터 가져오기
 
 이 PC에 원본 Drift의 데이터가 있으면 시작 안내 첫 화면에 가져오기가 나옵니다. 보드, 업무, 일지, 설정을 **복사**하며 원본은 바꾸지 않습니다. 복사하기 전에 원본 Drift를 종료하세요.
@@ -31,7 +33,7 @@ AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor C
 - **설치 파일로:** 새 버전의 설치 파일을 실행하면 데이터와 설정을 유지한 채 바뀝니다.
 - **사내 주소로:** 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
 
-`https` 웹 서버의 한 폴더에 `latest.yml`, 설치 파일(`.exe`), `.exe.blockmap`을 함께 올립니다. `latest.yml`은 마지막에 올리세요.
+`https` 웹 서버의 한 폴더에 `latest.yml`, 설치 파일(`.exe`), `.exe.blockmap`을 함께 올립니다. `latest.yml`은 마지막에 올리세요. 서명되지 않은 앱을 막는 PC에서는 업데이트의 설치 단계도 막혀 앱만 종료됩니다. 다시 실행하면 이전 버전을 그대로 쓸 수 있습니다.
 
 ## 제거와 재설치
 
