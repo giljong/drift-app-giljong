@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { ownCliPath } from "./cli-paths";
 
 /**
  * Codex CLI and Gemini CLI cards. They run as `kind: "claude"` board cards with
@@ -417,8 +418,10 @@ const detectCache = new Map<AgentKind, AgentCliDetect>();
  * install it while Drift is open).
  */
 export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentCliDetect {
+  const own = ownCliPath(agent);
+  if (own) return { ok: true, path: own };
   const hit = detectCache.get(agent);
-  if (hit) return hit;
+  if (hit?.ok && existsSync(hit.path)) return hit;
   const bin = AGENT_BIN[agent];
   for (const p of knownAgentPaths(bin)) {
     if (existsSync(p)) {

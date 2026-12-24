@@ -11,7 +11,7 @@ import type { Failure, SignIn, TeamChange, TeamView } from "./team/service";
 import type { ServerInfo } from "../src/shared/team-sync";
 import type { ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
-import type { TaskSettings } from "../src/shared/task-core";
+import type { TaskAgent, TaskSettings } from "../src/shared/task-core";
 import type {
   AppLocale,
   AppSettings,
@@ -1077,7 +1077,12 @@ export type SupportBridge = {
   /** Copies the original Drift's data and starts the app again. */
   importOriginal: () => Promise<{ ok: true } | { error: string }>;
   setExternal: (id: ExternalId, on: boolean) => Promise<SupportState>;
-  tools: () => Promise<AiTool[]>;
+  /** `again`: also look at the PATH anew. */
+  tools: (again?: boolean) => Promise<AiTool[]>;
+  /** Asks one tool about its sign-in. */
+  signedIn: (agent: TaskAgent) => Promise<boolean>;
+  /** Opens the file dialog for the program of an AI tool, or goes back to finding it. */
+  setTool: (agent: TaskAgent, clear?: boolean) => Promise<{ tools: AiTool[]; error?: string }>;
   health: () => Promise<Health>;
   /** The text a report would carry, for the user to read first. */
   diagnostics: () => Promise<string>;
@@ -1783,7 +1788,9 @@ const api: DesktopApi = {
     guideDone: () => ipcRenderer.invoke("support:guide-done"),
     importOriginal: () => ipcRenderer.invoke("support:import"),
     setExternal: (id, on) => ipcRenderer.invoke("support:external", { id, on }),
-    tools: () => ipcRenderer.invoke("support:tools"),
+    tools: (again) => ipcRenderer.invoke("support:tools", again),
+    signedIn: (agent) => ipcRenderer.invoke("support:signed-in", agent),
+    setTool: (agent, clear) => ipcRenderer.invoke("support:tool-path", { agent, clear }),
     health: () => ipcRenderer.invoke("support:health"),
     diagnostics: () => ipcRenderer.invoke("support:diagnostics"),
     capture: () => ipcRenderer.invoke("support:capture"),

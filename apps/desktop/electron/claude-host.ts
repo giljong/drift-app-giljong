@@ -22,6 +22,7 @@ import {
   mergeGeminiHooks,
   type AgentKind,
 } from "./agent-cli";
+import { ownCliPath } from "./cli-paths";
 import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -631,7 +632,8 @@ export type ClaudeCliDetect =
   | { ok: true; path: string; source: "path" | "bundled" }
   | { ok: false; error: string; bundledPath?: string };
 
-let cachedClaudeCli: ClaudeCliDetect | undefined;
+/** Only a hit is kept: the user may install it, or an update may move it, while Drift is open. */
+let cachedClaudeCli: Extract<ClaudeCliDetect, { ok: true }> | undefined;
 
 /**
  * Prefer a PATH-installed `claude` (what Terminal `which claude` finds).
@@ -640,7 +642,9 @@ let cachedClaudeCli: ClaudeCliDetect | undefined;
  * Result is cached for the process lifetime.
  */
 export function detectClaudeCli(): ClaudeCliDetect {
-  if (cachedClaudeCli) return cachedClaudeCli;
+  const own = ownCliPath("claude");
+  if (own) return { ok: true, path: own, source: "path" };
+  if (cachedClaudeCli && existsSync(cachedClaudeCli.path)) return cachedClaudeCli;
 
   // Avoid login-shell cost when the native installer is already on disk.
   for (const candidate of knownClaudeCliPaths()) {
@@ -682,8 +686,7 @@ export function detectClaudeCli(): ClaudeCliDetect {
     cachedClaudeCli = { ok: true, path: bundled, source: "bundled" };
     return cachedClaudeCli;
   }
-  cachedClaudeCli = { ok: false, error: "not_found" };
-  return cachedClaudeCli;
+  return { ok: false, error: "not_found" };
 }
 
 export function createClaudeHost(deps: ClaudeHostDeps) {

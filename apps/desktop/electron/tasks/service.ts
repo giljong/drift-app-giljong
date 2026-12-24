@@ -759,6 +759,11 @@ export function createTaskService(deps: Deps) {
       const row = (name: string, w?: PlanWindow) => (w ? [{ name, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) }] : []);
       engine.noteAccount({ agent: "claude", configDir: s?.configDir }, [...row("5h", u.fiveHour), ...row("7d", u.sevenDay)]);
     },
+    /** The user installed, named or signed in to a tool. */
+    toolsChanged(): void {
+      agents = null;
+      void checkSignIns(0);
+    },
     /** How many tasks are in which state; for diagnostics. */
     counts(): Record<string, number> {
       const n: Record<string, number> = {};

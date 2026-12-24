@@ -270,7 +270,7 @@ Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가
 | 1 | **3차 완료 확인** | 구현과 푸시, Windows 검증 | macOS 실행, 가능하면 실제 Android 연결. 7장과 8장 |
 | 2 | **4차 선행 [#4](https://github.com/giljong/drift-app-giljong/issues/4)** 터미널 성능 | xterm.js 6 기본 렌더러(WebGL 애드온 없음). `src/renderer/main.ts`, `packages/host-local` | **마침.** 엔진은 그대로 두었다. [PERFORMANCE.md](PERFORMANCE.md) |
 | 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 보기 여섯 개, 휴대폰의 단계별 목록·옵션·프로젝트 기억 | **구현과 에뮬레이터 확인을 마침.** 실제 휴대폰은 5장. [FEATURES.md](FEATURES.md) |
-| 4 | **온보딩** | 시작 안내, CLI 설치·로그인·실행 차단 구분, 공식 설치 안내 (`support-ui.ts`, `electron/support/health.ts`) | 이슈의 기준과 대조: 실행 경로 직접 지정, 로그인 취소와 PATH 오류 안내, 새 사용자 환경 검증 |
+| 4 | **온보딩** | 시작 안내, CLI 설치·로그인·실행 차단 구분, 공식 설치 안내 (`support-ui.ts`, `electron/support/health.ts`) | **구현을 마침**(경로 직접 지정, 로그인 취소, PATH, 새 사용자 재현). 실제 설치·로그인을 처음부터 해 보는 것은 베타 테스터로 확인 |
 | 5 | **웹 Live Preview** | PC의 웹 카드 | 업무별 URL 연결, HMR 확인, Android 화면. 휴대폰 연결은 지금 개발 서버를 중계하지 않는다. 안전하지 않으면 PC만 하고 #5로 넘긴다 |
 | 6 | **외부 네트워크 원격 관제** (베타 필수) | 앱의 연결 방식과 Tailscale 안내 | 실제 휴대폰과 모바일 데이터로 전체 흐름 검증 |
 | 7 | **안정화와 베타 준비** (12/27까지) | 빌드 구성, BETA.md | 새 기능을 멈추고 회귀, 설치, 복구 검증 |

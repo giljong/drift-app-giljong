@@ -112,7 +112,7 @@ let cachedLoginPath: string | null | undefined;
  * PATH as a fresh interactive login shell would see it — not Electron/npm's
  * polluted PATH. Interactive (`-i`) is required so ~/.zshrc loads (nvm, fnm,
  * ~/.local/bin/env). Plain `-l` misses those on Dock-launched macOS apps.
- * Cached: login startup is slow and stable for the app lifetime.
+ * Cached: login startup is slow. An installer that adds to ~/.zshrc changes it: `forgetLoginPath`.
  */
 function resolveLoginPath(): string | null {
   if (cachedLoginPath !== undefined) return cachedLoginPath;
@@ -143,6 +143,11 @@ function resolveLoginPath(): string | null {
     cachedLoginPath = null;
   }
   return cachedLoginPath;
+}
+
+/** The next look at the PATH asks the login shell again. */
+export function forgetLoginPath(): void {
+  cachedLoginPath = undefined;
 }
 
 function cleanEnv(): Record<string, string> {

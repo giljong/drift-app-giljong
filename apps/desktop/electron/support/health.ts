@@ -5,6 +5,7 @@ import path from "node:path";
 import { readLogin, type AiTool, type LoginState } from "../../src/shared/support";
 import { TASK_AGENTS, type TaskAgent } from "../../src/shared/task-core";
 import { cliSpawnArgs } from "../agent-cli";
+import { ownCliPath } from "../cli-paths";
 
 type Answer = { code: number | null; text: string };
 
@@ -34,15 +35,17 @@ export async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.Process
   return existsSync(path.join(os.homedir(), ".gemini", "oauth_creds.json")) || env.GEMINI_API_KEY ? "in" : "unknown";
 }
 
+export const versionOf = (text: string): string => /\d+(\.\d+)+[\w.-]*/.exec(text)?.[0] ?? "";
+
 export function aiTools(find: (agent: TaskAgent) => string | null, env: () => NodeJS.ProcessEnv): Promise<AiTool[]> {
   return Promise.all(
     TASK_AGENTS.map(async (agent): Promise<AiTool> => {
       const cli = find(agent);
       if (!cli) return { agent, installed: false, version: "", login: "unknown" };
       const [v, login] = await Promise.all([answerOf(cli, ["--version"], env()), loginOf(agent, cli, env())]);
-      if (v.code !== 0) return { agent, installed: false, blocked: true, version: "", login: "unknown" };
-      const version = /\d+(\.\d+)+[\w.-]*/.exec(v.text)?.[0] ?? "";
-      return { agent, installed: true, version, login };
+      const at = { path: cli, ...(ownCliPath(agent) === cli ? { own: true } : {}) };
+      if (v.code !== 0) return { agent, installed: false, blocked: true, version: "", login: "unknown", ...at };
+      return { agent, installed: true, version: versionOf(v.text), login, ...at };
     })
   );
 }

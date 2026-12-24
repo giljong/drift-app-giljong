@@ -7,7 +7,7 @@ import { AUTO_PROFILE, type TaskAgent, type TaskSettings } from "../shared/task-
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { agentName, clockTime, esc } from "./tasks-format.js";
+import { agentName, clockTime, esc, shortPath } from "./tasks-format.js";
 import type { TaskSeed } from "./tasks-ui.js";
 import { showToast } from "./toast.js";
 
@@ -27,6 +27,7 @@ export type SupportDeps = {
   /** Hides the settings while `fn` runs, so that the picture shows the screen it is about. */
   behindSettings: <T>(fn: () => Promise<T>) => Promise<T>;
   closeSettings: () => void;
+  openHelp: () => void;
 };
 
 export type SupportUi = { showHelp: () => void; openGuide: () => void; relabel: () => void };
@@ -38,25 +39,63 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
 
   const toolRow = (x: AiTool): string => {
     const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";
+    const at = x.path && (x.own || state === "blocked") ? shortPath(x.path, 2) : "";
     return `<li class="sp-row">
-      <b>${esc(agentName(x.agent))}</b><small>${esc(x.version)}</small>
+      <b>${esc(agentName(x.agent))}</b><small title="${esc(x.path ?? "")}">${esc([x.version, at].filter(Boolean).join(" · "))}</small>
       ${pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
-      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" data-login="${x.agent}">${esc(t("ai.login"))}</button>`}
+      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" data-login="${x.agent}">${esc(t("ai.login"))}</button>`}
+      ${x.own ? `<button type="button" class="ghost tk-btn" data-tool-auto="${x.agent}" title="${esc(t("ai.path.auto.hint"))}">${esc(t("ai.path.auto"))}</button>` : ""}
     </li>`;
   };
   const toolList = (): string =>
-    tools ? `<ul class="sp-list">${tools.map(toolRow).join("")}</ul>` : `<p class="tk-hint">${esc(t("ai.checking"))}</p>`;
+    tools ? `<ul class="sp-list">${tools.map(toolRow).join("")}</ul>${tools.some((x) => !x.installed) ? `<p class="tk-hint">${esc(t(/Win/i.test(navigator.platform) ? "ai.missing.hint.win" : "ai.missing.hint"))}</p>` : ""}` : `<p class="tk-hint">${esc(t("ai.checking"))}</p>`;
 
   /** Buttons of the tool rows, wherever they are shown. */
-  function toolClick(e: Event, close: () => void): boolean {
-    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-install],[data-login]");
+  function toolClick(e: Event, close: () => void, back: () => void): boolean {
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-install],[data-login],[data-tool-path],[data-tool-auto]");
     if (!b) return false;
-    if (b.dataset.install) deps.openExternal(INSTALL_PAGE[b.dataset.install as TaskAgent]);
+    const own = b.dataset.toolPath ?? b.dataset.toolAuto;
+    if (own) void deps.api.setTool(own as TaskAgent, Boolean(b.dataset.toolAuto)).then((r) => {
+      if (r.error) showToast(t("ai.path.bad"), "error", { detail: t("ai.path.bad.detail") });
+      tools = r.tools;
+      paintGuide();
+      paintHelp();
+    });
+    else if (b.dataset.install) deps.openExternal(INSTALL_PAGE[b.dataset.install as TaskAgent]);
     else {
       close();
-      void deps.runInTerminal(LOGIN_COMMAND[b.dataset.login as TaskAgent]).then(() => showToast(t("ai.login.opened"), "info"));
+      const agent = b.dataset.login as TaskAgent;
+      void deps.runInTerminal(LOGIN_COMMAND[agent]).then(() => waitForLogin(agent, back));
     }
     return true;
+  }
+
+  /** Stays until the user is signed in or goes back: a sign-in can also be given up. */
+  let waiting: HTMLElement | null = null;
+  function waitForLogin(agent: TaskAgent, back: () => void): void {
+    waiting?.remove();
+    const el = (waiting = document.createElement("div"));
+    el.className = "sp-signin";
+    el.setAttribute("role", "status");
+    const paint = (text: string): void => {
+      el.innerHTML = `<b>${esc(t("ai.login.of", { name: agentName(agent) }))}</b><p>${esc(t(text))}</p><button type="button" class="ghost tk-btn">${esc(t("ai.login.back"))}</button>`;
+    };
+    const end = (): void => { el.remove(); if (waiting === el) waiting = null; back(); };
+    paint("ai.login.opened");
+    el.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("button")) end(); });
+    document.body.append(el);
+    const until = Date.now() + 10 * 60_000;
+    const look = async (): Promise<void> => {
+      if (waiting !== el) return;
+      if (await deps.api.signedIn(agent).catch(() => false)) {
+        if (waiting !== el) return;
+        showToast(t("ai.login.done", { name: agentName(agent) }), "ok");
+        return end();
+      }
+      if (Date.now() < until) window.setTimeout(() => void look(), 4000);
+      else paint("ai.login.late");
+    };
+    window.setTimeout(() => void look(), 4000);
   }
 
   // ── guide ─────────────────────────────────────────────────────────────
@@ -79,7 +118,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     tools = null;
     paintGuide();
     paintHelp();
-    tools = await deps.api.tools();
+    tools = await deps.api.tools(true);
     if (guideEl) await preferReady();
     paintGuide();
     paintHelp();
@@ -140,7 +179,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   }
 
   async function guideClick(e: Event): Promise<void> {
-    if (toolClick(e, () => { guideEl?.remove(); guideEl = null; })) return; // still open the next time: signing in is not the end of the guide
+    if (toolClick(e, () => { guideEl?.remove(); guideEl = null; }, () => openGuide(STEPS.indexOf("ai")))) return; // still open the next time: signing in is not the end of the guide
     const example = (e.target as HTMLElement).closest<HTMLElement>("[data-example]")?.dataset.example;
     if (example !== undefined) {
       const goal = example === "0" ? "" : t(`guide.first.ex${example}`);
@@ -172,11 +211,11 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     focusGuide();
   }
 
-  function openGuide(): void {
+  function openGuide(step = 0): void {
     if (guideEl) return;
     guideEl = document.createElement("div");
     guideEl.className = "modal-backdrop";
-    g.step = 0;
+    g.step = step;
     guideEl.addEventListener("click", (e) => void guideClick(e));
     guideEl.addEventListener("change", (e) => {
       const el = e.target as HTMLSelectElement;
@@ -329,7 +368,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       });
   });
   helpHost.addEventListener("click", (e) => {
-    if (toolClick(e, deps.closeSettings)) return;
+    if (toolClick(e, deps.closeSettings, deps.openHelp)) return;
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-do]");
     const f = reports.find((x) => x.id === b?.closest<HTMLElement>("[data-report]")?.dataset.report);
     void (async () => {
@@ -364,5 +403,5 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     if (active() && reports.some((r) => r.team)) void deps.api.feedback().then((r) => { reports = r; paintHelp(); });
   });
 
-  return { showHelp: () => void loadHelp(), openGuide, relabel: () => { paintGuide(); paintHelp(); } };
+  return { showHelp: () => void loadHelp(), openGuide: () => openGuide(), relabel: () => { paintGuide(); paintHelp(); } };
 }

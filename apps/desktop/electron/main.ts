@@ -44,6 +44,7 @@ import {
 import {
   createLocalPty,
   detectWindowsShells,
+  forgetLoginPath,
   localShellEnv,
   readProcessCwds,
   type LocalPtyBackend,
@@ -4233,6 +4234,12 @@ app.whenReady().then(async () => {
     locale: () => appSettings.locale,
     log: appLog,
     findTool,
+    pickTool: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile", "showHiddenFiles", "treatPackageAsDirectory"] });
+      return r.canceled ? null : (r.filePaths[0] ?? null);
+    },
+    forgetPath: forgetLoginPath,
+    toolsChanged: () => taskService?.toolsChanged(),
     env: () => ({ ...localShellEnv(), ...process.env }),
     secretsAvailable: () => secrets.available(),
     workFolder: () => path.join(app.getPath("documents"), "Drift"),

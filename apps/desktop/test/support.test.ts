@@ -1,3 +1,4 @@
+import { ownCliPath, setCliPaths } from "../electron/cli-paths";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
@@ -103,11 +104,13 @@ describe("support service", () => {
   let original: string;
   const team = { view: vi.fn(), change: vi.fn() };
   const calls: string[] = [];
+  let picked: string | null = null;
+  let tool: (a: string) => string | null = () => null;
   const start = (edition = CUSTOM) => {
     const handlers = new Map<string, (e: unknown, ...a: any[]) => any>();
     const s = createSupport({
       dataDir: () => path.join(dir, "drift"), edition, originalDir: original, version: "1.0.0", os: "win32", locale: () => "en",
-      log: createLog(() => path.join(dir, "logs")), findTool: () => null, env: () => process.env, secretsAvailable: () => true,
+      log: createLog(() => path.join(dir, "logs")), findTool: (a) => tool(a), pickTool: async () => picked, forgetPath: () => { calls.push("path"); }, toolsChanged: () => { calls.push("changed"); }, env: () => process.env, secretsAvailable: () => true,
       workFolder: () => path.join(dir, "docs", "Drift"), team: team as never, taskCounts: () => ({ done: 2 }), capture: async () => null,
       savePath: async () => path.join(dir, "out.zip"), reveal: () => {}, openLicenses: () => {}, relaunch: () => { calls.push("relaunch"); },
     });
@@ -118,6 +121,9 @@ describe("support service", () => {
     dir = mkdtempSync(path.join(os.tmpdir(), "drift-support-"));
     original = path.join(dir, "original");
     calls.length = 0;
+    picked = null;
+    tool = () => null;
+    setCliPaths({});
     team.change.mockReset().mockReturnValue({ ok: true, waiting: false });
     team.view.mockReset().mockReturnValue({ server: null, user: null, link: { state: "off" }, workspaces: [] });
   });
@@ -133,6 +139,31 @@ describe("support service", () => {
     mkdirSync(path.join(dir, "drift"));
     writeFileSync(path.join(dir, "drift", "settings.json"), "{}");
     expect(start().ask("state").guide).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("takes a tool's program from the user, but only one that answers", async () => {
+    const a = start();
+    tool = (x) => ownCliPath(x as "codex");
+    picked = path.join(dir, "codex");
+    writeFileSync(picked, "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+    expect((await a.ask("tool-path", { agent: "codex" })).error).toBe("not_tool");
+    expect(ownCliPath("codex")).toBeNull();
+    writeFileSync(picked, "#!/bin/sh\necho codex-cli 1.2.3\n", { mode: 0o755 });
+    const r = await a.ask("tool-path", { agent: "codex" });
+    expect(r.tools.find((x: { agent: string }) => x.agent === "codex")).toMatchObject({ installed: true, version: "1.2.3", own: true, path: picked });
+    setCliPaths({});
+    start(); // the next run knows it
+    expect(ownCliPath("codex")).toBe(picked);
+    await a.ask("tool-path", { agent: "codex", clear: true });
+    expect(ownCliPath("codex")).toBeNull();
+  });
+
+  it("looks at the PATH anew when the user checks again and something is missing", async () => {
+    const a = start();
+    await a.ask("tools");
+    expect(calls).not.toContain("path");
+    await a.ask("tools", true);
+    expect(calls).toEqual(["path", "changed"]);
   });
 
   it("copies the original's data without what belongs to the other app", () => {

@@ -4852,6 +4852,7 @@ supportUi = mountSupport(document.getElementById("settings-help")!, {
     if (at) teamPane?.open(at.workspaceId, at.taskId);
   },
   openAiSettings: () => openSettingsModal("tasks"),
+  openHelp: () => openSettingsModal("help"),
   screenName: () => document.querySelector(`.rail-btn[data-nav="${navBeforeSettings}"]`)?.getAttribute("aria-label") ?? navBeforeSettings,
   behindSettings: async (fn) => {
     els.modalSettings.classList.add("hidden");

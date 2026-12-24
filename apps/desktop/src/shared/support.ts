@@ -13,7 +13,7 @@ export const readExternalOff = (v: unknown): ExternalId[] => EXTERNAL.filter((x)
 
 export type LoginState = "in" | "out" | "unknown";
 /** `blocked`: it is there but cannot be started, for example because the organisation does not allow it. */
-export type AiTool = { agent: TaskAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState };
+export type AiTool = { agent: TaskAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean };
 export type HealthItem = { id: "git" | "folder" | "secrets" | "team" | "updates"; ok: boolean; detail: string };
 export type Health = { tools: AiTool[]; items: HealthItem[] };
 

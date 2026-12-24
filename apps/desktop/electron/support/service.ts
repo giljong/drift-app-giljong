@@ -7,17 +7,19 @@ import {
   EXTERNAL, feedbackText, readExternalOff,
   type AiTool, type ExternalId, type Feedback, type FeedbackApp, type FeedbackInput, type FeedbackState, type Health, type HealthItem,
 } from "../../src/shared/support";
-import type { TaskAgent } from "../../src/shared/task-core";
+import { TASK_AGENTS, type TaskAgent } from "../../src/shared/task-core";
 import type { TeamTask } from "../../src/shared/team-sync";
 import type { Edition } from "../edition";
 import type { TeamService } from "../team/service";
-import { answerOf, aiTools } from "./health";
+import { resolveWindowsCli } from "../agent-cli";
+import { setCliPaths } from "../cli-paths";
+import { answerOf, aiTools, loginOf, versionOf } from "./health";
 import { createFeedback } from "./feedback";
 import type { AppLog } from "./log";
 
 /** First-run guide, state of this computer, outside connections and feedback. */
 
-type Saved = { guide?: "open" | "done"; off?: ExternalId[] };
+type Saved = { guide?: "open" | "done"; off?: ExternalId[]; paths?: Partial<Record<TaskAgent, string>> };
 export type SupportState = {
   app: { name: string; version: string; custom: boolean; updates: Edition["updates"]["kind"] };
   /** The guide opens by itself: a new installation that has not been through it. */
@@ -40,6 +42,12 @@ export type SupportDeps = {
   locale: () => string;
   log: AppLog;
   findTool: (agent: TaskAgent) => string | null;
+  /** The user picks the program of an AI tool. */
+  pickTool: () => Promise<string | null>;
+  /** The PATH may have changed since the app started. */
+  forgetPath: () => void;
+  /** Tools or sign-ins may be others than before. */
+  toolsChanged: () => void;
   env: () => NodeJS.ProcessEnv;
   secretsAvailable: () => boolean;
   workFolder: () => string;
@@ -85,7 +93,37 @@ export function createSupport(deps: SupportDeps) {
     };
   }
 
-  const tools = (): Promise<AiTool[]> => aiTools(deps.findTool, deps.env);
+  setCliPaths(saved.paths ?? {});
+  /** `again`: asked for by the user, who may just have installed something. */
+  function tools(again = false): Promise<AiTool[]> {
+    if (again && TASK_AGENTS.some((a) => !deps.findTool(a))) deps.forgetPath();
+    if (again) deps.toolsChanged();
+    return aiTools(deps.findTool, deps.env);
+  }
+  async function signedIn(agent: TaskAgent): Promise<boolean> {
+    const cli = TASK_AGENTS.includes(agent) ? deps.findTool(agent) : null;
+    const yes = Boolean(cli) && (await loginOf(agent, cli!, deps.env())) === "in";
+    if (yes) deps.toolsChanged();
+    return yes;
+  }
+
+  /** A program the user names runs once, only to say its version. */
+  async function setTool(agent: TaskAgent, clear: boolean): Promise<{ tools: AiTool[]; error?: string }> {
+    if (!TASK_AGENTS.includes(agent)) return { tools: await tools(), error: "bad_request" };
+    const { [agent]: _old, ...rest } = saved.paths ?? {};
+    if (clear) save({ paths: rest });
+    else {
+      const picked = await deps.pickTool();
+      if (!picked) return { tools: await tools() };
+      const file = process.platform === "win32" && /\.cmd$/i.test(picked) ? resolveWindowsCli([picked]) : picked;
+      const r = file ? await answerOf(file, ["--version"], deps.env()) : null;
+      if (!file || r?.code !== 0 || !versionOf(r.text)) return { tools: await tools(), error: "not_tool" };
+      save({ paths: { ...rest, [agent]: file } });
+    }
+    setCliPaths(saved.paths ?? {});
+    deps.toolsChanged();
+    return { tools: await tools() };
+  }
 
   async function health(): Promise<Health> {
     const [found, git] = await Promise.all([tools(), answerOf("git", ["--version"], deps.env(), 6000)]);
@@ -176,7 +214,9 @@ export function createSupport(deps: SupportDeps) {
         if (EXTERNAL.includes(p?.id)) save({ off: EXTERNAL.filter((x) => (x === p.id ? p.on !== true : readExternalOff(saved.off).includes(x))) });
         return state();
       });
-      ipc.handle("support:tools", tools);
+      ipc.handle("support:tools", (_e, again?: boolean) => tools(again === true));
+      ipc.handle("support:signed-in", (_e, agent: TaskAgent) => signedIn(agent));
+      ipc.handle("support:tool-path", (_e, p: { agent: TaskAgent; clear?: boolean }) => setTool(p?.agent, p?.clear === true));
       ipc.handle("support:health", health);
       ipc.handle("support:diagnostics", diagnostics);
       ipc.handle("support:capture", async () => (await deps.capture())?.toString("base64") ?? null);
