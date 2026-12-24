@@ -37,6 +37,7 @@ import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
 import { openShareSheet } from "./tasks-share.js";
 import { mountUsageView } from "./tasks-usage.js";
+import { mountTaskViews } from "./tasks-views.js";
 import { showToast } from "./toast.js";
 
 const FOLDER_KEY = "drift.tasks.folder";
@@ -67,6 +68,9 @@ export type TasksUi = {
 export type TasksUiDeps = {
   listHost: HTMLElement;
   stageHost: HTMLElement;
+  viewBar: HTMLElement;
+  viewStage: HTMLElement;
+  boardStage: HTMLElement;
   onBadge: (needsUser: number) => void;
   show: () => void;
   openSettings: () => void;
@@ -391,6 +395,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     open.classList.toggle("hidden", !decisions.length);
     open.innerHTML = `<b>${esc(t("task.dec.title"))}</b><em>${decisions.length}</em>`;
     deps.onBadge(need.length);
+    views.render();
   }
 
   deps.listHost.addEventListener("click", (e) => {
@@ -799,7 +804,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     if (action === "session") {
       const card = (r as { cardId?: string }).cardId;
-      if (card) deps.showSessionCard(card);
+      if (card) {
+        views.show("board");
+        deps.showSessionCard(card);
+      }
     }
     if (action === "archive") {
       dropCards(id);
@@ -836,7 +844,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!x) return;
     ensureCards(x.rootId, true);
     const card = deps.board.findTaskCard(id) ?? deps.board.findTaskCard(x.rootId);
-    if (card) deps.board.focusCard(card.id);
+    if (!card) return;
+    views.show("board");
+    deps.board.focusCard(card.id);
   }
 
   deps.stageHost.addEventListener("click", (e) => {
@@ -897,6 +907,47 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!deps.stageHost.contains(document.activeElement)) return;
     close();
   });
+
+  // ── other views of the same tasks (tasks-views.ts) ────────────────────
+
+  const viewAnswers = wireDecisions(deps.viewStage, api, {
+    taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
+    onSession: (id) => void act("session", id),
+  });
+  const views = mountTaskViews({
+    bar: deps.viewBar,
+    stage: deps.viewStage,
+    board: deps.boardStage,
+    roots,
+    family,
+    asTask,
+    status: (x) => statusOf(asTask(x), tasks.get(x.rootId)),
+    who: profileLabel,
+    decisions: () => decisions,
+    decision: (d) => decisionHtml(d, { showTask: true, draft: viewAnswers.draftOf(d.id) }),
+    ais: () =>
+      (settings?.profiles ?? [])
+        .filter((p) => p.runtime.kind === "local" && agents[p.agent])
+        .map((p) => ({ id: p.id, label: [p.label, p.model].filter(Boolean).join(" · "), use: useText(p), out: signedOut.includes(p.id) })),
+    tokens: (ids) => usageView.tokensOf(ids),
+    selected: () => (drawerOpen && view === "task" ? sel : null),
+    open: (id) => open(id),
+    act: (action, id) => void act(action, id),
+    example(goal) {
+      goalEl.value = goal;
+      growGoal();
+      renderComposer();
+      goalEl.focus();
+      goalEl.setSelectionRange(goal.length, goal.length);
+    },
+  });
+  // Next to an open drawer the views stay readable instead of running under it.
+  const fitViews = (): void => {
+    const w = deps.stageHost.classList.contains("open") && !deps.stageHost.classList.contains("hidden") ? deps.stageHost.offsetWidth + 10 : 0;
+    deps.viewStage.style.marginRight = deps.viewBar.style.marginRight = `${w}px`;
+  };
+  new ResizeObserver(fitViews).observe(deps.stageHost);
+  new MutationObserver(fitViews).observe(deps.stageHost, { attributes: true, attributeFilter: ["class"] });
 
   // ── board cards ───────────────────────────────────────────────────────
 
@@ -1066,6 +1117,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   return {
     setActive(on) {
       active = on;
+      views.setActive(on);
       if (!active) return;
       renderComposer();
       void api.state().then((s) => {
@@ -1074,6 +1126,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         settings = s.settings;
         accounts = s.accounts;
         renderComposer();
+        views.render();
       });
     },
     open,
@@ -1110,6 +1163,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderComposer();
       renderList();
       renderDrawer();
+      views.relabel();
       for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));
     },
     ready,

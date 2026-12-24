@@ -696,6 +696,8 @@ app.innerHTML = `
         <div class="main-stage" id="main-stage">
           <div class="editor-pane hidden" id="editor-pane"></div>
           <div class="main-split hidden" id="main-split" role="separator" aria-orientation="horizontal"></div>
+          <div class="tv-bar hidden" id="task-view-bar"></div>
+          <div class="tv-stage hidden" id="task-view-stage"></div>
           <div class="board-stage" id="board-stage"></div>
           <div class="potomon-stage hidden" id="potomon-stage"></div>
           <div class="inbox-stage hidden" id="inbox-stage"></div>
@@ -4727,6 +4729,9 @@ document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => {
 tasksUi = mountTasksUi({
   listHost: document.getElementById("tasks-list-host")!,
   stageHost: document.getElementById("task-stage")!,
+  viewBar: document.getElementById("task-view-bar")!,
+  viewStage: document.getElementById("task-view-stage")!,
+  boardStage: els.boardStage,
   onBadge: (n) => {
     rail?.setBadge("tasks", n);
     setModeBadge("personal", n);
