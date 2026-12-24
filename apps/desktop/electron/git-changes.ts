@@ -3,6 +3,7 @@
  * what is not, stage/unstage, commit, and an AI-written commit message.
  */
 import { execFile } from "node:child_process";
+import { gitOut } from "./git-worker";
 import fs from "node:fs";
 import path from "node:path";
 import { runClaudePrint } from "./claude-print";
@@ -37,12 +38,7 @@ const DIFF_MAX_BYTES = 256 * 1024;
 const PROMPT_DIFF_BYTES = 24 * 1024;
 
 function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024, input?: string): Promise<string | null> {
-  return new Promise((resolve) => {
-    const child = execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
-      resolve(err ? null : String(out ?? ""))
-    );
-    if (input != null) child.stdin?.end(input);
-  });
+  return gitOut(cwd, args, { maxBuffer, input });
 }
 
 /** `git status --porcelain=v1 -z` → one record per path. A rename carries its old path as the next field. */
@@ -114,11 +110,9 @@ export function buildChanges(
 
 /** Merge in progress? Then MERGE_HEAD exists and MERGE_MSG holds git's prepared message. */
 export async function readMergeState(root: string): Promise<MergeState | undefined> {
-  const [headFile, msgFile] = await Promise.all([
-    git(root, ["rev-parse", "--git-path", "MERGE_HEAD"]),
-    git(root, ["rev-parse", "--git-path", "MERGE_MSG"]),
-  ]);
-  const abs = (p: string | null) => (p ? path.resolve(root, p.trim()) : "");
+  const out = await git(root, ["rev-parse", "--git-path", "MERGE_HEAD", "--git-path", "MERGE_MSG"]);
+  const [headFile, msgFile] = (out ?? "").split(/\r?\n/);
+  const abs = (p: string | undefined) => (p ? path.resolve(root, p) : "");
   const mergeHead = abs(headFile);
   if (!mergeHead || !fs.existsSync(mergeHead)) return undefined;
   let message = "";

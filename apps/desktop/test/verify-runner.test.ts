@@ -24,8 +24,6 @@ function initRepo(dir: string): void {
   const git = (...args: string[]) =>
     execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
   git("init", "-q");
-  git("config", "user.email", "test@example.com");
-  git("config", "user.name", "Test");
   writeFileSync(path.join(dir, "README.md"), "# test\n");
   git("add", ".");
   git("commit", "-q", "-m", "init");

@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import {
   buildChanges,
   cleanMessage,
@@ -98,9 +98,6 @@ describe("working tree flow (real git repo)", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     sh(dir, "init", "-q", "-b", "main");
-    sh(dir, "config", "user.email", "t@example.com");
-    sh(dir, "config", "user.name", "t");
-    sh(dir, "config", "commit.gpgsign", "false");
     writeFileSync(path.join(dir, "a.txt"), "one\n");
     sh(dir, "add", "-A");
     sh(dir, "commit", "-q", "-m", "init");
@@ -140,9 +137,6 @@ describe("working tree flow (real git repo)", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     sh(dir, "init", "-q", "-b", "main");
-    sh(dir, "config", "user.email", "t@example.com");
-    sh(dir, "config", "user.name", "t");
-    sh(dir, "config", "commit.gpgsign", "false");
     writeFileSync(path.join(dir, "a.txt"), "one\n");
     writeFileSync(path.join(dir, "b.txt"), "keep\n");
     writeFileSync(path.join(dir, "c.txt"), "gone\n");
@@ -168,6 +162,20 @@ describe("working tree flow (real git repo)", () => {
     const ch = await readChanges(dir);
     if (!ch.repo) throw new Error("not a repo");
     expect(ch.files.map((f) => [f.path, f.staged?.status, f.unstaged?.status])).toEqual([["a.txt", "M", undefined]]);
+  });
+
+  it("discards cleanly where git writes CRLF (Git for Windows default)", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
+    dirs.push(dir);
+    sh(dir, "init", "-q", "-b", "main");
+    sh(dir, "config", "core.autocrlf", "true");
+    writeFileSync(path.join(dir, "a.txt"), "one\r\n");
+    sh(dir, "add", "-A");
+    sh(dir, "commit", "-q", "-m", "init");
+    writeFileSync(path.join(dir, "a.txt"), "changed\r\n");
+    expect(await discardPaths(dir, ["a.txt"])).toEqual({ ok: true });
+    expect(readFileSync(path.join(dir, "a.txt"), "utf8")).toBe("one\r\n");
+    expect(await readChanges(dir)).toMatchObject({ files: [] });
   });
 
   it("lists untracked files one by one and hides nested repos", async () => {
@@ -217,9 +225,18 @@ describe("merge conflicts in a real repo", () => {
   const dirs: string[] = [];
   afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
+  /** Built once: every git call is a new process, and those are slow on a busy Windows. */
+  let made = "";
+  afterAll(() => rmSync(made, { recursive: true, force: true }));
   function conflicted(): string {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-merge-"));
     dirs.push(dir);
+    made ||= makeConflict();
+    cpSync(made, dir, { recursive: true });
+    return dir;
+  }
+  function makeConflict(): string {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-merge-"));
     const g = (...a: string[]) => execFileSync("git", ["-C", dir, ...a], { stdio: "pipe" });
     g("init", "-q", "-b", "main");
     g("config", "user.email", "t@t");

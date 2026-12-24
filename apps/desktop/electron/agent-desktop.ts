@@ -269,6 +269,8 @@ export function runAgentDesktop(
         env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
+        // The cmd.exe line is quoted above; Node would escape those quotes again and break it.
+        windowsVerbatimArguments: isWindowsScript,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

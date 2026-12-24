@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { FlowDef } from "@drift/core";
 import { createNextStepHost, type NextStepsPayload } from "../electron/next-step-host";
 
@@ -29,34 +29,33 @@ function setup() {
     cardIds: () => ["c1"],
     send: (p) => sent.push(p),
   });
-  const last = async () => {
-    await new Promise((r) => setTimeout(r, 250));
+  /** Runs the step and waits for the suggestion it causes, however long git takes. */
+  const after = async (step: () => void) => {
+    const n = sent.length;
+    step();
+    await vi.waitFor(() => expect(sent.length).toBeGreaterThan(n), { timeout: 4000, interval: 10 });
     return sent[sent.length - 1]!;
   };
-  return { repo, host, sent, last };
+  return { repo, host, after };
 }
 
 describe("next-step host", () => {
   it("walks test -> deploy -> verify and stays quiet once handled", async () => {
-    const { repo, host, last } = setup();
+    const { repo, host, after } = setup();
+    const stop = () => host.onHook({ cardId: "c1", event: "Stop", status: "done" });
     const file = path.join(repo, "a.ts");
     host.onHook({ cardId: "c1", event: "PostToolUse", status: "running", editedFile: file });
     writeFileSync(file, "2");
-    host.onHook({ cardId: "c1", event: "Stop", status: "done" });
-    expect((await last()).picks.map((p) => p.flowId)).toEqual(["t"]);
+    expect((await after(stop)).picks.map((p) => p.flowId)).toEqual(["t"]);
 
     g(repo, "commit", "-qam", "change");
-    host.onHook({ cardId: "c1", event: "Stop", status: "done" });
-    expect((await last()).picks.map((p) => p.flowId)).toEqual(["d", "t"]);
+    expect((await after(stop)).picks.map((p) => p.flowId)).toEqual(["d", "t"]);
 
     await host.feedback({ cardId: "c1", flowId: "d", stage: "deploy", action: "accept" });
-    host.onHook({ cardId: "c1", event: "Stop", status: "done" });
-    expect((await last()).picks).toEqual([]);
+    expect((await after(stop)).picks).toEqual([]);
 
-    host.onFlowEvent({ type: "finished", runId: "r", flowId: "d", status: "done" });
-    expect((await last()).picks.map((p) => [p.flowId, p.stage])).toEqual([["v", "verify"]]);
+    expect((await after(() => host.onFlowEvent({ type: "finished", runId: "r", flowId: "d", status: "done" }))).picks.map((p) => [p.flowId, p.stage])).toEqual([["v", "verify"]]);
 
-    host.onHook({ cardId: "c1", event: "UserPromptSubmit", status: "running" });
-    expect((await last()).picks).toEqual([]);
+    expect((await after(() => host.onHook({ cardId: "c1", event: "UserPromptSubmit", status: "running" }))).picks).toEqual([]);
   });
 });

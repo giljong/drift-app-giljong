@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseLog, parseWorktreeList } from "../electron/git-graph";
 import { MAIN_COLOR, dateGroup, firstParentLine, layoutLanes } from "../src/renderer/git-lanes";
@@ -99,8 +100,8 @@ describe("git graph parsing", () => {
       "worktree /r\nHEAD 1111111\nbranch refs/heads/main\n\nworktree /r.wt/x\nHEAD 2222222\ndetached\n"
     );
     expect(list).toEqual([
-      { path: "/r", head: "1111111", branch: "main" },
-      { path: "/r.wt/x", head: "2222222", branch: null },
+      { path: path.resolve("/r"), head: "1111111", branch: "main" },
+      { path: path.resolve("/r.wt/x"), head: "2222222", branch: null },
     ]);
   });
 });
@@ -125,7 +126,11 @@ describe("commit detail parsing", async () => {
   });
 
   it("names Claude project folders like Claude Code does", () => {
-    expect(claudeProjectDirName("/Users/me/Github/side/drift-app")).toBe("-Users-me-Github-side-drift-app");
+    if (process.platform === "win32") {
+      expect(claudeProjectDirName("C:\\Users\\me\\Github\\01. side\\drift-app")).toBe("C--Users-me-Github-01--side-drift-app");
+    } else {
+      expect(claudeProjectDirName("/Users/me/Github/side/drift-app")).toBe("-Users-me-Github-side-drift-app");
+    }
   });
 
   it("finds the request that led to a commit in a transcript", async () => {

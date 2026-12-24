@@ -45,6 +45,12 @@ describe("buildAgentCommand", () => {
     expect(cmd.endsWith(`'fix the bug'`)).toBe(true);
   });
 
+  it("codex: resume leaves --add-dir out, which would end the CLI at once", () => {
+    const input = { agent: "codex" as const, cliPath: "/bin/codex", hookCommand: HOOK, platform: "darwin" as const, addDirs: ["/x"] };
+    expect(buildAgentCommand(input)).toContain("--add-dir");
+    expect(buildAgentCommand({ ...input, resumeId: SID })).not.toContain("--add-dir");
+  });
+
   it("codex: resume uses the subcommand and keeps the hooks", () => {
     const cmd = buildAgentCommand({
       agent: "codex",
@@ -92,6 +98,16 @@ describe("Windows command lines", () => {
     const cmd = `& node -e 'process.stdout.write(Buffer.from(JSON.stringify(process.argv.slice(1))).toString(''base64''))' -- ${args.map(q).join(" ")}`;
     const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", cmd], { encoding: "utf8" });
     const got = (JSON.parse(Buffer.from(out, "base64").toString("utf8")) as string[]).map((a) => a.trimEnd());
+    expect(got).toEqual(args);
+  });
+
+  it.runIf(process.platform === "win32")("typographic quotes neither end the prompt nor run what follows", () => {
+    const marker = "PWNED";
+    const args = ["검색하면 ‘참가자 N명’으로", `’; Write-Output ${marker}; ‘`, "‚a‛ “b”"];
+    const cmd = `& node -e 'process.stdout.write(Buffer.from(JSON.stringify(process.argv.slice(1))).toString(''base64''))' -- ${args.map(q).join(" ")}`;
+    const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", cmd], { encoding: "utf8" });
+    expect(out).not.toContain(marker);
+    const got = (JSON.parse(Buffer.from(out, "base64").toString("utf8")) as string[]).map((x) => x.trimEnd());
     expect(got).toEqual(args);
   });
 

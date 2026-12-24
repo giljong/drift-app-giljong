@@ -109,7 +109,9 @@ export function quoteForShell(p: string, platform: NodeJS.Platform = process.pla
     if (!hasSpaceOutsideQuotes(arg)) arg += " ";
     arg = arg.replace(/(\\+)$/, "$1$1");
   }
-  return `'${arg.replace(/'/g, "''")}'`;
+  // PowerShell ends the string at a typographic quote too (‘ ’ ‚ ‛): left alone, the
+  // rest of a prompt would run as commands.
+  return `'${arg.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 }
 
 /**
@@ -240,7 +242,8 @@ export function buildAgentCommand(input: AgentCommandInput): string {
     const hooks = !input.hookCommand ? "" : CODEX_HOOK_EVENTS.map(
       (e) => ` -c ${q(`hooks.${e}=${hookValue}`)}`
     ).join("");
-    const addDirs = dirs.map((d) => ` --add-dir ${q(d)}`).join("");
+    // `codex resume` refuses --add-dir and exits; the session keeps what it was started with.
+    const addDirs = input.resumeId ? "" : dirs.map((d) => ` --add-dir ${q(d)}`).join("");
     const head = input.resumeId
       ? `${cli} resume ${q(input.resumeId)}`
       : cli;

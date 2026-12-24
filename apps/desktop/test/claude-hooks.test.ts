@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   extractEditedFile,
@@ -53,7 +54,7 @@ describe("extractEditedFile", () => {
         tool_name: "Edit",
         tool_input: { file_path: "/repo/a.ts" },
       })
-    ).toBe("/repo/a.ts");
+    ).toBe(path.normalize("/repo/a.ts"));
   });
   it("resolves relative paths against cwd", () => {
     expect(
@@ -62,7 +63,7 @@ describe("extractEditedFile", () => {
         cwd: "/repo",
         tool_input: { file_path: "src/b.ts" },
       })
-    ).toBe("/repo/src/b.ts");
+    ).toBe(path.resolve("/repo", "src/b.ts"));
   });
   it("ignores non-edit tools and other events", () => {
     expect(

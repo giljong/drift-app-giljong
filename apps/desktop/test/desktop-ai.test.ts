@@ -28,42 +28,49 @@ function tmp(): string {
 }
 
 /** A fake agent-desktop CLI that logs its argv and prints canned envelopes. */
+/** A stand-in CLI, installed the way npm installs one: a shell script, or a .cmd on Windows. */
 function fakeAgentDesktop(dir: string): { bin: string; log: string } {
-  const bin = path.join(dir, "agent-desktop");
   const log = path.join(dir, "calls.log");
-  const script = `#!/bin/sh
-printf '%s\\n' "$*" >> "${log}"
-cmd="$1"
-if [ "$cmd" = "--headed" ]; then cmd="$2"; fi
-case "$cmd" in
-  status)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"status","data":{"platform":"darwin","permissions":{"accessibility":{"state":"granted"}},"supported_surfaces":["window","menu"]}}'
-    ;;
-  list-apps)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"list-apps","data":{"apps":[{"name":"Notes"}]}}'
-    ;;
-  list-windows)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"list-windows","data":[{"id":"w-1","app_name":"Notes","title":"Notes"}]}'
-    ;;
-  list-surfaces)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"list-surfaces","data":{"surfaces":[{"id":"w-1","type":"window"}]}}'
-    ;;
-  snapshot)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"snapshot","data":{"app":"Notes","snapshot_id":"sabc123","ref_count":2,"complete":true,"tree":{"role":"window","name":"Notes","children":[{"role":"button","name":"New","ref_id":"@sabc123:e1"},{"role":"textfield","name":"Password","ref_id":"@sabc123:e2","states":["secure"]}]}}}'
-    ;;
-  click)
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"click","data":{"action":"click","disposition":{"delivery":"delivered_unverified","retry":"unsafe"}}}'
-    ;;
-  type)
-    cat >/dev/null
-    printf '%s\\n' '{"version":"2.7","ok":true,"command":"type","data":{"action":"type","disposition":{"delivery":"delivered_verified","retry":"unsafe"},"post_state":{"role":"textfield","value":"hello"}}}'
-    ;;
-  *)
-    printf '%s\\n' '{"version":"2.7","ok":false,"command":"'$cmd'","error":{"code":"INVALID_ARGS","message":"unexpected command"}}'
-    ;;
-esac
-`;
-  writeFileSync(bin, script, "utf8");
+  const js = path.join(dir, "fake.cjs");
+  const replies = {
+    status: { data: { platform: "darwin", permissions: { accessibility: { state: "granted" } }, supported_surfaces: ["window", "menu"] } },
+    "list-apps": { data: { apps: [{ name: "Notes" }] } },
+    "list-windows": { data: [{ id: "w-1", app_name: "Notes", title: "Notes" }] },
+    "list-surfaces": { data: { surfaces: [{ id: "w-1", type: "window" }] } },
+    snapshot: {
+      data: {
+        app: "Notes",
+        snapshot_id: "sabc123",
+        ref_count: 2,
+        complete: true,
+        tree: {
+          role: "window",
+          name: "Notes",
+          children: [
+            { role: "button", name: "New", ref_id: "@sabc123:e1" },
+            { role: "textfield", name: "Password", ref_id: "@sabc123:e2", states: ["secure"] },
+          ],
+        },
+      },
+    },
+    click: { data: { action: "click", disposition: { delivery: "delivered_unverified", retry: "unsafe" } } },
+    type: { data: { action: "type", disposition: { delivery: "delivered_verified", retry: "unsafe" }, post_state: { role: "textfield", value: "hello" } } },
+  };
+  writeFileSync(
+    js,
+    `const fs = require("node:fs");
+const argv = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, argv.join(" ") + "\\n");
+const cmd = argv[0] === "--headed" ? argv[1] : argv[0];
+if (cmd === "type") fs.readFileSync(0);
+const hit = ${JSON.stringify(replies)}[cmd];
+console.log(JSON.stringify({ version: "2.7", ok: !!hit, command: cmd, ...(hit || { error: { code: "INVALID_ARGS", message: "unexpected command" } }) }));
+`,
+    "utf8"
+  );
+  const win = process.platform === "win32";
+  const bin = path.join(dir, win ? "agent-desktop.cmd" : "agent-desktop");
+  writeFileSync(bin, win ? `@"${process.execPath}" "${js}" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${js}" "$@"\n`, "utf8");
   chmodSync(bin, 0o755);
   return { bin, log };
 }
