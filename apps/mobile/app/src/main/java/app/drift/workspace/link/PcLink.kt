@@ -22,6 +22,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -63,6 +64,7 @@ class PcLink(
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private var job: Job? = null
     @Volatile private var good: String? = null
+    @Volatile private var stream: Call? = null
     private var fresh = true
 
     fun start() {
@@ -76,8 +78,14 @@ class PcLink(
         _state.update { if (it.conn == Conn.Online || it.conn == Conn.Connecting) it.copy(conn = Conn.Offline) else it }
     }
 
-    /** The network changed or the user is looking: do not wait for the next try. */
+    /** The user is looking: do not wait for the next try. */
     fun kick() { wake.trySend(Unit) }
+
+    /** The network is another one or gone. A connection over the old one says nothing for up to 40 seconds, so it is given up. */
+    fun renew() {
+        stream?.cancel()
+        kick()
+    }
 
     fun change(f: (Pc) -> Pc) {
         pc = f(pc)
@@ -122,6 +130,7 @@ class PcLink(
     private suspend fun listen(address: String, onOpen: () -> Unit) {
         val at = url(address, "events").addQueryParameter("after", pc.alertN.toString()).build()
         val call = http.newCall(Request.Builder().url(at).signed().build())
+        stream = call
         val guard = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
         try {
             call.execute().use { res ->
@@ -139,6 +148,8 @@ class PcLink(
             }
         } finally {
             guard.dispose()
+            // A connection kept for later is as dead as this one when the network has changed.
+            http.connectionPool.evictAll()
         }
     }
 
@@ -195,6 +206,7 @@ class PcLink(
     suspend fun log(id: String): List<Step> = get<Steps>("log", "id" to id).steps
     suspend fun changes(id: String): Changes = get("changes", "id" to id)
     suspend fun diff(id: String, path: String): Diff = get("diff", "id" to id, "path" to path)
+    suspend fun notes(folder: String): Notes = get("memory", "folder" to folder)
     suspend fun usage(): List<Section> = get<Usage>("usage").sections
     suspend fun download(task: String, ref: String, into: File) = send(slow, "file", mapOf("id" to task, "ref" to ref)) { res ->
         into.parentFile?.mkdirs()

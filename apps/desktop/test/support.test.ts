@@ -81,6 +81,13 @@ describe("error log", () => {
     expect(logLine("/home/kim/x", "/home/kim")).toBe("~/x");
   });
 
+  it("is quick with long text that has no spaces", () => {
+    const from = performance.now();
+    expect(logLine(`${"x".repeat(200_000)} kim@corp.example`, "/home/kim")).toHaveLength(1000);
+    expect(logLine("a.kim+x@corp.example, <lee@corp.example>", "/home/kim")).toBe("[mail], <[mail]>");
+    expect(performance.now() - from).toBeLessThan(1000);
+  });
+
   it("does not grow without end", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-log-"));
     const log = createLog(() => dir);

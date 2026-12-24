@@ -1,5 +1,7 @@
 package app.drift.workspace.ui
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -17,9 +19,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -39,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +55,7 @@ import app.drift.workspace.PcView
 import app.drift.workspace.R
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.Decision
+import app.drift.workspace.link.STAGES
 import app.drift.workspace.link.TaskRow
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -79,12 +88,23 @@ fun NoPc(open: (String) -> Unit) = Column(Modifier.fillMaxSize().padding(28.dp),
 fun TaskList(pcs: List<PcView>, selected: String, open: (String) -> Unit) {
     if (pcs.isEmpty()) return NoPc(open)
     var only by rememberSaveable { mutableStateOf("") }
+    var words by rememberSaveable { mutableStateOf("") }
+    var project by rememberSaveable { mutableStateOf("") }
     var archived by rememberSaveable { mutableStateOf(false) }
     val shown = pcs.filter { only.isEmpty() || it.pc.id == only }.ifEmpty { pcs }
-    val rows = shown.flatMap { p -> p.state.snapshot.rows.map { p to it } }.sortedByDescending { it.second.updatedAt }
-    val live = rows.filter { !it.second.finished && !it.second.archived }
-    val done = rows.filter { it.second.finished && it.second.archived == archived }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val every = shown.flatMap { p -> p.state.snapshot.rows.map { p to it } }.sortedByDescending { it.second.updatedAt }
+    val projects = every.filter { !it.second.archived }.map { it.second.project }.filter { it.isNotEmpty() }.distinct()
+    val rows = every.filter { (project !in projects || it.second.project == project) && it.second.matches(words) }
+    val live = rows.filter { !it.second.archived && it.second.at != "finished" }
+    val done = rows.filter { if (archived) it.second.archived else !it.second.archived && it.second.at == "finished" }
+    val card: @Composable (Pair<PcView, TaskRow>) -> Unit = { (p, x) -> TaskCard(p, x, pcs.size > 1, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
+    // The list keeps its place by item, so what comes in above the first one would stay out of sight.
+    val at = rememberLazyListState()
+    DisposableEffect(live.map { it.second.id to it.second.at }, shown.map { it.state.conn }) {
+        if (at.firstVisibleItemIndex == 0 && at.firstVisibleItemScrollOffset == 0) at.requestScrollToItem(0)
+        onDispose { }
+    }
+    LazyColumn(Modifier.fillMaxSize(), at, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pcs.size > 1) item("filter") {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
                 FilterChip(only.isEmpty(), { only = "" }, { Text(stringResource(R.string.all_pcs)) })
@@ -92,17 +112,39 @@ fun TaskList(pcs: List<PcView>, selected: String, open: (String) -> Unit) {
             }
         }
         for (p in shown) if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
-        if (rows.isEmpty()) item("empty") { Hint(stringResource(R.string.no_tasks), Modifier.padding(vertical = 24.dp)) }
-        if (live.isNotEmpty()) item("live") { Text(stringResource(R.string.group_live), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp)) }
-        items(live, { "${it.first.pc.id}/${it.second.id}" }) { (p, x) -> TaskCard(p, x, pcs.size > 1, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
-        if (rows.any { it.second.finished }) item("done") {
+        // Worth its place only once there is something to look through.
+        if (every.size > 6) item("search") {
+            OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth(), placeholder = { Text(stringResource(R.string.search_tasks)) }, singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = { if (words.isNotEmpty()) IconButton({ words = "" }) { Icon(Icons.Default.Clear, stringResource(R.string.clear)) } })
+        }
+        if (projects.size > 1) item("projects") {
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                FilterChip(project !in projects, { project = "" }, { Text(stringResource(R.string.all_projects)) })
+                for (x in projects.take(20)) FilterChip(project == x, { project = if (project == x) "" else x }, { Text(x) })
+            }
+        }
+        if (every.isEmpty()) item("empty") { Hint(stringResource(R.string.no_tasks), Modifier.padding(vertical = 24.dp)) }
+        else if (rows.isEmpty()) item("nothing") { Hint(stringResource(R.string.no_match), Modifier.padding(vertical = 24.dp)) }
+        for (s in STAGES) {
+            val here = live.filter { it.second.at == s }
+            if (here.isEmpty()) continue
+            item("stage-$s") { StageTitle(s, here.size) }
+            items(here, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
+        }
+        if (every.any { it.second.finished }) item("done") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 TextButton({ archived = !archived }) { Text(stringResource(if (archived) R.string.group_done else R.string.group_archived)) }
             }
         }
-        items(done, { "${it.first.pc.id}/${it.second.id}" }) { (p, x) -> TaskCard(p, x, pcs.size > 1, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
+        items(done, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
     }
+}
+
+@Composable
+private fun StageTitle(stage: String, n: Int) = Row(Modifier.padding(top = 8.dp).semantics { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Text(stringResource(when (stage) { "need" -> R.string.group_need; "checking" -> R.string.group_checking; "waiting" -> R.string.group_waiting; else -> R.string.group_live }), style = MaterialTheme.typography.titleSmall, color = if (stage == "need") toneColor("need") else MaterialTheme.colorScheme.onSurface)
+    Hint(n.toString())
 }
 
 @Composable
@@ -115,10 +157,11 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, selected: Boolean, 
             PillView(x.status)
         }
         if (x.note.isNotEmpty()) Text(x.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (x.total > 0 && !x.finished) LinearProgressIndicator({ x.done / x.total.toFloat() }, Modifier.fillMaxWidth(), drawStopIndicator = {})
+        x.qa?.let { PillView(it) }
         val count = if (x.total > 0) stringResource(R.string.subtasks, x.done, x.total) else ""
+        val files = if (x.files > 0) stringResource(R.string.files_n, x.files) else ""
         val wait = if (x.waiting > 0) stringResource(R.string.waiting_n, x.waiting) else ""
-        Text(listOf(wait, x.who, count, x.team, x.project, if (withPc) p.pc.name else "", clock(x.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(listOf(wait, x.who, count, files, x.team, x.project, if (withPc) p.pc.name else "", clock(x.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -126,10 +169,13 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, selected: Boolean, 
 fun DecisionList(pcs: List<PcView>, open: (String) -> Unit) {
     if (pcs.isEmpty()) return NoPc(open)
     val all = pcs.flatMap { p -> p.state.snapshot.decisions.map { p to it } }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (p in pcs) if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
+    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.padding(horizontal = 16.dp)) { for (p in pcs) StaleNote(p) }
+    // Keeps its place when another decision comes in: an answer must not move under the finger.
+    LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (all.isEmpty()) item("none") { Hint(stringResource(if (pcs.any { it.state.conn == Conn.Online }) R.string.no_decisions else R.string.unknown_decisions), Modifier.padding(vertical = 24.dp)) }
         items(all, { "${it.first.pc.id}/${it.second.id}" }) { (p, d) -> DecisionCard(p, d, if (pcs.size > 1) p.pc.name else "") { open("task/${p.pc.id}/${d.taskId}") } }
+    }
     }
 }
 

@@ -4204,6 +4204,10 @@ app.whenReady().then(async () => {
     changed: (view) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("mobile:changed", view);
     },
+    pickFolder: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openDirectory", "createDirectory"] });
+      return r.canceled ? null : (r.filePaths[0] ?? null);
+    },
     settings: (s) => background.set({ keep: s.on && s.background, awake: s.on && s.awake }),
     teamRequest: (workspaceId, taskId, userId) => {
       const team = teamService?.view();

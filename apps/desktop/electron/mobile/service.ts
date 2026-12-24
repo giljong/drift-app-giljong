@@ -1,11 +1,14 @@
 import type { IpcMain } from "electron";
+import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import type { Decision } from "../../src/shared/decisions";
-import { AUTO_PROFILE, isFinished, type Task, type TaskOrigin } from "../../src/shared/task-core";
+import { AUTO_PROFILE, homeOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
 import { decisionTitle } from "../../src/renderer/tasks-format.js";
+import { MEMORY_KINDS } from "../../src/shared/memory";
+import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
@@ -29,6 +32,8 @@ export type MobileDeps = {
   /** Background work and staying awake follow from these settings. */
   settings: (s: { on: boolean; background: boolean; awake: boolean }) => void;
   /** A team task as this computer knows it; a phone only names it. `userId`: who the phone is signed in as. */
+  /** The user picks a folder on this computer; a phone never names one. */
+  pickFolder: () => Promise<string | null>;
   teamRequest: (workspaceId: string, taskId: string, userId: string) => { goal: string; origin: TaskOrigin } | { error: string };
 };
 
@@ -59,6 +64,19 @@ export function shownFiles(tasks: TaskView[]): Set<string> {
   return out;
 }
 
+const QA = ["auto", "always", "off"] as const;
+/** How a new task is handled. What an AI may do without asking is not among these: that stays a choice on this computer. */
+export function optionsOf(raw: unknown): { kind?: WorkKind; worktree?: boolean; policy: Partial<TaskPolicy> } {
+  const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const kind = WORK_KINDS.find((k) => k === o.kind);
+  const qa = QA.find((k) => k === o.qa);
+  return {
+    ...(kind ? { kind } : {}),
+    ...(o.worktree === "true" ? { worktree: true } : {}),
+    policy: { ...(qa ? { qa } : {}), ...(o.confirmResult === "true" || o.confirmResult === "false" ? { confirmResult: o.confirmResult === "true" } : {}) },
+  };
+}
+
 export function createMobileService(deps: MobileDeps) {
   const view = createView(deps.tasks.state);
   const treeOf = (id: string): TaskView[] => {
@@ -67,9 +85,15 @@ export function createMobileService(deps: MobileDeps) {
     return all.filter((x) => x.rootId === root);
   };
   const cwdOf = (q: URLSearchParams): string => treeOf(q.get("id") ?? "").find((x) => x.id === q.get("id"))?.cwd ?? "";
-  /** Folders tasks have run in: a phone picks from these and cannot name another. */
+  /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
   const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> =>
-    [...new Set(tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).map((x) => x.projectDir))].slice(0, 30).map((p) => ({ path: p, name: path.basename(p) }));
+    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).map(homeOf)])].slice(0, 60).map((p) => ({ path: p, name: path.basename(p) }));
+
+  const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
+  const memoryOf = (folder: string): Reply => ({
+    kinds: MEMORY_KINDS.map((k) => ({ id: k, label: t(`task.mem.${k}`) })),
+    notes: deps.tasks.memory.list(folder).map((n) => ({ id: n.id, kind: n.kind, text: n.text, pinned: Boolean(n.pinned), by: n.from === "user" ? t("task.mem.byYou") : t("task.mem.byTask", { id: n.from }) })),
+  });
 
   async function run(cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
     setLocale(deps.locale());
@@ -88,6 +112,17 @@ export function createMobileService(deps: MobileDeps) {
       case "instruct": return deps.tasks.instruct(id, str(args.text), files!) as Reply;
       case "handoff": return deps.tasks.handoff(id, str(args.profileId, 80)) as Reply;
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
+      case "memory": {
+        const folder = str(args.folder, 1000);
+        if (!known(folder)) return { error: "no_folder" };
+        const note = str(args.note, 80);
+        if (note) deps.tasks.memory.edit(folder, note, { ...(typeof args.text === "string" ? { text: str(args.text, 2000) } : {}), ...(args.kind ? { kind: str(args.kind, 20) } : {}), ...(typeof args.pinned === "boolean" ? { pinned: args.pinned } : {}) });
+        else {
+          const r = deps.tasks.memory.add(folder, str(args.kind, 20), str(args.text, 2000), "user");
+          if ("error" in r) return { error: r.error === "empty" ? "empty_goal" : "memory_full" };
+        }
+        return memoryOf(folder);
+      }
       case "share": {
         const x = treeOf(id).find((k) => k.id === id);
         if (x?.origin?.kind !== "team") return { error: "not_found" };
@@ -98,16 +133,16 @@ export function createMobileService(deps: MobileDeps) {
         return deps.tasks.share({ id, channel: "", name: "", text: str(args.text, 40_000), files: list });
       }
       case "create": {
-        const s = deps.tasks.state();
         const folder = str(args.folder, 1000);
-        if (folder && !folders(s.tasks).some((f) => f.path === folder)) return { error: "no_folder" };
+        if (folder && !known(folder)) return { error: "no_folder" };
+        const { kind, worktree, policy } = optionsOf(args.options);
         const profileId = str(args.profileId, 80);
         const team = args.team as { workspaceId?: unknown; taskId?: unknown; userId?: unknown } | undefined;
         const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
         if (req && "error" in req) return req;
         const goal = [req?.goal, str(args.goal).trim()].filter(Boolean).join("\n\n");
         return deps.tasks.begin(
-          { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}) },
+          { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), policy, worktree: Boolean(folder) && worktree === true },
           files!, args.takeOver === true
         );
       }
@@ -131,6 +166,13 @@ export function createMobileService(deps: MobileDeps) {
           profiles: [{ id: AUTO_PROFILE, label: t("task.set.autoPick"), ready: true }, ...view.profiles(s)],
           defaultProfile: s.settings.defaultProfileId,
           folders: folders(s.tasks),
+          // Without choices: a switch.
+          options: [
+            { id: "kind", label: t("task.opt.kind"), value: "", choices: ["", ...WORK_KINDS].map((k) => ({ id: k, label: t(`task.kind.${k || "auto"}`) })) },
+            { id: "qa", label: t("task.opt.qa"), value: s.settings.policy.qa, choices: QA.map((k) => ({ id: k, label: t(`task.opt.qa.${k}`) })) },
+            { id: "confirmResult", label: t("task.opt.confirmResult"), value: String(s.settings.policy.confirmResult), choices: [] },
+            { id: "worktree", label: t("task.opt.worktree"), value: "false", choices: [] },
+          ],
         },
       };
     },
@@ -143,6 +185,11 @@ export function createMobileService(deps: MobileDeps) {
       task: (q) => {
         setLocale(deps.locale());
         return view.detail(q.get("id") ?? "", deps.tasks.shareText) ?? { error: "not_found" };
+      },
+      memory: (q) => {
+        setLocale(deps.locale());
+        const folder = q.get("folder") ?? "";
+        return known(folder) ? memoryOf(folder) : { error: "no_folder" };
       },
       log: async (q) => ({ steps: await deps.tasks.conversation(q.get("id") ?? "") }),
       changes: async (q) => {
@@ -179,7 +226,7 @@ export function createMobileService(deps: MobileDeps) {
   });
 
   // What was already waiting when Drift started is not news.
-  let known: Set<string> | null = null;
+  let waiting: Set<string> | null = null;
   function alert(x: Pick<Task, "id" | "title" | "projectDir">, kind: AlertKind, text: string): void {
     link.alert({ kind, taskId: x.id, title: x.title, text, folder: x.projectDir });
   }
@@ -193,8 +240,8 @@ export function createMobileService(deps: MobileDeps) {
     tasksChanged(): void {
       if (!link.settings().on) return;
       const s = deps.tasks.state();
-      const before = known;
-      known = new Set(s.decisions.map((d) => d.id));
+      const before = waiting;
+      waiting = new Set(s.decisions.map((d) => d.id));
       if (before) {
         setLocale(deps.locale());
         for (const d of s.decisions) {
@@ -213,6 +260,13 @@ export function createMobileService(deps: MobileDeps) {
     registerIpc(ipc: Pick<IpcMain, "handle">): void {
       ipc.handle("mobile:state", () => link.view());
       ipc.handle("mobile:set", async (_e, p: { on?: boolean; background?: boolean; awake?: boolean }) => { await link.set(p ?? {}); apply(); return link.view(); });
+      ipc.handle("mobile:folder", async (_e, p: { remove?: string }) => {
+        const now = link.settings().folders;
+        const add = p?.remove ? null : await deps.pickFolder();
+        await link.set({ folders: p?.remove ? now.filter((f) => f !== p.remove) : add ? [...now, add] : now });
+        link.push();
+        return link.view();
+      });
       ipc.handle("mobile:pair", () => { link.beginPairing(); return link.view(); });
       ipc.handle("mobile:pair-end", () => { link.endPairing(); return link.view(); });
       ipc.handle("mobile:answer", async (_e, p: { id: string; level: string | null }) => {

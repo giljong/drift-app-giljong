@@ -22,7 +22,15 @@ data class TaskRow(
     val folder: String = "", val project: String = "", val done: Int = 0, val total: Int = 0, val waiting: Int = 0,
     val updatedAt: Long = 0, val workedMs: Long = 0, val workingSince: Long = 0,
     val finished: Boolean = false, val archived: Boolean = false, val team: String = "",
-)
+    val stage: String = "", val qa: Pill? = null, val files: Int = 0,
+) {
+    /** An older computer does not say where a task stands. */
+    val at: String get() = stage.ifEmpty { if (waiting > 0) "need" else if (finished) "finished" else "working" }
+    fun matches(words: String): Boolean = "$id $title $note $who $team $project".lowercase().let { all -> words.lowercase().split(' ').filter { it.isNotEmpty() }.all { it in all } }
+}
+
+/** In this order on the first screen: what needs the user, then what runs, then what waits. */
+val STAGES = listOf("need", "working", "checking", "waiting")
 
 @Serializable data class DecisionOption(val id: String, val label: String = "", val detail: String = "", val tone: String = "", val recommended: Boolean = false)
 
@@ -36,6 +44,10 @@ data class Decision(
 
 @Serializable data class Profile(val id: String, val label: String = "", val ready: Boolean = true)
 @Serializable data class Folder(val path: String, val name: String = "")
+/** How a new task is handled; without choices it is a switch. */
+@Serializable data class NewOption(val id: String, val label: String = "", val value: String = "", val choices: List<Choice> = emptyList())
+@Serializable data class Note(val id: String, val kind: String = "", val text: String = "", val pinned: Boolean = false, val by: String = "")
+@Serializable data class Notes(val kinds: List<Choice> = emptyList(), val notes: List<Note> = emptyList())
 @Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "")
 @Serializable data class Choice(val id: String, val label: String = "")
 @Serializable data class Parent(val id: String, val title: String = "")
@@ -78,7 +90,7 @@ data class Alert(val n: Long, val at: Long = 0, val kind: String = "", val taskI
 @Serializable
 data class Snapshot(
     val rows: List<TaskRow> = emptyList(), val decisions: List<Decision> = emptyList(), val profiles: List<Profile> = emptyList(),
-    val defaultProfile: String = "", val folders: List<Folder> = emptyList(), val at: Long = 0,
+    val defaultProfile: String = "", val folders: List<Folder> = emptyList(), val options: List<NewOption> = emptyList(), val at: Long = 0,
 ) {
     /** Adds what a `state` event says; fields it does not name are as before. */
     fun with(change: JsonObject, now: Long): Snapshot {
@@ -91,6 +103,7 @@ data class Snapshot(
             profiles = change["profiles"]?.let { json.decodeFromJsonElement(it) } ?: profiles,
             defaultProfile = change["defaultProfile"]?.let { json.decodeFromJsonElement(it) } ?: defaultProfile,
             folders = change["folders"]?.let { json.decodeFromJsonElement(it) } ?: folders,
+            options = change["options"]?.let { json.decodeFromJsonElement(it) } ?: options,
             at = now,
         )
     }

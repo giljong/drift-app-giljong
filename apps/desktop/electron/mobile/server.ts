@@ -28,7 +28,7 @@ const UPLOAD_KEEP_MS = 24 * 3_600_000;
 const REMEMBER = 500;
 
 type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
-type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
+type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
 export type Reply = Record<string, unknown> | { error: string };
 export type Upload = { name: string; path: string };
 
@@ -57,7 +57,7 @@ export function createLink(deps: LinkDeps) {
   const now = deps.now ?? Date.now;
   const file = (): string => path.join(deps.dir(), "link.json");
   const uploadDir = (): string => path.join(deps.dir(), "uploads");
-  const saved: Saved = { on: false, port: 0, background: true, awake: false, devices: [], log: [], alerts: [], alertN: 0, done: {} };
+  const saved: Saved = { on: false, port: 0, background: true, awake: false, devices: [], folders: [], log: [], alerts: [], alertN: 0, done: {} };
   try {
     Object.assign(saved, JSON.parse(readFileSync(file(), "utf8")));
   } catch { /* first use */ }
@@ -94,7 +94,7 @@ export function createLink(deps: LinkDeps) {
 
   const isOnline = (id: string): boolean => [...streams].some((s) => s.device === id);
   const view = (): MobileView => ({
-    on: saved.on, running: Boolean(server?.listening), problem, port: saved.port, addresses: deps.addresses(), background: saved.background, awake: saved.awake,
+    on: saved.on, running: Boolean(server?.listening), problem, port: saved.port, addresses: deps.addresses(), background: saved.background, awake: saved.awake, folders: saved.folders,
     devices: saved.devices.map(({ hash: _hash, ...d }) => ({ ...d, online: isOnline(d.id) })),
     pairing: pairing && pairing.until > now()
       ? { until: pairing.until, link: pairingLink({ addresses: deps.addresses().map((a) => `${a}:${saved.port}`), pin, code: pairing.code, name: deps.hostName }) }
@@ -413,11 +413,12 @@ export function createLink(deps: LinkDeps) {
 
   return {
     view, push, remove,
-    settings: (): Pick<Saved, "on" | "background" | "awake"> => saved,
+    settings: (): Pick<Saved, "on" | "background" | "awake" | "folders"> => saved,
     start: (): Promise<void> => (saved.on ? start() : Promise.resolve()),
-    async set(p: { on?: boolean; background?: boolean; awake?: boolean }): Promise<void> {
+    async set(p: { on?: boolean; background?: boolean; awake?: boolean; folders?: string[] }): Promise<void> {
       if (typeof p.background === "boolean") saved.background = p.background;
       if (typeof p.awake === "boolean") saved.awake = p.awake;
+      if (p.folders) saved.folders = [...new Set(p.folders)].slice(0, 50);
       if (typeof p.on === "boolean") saved.on = p.on;
       save();
       if (p.on === true) await start();

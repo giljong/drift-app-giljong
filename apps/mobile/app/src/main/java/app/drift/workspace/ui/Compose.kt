@@ -1,5 +1,11 @@
 package app.drift.workspace.ui
 
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.snapshots.SnapshotStateMap
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +47,8 @@ import java.io.File
 /** A new task, kept while the user looks something up elsewhere. Text and files of other apps land here, too. */
 class Draft { var text by mutableStateOf(""); var files by mutableStateOf(emptyList<File>()) }
 
+private val CHOSEN = listSaver<SnapshotStateMap<String, String>, String>({ m -> m.flatMap { listOf(it.key, it.value) } }, { l -> mutableStateMapOf(*l.chunked(2).map { it[0] to it[1] }.toTypedArray()) })
+
 /** `space` and `team`: a task of the team that one of the own AIs is to take. */
 @Composable
 fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team: TeamTask?, done: (String) -> Unit, open: (String) -> Unit) {
@@ -54,7 +62,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     var folder by rememberSaveable(pcId) { mutableStateOf(last.lastFolder) }
     var profile by rememberSaveable(pcId) { mutableStateOf(last.lastProfile) }
     val folderNow = snap.folders.find { it.path == folder }
-    val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile }
+    val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile && it.ready } ?: snap.profiles.find { it.ready }
+    val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf() }
     var words by rememberSaveable { mutableStateOf("") }
     val text = if (team == null) draft.text else words
     fun type(s: String) { if (team == null) draft.text = s else words = s }
@@ -69,6 +78,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 put("goal", JsonPrimitive(text.trim()))
                 folderNow?.let { put("folder", JsonPrimitive(it.path)) }
                 profileNow?.let { put("profileId", JsonPrimitive(it.id)) }
+                if (chosen.isNotEmpty()) put("options", JsonObject(chosen.mapValues { JsonPrimitive(it.value) }))
                 put("files", p.link.uploadAll(draft.files))
                 if (team != null) put("team", JsonObject(mapOf("workspaceId" to JsonPrimitive(space), "taskId" to JsonPrimitive(team.id), "userId" to JsonPrimitive(app.saved.value.team?.user?.id.orEmpty()))))
                 if (over) put("takeOver", JsonPrimitive(true))
@@ -77,6 +87,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 val r = p.link.command("create", args)
                 app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile) }
                 draft.files = emptyList()
+                chosen.clear()
                 type("")
                 done("task/${p.pc.id}/${(r["id"] as JsonPrimitive).content}")
             } catch (e: LinkError) {
@@ -96,6 +107,15 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             Picker(folderNow?.name ?: none, listOf("" to none) + snap.folders.map { it.path to "${it.name}\n${it.path}" }) { folder = it }
         }
         Field(R.string.new_ai) { Picker(profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { it.id to it.label }) { profile = it } }
+        if (snap.options.isNotEmpty()) Fold(stringResource(R.string.new_options), false, "options") {
+            for (o in snap.options) {
+                // A separate worktree needs a folder that has one.
+                if (o.id == "worktree" && folderNow == null) continue
+                val now = chosen[o.id] ?: o.value
+                if (o.choices.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(now == "true", role = Role.Switch) { chosen[o.id] = it.toString() }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(o.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(now == "true", null) }
+                else Column { Hint(o.label); Picker(o.choices.find { it.id == now }?.label.orEmpty(), o.choices.map { it.id to it.label }) { chosen[o.id] = it } }
+            }
+        }
         Hint(stringResource(R.string.new_policy))
         Button({ start(false) }, Modifier.fillMaxWidth(), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
         if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))

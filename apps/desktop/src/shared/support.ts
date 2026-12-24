@@ -83,6 +83,7 @@ export function logLine(text: string, home: string): string {
   // Paths appear with either kind of slash, and doubled inside JSON.
   const parts = home.split(/[\\/]+/).filter(Boolean).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const homeRe = parts.length ? new RegExp(`${home.startsWith("/") ? "/" : ""}${parts.join("[\\\\/]+")}`, "gi") : null;
-  const plain = maskSecrets(homeRe ? text.replace(homeRe, "~") : text).replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, "[mail]");
+  // An address starts where its word starts: looking from every letter takes seconds on long text without spaces.
+  const plain = maskSecrets(homeRe ? text.replace(homeRe, "~") : text).replace(/(?<![\w.+-])[\w.+-]+@[\w-]+\.[\w.-]+/g, "[mail]");
   return plain.replace(/\s*[\r\n]+\s*/g, " ⏎ ").slice(0, 1000);
 }

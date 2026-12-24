@@ -141,6 +141,15 @@ class LinkTest {
         assertEquals(0, seen.count { it.first == "/cmd" })
     }
 
+    @Test fun anotherNetworkMeansAnotherConnectionAtOnce() = runBlocking {
+        val l = link()
+        l.wait(Conn.Online)
+        l.renew()
+        withTimeout(4000) { while (seen.count { it.first == "/events" } < 2) kotlinx.coroutines.delay(20) }
+        l.wait(Conn.Online)
+        Unit
+    }
+
     @Test fun pairs() = runBlocking {
         val at = PairingLink(listOf("127.0.0.1:1", "127.0.0.1:${server.port}"), pin, "c".repeat(20), "Desk")
         val p = Pairing(at, "Phone").run()

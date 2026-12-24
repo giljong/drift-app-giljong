@@ -3,7 +3,7 @@
  * Everything here is worked out from what the engine recorded: no progress is
  * estimated and nothing is drawn beyond now.
  */
-import { isFinished, isQaRole, needsUser, type Task } from "./task-core";
+import { homeOf, isFinished, isQaRole, needsUser, type Task } from "./task-core";
 
 export const STAGES = ["need", "waiting", "working", "checking", "finished"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -25,7 +25,7 @@ export type WorkFilter = { text: string; project: string; ended: boolean };
 export function matches(root: Task, family: Fam, f: WorkFilter): boolean {
   if (root.archived) return false;
   if (!f.ended && isFinished(root.status) && root.status !== "failed") return false;
-  if (f.project && root.projectDir !== f.project) return false;
+  if (f.project && homeOf(root) !== f.project) return false;
   const words = f.text.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const all = family.map((x) => `${x.id} ${x.title} ${x.goal} ${x.worktree?.branch ?? ""}`).join(" ").toLowerCase();

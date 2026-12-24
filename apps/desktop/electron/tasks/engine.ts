@@ -67,6 +67,7 @@ import {
   type WaitReason,
   type Worker,
   untangled,
+  homeOf,
 } from "../../src/shared/task-core";
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
@@ -412,7 +413,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function startPrompt(t: Task): string {
     const settings = deps.settings();
     const root = rootOf(t);
-    const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(root.projectDir, `${root.goal}\n${t.goal}`) ?? []) : [];
+    const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(homeOf(root), `${root.goal}\n${t.goal}`) ?? []) : [];
     const files = root.attachments ?? [];
     if (t.role === "lead") {
       const team =
@@ -458,7 +459,7 @@ export function createTaskEngine(deps: EngineDeps) {
       busy[key] = (busy[key] ?? 0) + 1;
     }
     const history = [...tasks.values()]
-      .filter((t) => t.id === t.rootId && t.projectDir === project && (t.status === "done" || t.status === "failed"))
+      .filter((t) => t.id === t.rootId && homeOf(t) === project && (t.status === "done" || t.status === "failed"))
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((t) => ({ profileId: t.profileId, kind: t.kind ?? ("dev" as const), ok: t.status === "done" && t.qa.at(-1)?.verdict !== "fail" }));
     const best = chooseProfile(
@@ -1022,7 +1023,10 @@ export function createTaskEngine(deps: EngineDeps) {
       }
       t.worktree = { path: r.path, branch };
       t.cwd = r.path;
-      if (t.role === "lead") t.projectDir = r.path;
+      if (t.role === "lead") {
+        t.home = t.projectDir;
+        t.projectDir = r.path;
+      }
     }
     if (t.role === "lead" && !t.baseline) {
       try {
@@ -1204,7 +1208,7 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     const role = qaRole(kind);
-    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, root.projectDir);
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, homeOf(root));
     const id = old?.id ?? `${root.id}.Q${QA_KINDS.indexOf(kind) + 1}`;
     const dir = deps.taskDir(id);
     const goal = qaBrief(id, {
@@ -1389,7 +1393,7 @@ export function createTaskEngine(deps: EngineDeps) {
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
       for (const it of parsed.items) {
-        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, t.projectDir, { profileId: it.profileId, agent: it.agent });
+        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, homeOf(t), { profileId: it.profileId, agent: it.agent });
         const child = newTask(
           {
             id: ids.get(it.key)!,
@@ -1521,7 +1525,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const text = cleanText(a.text, 500);
       if (!text) return { error: "text is required" };
       if (!deps.settings().memory || !deps.remember) return { text: "Project notes are turned off. Go on." };
-      const r = deps.remember(rootOf(t).projectDir, a.kind, text, t.rootId);
+      const r = deps.remember(homeOf(rootOf(t)), a.kind, text, t.rootId);
       if ("error" in r) return r;
       log(t, "remembered", text);
       return { text: "Noted for later tasks." };

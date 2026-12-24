@@ -66,4 +66,10 @@ class RulesTest {
             listOf(Md.Heading(1, "Title"), Md.Para("line 1\nline 2"), Md.Item("•", 0, "a"), Md.Item("1.", 1, "b"), Md.CodeBlock("# no heading"), Md.CodeBlock("| a | b |\n| 1 | 2 |"), Md.Para("end")), m,
         )
     }
+
+    @Test fun `a task is found by any of its words and sorted by what the computer says`() {
+        val row = app.drift.workspace.link.TaskRow("T1", title = "쿠폰 적용 추가", who = "Codex", project = "shop-web")
+        assertEquals(listOf(true, true, false), listOf("쿠폰 shop", "", "쿠폰 billing").map(row::matches))
+        assertEquals(listOf("working", "need", "finished", "checking"), listOf(row, row.copy(waiting = 1), row.copy(finished = true), row.copy(waiting = 1, stage = "checking")).map { it.at })
+    }
 }

@@ -7,12 +7,13 @@
 | 이 문서 | 현재 상태, 미검증 항목, 알려진 결함, 환경 설정, 다음 순서 |
 | [PROGRESS.md](PROGRESS.md) | 요구사항 기준, 설계 결정과 이유, 코드 위치, 단계별 검증 기록 |
 | [PERFORMANCE.md](PERFORMANCE.md) | 터미널 성능 측정과 엔진 판단(#4) |
+| [FEATURES.md](FEATURES.md) | 업무 화면의 원칙, PC·Android 기능 지원표, 참고 제품(#1) |
 | [BETA.md](BETA.md) | 데스크톱 베타의 설치·업데이트·외부 연결·빌드 |
 | [apps/server/README.md](../../apps/server/README.md) | 협업 서버의 설치·설정·SSO·백업·장애 대응 |
 | [apps/mobile/README.md](../../apps/mobile/README.md) | Android 앱의 설치·연결·빌드·서명 |
 | [CLAUDE.md](../../CLAUDE.md) | 이 저장소에서 지킬 규칙. 먼저 따른다 |
 
-**새 세션이 처음 할 일:** [7. macOS 설정](#7-macos-설정-실행-빌드)대로 설치하고 검증을 통과시킨 뒤, [11. 다음 작업 순서](#11-다음-작업-순서-이슈-10)의 1번부터 시작한다. 4차는 아직 시작하지 않았다.
+**새 세션이 처음 할 일:** [7. macOS 설정](#7-macos-설정-실행-빌드)대로 설치하고 검증을 통과시킨 뒤, [11. 다음 작업 순서](#11-다음-작업-순서-이슈-10)의 1번부터 이어 간다. 4차의 #4와 #1은 마쳤다.
 
 ## 1. 현재 상태
 
@@ -267,8 +268,8 @@ Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가
 | 순서 | 할 일 | 지금 있는 것 | 남은 것 |
 | --- | --- | --- | --- |
 | 1 | **3차 완료 확인** | 구현과 푸시, Windows 검증 | macOS 실행, 가능하면 실제 Android 연결. 7장과 8장 |
-| 2 | **4차 선행 [#4](https://github.com/giljong/drift-app-giljong/issues/4)** 터미널 성능 | xterm.js 6 기본 렌더러(WebGL 애드온 없음). `src/renderer/main.ts`, `packages/host-local` | 터미널 1/5/10/20개 기준 측정이 먼저. 효과가 없으면 분석만으로 끝낸다. 엔진 교체는 사용자 승인 필요 |
-| 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 업무 목록, 결정 카드, 사용량, 자유 배치 보드 | 대시보드·칸반·리스트·타임라인 등 보기 전환. 같은 업무 데이터를 쓴다 |
+| 2 | **4차 선행 [#4](https://github.com/giljong/drift-app-giljong/issues/4)** 터미널 성능 | xterm.js 6 기본 렌더러(WebGL 애드온 없음). `src/renderer/main.ts`, `packages/host-local` | **마침.** 엔진은 그대로 두었다. [PERFORMANCE.md](PERFORMANCE.md) |
+| 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 보기 여섯 개, 휴대폰의 단계별 목록·옵션·프로젝트 기억 | **구현과 에뮬레이터 확인을 마침.** 실제 휴대폰은 5장. [FEATURES.md](FEATURES.md) |
 | 4 | **온보딩** | 시작 안내, CLI 설치·로그인·실행 차단 구분, 공식 설치 안내 (`support-ui.ts`, `electron/support/health.ts`) | 이슈의 기준과 대조: 실행 경로 직접 지정, 로그인 취소와 PATH 오류 안내, 새 사용자 환경 검증 |
 | 5 | **웹 Live Preview** | PC의 웹 카드 | 업무별 URL 연결, HMR 확인, Android 화면. 휴대폰 연결은 지금 개발 서버를 중계하지 않는다. 안전하지 않으면 PC만 하고 #5로 넘긴다 |
 | 6 | **외부 네트워크 원격 관제** (베타 필수) | 앱의 연결 방식과 Tailscale 안내 | 실제 휴대폰과 모바일 데이터로 전체 흐름 검증 |

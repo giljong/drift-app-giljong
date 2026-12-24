@@ -375,6 +375,8 @@ export type Task = {
   cwd: string;
   /** Folder of the project (children may work in a worktree of it). */
   projectDir: string;
+  /** The user's folder, when the task got a worktree of its own instead. */
+  home?: string;
   workspace: "shared" | "worktree";
   worktree?: { path: string; branch: string };
   dependsOn: string[];
@@ -437,6 +439,8 @@ export const isFinished = (s: TaskStatus): boolean =>
   s === "done" || s === "failed" || s === "cancelled";
 
 /** Nothing more will happen on its own. */
+/** The project a task belongs to for the user: a worktree is not a project of its own. */
+export const homeOf = (t: Pick<Task, "projectDir" | "home">): string => t.home ?? t.projectDir;
 export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blocked";
 
 /** Occupies one of the parallel session slots. */

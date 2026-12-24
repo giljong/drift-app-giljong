@@ -1,16 +1,17 @@
 import { X509Certificate } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fingerprint, makeCertificate } from "../electron/mobile/cert";
 import { createLink, type Link, type LinkDeps } from "../electron/mobile/server";
-import { shownFiles } from "../electron/mobile/service";
-import { decisionView } from "../electron/mobile/view";
+import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
+import { createView, decisionView } from "../electron/mobile/view";
+import { normalizeSettings } from "../src/shared/task-core";
 import { isOwnNetwork, mayDo, pairingLink } from "../src/shared/mobile";
 import type { Decision } from "../src/shared/decisions";
-import type { TaskView } from "../electron/tasks/service";
+import type { TasksState, TaskView } from "../electron/tasks/service";
 
 let dir = "";
 let link: Link;
@@ -324,6 +325,58 @@ describe("what a phone sees", () => {
     const v = decisionView(d);
     expect(v.options.map((o) => o.id)).toEqual(["allow"]);
     expect(v.note).not.toBe("");
+  });
+});
+
+describe("new work and project notes from a phone", () => {
+  it("takes known options only, and never how much an AI may do", () => {
+    expect(optionsOf({ kind: "document", qa: "always", confirmResult: "true", worktree: "true", permission: "auto", decisions: "auto" })).toEqual({ kind: "document", worktree: true, policy: { qa: "always", confirmResult: true } });
+    expect(optionsOf({ kind: "x", qa: "none", worktree: true })).toEqual({ policy: {} });
+    expect(optionsOf(null)).toEqual({ policy: {} });
+  });
+
+  it("stays in folders the user opened or a task has run in", async () => {
+    const opened = mkdtempSync(path.join(os.tmpdir(), "drift-open-"));
+    const notes: Array<{ dir: string; text: string }> = [];
+    const began: Array<Record<string, unknown>> = [];
+    const ipc = new Map<string, (e: unknown, p?: unknown) => unknown>();
+    const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], accounts: {}, decisions: [] } as unknown as TasksState;
+    link.dispose();
+    const service = createMobileService({
+      dataDir: () => dir, secrets: { available: () => true, get: (n: string) => keys.get(n) ?? "", set: (n: string, v: string) => { keys.set(n, v); return true; } } as never,
+      tasks: {
+        state: () => state,
+        begin: async (input: Record<string, unknown>) => { began.push(input); return { ok: true, id: "T-1" }; },
+        memory: { list: (d: string) => notes.filter((n) => n.dir === d).map((n) => ({ id: "n", kind: "rule", text: n.text, at: 1, from: "user" })), add: (d: string, _k: unknown, text: string) => { notes.push({ dir: d, text }); return { ok: true }; }, edit: () => [] },
+      } as unknown as MobileDeps["tasks"],
+      hostName: "PC", appVersion: "1", locale: () => "en", changed: () => undefined, settings: () => undefined, teamRequest: () => ({ error: "team_unknown" }), pickFolder: async () => opened,
+    });
+    service.registerIpc({ handle: (n: string, f: never) => void ipc.set(n, f) } as never);
+    const ask = (n: string, p?: unknown): Promise<unknown> => Promise.resolve(ipc.get(n)!(null, p));
+    mkdirSync(path.join(dir, "mobile"));
+    writeFileSync(path.join(dir, "mobile", "link.json"), JSON.stringify({ port: 20_000 + Math.floor(Math.random() * 20_000) }));
+    await ask("mobile:set", { on: true });
+    link = { view: service.view, dispose: service.dispose, beginPairing: () => void ask("mobile:pair"), answer: (id: string, level: string) => void ask("mobile:answer", { id, level }) } as unknown as Link;
+    const token = await pair();
+    let n = 0;
+    const cmd = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => (await call("POST", "/cmd", { token, body: { id: ID(++n), cmd: name, args } })).body;
+    expect(await cmd("memory", { folder: opened, text: "x", kind: "rule" })).toEqual({ error: "no_folder" });
+    expect(await cmd("create", { goal: "g", folder: opened })).toEqual({ error: "no_folder" });
+    await ask("mobile:folder", {});
+    expect(service.view().folders).toEqual([opened]);
+    expect(await cmd("memory", { folder: opened, text: "Use tabs", kind: "rule" })).toMatchObject({ notes: [{ text: "Use tabs", pinned: false }] });
+    expect(await cmd("create", { goal: "g", folder: opened, options: { qa: "always", worktree: "true", permission: "auto" } })).toMatchObject({ ok: true });
+    expect(began).toEqual([{ goal: "g", cwd: opened, policy: { qa: "always" }, worktree: true }]);
+    await ask("mobile:folder", { remove: opened });
+    expect((await call("GET", `/memory?folder=${encodeURIComponent(opened)}`, { token })).body).toEqual({ error: "no_folder" });
+  });
+
+  it("puts a task whose part waits for the user first and says what it waits for", () => {
+    const task = (o: object): TaskView => ({ id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "delegated", session: "idle", sessions: [], dependsOn: [], qa: [], events: [], activeMs: 0, updatedAt: 1, ...o }) as unknown as TaskView;
+    const s = { tasks: [task({}), task({ id: "T2", role: "implement", status: "waiting", waitingFor: "question" })], settings: normalizeSettings({}), decisions: [] } as unknown as TasksState;
+    const [row] = createView(() => s).rows(s);
+    expect(row).toMatchObject({ id: "T1", stage: "need", status: { tone: "need" }, files: 0, total: 1 });
+    expect(row).not.toHaveProperty("qa");
   });
 });
 

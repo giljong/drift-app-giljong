@@ -15,6 +15,7 @@ import {
   type TaskSession,
   type TokenCount,
   type UsageRow,
+  homeOf,
 } from "../../src/shared/task-core";
 
 type Entry = TokenCount & { at: number; model: string };
@@ -204,7 +205,7 @@ export function createUsageReader() {
                 day,
                 taskId: t.id,
                 rootId: t.rootId,
-                project: root.projectDir,
+                project: homeOf(root),
                 agent: s.agent,
                 model: e.model,
                 profileId: s.profileId ?? t.profileId,

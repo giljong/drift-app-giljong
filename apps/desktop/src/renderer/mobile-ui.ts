@@ -5,7 +5,7 @@ import { LEVELS, type Level, type MobileView } from "../shared/mobile.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { clockTime, esc } from "./tasks-format.js";
+import { clockTime, esc, shortPath } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export type MobileUi = { show: () => void };
@@ -44,8 +44,12 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
           : !x.addresses.length ? `<p class="sp-note">${esc(t("mb.noAddress"))}</p>` : asked ? "" : `<div class="sp-actions"><button type="button" class="tk-btn" data-do="add">${icons.phone(13)} ${esc(t("mb.add"))}</button></div>`}
         ${x.addresses.length ? `<p class="tk-hint">${esc(t("mb.addresses", { list: x.addresses.map((a) => `${a}:${x.port}`).join(", ") }))}</p>` : ""}
       </section>
+      <section><h3>${esc(t("mb.folders"))}</h3>
+        ${x.folders.length ? `<ul class="sp-list">${x.folders.map((f) => `<li class="sp-row" data-folder="${esc(f)}"><b title="${esc(f)}">${esc(shortPath(f, 3))}</b><button type="button" class="icon ghost" data-do="folder-off" title="${esc(t("mb.folders.off"))}" aria-label="${esc(t("mb.folders.off"))}">${icons.close(12)}</button></li>`).join("")}</ul>` : ""}
+        <p class="tk-hint">${esc(t("mb.folders.hint"))}</p><div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="folder">${icons.folderPlus(13)} ${esc(t("mb.folders.add"))}</button></div>
+      </section>
       <section>${check("data-background", x.background, t("mb.background"), t(/Mac/i.test(navigator.platform) ? "mb.background.hint.mac" : "mb.background.hint"))}${check("data-awake", x.awake, t("mb.awake"))}</section>` : ""}
-      ${x.log.length ? `<details><summary><h3>${esc(t("mb.log"))}</h3></summary><ul class="sp-list">${x.log.map((l) => `<li class="sp-row"><b>${esc(what(l.what))}${l.task ? ` ${esc(l.task.split(":")[0]!)}` : ""}</b><small>${esc(l.device)} · ${esc(clockTime(l.at))}${l.ok || l.what === "refused" ? "" : ` · ${esc(t("mb.log.failed"))}`}</small></li>`).join("")}</ul></details>` : ""}`;
+      ${x.log.length ? `<details><summary><b>${esc(t("mb.log"))}</b></summary><ul class="sp-list">${x.log.map((l) => `<li class="sp-row"><b>${esc(what(l.what))}${l.task ? ` ${esc(l.task.split(":")[0]!)}` : ""}</b><small>${esc(l.device)} · ${esc(clockTime(l.at))}${l.ok || l.what === "refused" ? "" : ` · ${esc(t("mb.log.failed"))}`}</small></li>`).join("")}</ul></details>` : ""}`;
     window.clearTimeout(timer);
     // A code past its time goes from the screen by itself.
     if (x.pairing) timer = window.setTimeout(() => void api.state().then(take), Math.max(500, x.pairing.until - Date.now() + 200));
@@ -71,6 +75,8 @@ export function mountMobile(host: HTMLElement, api: MobileBridge): MobileUi {
     const ask = v.ask;
     switch (el.dataset.do) {
       case "add": return void api.pair().then(take);
+      case "folder": return void api.addFolder().then(take);
+      case "folder-off": return void api.removeFolder(el.closest<HTMLElement>("[data-folder]")!.dataset.folder!).then(take);
       case "end": return void api.endPairing().then(take);
       case "copy": return void navigator.clipboard.writeText(v.pairing?.link ?? "").then(() => showToast(t("mb.copied"), "ok"));
       case "allow": return void (ask && api.answer(ask.id, host.querySelector<HTMLSelectElement>("[data-ask-level]")!.value as Level).then(take));

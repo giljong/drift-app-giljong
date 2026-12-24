@@ -24,6 +24,7 @@ import { AUTO_PROFILE,
   type TaskOrigin,
   type TaskPolicy,
   type TaskSettings,
+  homeOf,
 } from "../shared/task-core.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
@@ -448,7 +449,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const sayEl = d<HTMLTextAreaElement>("[data-say-text]");
   const usageView = mountUsageView({ api, tasks: () => [...tasks.values()], settings: () => settings, limits: deps.limits });
 
-  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...roots().map((r) => r.projectDir)])]);
+  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...roots().map(homeOf)])]);
   memoryView.wire(bodyEl);
   wireOutputs(bodyEl, api, () => sel);
   const answers = wireDecisions(bodyEl, api, {
@@ -1026,6 +1027,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function apply(p: TasksChange): void {
     accounts = p.accounts;
     decisions = p.decisions;
+    if (signedOut.join() !== p.signedOut.join()) {
+      signedOut = p.signedOut;
+      renderComposer();
+    }
     for (const r of p.roots) {
       const before = tasks.get(r.id)?.status;
       for (const id of family(r.id).map((x) => x.id)) if (!r.tasks.some((x) => x.id === id)) tasks.delete(id);

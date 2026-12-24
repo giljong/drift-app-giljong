@@ -17,6 +17,7 @@ export const COMMANDS = {
   handoff: "full",
   propose: "full",
   share: "full",
+  memory: "full",
 } as const satisfies Record<string, Level>;
 export type Command = keyof typeof COMMANDS;
 export const mayDo = (level: Level, c: Command): boolean => LEVELS.indexOf(level) >= LEVELS.indexOf(COMMANDS[c]);
@@ -58,6 +59,8 @@ export type MobileView = {
   /** Keep the computer awake while tasks run. */
   awake: boolean;
   devices: MobileDevice[];
+  /** Folders the user opened to phones here, besides those tasks have run in. */
+  folders: string[];
   /** A QR code on screen, until it is used or too old. */
   pairing: { link: string; until: number } | null;
   /** A phone that scanned it and waits for the user's yes. */

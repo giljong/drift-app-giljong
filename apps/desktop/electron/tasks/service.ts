@@ -59,7 +59,7 @@ export type TasksState = {
   decisions: Decision[];
 };
 
-export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[] };
+export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[] };
 
 /** `cwd` may be left out: the task then gets a folder of its own in the user's documents. */
 export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[]; /** Take a team task over from another person's AI. */ takeOver?: boolean };
@@ -246,11 +246,7 @@ export function createTaskService(deps: Deps) {
     },
     changed: (rootIds) => {
       deps.team.noteTasks(rootIds.flatMap((id) => engine.get(id) ?? []), (t) => AGENT_NAMES[t.agent]);
-      deps.send("tasks:changed", {
-        roots: rootIds.map((id) => ({ id, tasks: engine.family(id).map(view) })),
-        accounts: engine.accounts(),
-        decisions: engine.decisions(),
-      } satisfies TasksChange);
+      tell(rootIds);
     },
     open: (req) =>
       new Promise((resolve) => {
@@ -262,7 +258,9 @@ export function createTaskService(deps: Deps) {
         opening.set(reqId, (r) => {
           clearTimeout(timer);
           opening.delete(reqId);
-          resolve(r);
+          // The two causes the user can put right are named instead of "could not open".
+          const cause = !existsSync(req.cwd) ? "folder_gone" : !deps.agentInstalled(req.agent) ? "no_cli" : "";
+          resolve("error" in r && cause ? { error: cause } : r);
         });
         const payload: TaskOpenRequest = { ...req, reqId };
         if (!deps.send("tasks:open", payload)) {
@@ -508,6 +506,16 @@ export function createTaskService(deps: Deps) {
     }
   }
 
+  function tell(rootIds: string[]): void {
+    deps.send("tasks:changed", {
+      roots: rootIds.map((id) => ({ id, tasks: engine.family(id).map(view) })),
+      accounts: engine.accounts(),
+      decisions: engine.decisions(),
+      signedOut: signedOut(),
+    } satisfies TasksChange);
+  }
+  const signedOut = (): string[] => settings.profiles.filter(isOut).map((p) => p.id);
+
   /** A folder in the user's documents, named after the day and the work. */
   /** The first words of the request, whole words only: "분기 매출 보고서", not a name cut mid-word. */
   function shortName(goal: string): string {
@@ -578,7 +586,7 @@ export function createTaskService(deps: Deps) {
     settings,
     services: services(),
     agents: agentsInstalled(),
-    signedOut: settings.profiles.filter(isOut).map((p) => p.id),
+    signedOut: signedOut(),
     accounts: engine.accounts(),
     decisions: engine.decisions(),
   });
@@ -641,9 +649,13 @@ export function createTaskService(deps: Deps) {
   }
   function checkSignIns(olderThan = 30_000): Promise<void> {
     if (Date.now() - checked.at < olderThan) return checked.done;
+    const before = [...out].sort().join();
     const done = Promise.all(
       TASK_AGENTS.filter((a) => deps.agentInstalled(a)).map(async (a) => ((await deps.signedOut(a).catch(() => false)) ? out.add(a) : out.delete(a)))
-    ).then(() => undefined);
+    ).then(() => {
+      // Asked in the background: the window and the phone may already show the old answer.
+      if ([...out].sort().join() !== before) tell([]);
+    });
     checked = { at: Date.now(), done };
     return done;
   }
@@ -725,6 +737,7 @@ export function createTaskService(deps: Deps) {
     /** A file of the task by the name its AI gave it; nothing else of this computer. */
     file: evidencePath,
     usage: (): Promise<TaskUsage> => usage.collect(engine.list()),
+    memory: { list: memory.list, add: memory.add, edit: memory.edit },
     conversation: (id: string): Promise<Step[]> => { const s = engine.get(id)?.sessions.at(-1); return s ? conversation(s) : Promise.resolve([]); },
   };
 

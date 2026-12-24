@@ -71,6 +71,7 @@ import app.drift.workspace.ui.Hint
 import app.drift.workspace.ui.LOCK_WITH
 import app.drift.workspace.ui.LogScreen
 import app.drift.workspace.ui.NewTask
+import app.drift.workspace.ui.NotesScreen
 import app.drift.workspace.ui.PairScreen
 import app.drift.workspace.ui.SettingsScreen
 import app.drift.workspace.ui.TaskList
@@ -189,7 +190,7 @@ class MainActivity : FragmentActivity() {
             val n = when (t) { "decisions" -> waiting; "team" -> news; else -> 0 }
             BadgedBox({ if (n > 0) Badge { Text(n.toString()) } }) { Icon(when (t) { "tasks" -> Icons.AutoMirrored.Filled.List; "decisions" -> Icons.Default.Notifications; "team" -> Icons.Default.Person; else -> Icons.Default.Settings }, null) }
         }
-        val title: @Composable (String) -> String = { p -> stringResource(when (p.substringBefore('/')) { "tasks" -> R.string.tab_tasks; "decisions" -> R.string.tab_decisions; "team", "teamtask" -> R.string.tab_team; "settings" -> R.string.tab_settings; "new" -> R.string.new_task; "pair" -> R.string.add_pc; "licenses" -> R.string.licenses; "usage" -> R.string.usage; "log" -> R.string.conversation; "changes" -> R.string.changes; else -> R.string.task }) }
+        val title: @Composable (String) -> String = { p -> stringResource(when (p.substringBefore('/')) { "tasks" -> R.string.tab_tasks; "decisions" -> R.string.tab_decisions; "team", "teamtask" -> R.string.tab_team; "settings" -> R.string.tab_settings; "new" -> R.string.new_task; "pair" -> R.string.add_pc; "licenses" -> R.string.licenses; "usage" -> R.string.usage; "log" -> R.string.conversation; "changes" -> R.string.changes; "notes" -> R.string.notes; else -> R.string.task }) }
         Row(Modifier.fillMaxSize()) {
             if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) }
             Scaffold(
@@ -221,12 +222,13 @@ class MainActivity : FragmentActivity() {
             "settings" -> SettingsScreen(app, pcs, open)
             "licenses" -> LicensesScreen()
             "pair" -> key(pairLink) { PairScreen(app, pairLink) { go("tasks") } }
-            "new" -> { val s = p.getOrNull(1).orEmpty(); NewTask(app, pcs, draft, s, app.team.state.value.spaces.find { it.id == s }?.tasks?.find { it.id == p.getOrNull(2) }, { go("tasks"); go(it) }, open) }
+            "new" -> { val s = p.getOrNull(1).orEmpty(); val team by app.team.state.collectAsStateWithLifecycle(); NewTask(app, pcs, draft, s, team.spaces.find { it.id == s }?.tasks?.find { it.id == p.getOrNull(2) }, { go("tasks"); go(it) }, open) }
             else -> if (pc == null) Hint(stringResource(R.string.pc_gone), Modifier.padding(16.dp)) else when (p[0]) {
                 "task" -> TaskScreen(pc, p[2], open)
                 "log" -> LogScreen(pc, p[2])
                 "changes" -> ChangesScreen(pc, p[2])
                 "usage" -> UsageScreen(pc)
+                "notes" -> NotesScreen(pc, Uri.decode(p[2]))
             }
         }
     }

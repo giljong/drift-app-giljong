@@ -5,7 +5,7 @@
  */
 import type { TaskAction, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
-import { isFinished, isQaRole, needsUser, type Task } from "../shared/task-core.js";
+import { homeOf, isFinished, isQaRole, needsUser, type Task } from "../shared/task-core.js";
 import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter } from "../shared/task-views.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -119,8 +119,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(title)}</b><small>${sub}</small></span></button>${side}</li>`;
     const sec = (title: string, n: number, html: string): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}</h2>${html}</section>` : "");
     const ul = (rows: string[]): string => (rows.length ? `<ul class="tv-lines">${rows.join("")}</ul>` : "");
-    const projects = [...new Set(deps.roots().filter((r) => !r.archived).map((r) => r.projectDir))].map((dir) => {
-      const rs = deps.roots().filter((r) => !r.archived && r.projectDir === dir);
+    const projects = [...new Set(deps.roots().filter((r) => !r.archived).map(homeOf))].map((dir) => {
+      const rs = deps.roots().filter((r) => !r.archived && homeOf(r) === dir);
       const need = rs.filter((r) => stage(r) === "need").length;
       const live = rs.filter((r) => ["working", "checking", "waiting"].includes(stage(r))).length;
       return `<li><button type="button" class="tv-line${filter.project === dir ? " on" : ""}" data-pick-project="${esc(dir)}" title="${esc(dir)}"><span><b>${esc(shortPath(dir, 1).replace(/^…\//, ""))}</b><small>${[need ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(need) }))}</span>` : "", esc(t("task.view.nLive", { n: String(live) })), esc(t("task.view.nAll", { n: String(rs.length) }))].filter(Boolean).join(" · ")}</small></span></button></li>`;
@@ -159,7 +159,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           <b>${esc(r.title)}</b>
           <span class="tk-tone-${s.tone}">${esc(s.text)}</span>
           ${why ? `<span class="tv-why">${esc(why)}</span>` : ""}
-          <small>${esc([deps.who(x), shortPath(r.projectDir, 1).replace(/^…\//, ""), activeMs(r)].filter(Boolean).join(" · "))}</small>
+          <small>${esc([deps.who(x), shortPath(homeOf(r), 1).replace(/^…\//, ""), activeMs(r)].filter(Boolean).join(" · "))}</small>
         </button>
         <div class="tv-card-foot">${kids.length ? `<span>${esc(t("task.list.subs", { done: String(kids.filter((k) => k.status === "done").length), total: String(kids.length) }))}</span>` : ""}${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}${quick(r)}</div>
       </li>`;
@@ -183,7 +183,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const kids = sub ? [] : deps.family(x.id).filter((k) => k.id !== x.id);
       const parts = sub ? [] : kidsOf(x);
       return `<tr class="${sub ? "is-sub" : ""}${on(x)}">
-        <th scope="row">${kids.length ? `<button type="button" class="icon ghost tv-fold" data-fold="${esc(x.id)}" aria-expanded="${openRows.has(x.id)}" aria-label="${esc(t("task.view.parts"))}">${icons.chevronRight(12)}</button>` : `<i class="tv-fold"></i>`}<button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(sub && isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>${sub ? "" : `<small>${esc([shortPath(r.projectDir, 1).replace(/^…\//, ""), r.worktree?.branch, r.origin?.from ? t("task.view.from", { name: r.origin.from }) : ""].filter(Boolean).join(" · "))}</small>`}</button></th>
+        <th scope="row">${kids.length ? `<button type="button" class="icon ghost tv-fold" data-fold="${esc(x.id)}" aria-expanded="${openRows.has(x.id)}" aria-label="${esc(t("task.view.parts"))}">${icons.chevronRight(12)}</button>` : `<i class="tv-fold"></i>`}<button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(sub && isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>${sub ? "" : `<small>${esc([shortPath(homeOf(r), 1).replace(/^…\//, ""), r.worktree?.branch, r.origin?.from ? t("task.view.from", { name: r.origin.from }) : ""].filter(Boolean).join(" · "))}</small>`}</button></th>
         <td><span class="tk-tone-${s.tone}">${esc(s.text)}</span></td>
         <td>${esc(sub ? deps.who(x) : workers(x))}</td>
         <td class="n">${parts.length ? `${parts.filter((k) => k.status === "done").length}/${parts.length}` : ""}</td>
@@ -287,7 +287,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const text = b<HTMLInputElement>("[data-text]");
     text.placeholder = t("task.view.search");
     text.setAttribute("aria-label", t("task.view.search"));
-    const dirs = [...new Set(deps.roots().filter((r) => !r.archived).map((r) => r.projectDir))];
+    const dirs = [...new Set(deps.roots().filter((r) => !r.archived).map(homeOf))];
     if (filter.project && !dirs.includes(filter.project)) filter.project = "";
     const pick = b<HTMLSelectElement>("[data-project]");
     if (document.activeElement !== pick) pick.innerHTML = `<option value="">${esc(t("task.view.allProjects"))}</option>${dirs.map((d) => `<option value="${esc(d)}"${d === filter.project ? " selected" : ""}>${esc(shortPath(d))}</option>`).join("")}`;

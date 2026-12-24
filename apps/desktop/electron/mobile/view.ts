@@ -7,7 +7,9 @@ import type { Decision } from "../../src/shared/decisions";
 import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
   type AgentProfile, type QaKind, type QaRound, type Task,
+  homeOf,
 } from "../../src/shared/task-core";
+import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
@@ -35,6 +37,8 @@ export type DecisionView = {
 export type TaskRow = {
   id: string; title: string; status: Pill; note: string; who: string; folder: string; project: string; done: number; total: number; waiting: number;
   updatedAt: number; workedMs: number; workingSince: number; finished: boolean; archived: boolean; team: string;
+  /** Where it stands for the user (src/shared/task-views.ts). */
+  stage: Stage; qa?: Pill; files: number;
 };
 export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string };
 export type TaskDetail = {
@@ -79,13 +83,19 @@ export function createView(state: () => TasksState) {
     const all = family(s, x.id);
     const kids = all.filter((k) => k.id !== x.id && !isQaRole(k.role) && k.status !== "cancelled");
     const p = progressOf(asTask(x), kids.map(asTask));
-    const st = statusOf(asTask(x));
+    // Whoever waits for the user speaks for the whole.
+    const says = isFinished(x.status) && x.status !== "failed" ? x : (all.find((k) => needsUser(asTask(k))) ?? x);
+    const st = statusOf(asTask(says), x);
+    const last = x.qa.at(-1);
+    const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
     return {
       id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain(st.note.split("\n")[0]!).slice(0, 200), who: profile(s, x),
-      folder: x.projectDir, project: base(x.projectDir), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
+      folder: homeOf(x), project: base(homeOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
       finished: isFinished(x.status), archived: Boolean(x.archived), team: x.origin?.kind === "team" ? x.origin.channel : "",
+      stage: stageOf(asTask(x), all.map(asTask)), files: x.versions?.at(-1)?.files.length ?? x.report?.artifacts.length ?? 0,
+      ...(v ? { qa: { text: `${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, tone: verdictTone(v) } } : {}),
     };
   }
 

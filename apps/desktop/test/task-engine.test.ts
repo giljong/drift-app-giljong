@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskEngine, type EngineState, type OpenRequest } from "../electron/tasks/engine";
-import { normalizeSettings, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
+import { homeOf, normalizeSettings, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 /** The engine with a fake board, working tree and AI sessions. */
 function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[] } = {}) {
@@ -296,6 +296,14 @@ describe("delegation", () => {
     await h.call(id2, "task_delegate", plan({}));
     await h.work("T2.1");
     expect(await h.call("T2.1", "task_delegate", plan({}))).toHaveProperty("error");
+  });
+
+  it("keeps a task in a worktree of its own part of the user's project", async () => {
+    const h = world();
+    h.e.create({ goal: "Fix it", cwd: "/p", worktree: true });
+    await h.settle();
+    expect(h.t("T1")).toMatchObject({ projectDir: expect.stringMatching(/^\/wt\//), home: "/p" });
+    expect(homeOf(h.t("T1"))).toBe("/p");
   });
 
   it("gives worktree parts their own branch and tells the lead about it", async () => {

@@ -214,4 +214,22 @@
     <string name="err_not_found">This is not there any more.</string>
     <string name="err_no_app">No app on this phone opens this file.</string>
     <string name="err_other">This did not work.</string>
+    <string name="group_need">Needs you</string>
+    <string name="group_checking">In review</string>
+    <string name="group_waiting">Waiting</string>
+    <string name="search_tasks">Find a task</string>
+    <string name="clear">Clear</string>
+    <string name="all_projects">All projects</string>
+    <string name="no_match">No task matches.</string>
+    <string name="files_n">%1$d files</string>
+    <string name="new_options">Options</string>
+    <string name="notes">Project notes</string>
+    <string name="notes_sub">Tasks in this project are told what fits their work.</string>
+    <string name="notes_add">What should every task know?</string>
+    <string name="notes_none">No notes yet</string>
+    <string name="notes_pin">Always tell</string>
+    <string name="notes_unpin">Only when it fits</string>
+    <string name="notes_delete">Delete this note?</string>
+    <string name="err_memory_full">This project has too many notes. Remove old ones first.</string>
+    <string name="delete">Delete</string>
 </resources>

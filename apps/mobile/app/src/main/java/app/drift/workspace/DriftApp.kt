@@ -3,6 +3,7 @@ package app.drift.workspace
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.provider.Settings.Global
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -62,7 +63,16 @@ class DriftApp : Application(), DefaultLifecycleObserver {
         _links.value = _saved.value.pcs.map(::linkTo)
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) { _links.value.forEach { it.kick() }; team.refresh() }
+            /** The way out. Under a VPN such as Tailscale the network stays the same and only what it runs over changes. */
+            private var way: Any? = null
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val now = network to listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET).filter(caps::hasTransport)
+                if (now == way) return
+                way = now
+                _links.value.forEach { it.renew() }
+                team.refresh()
+            }
+            override fun onLost(network: Network) { way = null; _links.value.forEach { it.renew() } }
         })
         scope.launch { pcs.debounce(400).collect { list -> notices.follow(list); DriftWidget.update(this@DriftApp, list); watchLost(list) } }
         scope.launch {

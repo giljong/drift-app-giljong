@@ -1098,6 +1098,9 @@ export type SupportBridge = {
 export type MobileBridge = {
   state: () => Promise<MobileView>;
   set: (p: { on?: boolean; background?: boolean; awake?: boolean }) => Promise<MobileView>;
+  /** Opens the folder dialog; phones may then start work there. */
+  addFolder: () => Promise<MobileView>;
+  removeFolder: (dir: string) => Promise<MobileView>;
   pair: () => Promise<MobileView>;
   endPairing: () => Promise<MobileView>;
   /** null: no. */
@@ -1762,6 +1765,8 @@ const api: DesktopApi = {
   mobile: {
     state: () => ipcRenderer.invoke("mobile:state"),
     set: (p) => ipcRenderer.invoke("mobile:set", p),
+    addFolder: () => ipcRenderer.invoke("mobile:folder", {}),
+    removeFolder: (dir) => ipcRenderer.invoke("mobile:folder", { remove: dir }),
     pair: () => ipcRenderer.invoke("mobile:pair"),
     endPairing: () => ipcRenderer.invoke("mobile:pair-end"),
     answer: (id, level) => ipcRenderer.invoke("mobile:answer", { id, level }),
