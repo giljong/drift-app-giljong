@@ -68,6 +68,8 @@ export function isStrayHookAfterStop(
     e !== "pretooluse" &&
     // Gemini CLI's turn / tool start.
     e !== "beforeagent" &&
+    // Cursor's turn start.
+    e !== "beforesubmitprompt" &&
     e !== "beforetool"
   );
 }

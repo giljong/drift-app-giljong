@@ -18,6 +18,7 @@ import {
   shellCall,
   windowsRelayWrapper,
   resumableSessionId,
+  cursorPluginFiles,
   mergeGeminiHooks,
   type AgentKind,
 } from "./agent-cli";
@@ -313,6 +314,8 @@ type ClaudeHostDeps = {
   /** One MCP message from a personal-workspace task session (electron/tasks). */
   /** Claude's PermissionRequest hook: resolves with the hook's reply, or null to leave it to the terminal. */
   askPermission?: (cardId: string, raw: unknown) => Promise<object | null>;
+  /** Calls of a session that runs on a connected AI service. */
+  aiRelay?: (req: IncomingMessage, res: ServerResponse, token: string, rest: string, search: string) => Promise<void>;
   taskRpc?: (token: string, msg: Record<string, unknown>) => Promise<object | null>;
 };
 
@@ -1157,6 +1160,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
           void handleTaskRpc(taskMatch[1]!, req, res);
           return;
         }
+        const aiMatch = url.pathname.match(/^\/ai\/([\w-]+)(\/.*)$/);
+        if (aiMatch && deps.aiRelay) {
+          void deps.aiRelay(req, res, aiMatch[1]!, aiMatch[2]!, url.search);
+          return;
+        }
         const mcpMatch = url.pathname.match(/^\/mcp\/([^/]+)\/([^/]+)$/);
         if (mcpMatch) {
           void handleMcp(
@@ -1275,6 +1283,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     }
     await startServer();
     const hookCommand = agentHookCommand(process.execPath, agentRelayPath());
+    const extra: string[] = [];
     if (input.agent === "gemini") {
       try {
         ensureGeminiHooks(hookCommand);
@@ -1283,11 +1292,19 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
     }
     const task = input.task?.build(hookPort);
+    if (input.agent === "cursor") {
+      const dir = path.join(deps.hooksDir(), "cursor", input.cardId.replace(/[^\w-]/g, "_"));
+      for (const [name, text] of Object.entries(cursorPluginFiles(hookCommand, task ? { name: TASK_MCP, url: task.mcpUrl } : undefined))) {
+        mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        writeFileSync(path.join(dir, name), text, "utf8");
+      }
+      extra.push("--plugin-dir", dir);
+    }
     const saved = isAgentSessionId(input.sessionId) ? input.sessionId : "";
     // Codex: only resume ids it has on disk (a card closed before its first
     // prompt never got one). Gemini resolves the id itself.
     const resumeId =
-      saved && (input.agent === "gemini" || hasCodexSession(saved, undefined, task?.env.CODEX_HOME)) ? saved : undefined;
+      saved && (input.agent !== "codex" || hasCodexSession(saved, undefined, task?.env.CODEX_HOME)) ? saved : undefined;
     const command = buildAgentCommand({
       agent: input.agent,
       cliPath: cli.path,
@@ -1296,7 +1313,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       hookCommand: task ? "" : hookCommand,
       resumeId,
       initialPrompt: input.task ? input.task.prompt : resumeId ? undefined : input.initialPrompt,
-      ...(task ? { extraArgs: task.args, multiline: true } : {}),
+      extraArgs: [...extra, ...(task?.args ?? [])],
+      ...(task ? { multiline: true } : {}),
       addDirs: input.addDirs?.filter((d) => d && existsSync(d)),
     });
     try {

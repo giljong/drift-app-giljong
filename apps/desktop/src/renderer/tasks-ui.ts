@@ -7,7 +7,7 @@ import "./tasks.css";
 import type { TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
 import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
-import {
+import { AUTO_PROFILE,
   accountKey,
   accountUse,
   isFinished,
@@ -98,7 +98,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const api = window.cursorTerm.tasks;
   const tasks = new Map<string, TaskView>();
   let settings: TaskSettings | null = null;
-  let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true };
+  let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true, cursor: true };
   let accounts: TasksState["accounts"] = {};
   let decisions: Decision[] = [];
   let sel: string | null = null;
@@ -220,10 +220,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!settings) return;
     const keep = leadEl.value;
     const base = settings.roles.lead ?? settings.defaultProfileId;
-    leadEl.innerHTML = settings.profiles
-      .filter((p) => agents[p.agent])
-      .map((p) => `<option value="${esc(p.id)}">${esc(p.label)}${p.model ? ` · ${esc(p.model)}` : ""}</option>`)
-      .join("");
+    leadEl.innerHTML =
+      `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
+      settings.profiles
+        .filter((p) => agents[p.agent])
+        .map((p) => `<option value="${esc(p.id)}">${esc(p.label)}${p.model ? ` · ${esc(p.model)}` : ""}</option>`)
+        .join("");
     leadEl.value = [...leadEl.options].some((x) => x.value === keep) && keep ? keep : base;
     if (!leadEl.value && leadEl.options.length) leadEl.selectedIndex = 0;
     const p = settings.policy;
@@ -601,6 +603,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const label = t(`task.dec.${what}`);
       const act = t(`task.act.${what}`);
       return `${who} · ${e.type === "decided" ? (label !== `task.dec.${what}` ? label : act !== `task.act.${what}` ? act : what) : `${t(e.type === "approval:allow" ? "task.dec.allow" : "task.dec.deny")}: ${what}`}`;
+    }
+    if (e.type === "route") {
+      const [name = "", why = ""] = e.text.split("|");
+      return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
     }
     const key = `task.event.${e.type}`;
     const s = t(key, { text: e.text });

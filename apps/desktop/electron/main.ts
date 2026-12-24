@@ -100,6 +100,7 @@ import {
 import { createFlowsStore } from "./flows-store";
 import { encodeFlowShare, decodeFlowShare } from "./flow-share";
 import { createDocWindow } from "./doc-window";
+import { createSecretStore } from "./secret-store";
 import { createQaBrowsers } from "./qa-browser";
 import { createWebAi } from "./web-ai";
 import { createPdfOcr } from "./pdf-ocr";
@@ -433,6 +434,7 @@ function ensureClaudeHost(): ClaudeHost {
         taskService.signal(payload.cardId, { type: "idle" });
       }
     },
+    aiRelay: async (req, res, token, rest, search) => taskService?.aiRelay(req, res, token, rest, search),
     askPermission: (cardId, raw) => taskService?.askPermission(cardId, raw) ?? Promise.resolve(null),
     taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
     writeToTab: (tabId, data) => {
@@ -4084,6 +4086,7 @@ app.whenReady().then(async () => {
     docs: createDocWindow({
       viewer: () => (process.env.VITE_DEV_SERVER_URL ? new URL("docview.html", process.env.VITE_DEV_SERVER_URL).href : pathToFileURL(path.join(__dirname, "../dist/docview.html")).href),
     }),
+    secrets: createSecretStore(() => path.join(dataDir(), "secrets")),
     workFolder: () => path.join(app.getPath("documents"), "Drift"),
     pickFiles: async () => {
       const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile", "multiSelections"] });

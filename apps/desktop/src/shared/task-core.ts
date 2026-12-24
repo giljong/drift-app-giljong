@@ -8,10 +8,12 @@
 
 import { classify, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
+import { agentOf, normalizeConnections, type Connection } from "./connections";
+import { STRENGTHS, type Strength } from "./routing";
 import { DOC_RULES, isDocumentFile, KIND_METHOD, KIND_REVIEW, type WorkKind } from "./work-kind";
 
-export type TaskAgent = "claude" | "codex" | "gemini";
-export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini"];
+export type TaskAgent = "claude" | "codex" | "gemini" | "cursor";
+export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini", "cursor"];
 
 /** What the AI is responsible for — independent of which AI it is. */
 export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui" | "qa-doc";
@@ -45,6 +47,12 @@ export type AgentProfile = {
   model?: string;
   /** Separate login: CLAUDE_CONFIG_DIR / CODEX_HOME. Empty = the CLI's default. */
   configDir?: string;
+  /** Runs on a service the user connected (connections.ts) instead of the CLI's own login. */
+  connection?: string;
+  /** For automatic choice; empty = judged by the model's name. */
+  strength?: Strength;
+  /** Automatic choice may use it. Empty = yes, unless every call costs money. */
+  auto?: boolean;
   runtime: TaskRuntime;
 };
 
@@ -92,9 +100,13 @@ export type TaskPolicy = {
   permission: TaskPermission;
 };
 
+/** Instead of a profile id: choose by rules when the work starts (routing.ts). */
+export const AUTO_PROFILE = "auto";
+
 export type TaskSettings = {
   profiles: AgentProfile[];
-  /** Role → profile id. Missing = the default profile. */
+  connections: Connection[];
+  /** Role → profile id or `auto`. Missing = the default profile. */
   roles: Partial<Record<TaskRole, string>>;
   defaultProfileId: string;
   policy: TaskPolicy;
@@ -839,17 +851,22 @@ export function builtinProfiles(): AgentProfile[] {
     { id: "claude", label: "Claude Code", agent: "claude", runtime: { kind: "local" } },
     { id: "codex", label: "Codex", agent: "codex", runtime: { kind: "local" } },
     { id: "gemini", label: "Gemini", agent: "gemini", runtime: { kind: "local" } },
+    { id: "cursor", label: "Cursor", agent: "cursor", runtime: { kind: "local" } },
   ];
 }
 
 export function normalizeSettings(raw: unknown): TaskSettings {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const profiles: AgentProfile[] = [];
+  const connections = normalizeConnections(o.connections);
   for (const p of Array.isArray(o.profiles) ? o.profiles : []) {
     const x = (p && typeof p === "object" ? p : {}) as Record<string, unknown>;
     const id = cleanText(x.id, 60);
     const agent = TASK_AGENTS.find((a) => a === x.agent);
-    if (!id || !agent || profiles.some((q) => q.id === id)) continue;
+    if (!id || id === AUTO_PROFILE || !agent || profiles.some((q) => q.id === id)) continue;
+    const connection = connections.find((c) => c.id === x.connection);
+    // Its service was removed: running it on the CLI's own login would be another AI.
+    if (x.connection && !connection) continue;
     const rt = (x.runtime && typeof x.runtime === "object" ? x.runtime : {}) as Record<string, unknown>;
     const hostId = cleanText(rt.hostId, 80);
     const remoteCwd = cleanText(rt.cwd, 500);
@@ -858,9 +875,11 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     profiles.push({
       id,
       label: cleanText(x.label, 60) || id,
-      agent,
+      agent: connection ? agentOf(connection.api) : agent,
       ...(model && /^[\w.:\-\[\]/]+$/.test(model) ? { model } : {}),
-      ...(configDir ? { configDir } : {}),
+      ...(connection ? { connection: connection.id } : configDir ? { configDir } : {}),
+      ...(STRENGTHS.some((s) => s === x.strength) ? { strength: x.strength as Strength } : {}),
+      ...(typeof x.auto === "boolean" ? { auto: x.auto } : {}),
       runtime:
         rt.kind === "ssh" && hostId
           ? { kind: "ssh", hostId, ...(remoteCwd ? { cwd: remoteCwd } : {}) }
@@ -868,14 +887,18 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     });
   }
   for (const b of builtinProfiles()) if (!profiles.some((p) => p.id === b.id)) profiles.push(b);
+  for (const c of connections) {
+    if (!profiles.some((p) => p.connection === c.id)) profiles.push({ id: `ai-${c.id}`, label: c.label, agent: agentOf(c.api), connection: c.id, runtime: { kind: "local" } });
+  }
   const has = (id: unknown): id is string => typeof id === "string" && profiles.some((p) => p.id === id);
   const roles: TaskSettings["roles"] = {};
   const rawRoles = (o.roles && typeof o.roles === "object" ? o.roles : {}) as Record<string, unknown>;
-  for (const r of TASK_ROLES) if (has(rawRoles[r])) roles[r] = rawRoles[r] as string;
+  for (const r of TASK_ROLES) if (has(rawRoles[r]) || rawRoles[r] === AUTO_PROFILE) roles[r] = rawRoles[r] as string;
   return {
     profiles,
+    connections,
     roles,
-    defaultProfileId: has(o.defaultProfileId) ? o.defaultProfileId : profiles[0]!.id,
+    defaultProfileId: has(o.defaultProfileId) || o.defaultProfileId === AUTO_PROFILE ? (o.defaultProfileId as string) : profiles[0]!.id,
     policy: normalizePolicy(o.policy),
     handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),

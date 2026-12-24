@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildTaskLaunch, claudePathRule, codexState, geminiTaskSettings } from "../electron/tasks/launch";
 import { handleRpc, toolsFor } from "../electron/tasks/tools";
+import { TASK_AGENTS } from "../src/shared/task-core";
+import type { Connection } from "../src/shared/connections";
 
 type Spec = Parameters<typeof buildTaskLaunch>[0];
 const spec = (o: object): Spec =>
@@ -23,10 +25,10 @@ describe("buildTaskLaunch", () => {
   });
 
   it("never passes a flag that switches approvals off", () => {
-    for (const agent of ["claude", "codex", "gemini"]) {
+    for (const agent of TASK_AGENTS) {
       for (const permission of ["cli", "ask", "edits", "auto"]) {
         const l = buildTaskLaunch(spec({ agent, permission, profile: { id: "p", label: "P", agent, model: "m", runtime: { kind: "local" } } }), URL_);
-        expect(l.args.join(" ")).not.toMatch(/dangerous|bypass|yolo|danger-full-access|never/i);
+        expect(l.args.join(" ")).not.toMatch(/dangerous|bypass|yolo|danger-full-access|never|force|approve-mcps|--trust/i);
       }
     }
   });
@@ -42,6 +44,18 @@ describe("buildTaskLaunch", () => {
     const p = (agent: string) => ({ id: "p", label: "P", agent, configDir: "/acc/work", runtime: { kind: "local" } });
     expect(buildTaskLaunch(spec({ profile: p("claude") }), URL_).env.CLAUDE_CONFIG_DIR).toBe("/acc/work");
     expect(buildTaskLaunch(spec({ agent: "codex", profile: p("codex") }), URL_).env.CODEX_HOME).toBe("/acc/work");
+  });
+
+  it("runs a connected service through the local relay, without its key", () => {
+    const connection: Connection = { id: "ds", label: "DS", api: "anthropic", baseUrl: "https://api.example.com", auth: "bearer", model: "big[1m]", smallModel: "small", effort: "max", contextTokens: 1_000_000 };
+    const url = "http://127.0.0.1:1/ai/tok";
+    const profile = (agent: string) => ({ id: "p", label: "P", agent, connection: "ds", configDir: "/svc", runtime: { kind: "local" } });
+    const claude = buildTaskLaunch(spec({ profile: profile("claude") }), URL_, { connection, url });
+    expect(claude.env).toMatchObject({ ANTHROPIC_BASE_URL: url, ANTHROPIC_API_KEY: "", ANTHROPIC_MODEL: "big[1m]", ANTHROPIC_DEFAULT_HAIKU_MODEL: "small", CLAUDE_CODE_EFFORT_LEVEL: "max", CLAUDE_CODE_AUTO_COMPACT_WINDOW: "780000", CLAUDE_CONFIG_DIR: "/svc" });
+    const codex = buildTaskLaunch(spec({ agent: "codex", profile: profile("codex") }), URL_, { connection: { ...connection, api: "responses" }, url });
+    expect(codex.args).toContain('model_provider="drift"');
+    expect(codex.args.find((a) => a.startsWith("model_providers.drift="))).toContain(url);
+    expect(JSON.stringify([claude, codex])).not.toContain("api.example.com");
   });
 
   it("gives Gemini its tools through a settings file", () => {

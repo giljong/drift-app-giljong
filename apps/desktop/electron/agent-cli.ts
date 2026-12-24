@@ -15,24 +15,29 @@ import path from "node:path";
  * hook once, by its content.
  */
 
-export type AgentKind = "codex" | "gemini";
+export type AgentKind = "codex" | "gemini" | "cursor";
 
-export const AGENT_KINDS: readonly AgentKind[] = ["codex", "gemini"];
+export const AGENT_KINDS: readonly AgentKind[] = ["codex", "gemini", "cursor"];
 
 export function isAgentKind(v: unknown): v is AgentKind {
-  return v === "codex" || v === "gemini";
+  return AGENT_KINDS.some((k) => k === v);
 }
 
 /** Shown in the card header / toasts. */
 export const AGENT_LABEL: Record<AgentKind, string> = {
   codex: "Codex",
   gemini: "Gemini",
+  cursor: "Cursor",
 };
 
 export const AGENT_INSTALL_HINT: Record<AgentKind, string> = {
   codex: "npm install -g @openai/codex",
   gemini: "npm install -g @google/gemini-cli",
+  cursor: "https://cursor.com/cli",
 };
+
+/** The command to look for. `cursor` alone is the editor, not the agent. */
+const AGENT_BIN: Record<AgentKind, string> = { codex: "codex", gemini: "gemini", cursor: "cursor-agent" };
 
 /** Hook events each CLI reports to Drift (all map through mapHookToStatus). */
 export const CODEX_HOOK_EVENTS = [
@@ -51,6 +56,9 @@ export const GEMINI_HOOK_EVENTS = [
   "AfterAgent",
   "SessionEnd",
 ] as const;
+
+/** Names from Cursor's hooks.json (version 1). */
+export const CURSOR_HOOK_EVENTS = ["sessionStart", "beforeSubmitPrompt", "preToolUse", "postToolUse", "stop", "sessionEnd"] as const;
 
 /** Marker that identifies Drift's own entries in ~/.gemini/settings.json. */
 export const DRIFT_HOOK_MARKER = "drift-agent-hook";
@@ -114,6 +122,12 @@ export function quoteForShell(p: string, platform: NodeJS.Platform = process.pla
   return `'${arg.replace(/['\u2018\u2019\u201a\u201b]/g, "$&$&")}'`;
 }
 
+/** Cursor ships its own node next to its script, with modules built for that version. */
+function bundledNode(script: string): string | null {
+  const own = path.join(path.dirname(script), "node.exe");
+  return existsSync(own) ? own : null;
+}
+
 /**
  * Start of a command line that runs `cliPath`. PowerShell needs the call
  * operator — a quoted path alone is just a string there. npm installs resolve
@@ -124,13 +138,15 @@ export function shellCall(cliPath: string, platform: NodeJS.Platform = process.p
   if (platform !== "win32") return q(cliPath);
   // PowerShell 7 escapes quotes itself unless told not to; 5.1 ignores this.
   const legacy = "$PSNativeCommandArgumentPassing='Legacy'; ";
-  return /\.[cm]?js$/i.test(cliPath) ? `${legacy}& node ${q(cliPath)}` : `${legacy}& ${q(cliPath)}`;
+  if (!/\.[cm]?js$/i.test(cliPath)) return `${legacy}& ${q(cliPath)}`;
+  const own = bundledNode(cliPath);
+  return `${legacy}& ${own ? q(own) : "node"} ${q(cliPath)}`;
 }
 
 /** Program + arguments to `spawn` a detected CLI (an npm script runs through node). */
 export function cliSpawnArgs(cliPath: string, args: string[]): [string, string[]] {
   return process.platform === "win32" && /\.[cm]?js$/i.test(cliPath)
-    ? ["node", [cliPath, ...args]]
+    ? [bundledNode(cliPath) ?? "node", [cliPath, ...args]]
     : [cliPath, args];
 }
 
@@ -193,10 +209,10 @@ export function isAgentSessionId(id: unknown): id is string {
   return typeof id === "string" && UUID_RE.test(id);
 }
 
-/** Session id a Codex/Gemini hook payload carries (both send `session_id`). */
+/** Session id a hook payload carries: `session_id`, in Cursor `conversation_id`. */
 export function hookSessionId(raw: unknown): string | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const id = (raw as Record<string, unknown>).session_id;
+  const id = (raw as Record<string, unknown>).session_id ?? (raw as Record<string, unknown>).conversation_id;
   return isAgentSessionId(id) ? id : undefined;
 }
 
@@ -250,6 +266,12 @@ export function buildAgentCommand(input: AgentCommandInput): string {
     const promptArg = prompt ? ` ${q(prompt)}` : "";
     return `${head}${hooks}${extra}${addDirs}${promptArg}`;
   }
+  if (input.agent === "cursor") {
+    // Hooks and Drift's tools come from a plugin folder of this session (see cursorPluginFiles).
+    const resume = input.resumeId ? ` --resume ${q(input.resumeId)}` : "";
+    const more = dirs.map((d) => ` --add-dir ${q(d)}`).join("");
+    return `${cli}${resume}${extra}${more}${prompt ? ` ${q(prompt)}` : ""}`;
+  }
   // Gemini: hooks live in ~/.gemini/settings.json (see mergeGeminiHooks).
   const resume = input.resumeId ? ` --resume ${q(input.resumeId)}` : "";
   const include = dirs.length
@@ -259,6 +281,19 @@ export function buildAgentCommand(input: AgentCommandInput): string {
   // but -i keeps the intent explicit).
   const promptArg = prompt ? ` -i ${q(prompt)}` : "";
   return `${cli}${resume}${extra}${include}${promptArg}`;
+}
+
+/**
+ * A Cursor plugin for one session: Drift's hooks and tools, without a change to the user's own
+ * ~/.cursor files (which the Cursor editor reads too).
+ */
+export function cursorPluginFiles(hookCommand: string, mcp?: { name: string; url: string }): Record<string, string> {
+  const hooks = Object.fromEntries(CURSOR_HOOK_EVENTS.map((e) => [e, [{ command: hookCommand }]]));
+  return {
+    ".cursor-plugin/plugin.json": JSON.stringify({ name: "drift", version: "1.0.0", description: "Drift task tools and session state" }, null, 2),
+    "hooks/hooks.json": JSON.stringify({ version: 1, hooks }, null, 2),
+    ...(mcp ? { "mcp.json": JSON.stringify({ mcpServers: { [mcp.name]: { url: mcp.url } } }, null, 2) } : {}),
+  };
 }
 
 type HookEntry = { type?: string; command?: string; name?: string; timeout?: number };
@@ -336,7 +371,7 @@ export function hasCodexSession(
 
 /** Candidate install paths Dock-launched Electron may not have on PATH. */
 function knownAgentPaths(bin: string, home = os.homedir()): string[] {
-  if (process.platform === "win32") return [];
+  if (process.platform === "win32") return bin === "cursor-agent" ? cursorScripts(path.join(process.env.LOCALAPPDATA ?? "", "cursor-agent", "versions")) : [];
   const out = [
     path.join(home, ".local", "bin", bin),
     "/opt/homebrew/bin/" + bin,
@@ -358,6 +393,18 @@ function knownAgentPaths(bin: string, home = os.homedir()): string[] {
   return out;
 }
 
+/** Its starters are scripts PowerShell cannot be given safe arguments through: newest version first. */
+export function cursorScripts(versions: string): string[] {
+  try {
+    return readdirSync(versions)
+      .filter((d) => /^\d{4}\.\d{1,2}\.\d{1,2}/.test(d))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map((d) => path.join(versions, d, "index.js"));
+  } catch {
+    return [];
+  }
+}
+
 export type AgentCliDetect =
   | { ok: true; path: string }
   | { ok: false; error: string; install: string };
@@ -372,7 +419,8 @@ const detectCache = new Map<AgentKind, AgentCliDetect>();
 export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentCliDetect {
   const hit = detectCache.get(agent);
   if (hit) return hit;
-  for (const p of knownAgentPaths(agent)) {
+  const bin = AGENT_BIN[agent];
+  for (const p of knownAgentPaths(bin)) {
     if (existsSync(p)) {
       const found = { ok: true as const, path: p };
       detectCache.set(agent, found);
@@ -381,7 +429,7 @@ export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentC
   }
   try {
     const which = process.platform === "win32" ? "where" : "which";
-    const lines = execFileSync(which, [agent], { encoding: "utf8", timeout: 5000, env })
+    const lines = execFileSync(which, [bin], { encoding: "utf8", timeout: 5000, env })
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
@@ -396,7 +444,7 @@ export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentC
   }
   return {
     ok: false,
-    error: `${AGENT_LABEL[agent]} CLI (\`${agent}\`) was not found. Install with: ${AGENT_INSTALL_HINT[agent]}`,
+    error: `${AGENT_LABEL[agent]} CLI (\`${bin}\`) was not found. Install with: ${AGENT_INSTALL_HINT[agent]}`,
     install: AGENT_INSTALL_HINT[agent],
   };
 }

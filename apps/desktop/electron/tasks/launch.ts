@@ -6,6 +6,7 @@
 import os from "node:os";
 import path from "node:path";
 import { tomlString } from "../agent-cli";
+import type { Connection } from "../../src/shared/connections";
 import type { LaunchSpec } from "./engine";
 
 export const TASK_MCP = "drift_tasks";
@@ -28,8 +29,31 @@ export function claudePathRule(tool: "Edit" | "Read", dir: string): string {
   return `${tool}(/${p}/**)`;
 }
 
-export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string): TaskLaunch {
-  const model = spec.profile.model;
+/** A connected service as the CLI sees it: Drift's local relay, which holds the key. */
+export type LaunchService = { connection: Connection; url: string };
+
+/** What Claude Code reads to talk to another Anthropic-compatible service. */
+function claudeServiceEnv({ connection: c, url }: LaunchService, model: string): Record<string, string> {
+  const small = c.smallModel || model;
+  return {
+    ANTHROPIC_BASE_URL: url,
+    // The relay ignores it; the CLI only needs to find one, or it would offer a login.
+    ANTHROPIC_AUTH_TOKEN: "drift-local",
+    ANTHROPIC_API_KEY: "",
+    ANTHROPIC_MODEL: model,
+    // Unset, these would name models the service does not have, or map to its dearest one.
+    ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+    ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+    ANTHROPIC_DEFAULT_HAIKU_MODEL: small,
+    CLAUDE_CODE_SUBAGENT_MODEL: small,
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+    ...(c.effort ? { CLAUDE_CODE_EFFORT_LEVEL: c.effort } : {}),
+    ...(c.contextTokens ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(Math.floor(c.contextTokens * 0.78)) } : {}),
+  };
+}
+
+export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: LaunchService): TaskLaunch {
+  const model = spec.profile.model || service?.connection.model;
   const configDir = spec.profile.configDir?.replace(/^~(?=[\\/]|$)/, os.homedir()) || undefined;
   const out: TaskLaunch = {
     mcpUrl,
@@ -44,6 +68,7 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string): TaskLaunch {
   };
   if (spec.agent === "claude") {
     if (configDir) out.env.CLAUDE_CONFIG_DIR = configDir;
+    if (service) Object.assign(out.env, claudeServiceEnv(service, model ?? ""));
     if (model) out.args.push("--model", model);
     const mode = { cli: "", ask: "default", edits: "acceptEdits", auto: "auto" }[spec.permission];
     if (mode) out.args.push("--permission-mode", mode);
@@ -58,10 +83,24 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string): TaskLaunch {
       // A tool may wait for the user; the default gives up after a minute.
       "-c", `mcp_servers.${TASK_MCP}.tool_timeout_sec=1800`
     );
+    if (service) {
+      out.args.push(
+        "-c", `model_providers.drift={name=${tomlString(service.connection.label)},base_url=${tomlString(service.url)},wire_api="responses"}`,
+        "-c", `model_provider="drift"`
+      );
+      const effort = service.connection.effort;
+      if (effort) out.args.push("-c", `model_reasoning_effort="${effort === "max" ? "xhigh" : effort}"`);
+    }
     if (model) out.args.push("-m", model);
     if (spec.permission === "ask") out.args.push("-s", "read-only", "-a", "on-request");
     if (spec.permission === "edits") out.args.push("-s", "workspace-write", "-a", "on-request");
     if (spec.permission === "auto") out.args.push("--approve-for-me");
+    return out;
+  }
+  if (spec.agent === "cursor") {
+    // Cursor has no "edits only" mode; it asks as usual then.
+    if (model) out.args.push("--model", model);
+    if (spec.permission === "auto") out.args.push("--auto-review");
     return out;
   }
   if (model) out.args.push("-m", model);

@@ -3,7 +3,8 @@ import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
 import type { MemoryNote } from "../src/shared/memory";
 import type { DecisionInputs } from "./tasks/engine";
-import type { NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
+import type { Connection } from "../src/shared/connections";
+import type { ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
 import type { TaskSettings } from "../src/shared/task-core";
 import type {
@@ -72,7 +73,7 @@ export type DesktopApi = {
     /** Extra folders Claude may read/write (--add-dir). */
     addDirs?: string[];
     /** Run Codex / Gemini CLI in the card instead of Claude Code. */
-    agent?: "codex" | "gemini";
+    agent?: "codex" | "gemini" | "cursor";
   }) => Promise<
     | {
         tabId: string;
@@ -181,7 +182,7 @@ export type DesktopApi = {
   }) => Promise<{ text: string } | { error: string }>;
   listClaudeTranscripts: () => Promise<{
     sessions: Array<{
-      agent: "claude" | "codex" | "gemini";
+      agent: "claude" | "codex" | "gemini" | "cursor";
       id: string;
       cwd: string;
       title: string;
@@ -191,7 +192,7 @@ export type DesktopApi = {
   }>;
   deleteClaudeTranscript: (
     sessionId: string,
-    agent?: "claude" | "codex" | "gemini"
+    agent?: "claude" | "codex" | "gemini" | "cursor"
   ) => Promise<{ ok: true; path: string } | { error: string }>;
   forgetClaudeProject: (
     folderPath: string
@@ -277,7 +278,7 @@ export type DesktopApi = {
   getCodexUsage: () => Promise<import("./codex-usage").CodexUsage | null>;
   /** Is the Codex / Gemini CLI installed? (install = the command to suggest) */
   detectAgent: (
-    agent: "codex" | "gemini"
+    agent: "codex" | "gemini" | "cursor"
   ) => Promise<{ ok: true; path: string } | { ok: false; error: string; install: string }>;
   onClaudeHook: (
     cb: (payload: {
@@ -286,7 +287,7 @@ export type DesktopApi = {
       status: "idle" | "running" | "waiting" | "done" | "error";
       raw?: unknown;
       editedFile?: string;
-      agent?: "codex" | "gemini";
+      agent?: "codex" | "gemini" | "cursor";
       /** Codex / Gemini session id to save on the card for resume. */
       agentSessionId?: string;
     }) => void
@@ -1045,6 +1046,9 @@ export type TasksBridge = {
   handoff: (id: string, profileId: string) => Promise<{ ok: true } | { error: string }>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
   saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
+  /** `key` goes one way: it is stored encrypted and never comes back. */
+  saveConnection: (connection: Connection, key?: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }>;
+  removeConnection: (id: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> }>;
   usage: () => Promise<TaskUsage>;
   evidence: (id: string, file: string) => Promise<TaskEvidence>;
   reveal: (id: string, file: string) => Promise<boolean>;
@@ -1223,7 +1227,7 @@ const api: DesktopApi = {
         status: "idle" | "running" | "waiting" | "done" | "error";
         raw?: unknown;
         editedFile?: string;
-        agent?: "codex" | "gemini";
+        agent?: "codex" | "gemini" | "cursor";
         agentSessionId?: string;
       }
     ) => cb(payload);
@@ -1664,6 +1668,8 @@ const api: DesktopApi = {
     handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
+    saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
+    removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),
     usage: () => ipcRenderer.invoke("tasks:usage"),
     evidence: (id, file) => ipcRenderer.invoke("tasks:evidence", { id, file }),
     reveal: (id, file) => ipcRenderer.invoke("tasks:reveal", { id, file }),

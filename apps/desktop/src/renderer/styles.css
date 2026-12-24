@@ -14703,6 +14703,10 @@ button.git-session:hover {
 .board-minimap-card-claude[data-agent="gemini"] {
   --claude: #a371f7;
 }
+.board-card-claude[data-agent="cursor"],
+.board-minimap-card-claude[data-agent="cursor"] {
+  --claude: #93a1b3;
+}
 
 /* Top strip: Codex plan usage (same meters as Claude, Codex's cyan). */
 .strip-codex {

@@ -105,10 +105,10 @@ export type BoardClaudeRef = {
   sessionId: string;
   agentStatus?: string;
   /** Codex / Gemini card; Claude when absent. */
-  agent?: "codex" | "gemini";
+  agent?: "codex" | "gemini" | "cursor";
 };
 
-export type TranscriptAgent = "claude" | "codex" | "gemini";
+export type TranscriptAgent = "claude" | "codex" | "gemini" | "cursor";
 
 export type ClaudeTranscriptRow = {
   agent: TranscriptAgent;
@@ -158,14 +158,14 @@ export type ProjectsRailHandlers = {
     sessionId: string;
     title: string;
     /** Codex / Gemini chat; Claude when omitted. */
-    agent?: "codex" | "gemini";
+    agent?: "codex" | "gemini" | "cursor";
   }) => void | Promise<void>;
   /** Start a brand-new Claude session (folder pick + detect). */
   openClaudeNew?: () => void | Promise<void>;
   /** Folder row ⋯ → new Codex / Gemini card in that folder. */
-  openAgentAt?: (agent: "codex" | "gemini", cwd: string) => void | Promise<void>;
+  openAgentAt?: (agent: "codex" | "gemini" | "cursor", cwd: string) => void | Promise<void>;
   /** Claude menu → new Codex / Gemini CLI card. */
-  openAgentNew?: (agent: "codex" | "gemini") => void | Promise<void>;
+  openAgentNew?: (agent: "codex" | "gemini" | "cursor") => void | Promise<void>;
   /** Show MCP servers Claude would load in this folder (null = user scope). */
   openMcp?: (cwd: string | null) => void;
   /** Open the Git drawer on this folder's repository. */
@@ -203,6 +203,7 @@ const AGENT_NAMES: Record<TranscriptAgent, string> = {
   claude: "Claude",
   codex: "Codex",
   gemini: "Gemini",
+  cursor: "Cursor",
 };
 const AGENT_FILTER_KEY = "drift.pastSessions.filter";
 /** Past chats shown under a folder before "Show N more" (open cards come first). */

@@ -9,7 +9,7 @@
  * Original art: inspired by each product's colour and shape, not its logo.
  */
 
-export type MascotAgent = "claude" | "codex" | "gemini";
+export type MascotAgent = "claude" | "codex" | "gemini" | "cursor";
 
 export type MascotAccessory =
   | ""
@@ -26,6 +26,7 @@ export const MASCOT_VARIANTS: Record<MascotAgent, MascotAccessory[]> = {
   claude: ["", "beanie", "glasses", "bow", "headphones", "party", "sprout", "crown"],
   codex: ["", "headphones", "beanie", "party", "bow", "crown", "sprout"],
   gemini: ["", "bow", "crown", "glasses", "beanie", "party", "sprout"],
+  cursor: ["", "glasses", "party", "beanie", "bow", "crown", "sprout"],
 };
 
 type Geo = {
@@ -65,6 +66,11 @@ const GEO: Record<MascotAgent, Geo> = {
     base: "#9f6df5", light: "#e0ccff", dark: "#5d30b8", acc: "#ffc94a",
     eye: "#21103f", glowEyes: false, ex: 48, ey: 50, gap: 7.1, hx: 48, hy: 26, hs: 0.62, hw: 26,
     blush: { y: 57, gap: 14, op: 0.28 }, label: "Gemini",
+  },
+  cursor: {
+    base: "#8d99a8", light: "#eef3f8", dark: "#4a5563", acc: "#5fd0a0",
+    eye: "#161b22", glowEyes: false, ex: 50, ey: 58, gap: 9, hx: 50, hy: 30, hs: 0.95, hw: 33,
+    blush: { y: 67, gap: 16, op: 0.25 }, label: "Cursor",
   },
 };
 
@@ -176,6 +182,13 @@ function geminiBody(u: string, g: Geo): string {
 <circle cx="14" cy="22" r="2" fill="${g.light}"/><circle cx="20" cy="14" r="1.2" fill="${g.light}"/>`;
 }
 
+/** A soft cube standing on its corner edge. */
+function cursorBody(u: string, g: Geo): string {
+  const cube = "M46 22q4-2.300 8 0l25 14q5 2.800 5 8.500v23q0 5.700-5 8.500l-25 13q-4 2-8 0l-25-13q-5-2.800-5-8.500v-23q0-5.700 5-8.500z";
+  return `<path d="${cube}" fill="url(#${u}b)"/><path d="M20 40q0-2 3-3.500l23-13q4-2 8 0l23 13q3 1.500 3 3.500l-26 11q-4 1.600-8 0z" fill="${g.light}" opacity=".55"/><path d="${cube}" fill="url(#${u}u)"/>
+<ellipse cx="37" cy="33" rx="11" ry="4.500" fill="url(#${u}h)" transform="rotate(-27 37 33)"/>`;
+}
+
 /** Accessories drawn around (0,0) = where they sit, then placed per agent. */
 function accessoryParts(a: MascotAccessory, g: Geo): { back: string; front: string } {
   const hat = (inner: string, s = g.hs) => `<g transform="translate(${g.hx} ${g.hy}) scale(${s})">${inner}</g>`;
@@ -243,7 +256,7 @@ function accessoryParts(a: MascotAccessory, g: Geo): { back: string; front: stri
 export function mascotSvg(agent: MascotAgent, accessory: MascotAccessory = ""): string {
   const g = GEO[agent];
   const u = `am${++uidSeq}`;
-  const body = agent === "claude" ? claudeBody(u) : agent === "codex" ? codexBody(u, g, HATS.has(accessory)) : geminiBody(u, g);
+  const body = agent === "claude" ? claudeBody(u) : agent === "codex" ? codexBody(u, g, HATS.has(accessory)) : agent === "cursor" ? cursorBody(u, g) : geminiBody(u, g);
   const acc = accessoryParts(accessory, g);
   return `<svg viewBox="0 0 100 100" aria-hidden="true">${defs(u, g)}
 <ellipse cx="50" cy="93" rx="30" ry="4.5" fill="url(#${u}a)"/>

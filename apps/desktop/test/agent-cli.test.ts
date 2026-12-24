@@ -7,6 +7,8 @@ import {
   DRIFT_HOOK_MARKER,
   GEMINI_HOOK_EVENTS,
   agentHookCommand,
+  cursorPluginFiles,
+  cursorScripts,
   buildAgentCommand,
   quoteForShell,
   resolveWindowsCli,
@@ -21,6 +23,30 @@ import { isStrayHookAfterStop, mapAgentHookToStatus, mapHookToStatus } from "../
 
 const SID = "01a2a0cb-f88f-7361-8c7d-46479b226c1d";
 const HOOK = agentHookCommand("/Apps/Drift", "/data/drift-agent-hook.cjs", "darwin");
+
+describe("cursor", () => {
+  it("takes the newest installed version and its own node", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-cursor-"));
+    for (const v of ["2026.08.11-e8db854", "2026.8.9-aaa", "2026.10.02-bbb", "tmp"]) mkdirSync(path.join(dir, v));
+    expect(cursorScripts(dir).map((p) => path.basename(path.dirname(p)))).toEqual(["2026.10.02-bbb", "2026.08.11-e8db854", "2026.8.9-aaa"]);
+    expect(cursorScripts(path.join(dir, "none"))).toEqual([]);
+    const script = cursorScripts(dir)[0]!;
+    writeFileSync(path.join(path.dirname(script), "node.exe"), "");
+    const cmd = buildAgentCommand({ agent: "cursor", cliPath: script, hookCommand: "h", platform: "win32", extraArgs: ["--plugin-dir", "C:\\d d"], initialPrompt: "do it" });
+    expect(cmd).toContain(`& '${path.join(path.dirname(script), "node.exe")}' '${script}'`);
+    expect(cmd).toContain("--plugin-dir");
+    expect(cmd).not.toContain("--force");
+  });
+  it("gets hooks and tools from a folder of its own, and its events mean the same", () => {
+    const files = cursorPluginFiles("run hook", { name: "drift_tasks", url: "http://127.0.0.1:1/task/t" });
+    expect(JSON.parse(files["mcp.json"]!).mcpServers.drift_tasks.url).toBe("http://127.0.0.1:1/task/t");
+    expect(JSON.parse(files["hooks/hooks.json"]!).hooks.stop).toEqual([{ command: "run hook" }]);
+    expect(cursorPluginFiles("run hook")).not.toHaveProperty(["mcp.json"]);
+    expect(["sessionStart", "beforeSubmitPrompt", "preToolUse", "stop"].map(mapAgentHookToStatus)).toEqual(["idle", "running", "running", "done"]);
+    expect(isStrayHookAfterStop("done", "running", "beforeSubmitPrompt")).toBe(false);
+    expect(hookSessionId({ conversation_id: SID })).toBe(SID);
+  });
+});
 
 describe("agentHookCommand", () => {
   it("has no per-card values, so every card shares one trusted hook", () => {

@@ -95,7 +95,7 @@ export type ClaudeVerifyInfo = {
 };
 
 /** Other agent CLIs a "claude" card can run instead of Claude Code. */
-export type CliAgent = "codex" | "gemini";
+export type CliAgent = "codex" | "gemini" | "cursor";
 
 export type ClaudeCard = BoardCardBase & {
   kind: "claude";

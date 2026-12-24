@@ -26,6 +26,9 @@ import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
 import { changeDetails, changedFiles, gitPlace, takeSnapshot, testedFiles } from "./git-tree";
+import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
+import { createAiRelay, type MonthUse } from "../ai-relay";
+import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
@@ -42,6 +45,7 @@ export type TaskOpenRequest = OpenRequest & { reqId: string };
 export type TasksState = {
   tasks: TaskView[];
   settings: TaskSettings;
+  services: Record<string, ServiceInfo>;
   /** Installed CLIs on this computer. */
   agents: Record<TaskAgent, boolean>;
   /** What the CLIs reported about each login (accountKey). */
@@ -73,6 +77,7 @@ type Deps = {
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
   docs: DocWindow;
+  secrets: SecretStore;
   /** Where tasks without a folder keep their files. */
   workFolder: () => string;
   pickFiles: () => Promise<string[]>;
@@ -90,6 +95,9 @@ export function isCodeFolder(dir: string): boolean {
 
 /** Files that run when they are opened. */
 const RUNNABLE_RE = /\.(exe|com|bat|cmd|ps1|vbs|js|jse|wsf|msi|msp|scr|pif|lnk|url|hta|cpl|reg|jar|sh|command|app|appref-ms|psm1|desktop)$/i;
+
+/** A connected AI service, without its key. */
+export type ServiceInfo = { state: ConnectionState; hasKey: boolean; use: MonthUse; overLimit: boolean };
 
 type PlanWindow = { usedPercent: number; resetsAt?: number };
 
@@ -127,15 +135,69 @@ export function createTaskService(deps: Deps) {
     }
   }
 
-  let settings: TaskSettings = (() => {
-    try {
-      return normalizeSettings(JSON.parse(readFileSync(settingsFile(), "utf8")));
-    } catch {
-      return normalizeSettings({});
+  let settings: TaskSettings = normalizeSettings({});
+
+  // ── connected AI services ─────────────────────────────────────────────
+
+  const serviceDir = (id: string): string => path.join(dir(), "services", id);
+  const secretName = (id: string): string => `ai-${id}`;
+  const relay = createAiRelay({
+    dir: () => path.join(dir(), "services"),
+    connections: () => settings.connections,
+    key: (id) => deps.secrets.get(secretName(id)),
+  });
+  /** Its own CLI home: conversations, memory files and login of the user's normal account stay out of it. */
+  const withHomes = (s: TaskSettings): TaskSettings => ({
+    ...s,
+    profiles: s.profiles.map((p) => (p.connection ? { ...p, configDir: serviceDir(p.connection) } : p)),
+  });
+  function seedConfig(c: Connection): void {
+    const file = path.join(serviceDir(c.id), ".claude.json");
+    if (c.api !== "anthropic" || existsSync(file)) {
+      mkdirSync(serviceDir(c.id), { recursive: true });
+      return;
     }
-  })();
+    // Skips the look-and-feel questions only. Trusting a folder is still asked.
+    writeJson(file, { hasCompletedOnboarding: true });
+  }
+  const connectionOf = (p: AgentProfile): Connection | undefined => settings.connections.find((c) => c.id === p.connection);
+  const stateOf = (c: Connection): ConnectionState => connectionState(c, deps.secrets.has(secretName(c.id)));
+  const services = (): Record<string, ServiceInfo> =>
+    Object.fromEntries(settings.connections.map((c) => [c.id, { state: stateOf(c), hasKey: deps.secrets.has(secretName(c.id)), use: relay.use(c.id), overLimit: relay.overLimit(c) }]));
+
+  function saveSettings(raw: unknown): TaskSettings {
+    settings = withHomes(normalizeSettings(raw));
+    writeJson(settingsFile(), settings);
+    void engine.tick();
+    return settings;
+  }
+  /** `key`: undefined keeps the stored one, "" removes it. It is never sent back. */
+  async function saveConnection(raw: unknown, key?: string): Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }> {
+    const [c] = normalizeConnections([raw]);
+    if (!c) return { error: "bad_address" };
+    if (key !== undefined && !deps.secrets.set(secretName(c.id), key.trim())) return { error: "no_key_store" };
+    const before = settings.connections.find((x) => x.id === c.id);
+    // A stored key goes only where the user entered it for.
+    if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && deps.secrets.has(secretName(c.id))) return { error: "key_again" };
+    const ready = c.model && (c.auth === "none" || deps.secrets.has(secretName(c.id)));
+    const check = ready ? await relay.check(c, deps.secrets.get(secretName(c.id))) : undefined;
+    const next = check ? { ...c, check } : c;
+    saveSettings({ ...settings, connections: before ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
+    return { settings, services: services() };
+  }
+  function removeConnection(id: string): { settings: TaskSettings; services: Record<string, ServiceInfo> } {
+    deps.secrets.set(secretName(id), "");
+    relay.forget(id);
+    saveSettings({ ...settings, connections: settings.connections.filter((c) => c.id !== id), profiles: settings.profiles.filter((p) => p.connection !== id) });
+    return { settings, services: services() };
+  }
 
   let pending: EngineState | null = null;
+  try {
+    settings = withHomes(normalizeSettings(JSON.parse(readFileSync(settingsFile(), "utf8"))));
+  } catch {
+    /* first run */
+  }
   let saveTimer: NodeJS.Timeout | null = null;
   function flushSave(): void {
     if (saveTimer) clearTimeout(saveTimer);
@@ -231,7 +293,14 @@ export function createTaskService(deps: Deps) {
         });
       }),
     // Remote profiles exist in the model only; never run one on this computer instead.
-    usable: (p: AgentProfile) => p.runtime.kind === "local" && deps.agentInstalled(p.agent),
+    usable: (p: AgentProfile) => {
+      const c = connectionOf(p);
+      return p.runtime.kind === "local" && deps.agentInstalled(p.agent) && (!p.connection || Boolean(c && stateOf(c) === "ready" && !relay.overLimit(c)));
+    },
+    traits: (p: AgentProfile) => {
+      const c = connectionOf(p);
+      return { paid: Boolean(c && paysPerCall(c)), ...(c?.check && c.check.images !== null ? { images: c.check.images } : {}) };
+    },
     notify: deps.notify,
     recall: memory.recall,
     remember: memory.add,
@@ -258,7 +327,10 @@ export function createTaskService(deps: Deps) {
       prompt: spec.prompt,
       addDirs: spec.agent === "claude" ? [] : spec.addDirs,
       build: (port) => {
-        const l = buildTaskLaunch(spec, `http://127.0.0.1:${port}/task/${spec.token}`);
+        const here = `http://127.0.0.1:${port}`;
+        const c = settings.connections.find((x) => x.id === spec.profile.connection);
+        if (c) seedConfig(c);
+        const l = buildTaskLaunch(spec, `${here}/task/${spec.token}`, c && { connection: c, url: here + relay.lease(c.id) });
         if (spec.agent === "gemini") {
           const file = path.join(taskDir(spec.taskId), "gemini-settings.json");
           writeFileSync(file, geminiTaskSettings(l.mcpUrl), "utf8");
@@ -291,7 +363,7 @@ export function createTaskService(deps: Deps) {
       engine.dropApprovals(cardId, (a) => a.detail === mark.detail && a.tool === mark.tool);
     }
     const s: SessionSignal =
-      event === "SessionStart"
+      /^sessionstart$/i.test(event)
         ? { type: "idle" }
         : status === "running"
           ? { type: "working" }
@@ -500,6 +572,7 @@ export function createTaskService(deps: Deps) {
         claude: deps.agentInstalled("claude"),
         codex: deps.agentInstalled("codex"),
         gemini: deps.agentInstalled("gemini"),
+        cursor: deps.agentInstalled("cursor"),
       };
       agents = { at: Date.now(), value };
     }
@@ -510,6 +583,7 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:state", (): TasksState => ({
       tasks: engine.list().map(view),
       settings,
+      services: services(),
       agents: agentsInstalled(),
       accounts: engine.accounts(),
       decisions: engine.decisions(),
@@ -555,12 +629,9 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
-    ipc.handle("tasks:settings", (_e, raw): TaskSettings => {
-      settings = normalizeSettings(raw);
-      writeJson(settingsFile(), settings);
-      void engine.tick();
-      return settings;
-    });
+    ipc.handle("tasks:settings", (_e, raw): TaskSettings => saveSettings(raw));
+    ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
+    ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
     ipc.handle("tasks:usage", (): Promise<TaskUsage> => usage.collect(engine.list()));
     ipc.handle("tasks:evidence", (_e, p: { id: string; file: string }) => evidence(String(p?.id ?? ""), String(p?.file ?? "")));
     ipc.handle("tasks:reveal", (_e, p: { id: string; file: string }) => {
@@ -586,6 +657,7 @@ export function createTaskService(deps: Deps) {
   return {
     registerIpc,
     launchFor,
+    aiRelay: relay.handle,
     askPermission,
     typed,
     onHook,
@@ -606,6 +678,7 @@ export function createTaskService(deps: Deps) {
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {
       engine.dispose();
+      relay.flush();
       flushSave();
     },
   };

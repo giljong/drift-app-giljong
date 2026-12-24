@@ -7,7 +7,9 @@
  */
 import path from "node:path";
 import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
+import { chooseProfile, mayAutoUse, type RouteNeed, type RouteReason } from "../../src/shared/routing";
 import {
+  AUTO_PROFILE,
   MAX_AI_MESSAGES,
   accountKey,
   accountUse,
@@ -56,6 +58,7 @@ import {
   type TaskPolicy,
   type TaskQuestion,
   type TaskReport,
+  type TaskRole,
   type TaskSession,
   type TaskSettings,
   type TaskStatus,
@@ -149,6 +152,8 @@ export type EngineDeps = {
   /** User-facing notice (OS notification / toast). */
   /** The profile's CLI is installed / reachable. */
   usable?: (profile: AgentProfile) => boolean;
+  /** What is known about a profile's service, for automatic choice. */
+  traits?: (profile: AgentProfile) => { paid: boolean; images?: boolean };
   notify: (task: Task, kind: TaskNotice) => void;
   /** Project memory: notes for a request, and a new note. */
   recall?: (projectDir: string, request: string) => string[];
@@ -412,7 +417,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.role === "lead") {
       const team =
         t.policy.delegation === "auto"
-          ? settings.profiles.filter((p) => deps.usable?.(p) ?? true).map((p) => ({
+          ? settings.profiles.filter((p) => (deps.usable?.(p) ?? true) && (mayUse(p) || p.id === t.profileId)).map((p) => ({
               id: p.id,
               desc: [p.agent, p.model, p.runtime.kind === "ssh" ? "remote" : ""].filter(Boolean).join(", "),
             }))
@@ -437,6 +442,37 @@ export function createTaskEngine(deps: EngineDeps) {
     const own = settings.profiles.find((p) => p.id === t.profileId);
     return own && own.agent === t.agent ? own : profileFor(settings, t.role, { agent: t.agent });
   };
+  const mayUse = (p: AgentProfile): boolean => mayAutoUse(p, deps.traits?.(p).paid ?? false);
+
+  /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
+  function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent } = {}): { profile: AgentProfile; why?: RouteReason[] } {
+    const settings = deps.settings();
+    const asked = settings.profiles.find((p) => p.id === want.profileId);
+    if (asked) return { profile: asked };
+    const fixed = profileFor(settings, role, want);
+    if (want.profileId !== AUTO_PROFILE && (settings.roles[role] ?? settings.defaultProfileId) !== AUTO_PROFILE) return { profile: fixed };
+    const busy: Record<string, number> = {};
+    for (const t of tasks.values()) {
+      if (t.session !== "working" && t.session !== "starting") continue;
+      const key = accountKey(profileOf(t));
+      busy[key] = (busy[key] ?? 0) + 1;
+    }
+    const history = [...tasks.values()]
+      .filter((t) => t.id === t.rootId && t.projectDir === project && (t.status === "done" || t.status === "failed"))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map((t) => ({ profileId: t.profileId, kind: t.kind ?? ("dev" as const), ok: t.status === "done" && t.qa.at(-1)?.verdict !== "fail" }));
+    const best = chooseProfile(
+      settings.profiles.filter((p) => !want.agent || p.agent === want.agent),
+      { ...need, role },
+      { usable: (p) => deps.usable?.(p) ?? true, paid: (p) => deps.traits?.(p).paid ?? false, images: (p) => deps.traits?.(p).images, accounts, busy, history, now: now() }
+    );
+    return best ?? { profile: fixed };
+  }
+  /** Written down so the user can see why an AI was chosen. */
+  const logPick = (t: Task, p: { profile: AgentProfile; why?: RouteReason[] }): void => {
+    if (p.why) log(t, "route", `${p.profile.label}|${p.why.join(",")}`);
+  };
+
   const workerOf = (t: Task): Worker => ({ profileId: t.profileId, agent: t.agent, ...(t.model ? { model: t.model } : {}) });
 
   /** The conversation this account already has about the task. Others cannot be opened with it. */
@@ -1167,9 +1203,8 @@ export function createTaskEngine(deps: EngineDeps) {
       post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind], root.addenda.filter((a) => a.at > (prev?.startedAt ?? 0)).map((a) => a.text)));
       return;
     }
-    const settings = deps.settings();
     const role = qaRole(kind);
-    const profile = profileFor(settings, role);
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, root.projectDir);
     const id = old?.id ?? `${root.id}.Q${QA_KINDS.indexOf(kind) + 1}`;
     const dir = deps.taskDir(id);
     const goal = qaBrief(id, {
@@ -1194,7 +1229,7 @@ export function createTaskEngine(deps: EngineDeps) {
       log(old, "status:queued");
       return;
     }
-    newTask(
+    const t = newTask(
       {
         id,
         rootId: root.id,
@@ -1205,8 +1240,9 @@ export function createTaskEngine(deps: EngineDeps) {
         cwd: root.projectDir,
         policy: root.policy,
       },
-      profile
+      pick.profile
     );
+    logPick(t, pick);
   }
 
   function reviewerFailed(t: Task, reason: string): void {
@@ -1345,13 +1381,16 @@ export function createTaskEngine(deps: EngineDeps) {
       const parsed = parseDelegation(a.tasks, workChildren(t));
       if ("error" in parsed) return parsed;
       const settings = deps.settings();
-      const bad = parsed.items.find((i) => i.profileId && !settings.profiles.some((p) => p.id === i.profileId));
-      if (bad) return { error: `Unknown profile "${bad.profileId}". Use one of: ${settings.profiles.map((p) => p.id).join(", ")}` };
+      // A service that costs money per call is the user's to choose, not an AI's.
+      const open = settings.profiles.filter((p) => mayUse(p) || p.id === t.profileId);
+      const bad = parsed.items.find((i) => i.profileId && !open.some((p) => p.id === i.profileId));
+      if (bad) return { error: `Unknown profile "${bad.profileId}". Use one of: ${open.map((p) => p.id).join(", ")}` };
       const ids = new Map<string, string>();
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
       for (const it of parsed.items) {
-        newTask(
+        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, t.projectDir, { profileId: it.profileId, agent: it.agent });
+        const child = newTask(
           {
             id: ids.get(it.key)!,
             rootId: t.id,
@@ -1367,8 +1406,9 @@ export function createTaskEngine(deps: EngineDeps) {
             cwd: t.projectDir,
             policy: t.policy,
           },
-          profileFor(settings, it.role, { profileId: it.profileId, agent: it.agent })
+          pick.profile
         );
+        logPick(child, pick);
       }
       if (a.finish === true) t.autoFinish = true;
       else delete t.autoFinish;
@@ -1697,11 +1737,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!goal) return { error: "empty_goal" };
     const settings = deps.settings();
     const policy = normalizePolicy(input.policy, settings.policy);
-    const profile = profileFor(settings, "lead", { profileId: input.profileId });
     const files = input.attachments ?? [];
     const kind =
       WORK_KINDS.find((k) => k === input.kind) ??
       detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
+    const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.cwd, { profileId: input.profileId });
     const t = newTask(
       {
         id: `T${++seq}`,
@@ -1718,8 +1758,9 @@ export function createTaskEngine(deps: EngineDeps) {
         ...(input.worktree ? { workspace: "worktree" as const } : {}),
         ...(input.origin ? { origin: { ...input.origin, takenAt: now() } } : {}),
       },
-      profile
+      pick.profile
     );
+    logPick(t, pick);
     void tick();
     return { ok: true, id: t.id };
   }

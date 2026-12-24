@@ -1,6 +1,10 @@
 /** Settings › AI team: profiles (tool + account + model), roles, defaults. */
 import type { TasksBridge } from "../../electron/preload";
-import { accountKey, accountUse, HANDOFF_MODES, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import type { ServiceInfo } from "../../electron/tasks/service";
+import { agentOf, paysPerCall } from "../shared/connections.js";
+import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
+import { mountConnections } from "./tasks-connections.js";
+import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { agentName, clockTime, esc } from "./tasks-format.js";
@@ -8,8 +12,18 @@ import { showToast } from "./toast.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
   let s: TaskSettings | null = null;
-  let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true };
+  let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true, cursor: true };
   let accounts: Record<string, AccountState> = {};
+  let services: Record<string, ServiceInfo> = {};
+  // Its own part of the page: redrawing the settings must not throw away a half-filled form.
+  const servicesEl = document.createElement("div");
+  servicesEl.className = "tk-services";
+  const connections = mountConnections(servicesEl, api, (r) => {
+    s = r.settings;
+    services = r.services;
+    render();
+    onSaved();
+  });
 
   function useHtml(p: AgentProfile): string {
     const u = accountUse(accounts[accountKey(p)], Date.now());
@@ -29,22 +43,27 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   }
 
   function profileHtml(p: AgentProfile): string {
+    const conn = s!.connections.find((c) => c.id === p.connection);
     const builtin = (TASK_AGENTS as readonly string[]).includes(p.id);
     return `
       <div class="tk-profile" data-profile="${esc(p.id)}">
         <label class="tk-field"><span>${esc(t("task.set.label"))}</span><input data-f="label" maxlength="60" value="${esc(p.label)}" /></label>
-        <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-f="agent">${options(TASK_AGENTS.map((a) => [a, agentName(a)]), p.agent)}</select>`}</label>
-        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
-        <label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" ${p.agent === "gemini" ? "disabled" : ""} /></label>
+        <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-runs>${options([...TASK_AGENTS.map((a): [string, string] => [a, agentName(a)]), ...s!.connections.map((c): [string, string] => [`c:${c.id}`, c.label])], p.connection ? `c:${p.connection}` : p.agent)}</select>`}</label>
+        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
+        <label class="tk-field"><span>${esc(t("task.set.strength"))}</span><select data-f="strength">${options([["", t(`task.set.strength.auto`)], ...STRENGTHS.map((x): [string, string] => [x, t(`task.set.strength.${x}`)])], p.strength ?? "")}</select></label>
+        ${p.connection || p.agent === "gemini" || p.agent === "cursor" ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
+        <label class="tk-check"><input type="checkbox" data-auto ${mayAutoUse(p, Boolean(conn && paysPerCall(conn))) ? "checked" : ""}/>${esc(t("task.set.auto"))}</label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
         ${useHtml(p)}
         ${installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
+        ${conn && services[conn.id]?.state !== "ready" ? `<small class="tk-warn">${esc(t(`task.ai.state.${services[conn.id]?.state ?? "unchecked"}`))}</small>` : ""}
       </div>`;
   }
 
   function render(): void {
     if (!s) return;
     const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
+    const auto: [string, string] = [AUTO_PROFILE, t("task.set.autoPick")];
     const p = s.policy;
     const sel = (name: "decisions" | "qa" | "delegation" | "permission" | "handoff", values: string[]): string =>
       `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
@@ -54,10 +73,13 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
         ${s.profiles.map(profileHtml).join("")}
         <button type="button" class="ghost tk-btn" data-add>${icons.plus(12)} ${esc(t("task.set.add"))}</button>
+        <h3>${esc(t("task.ai.title"))}</h3>
+        <div data-services></div>
         <h3>${esc(t("task.set.roles"))}</h3>
+        <p class="tk-hint">${esc(t("task.set.autoHint"))}</p>
         <div class="tk-grid">
-          <label class="tk-field"><span>${esc(t("task.set.default"))}</span><select data-default>${options(profiles, s.defaultProfileId)}</select></label>
-          ${TASK_ROLES.map((r) => `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-role="${r}">${options([["", t("task.set.useDefault")], ...profiles], s!.roles[r] ?? "")}</select></label>`).join("")}
+          <label class="tk-field"><span>${esc(t("task.set.default"))}</span><select data-default>${options([auto, ...profiles], s.defaultProfileId)}</select></label>
+          ${TASK_ROLES.map((r) => `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-role="${r}">${options([["", t("task.set.useDefault")], auto, ...profiles], s!.roles[r] ?? "")}</select></label>`).join("")}
         </div>
         <h3>${esc(t("task.set.handoff"))}</h3>
         <p class="tk-hint">${esc(t("task.set.handoffHint"))}</p>
@@ -79,13 +101,27 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-check"><input type="checkbox" data-mem ${s.memory ? "checked" : ""}/>${esc(t("task.opt.memory"))}</label>
         <p class="tk-hint">${esc(t("task.opt.decisions.hint"))} ${esc(t("task.opt.permission.hint"))}</p>
       </div>`;
+    host.querySelector("[data-services]")!.append(servicesEl);
+    connections.show({ settings: s, services });
   }
 
   host.addEventListener("change", (e) => {
     if (!s) return;
     const el = e.target as HTMLInputElement;
     const id = el.closest<HTMLElement>("[data-profile]")?.dataset.profile;
-    if (id && el.dataset.f) {
+    if (id && el.matches("[data-runs]")) {
+      const c = s.connections.find((x) => `c:${x.id}` === el.value);
+      s = {
+        ...s,
+        profiles: s.profiles.map((p) => {
+          if (p.id !== id) return p;
+          // Account and model belong to what it ran on before.
+          const { connection: _c, configDir: _d, model: _m, ...rest } = p;
+          return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
+        }),
+      };
+    } else if (id && el.matches("[data-auto]")) s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, auto: el.checked } : p)) };
+    else if (id && el.dataset.f) {
       const f = el.dataset.f;
       s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) } : p)) };
     } else if (el.matches("[data-default]")) s = { ...s, defaultProfileId: el.value };
@@ -126,6 +162,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       s = st.settings;
       installed = st.agents;
       accounts = st.accounts;
+      services = st.services;
       render();
     },
   };

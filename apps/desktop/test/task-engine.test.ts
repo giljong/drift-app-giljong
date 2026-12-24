@@ -3,7 +3,7 @@ import { createTaskEngine, type EngineState, type OpenRequest } from "../electro
 import { normalizeSettings, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 /** The engine with a fake board, working tree and AI sessions. */
-function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerify } = {}) {
+function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[] } = {}) {
   let n = 0;
   const w = {
     opened: [] as OpenRequest[],
@@ -27,6 +27,7 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
   };
   const e = createTaskEngine({
     settings: () => normalizeSettings(o.settings ?? {}),
+    traits: (p) => ({ paid: Boolean(o.paid?.includes(p.id)) }),
     load: () => structuredClone(o.state ?? { seq: 0, tasks: [] }),
     save: (s) => { w.saved = structuredClone(s); },
     changed: () => undefined,
@@ -102,6 +103,37 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
   };
   return h;
 }
+
+describe("automatic choice", () => {
+  const local = { kind: "local" };
+  const settings = {
+    defaultProfileId: "auto",
+    roles: { "qa-func": "auto" },
+    connections: [{ id: "ds", label: "DS", api: "anthropic", baseUrl: "https://a.example", auth: "bearer", model: "x" }],
+    profiles: [
+      { id: "haiku", agent: "claude", model: "haiku", runtime: local },
+      { id: "opus", agent: "claude", model: "opus", runtime: local },
+      { id: "ds", agent: "claude", connection: "ds", runtime: local, strength: "strong" },
+    ],
+  };
+  it("picks by rules, writes down why, and leaves a named AI alone", async () => {
+    const h = world({ settings });
+    const id = await h.start("결제 모듈 아키텍처 설계");
+    expect(h.t(id).profileId).toBe("opus");
+    expect(h.t(id).events.find((e) => e.type === "route")!.text).toContain("hard");
+    expect(h.t(await h.start("오타 수정")).profileId).toBe("haiku");
+    const own = await h.start("오타 수정", { profileId: "opus" });
+    expect(h.t(own).profileId).toBe("opus");
+    expect(h.t(own).events.some((e) => e.type === "route")).toBe(false);
+  });
+  it("does not let the lead spend money on a service the user did not allow", async () => {
+    const h = world({ settings, paid: ["ds"] });
+    const id = await h.start("오타 수정");
+    expect(h.w.prompts[id]![0]).not.toMatch(/\bds\b/);
+    await h.work(id);
+    expect(await h.call(id, "task_delegate", plan({ key: "a", title: "A", role: "implement", profile: "ds" }))).toMatchObject({ error: expect.stringContaining("Unknown profile") });
+  });
+});
 
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });

@@ -497,3 +497,14 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tk-mem-add select, .tk-mem select { flex: none; width: 84px; height: 30px; padding: 0 6px; font-size: 0.75rem; }
 .tk-mem .icon { flex: none; }
 .tk-body .msg-body { overflow-wrap: anywhere; }
+
+/* ── connected services ── */
+.tk-services { display: grid; gap: 8px; }
+.tk-service { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); }
+.tk-service-main { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-size: 0.8rem; }
+.tk-service-main small { flex: 1 0 100%; color: var(--text-2); font-size: 0.72rem; overflow-wrap: anywhere; }
+.tk-can { display: flex; gap: 12px; }
+.tk-can span { color: var(--tone); }
+.tk-service-form { display: grid; gap: 10px; padding: 12px; border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
+.tk-service-form .tk-more .tk-grid { margin-top: 8px; }
+.tk-profile .tk-check { flex: 0 0 auto; height: 30px; }

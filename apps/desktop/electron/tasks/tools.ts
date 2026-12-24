@@ -4,7 +4,7 @@
  * a shorter list costs fewer tokens and rules out misuse.
  */
 import { MEMORY_KINDS } from "../../src/shared/memory";
-import { isQaRole, type TaskRole } from "../../src/shared/task-core";
+import { isQaRole, TASK_AGENTS, type TaskRole } from "../../src/shared/task-core";
 
 type Schema = Record<string, unknown>;
 export type ToolDef = { name: string; description: string; inputSchema: Schema };
@@ -50,7 +50,7 @@ const TASK_DELEGATE: ToolDef = {
             scope: strs("Files/folders it may change. Overlapping scopes run one after another."),
             materials: strs("Paths to read first"),
             depends_on: strs("Keys or task ids that must finish first"),
-            agent: { type: "string", enum: ["claude", "codex", "gemini"] },
+            agent: { type: "string", enum: [...TASK_AGENTS] },
             profile: str("Profile id, instead of agent"),
             workspace: { type: "string", enum: ["shared", "worktree"], description: "worktree: own branch, you merge it" },
           },
