@@ -195,10 +195,9 @@ cd apps/mobile
 "$ANDROID_HOME/platform-tools/adb" install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-- **서명 키는 저장소에 없다.** 지금은 회사 Windows PC의 `apps/mobile/keystore/`에만 있다. 이 폴더를 USB나 비밀번호 관리자로 옮겨 같은 위치에 둔다. Git, 메신저, 메일로 보내지 않는다.
+- **서명 키는 저장소에 없다.** 원본은 회사 Windows PC의 `apps/mobile/keystore/`에 있다. 그 PC의 `%USERPROFILE%\drift-signing-backup`에서 만든 암호화 백업(`drift-mobile-signing-*.7z`)을 USB로 옮겨 [서명 키 옮기기](../../apps/mobile/README.md#서명-키-옮기기)대로 복원한다. 새 키를 만들지 않는다.
 - 키가 없으면 `assembleRelease`는 서명되지 않은 `app-release-unsigned.apk`를 만들고, 이 파일은 설치되지 않는다. 시험은 `assembleDebug`로 한다.
 - 디버그 APK와 배포용 APK는 서명이 달라 서로 덮어 설치할 수 없다. 바꾸려면 앱을 지우고 PC를 다시 등록한다.
-- 키를 옮긴 뒤에는 `keytool -list -v -keystore keystore/drift-mobile.jks`의 SHA-256이 `6C:41:7A:7A:…:F8:36`인지 확인한다.
 
 연결:
 
@@ -240,7 +239,7 @@ Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가
 
 | 무엇 | 방법 |
 | --- | --- |
-| Android 서명 키 (`apps/mobile/keystore/`) | 안전한 매체로 복사. 다시 만들면 기존 앱을 업데이트할 수 없다 |
+| Android 서명 키 (`apps/mobile/keystore/`) | 암호화 백업을 복원([절차](../../apps/mobile/README.md#서명-키-옮기기)). 다시 만들면 기존 앱을 업데이트할 수 없다 |
 | 서버의 `.env` | PC마다 새로 만든다 |
 | AI 도구 로그인, AI 서비스 키, 팀 로그인, SSH 비밀번호 | PC마다 다시 로그인한다. 암호화 키가 PC에 묶여 있어 파일을 복사해도 풀리지 않는다 |
 | 업무와 보드 데이터 | 옮기지 않아도 개발에는 문제없다 |

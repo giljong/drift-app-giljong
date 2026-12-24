@@ -49,9 +49,27 @@ JDK 17과 Android SDK(플랫폼 36, 빌드 도구 35.0.0)가 필요합니다. `J
 ```
 
 - **서명 키:** 이 폴더의 `keystore/keystore.properties`에 `file`, `password`, `alias`를 적습니다. Git에는 올라가지 않습니다. 파일이 없으면 서명되지 않은 APK가 나옵니다. **키와 비밀번호를 안전한 곳에 따로 보관하세요.** 잃어버리면 기존 앱 위에 업데이트를 설치할 수 없고, 앱을 지운 뒤 다시 연결해야 합니다.
-- 새 키 만들기: `keytool -genkeypair -keystore keystore/drift-mobile.jks -alias drift -keyalg RSA -keysize 3072 -validity 10950`
+- 배포한 앱이 없을 때만 새 키 만들기: `keytool -genkeypair -keystore keystore/drift-mobile.jks -alias drift -keyalg RSA -keysize 3072 -validity 10950`
 - 배포할 때마다 `app/build.gradle.kts`의 `versionCode`를 1 올리고 `versionName`을 바꿉니다.
 - Windows에서 `classes.dex`를 다른 프로세스가 사용 중이라는 오류가 나면 `./gradlew --stop` 뒤 다시 빌드합니다.
 - 라이브러리를 바꾸면 `app/src/main/res/raw/notices.txt`의 고지도 고칩니다.
+
+### 서명 키 옮기기
+
+서명에 필요한 것은 `keystore/drift-mobile.jks`와 `keystore/keystore.properties` 두 파일뿐입니다. 서명용 환경변수나 절대 경로는 없어서 Windows, macOS, Linux에서 그대로 씁니다. 암호화 백업(`drift-mobile-signing-*.7z`)에는 두 파일과 `SHA256SUMS`가 들어 있습니다. macOS에서는 이렇게 복원합니다. 비밀번호는 명령에 적지 않고 물을 때 입력합니다.
+
+```bash
+brew install sevenzip
+umask 077
+7zz x <백업 파일> -o"$HOME/drift-signing-restore"
+(cd "$HOME/drift-signing-restore" && shasum -a 256 -c SHA256SUMS)     # 두 파일 모두 OK
+mkdir -p keystore && cp -n "$HOME/drift-signing-restore/keystore/"* keystore/    # 이 폴더(apps/mobile)에서
+git check-ignore keystore/drift-mobile.jks                            # 경로가 나와야 한다
+./gradlew assembleRelease
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk
+rm -rf "$HOME/drift-signing-restore"
+```
+
+인증서의 SHA-256이 `6c417a7a25c41cce95340164fc87152dc2d29c1a8fc4e120d97f454c291ff836`이면 배포한 앱과 같은 서명입니다. 이 값은 APK에 들어 있는 공개 정보입니다.
 
 주고받는 형식의 기준은 PC 쪽 `apps/desktop/src/shared/mobile.ts`와 `apps/desktop/electron/mobile/`입니다. 업무 판단과 상태 문구는 PC가 만들고 앱은 그리기만 합니다.
