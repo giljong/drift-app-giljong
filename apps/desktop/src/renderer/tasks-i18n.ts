@@ -288,7 +288,7 @@ export const tasksEn: Record<string, string> = {
   "task.reason.user": "Stopped by you",
   "task.reason.accepted": "Accepted by you",
   "task.reason.dependency": "{id} did not finish",
-  "task.reason.start": "The session did not start working. Look at its screen.",
+  "task.reason.start": "The AI tool is waiting for you before it starts. In a new folder it usually asks whether you trust the folder. Open the session and answer; the work then goes on.",
   "task.reason.submit": "A message is still in the session's input box. Look at its screen.",
   "task.reason.prompt": "The AI tool is asking for permission in its session",
 
@@ -860,7 +860,7 @@ export const tasksKo: Record<string, string> = {
   "task.reason.user": "직접 멈췄습니다",
   "task.reason.accepted": "직접 확인하고 완료했습니다",
   "task.reason.dependency": "{id} 업무가 끝나지 못했습니다",
-  "task.reason.start": "세션이 일을 시작하지 않았습니다. 세션 화면을 확인하세요.",
+  "task.reason.start": "AI 도구가 시작 전에 확인을 기다리고 있습니다. 새 폴더라면 이 폴더를 신뢰하는지 묻는 화면일 수 있습니다. 세션을 열어 답하면 이어서 진행합니다.",
   "task.reason.submit": "보낸 말이 세션 입력칸에 남아 있습니다. 세션 화면을 확인하세요.",
   "task.reason.prompt": "AI 도구가 세션에서 권한을 묻고 있습니다",
 
