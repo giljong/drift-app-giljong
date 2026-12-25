@@ -2568,6 +2568,7 @@ function registerIpc(): void {
       const rows = Math.max(1, Math.floor(payload.rows ?? 30));
       // A card of such an agent belongs to a task; without it there is nothing to open, least of all Claude.
       if (asked && !agent && asked !== "claude" && !task?.acp) return { error: "This card's task is gone." };
+      if (task && !task.wanted()) return { error: "stopped" };
       const acp = await task?.acp?.(host.getHookPort());
       const opened = acp ? (acp.ok ? { ...acp, tabId: acp.backend.id, sessionId: "" } : acp) : await host.openSession({
         ...(task ? { task: { prompt: task.prompt, build: task.build } } : {}),
@@ -2584,6 +2585,20 @@ function registerIpc(): void {
         agent,
       });
       if (!opened.ok) return { error: opened.error };
+      if (task && !task.wanted()) {
+        opened.backend.dispose();
+        return { error: "stopped" };
+      }
+      // One session per card: the one before it ends, and says nothing about the task any more.
+      const before = task && claudeSessions.get(cardId)?.tabId;
+      if (before) {
+        claudeTabToCard.delete(before);
+        const tab = tabs.get(before);
+        tab?.unsub?.();
+        tab?.unsubExit?.();
+        if (tab) endProcesses(tab);
+        tabs.delete(before);
+      }
       if (task && opened.sessionId) {
         taskService?.signal(cardId, { type: "session-id", id: opened.sessionId });
       }

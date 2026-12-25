@@ -112,7 +112,7 @@ export function createTaskFiles(deps: Deps) {
     return (await textOf(f.kept)).slice(0, 400_000);
   }
 
-  async function tool(root: Task, t: Task, taskDir: string, name: string, args: unknown, mayWrite: (what: string) => Promise<boolean>): Promise<ToolResult> {
+  async function tool(root: Task, t: Task, taskDir: string, name: string, args: unknown, mayWrite: (what: string) => Promise<boolean>, still: () => boolean = () => true): Promise<ToolResult> {
     const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
     const where = `Allowed: this task's folder ${t.cwd} and its attachments.`;
     try {
@@ -152,6 +152,8 @@ export function createTaskFiles(deps: Deps) {
       else if (ext === ".pdf") out = isHtml ? await deps.docs.pdfFromHtmlFile(src) : await deps.docs.pdfFromHtml(markdownHtml(text), path.dirname(src));
       else if (isHtml) return { error: "Word and PowerPoint files are made from Markdown." };
       else out = ext === ".docx" ? await makeDocx(text, path.dirname(src)) : await makePptx(text, path.dirname(src));
+      // Making it took a while: the user may have stopped the task.
+      if (!still()) return { error: "The user stopped this task. Nothing was saved. End your turn." };
       writeFileSync(to, out);
       made.add(to);
       return { text: `Saved ${to} (${Math.ceil(out.length / 1024)} KB).` };

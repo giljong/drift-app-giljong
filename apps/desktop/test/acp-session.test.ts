@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { AcpPermission, AcpTool } from "../electron/tasks/acp";
 import type { LaunchSpec, SessionSignal } from "../electron/tasks/engine";
+import { REVIEW_TOOL_NAMES } from "../electron/tasks/tools";
 import { type AcpDeps, answersItself, describeCall, isOpenCode, openAcpSession, openCodeConfig, pickOption, stepOf } from "../electron/tasks/acp-session";
 
 const tool = (o: Partial<AcpTool>): AcpTool => ({ id: "1", kind: "other", title: "", paths: [], status: "pending", ...o }) as AcpTool;
@@ -43,6 +44,14 @@ describe("what Drift answers for the user", () => {
     for (const title of ["drift_tasks_fake", "drift_tasks_web_unknown", "drift_tasks_doc_delete"]) expect(answersItself(tool({ title }), "auto", cwd)).toBe(false);
     for (const title of ["drift_tasks_web_open", "mcp__drift_tasks__doc_read"]) expect(answersItself(tool({ title }), "ask", cwd)).toBe(true);
     expect(answersItself(tool({ title: "drift_tasks_task_report", diffs: [{ path: "/w/a", before: "", after: "x" }] }), "auto", cwd)).toBe(false);
+  });
+  it("lets a reviewer's calls pass only for what a reviewer has", () => {
+    const t = (title: string) => answersItself(tool({ title }), "ask", cwd, false, REVIEW_TOOL_NAMES);
+    expect([t("drift_tasks_qa_report"), t("drift_tasks_task_delegate"), t("drift_tasks_memory_save"), t("drift_tasks_doc_write")]).toEqual([true, false, false, false]);
+  });
+  it("shows both texts of an edit that names more than one file", () => {
+    const c = JSON.stringify(describeCall(tool({ kind: "edit", paths: ["/w/one.js", "/w/two.js"], input: { filePath: "/w/one.js", oldString: "BEFORE", newString: "AFTER" } }), cwd));
+    for (const x of ["one.js", "two.js", "BEFORE", "AFTER"]) expect(c).toContain(x);
   });
   it("gives leave once, never for good", () => {
     const p = (...kinds: string[]) => ({ options: kinds.map((kind) => ({ id: kind, kind, name: kind })) }) as unknown as AcpPermission;

@@ -238,15 +238,17 @@ export function createActivity(deps: ActivityDeps) {
         const f = follow(s);
         if (!f) continue;
         await catchUp(f);
-        out.steps.push(...f.reader.steps());
-        out.plan = f.reader.plan();
+        // What another AI left open is not what goes on now, nor is its plan.
+        const now = s === all.at(-1);
+        out.steps.push(...f.reader.steps().map((x) => (x.state === "run" && !now ? { ...x, state: undefined } : x)));
+        out.plan = now ? f.reader.plan() : [];
         out.source = "log";
       }
       if (all.some((s) => speaksAcp(s.agent))) {
         const p = protocolOf(taskId);
         turnTo(taskId, p);
         out.steps = [...out.steps, ...p.steps.map(({ id: _id, ...s }) => s)].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
-        if (p.plan.length) out.plan = p.plan;
+        if (speaksAcp(all.at(-1)!.agent)) out.plan = p.plan;
         out.source = "log";
       }
       const calls = told.get(taskId);

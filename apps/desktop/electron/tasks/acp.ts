@@ -1,6 +1,7 @@
 /** ACP v1 over stdio. Only the presentation side speaks terminal escape sequences. */
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants } from "node:os";
+import path from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { newId } from "@drift/core";
@@ -22,6 +23,9 @@ export type AcpLaunch = {
   freshPrompt?: string;
   model?: string;
   readOnly?: boolean;
+  cancelMs?: number;
+  /** Asked before the first prompt goes out: false when the task was stopped meanwhile. */
+  wanted?: () => boolean;
   locale: "ko" | "en";
 };
 
@@ -40,7 +44,8 @@ export type AcpPermission = { tool: AcpTool; options: Array<{ id: string; name: 
 export type AcpErrorKind = "auth" | "limit" | "transient" | "other";
 export type AcpEvents = {
   onState(s: "working" | "attention" | "idle"): void;
-  onSession(id: string): void;
+  /** `anew`: the conversation it was given could not be continued, and the new one was told nothing. */
+  onSession(id: string, anew?: boolean): void;
   onTool(t: AcpTool): void;
   onText(text: string): void;
   onPlan(entries: Array<{ text: string; status: string }>): void;
@@ -273,26 +278,41 @@ async function setModel(rpc: ReturnType<typeof connect>, sessionId: string, sess
   return true;
 }
 
-function toolOf(call: Row, previous?: AcpTool): AcpTool {
+const PATH_KEYS = /^(?:file_?path|path|file|filename|target_?file|(?:old|new|source|destination|from|to)_?path|source|destination)$/i;
+/** Every file a call names in what it passes on, whatever the agent says about it elsewhere. */
+function namedFiles(input: unknown, depth = 0): string[] {
+  if (depth > 4 || !input || typeof input !== "object") return [];
+  if (Array.isArray(input)) return input.slice(0, 500).flatMap((x) => namedFiles(x, depth + 1));
+  return Object.entries(input as Row).flatMap(([k, v]) => {
+    if (typeof v !== "string") return namedFiles(v, depth + 1);
+    if (PATH_KEYS.test(k)) return [v];
+    return /patch|diff/i.test(k) ? [...v.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map((m) => m[1]!.trim()) : [];
+  });
+}
+
+function toolOf(call: Row, previous: AcpTool | undefined, cwd: string): AcpTool {
   const content = rows(call.content);
   const input = call.rawInput ?? previous?.input;
   const paths = Array.isArray(call.locations) ? rows(call.locations).map((l) => str(l.path)) : previous?.paths ?? [];
   const diffs = content.filter((c) => c.type === "diff").map((c) => str(c.path));
   const raw = rec(input);
-  const fallback = str(raw.filePath) || str(raw.file_path) || str(raw.path);
   const text = content.map((c) => c.type === "content" ? str(rec(c.content).text) : "").filter(Boolean).join("\n");
   let output = text || str(call.rawOutput);
   if (!output && call.rawOutput != null) {
     try { output = JSON.stringify(call.rawOutput); } catch { /* too deeply nested */ }
   }
   const kind = clean(str(call.kind)) || previous?.kind || "other";
-  const status = call.status;
+  // Done is done: what comes in later about it was only late.
+  const status = previous && /^(completed|failed)$/.test(previous.status) && /^(pending|in_progress)$/.test(str(call.status)) ? previous.status : call.status;
+  const full = (f: string): string => path.resolve(cwd, f);
+  const said = [...paths, ...diffs].map(clean).filter(Boolean);
+  const more = /^(edit|delete|move)$/.test(kind) ? namedFiles(input) : said.length ? [] : [str(raw.filePath) || str(raw.file_path) || str(raw.path)];
   return {
     id: str(call.toolCallId), kind,
     title: clean(str(call.title) || str(call.name)) || previous?.title || kind,
     status: status === "pending" || status === "in_progress" || status === "failed" || status === "completed"
       ? status : previous?.status ?? "pending",
-    paths: [...new Set([...paths, ...diffs, ...(paths.length ? [] : [fallback])].map(clean).filter(Boolean))],
+    paths: [...said, ...more.map(clean).filter(Boolean)].filter((f, i, all) => all.findIndex((x) => full(x) === full(f)) === i),
     input,
     ...(diffs.length ? { diffs: content.filter((c) => c.type === "diff").map((c) => ({ path: clean(str(c.path)), before: str(c.oldText), after: str(c.newText) })) } : previous?.diffs ? { diffs: previous.diffs } : {}),
     output: output ? clean(output) : previous?.output,
@@ -432,7 +452,10 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   const exits = new Set<(info: Exit) => void>();
   const queue = launch.prompt?.trim() ? [launch.prompt] : [];
   const tools = new Map<string, AcpTool>();
+  /** Calls of earlier turns: news about them is late. */
+  const past = new Set<string>();
   const permissions = new Map<Id, AcpPermission>();
+  let giveUp: NodeJS.Timeout | undefined;
   let sessionId = "";
   let ready = false;
   let busy = false;
@@ -477,8 +500,11 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
       case "tool_call_update": {
         const id = str(u.toolCallId);
         if (!id) break;
+        // An agent may count its calls anew in every turn: a new one says so.
+        if (u.sessionUpdate === "tool_call") past.delete(id);
+        else if (past.has(id)) break;
         if (!messageId) flush();
-        const tool = toolOf(u, tools.get(id));
+        const tool = toolOf(u, tools.get(id), launch.sessionCwd);
         tools.set(id, tool);
         screen.line(`[${tool.status}] ${describeTool(tool)}`, tool.status === "failed" ? 31 : 36);
         events.onTool(tool);
@@ -567,7 +593,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     }
     if (method !== "session/request_permission" || id === undefined) return false;
     const call = rec(params.toolCall);
-    const tool = toolOf(call, tools.get(str(call.toolCallId)));
+    const tool = toolOf(call, tools.get(str(call.toolCallId)), launch.sessionCwd);
     // A reviewer runs tests and uses its task tools: only what changes files is off the table.
     const restrict = launch.readOnly && (["edit", "delete", "move", "switch_mode"].includes(tool.kind) || Boolean(tool.diffs?.length));
     const options = rows(params.options).map((o) => ({
@@ -586,6 +612,12 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   function cancel() {
     if (!busy || cancelling) return;
     cancelling = true;
+    // An agent that does not answer any more is ended; the next message opens the conversation again.
+    giveUp = setTimeout(() => {
+      screen.line(ko ? "응답이 없어 에이전트를 종료합니다." : "No answer. Ending the agent.", 33);
+      void rpc.stop();
+    }, launch.cancelMs ?? 15_000);
+    giveUp.unref?.();
     rpc.send({ method: "session/cancel", params: { sessionId } });
     cancelPermissions();
   }
@@ -598,7 +630,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   }, (escape) => {
     const current = permissions.entries().next().value;
     if (escape && current) answer(current[0], current[1].options.find((o) => o.kind === "reject_once")?.id);
-    else if (escape && !ready) held = true;
+    else if (!ready) held = true;
     else cancel();
   }, (keys) => {
     const current = permissions.entries().next().value;
@@ -621,6 +653,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
 
   async function pump() {
     if (!ready || held || busy || disposed || ended || !queue.length) return;
+    if (launch.wanted && !launch.wanted()) return void (held = true);
     const text = queue.shift()!;
     busy = true;
     cancelling = false;
@@ -639,7 +672,9 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
       flush();
       if (!cancelling || rec(error).code !== -32800) report(error);
     }
+    clearTimeout(giveUp);
     cancelPermissions();
+    for (const id of tools.keys()) past.add(id);
     tools.clear();
     busy = false;
     events.onState("idle");
@@ -668,23 +703,26 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     sessionId = method === "session/new" ? str(session.sessionId) : existing!;
     if (!sessionId) throw new Error(ko ? "세션 ID가 없습니다." : "Missing ACP session ID");
     screen.line(`${launch.label} · ${launch.sessionCwd}`, 36);
-    events.onSession(sessionId);
+    // With something to say to it, it is told all (freshPrompt).
+    events.onSession(sessionId, Boolean(existing) && method === "session/new" && !queue.length);
     if (launch.model && !await setModel(rpc, sessionId, session, launch.model)) {
       screen.line(ko ? `모델을 찾을 수 없어 현재 모델을 유지합니다 (${launch.model}).` : `Model unavailable, keeping current model (${launch.model}).`, 33);
     }
     if (disposed || ended) return;
     ready = true;
     if (queue.length && !held) void pump();
-    else events.onState("idle");
+    if (!busy) events.onState("idle");
   }
 
   function closed(info: Exit, error: Error) {
+    clearTimeout(giveUp);
     if (disposed) return;
     if (!ended) {
       ended = true;
       permissions.clear();
       flush();
-      if (!ready || busy || info.exitCode !== 0) {
+      if (cancelling && busy) events.onState("idle");
+      else if (!ready || busy || info.exitCode !== 0) {
         report(new Error(`${ko ? "에이전트가 종료되었습니다" : "Agent exited"} (${error.message})`));
         events.onState("idle");
       }

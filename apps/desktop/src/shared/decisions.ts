@@ -50,6 +50,8 @@ export type Decision = {
   at: number;
   /** AI or service text; a client has its own words for `reason`. */
   text: string;
+  /** `text` is what an AI reported, not a reason of Drift's. */
+  said?: true;
   /** Code for the client's wording, e.g. `qa_fail`, `limit`. */
   reason: string;
   background?: string;
@@ -237,6 +239,7 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
         kind: "stuck",
         reason: t.status,
         text: t.report?.summary ?? t.statusReason ?? "",
+        ...(t.report ? { said: true as const } : {}),
         options: [opt("retry", { recommended: true }), ...(t.status === "blocked" ? [opt("accept")] : [])],
         freeText: true,
       });

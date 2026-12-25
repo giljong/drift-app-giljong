@@ -163,6 +163,9 @@ const WEB_TOOLS: ToolDef[] = [
 /** Every tool a session can be given. */
 export const TOOL_NAMES: ReadonlySet<string> = new Set([TASK_DELEGATE, TASK_REPORT, TASK_ASK, TASK_MESSAGE, TASK_PROPOSE, TASK_GET, MEMORY_SAVE, QA_REPORT, DEV_SERVER, DOC_READ, DOC_MAKE, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
 
+/** Those of the roles that only look. */
+export const REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set([QA_REPORT, TASK_ASK, TASK_GET, DEV_SERVER, DOC_READ, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
+
 export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean; server?: boolean }): ToolDef[] {
   const { delegation } = o;
   const server = o.server ? [DEV_SERVER] : [];

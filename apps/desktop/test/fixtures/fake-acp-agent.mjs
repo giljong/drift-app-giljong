@@ -120,6 +120,19 @@ function prompt(id, params) {
     case "응답 수":
       say(String(permissionCount));
       break;
+    case "늦은 소식":
+      send(event({ ...tool, toolCallId: "late" }));
+      send(event({ sessionUpdate: "tool_call_update", toolCallId: "late", status: "completed" }));
+      send(event({ sessionUpdate: "tool_call_update", toolCallId: "late", status: "in_progress" }));
+      say("끝");
+      break;
+    case "여러 파일":
+      send(event({ ...tool, kind: "edit", locations: [{ path: "/work/a" }], rawInput: { filePath: "/work/a", files: [{ path: "/etc/b" }], patchText: "*** Begin Patch\n*** Move to: ../c\n*** End Patch" } }));
+      break;
+    case "무응답":
+      deaf = true;
+      send(event(tool));
+      return;
     case "대기":
       send(event(tool));
       return;
@@ -175,6 +188,7 @@ function prompt(id, params) {
 }
 
 const unsupported = [];
+let deaf = false;
 input.on("line", (line) => {
   const { jsonrpc, id, method, params, result: response, error: failure } = JSON.parse(line);
   assert.equal(jsonrpc, "2.0");
@@ -187,6 +201,7 @@ input.on("line", (line) => {
     assert.equal(id, undefined);
     assert.equal(params.sessionId, sessionId);
     cancelled = true;
+    if (deaf) return;
     if (scenario === "tree" || waiting) return;
     say("취소 수신");
     return finish("cancelled");

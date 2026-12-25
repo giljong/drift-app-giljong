@@ -223,6 +223,12 @@ export type TaskHold = {
   auto?: boolean;
 };
 
+/**
+ * `id`: its name over there. `maybe`: about to be made, so it may not be there. `gone`: put away, or lost and the
+ * user goes on without it.
+ */
+export type SessionCopy = { hostId: string; dir: string; id?: string; maybe?: boolean; gone?: boolean };
+
 export type TaskSession = {
   cardId: string;
   sessionId: string;
@@ -237,7 +243,9 @@ export type TaskSession = {
   /** Its folder on another computer. */
   placeCwd?: string;
   /** The copy it works in over there. Kept here: the profile may be changed later. */
-  copy?: { hostId: string; dir: string };
+  copy?: SessionCopy;
+  /** Its conversation knows nothing of the task yet: the next message begins with the brief. */
+  blank?: boolean;
   model?: string;
   remote?: boolean;
   /** Given up on (kept for usage): the next start opens a new conversation. */
@@ -507,7 +515,7 @@ export const isFinished = (s: TaskStatus): boolean =>
 /** The project a task belongs to for the user: a worktree is not a project of its own. */
 export const homeOf = (t: Pick<Task, "projectDir" | "home">): string => t.home ?? t.projectDir;
 /** The task whose port, variables and server count for `t`: its own when it has a folder of its own. */
-export const envOwner = <T extends Pick<Task, "id" | "rootId" | "worktree">>(t: T, root: T | undefined): T => (t.worktree || !root ? t : root);
+export const envOwner = <T extends Pick<Task, "id" | "rootId" | "worktree" | "role">>(t: T, root: T | undefined): T => (!root || (t.worktree && !isQaRole(t.role)) ? t : root);
 /** Nothing more will happen on its own. */
 export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blocked";
 

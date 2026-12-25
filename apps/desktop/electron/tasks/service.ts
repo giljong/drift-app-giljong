@@ -3,7 +3,7 @@ import type { IpcMain } from "electron";
 import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -23,6 +23,7 @@ import {
   titleFromGoal,
   CLI_AGENTS,
   envOwner,
+  isFinished,
   homeOf,
   speaksAcp,
   placeWorks,
@@ -31,12 +32,13 @@ import {
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree, removeWorktree } from "../claude-projects";
+import { isOwnWorktree, markWorktree } from "./worktree";
 import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
 import { openAcpSession, programFor, type AcpDeps } from "./acp-session";
-import { createEnvRunner } from "./env-runner";
+import { cleanOutput, createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
 import { agentVars, envVars, taskUrl, type EnvConfig } from "../../src/shared/task-env";
@@ -81,7 +83,8 @@ export type TasksState = {
   /** Profiles whose program or container tool is not on this computer. */
   missing: string[];
   /** Saved SSH connections an agent can run on. */
-  hosts: Array<{ id: string; name: string }>;
+  /** `bare`: it has no name, so this is its address. */
+  hosts: Array<{ id: string; name: string; bare?: true }>;
   /** What the CLIs reported about each login (accountKey). */
   accounts: Record<string, AccountState>;
   /** Everything that waits for the user, most urgent first. */
@@ -237,6 +240,11 @@ export function createTaskService(deps: Deps) {
     const ready = c.model && (c.auth === "none" || deps.secrets.has(secretName(c.id)));
     const check = ready ? await relay.check(c, deps.secrets.get(secretName(c.id))) : undefined;
     const next = check ? { ...c, check } : c;
+    // Removed while it was being checked: the removal is the later word.
+    if (before && !settings.connections.some((x) => x.id === c.id)) {
+      void deps.secrets.set(secretName(c.id), "");
+      return { settings, services: services() };
+    }
     saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
     return { settings, services: services() };
   }
@@ -337,13 +345,21 @@ export function createTaskService(deps: Deps) {
     changedFiles,
     changeDetails,
     testedFiles,
-    verify: deps.verify,
+    // Kept with the task: what a check printed may hold what it was given.
+    verify: async (cwd) => {
+      const r = await deps.verify(cwd);
+      return { ...r, summary: cleanOutput(r.summary), ...(r.detail ? { detail: cleanOutput(r.detail) } : {}) };
+    },
     canSplit: async (dir) => {
       const g = await gitPlace(dir);
       // A worktree starts from a commit, and holds the whole repository.
       return Boolean(g?.head) && realpathSync(g!.root) === realpathSync(dir);
     },
-    addWorktree: (repo, branch) => addWorktree(repo, branch),
+    addWorktree: async (repo, branch) => {
+      const r = await addWorktree(repo, branch);
+      if ("path" in r) await markWorktree(r.path, branch);
+      return r;
+    },
     taskDir,
     prepare: (t) => {
       const cfg = envOf(t);
@@ -364,17 +380,22 @@ export function createTaskService(deps: Deps) {
     tidy: tidyFolder,
     shortOf: async (running) => shouldHold(await machineNow(), running),
     push: async (t, p, copy, began) => {
-      const at = copy ?? copyBy(t, p);
+      const at = copyBy(t, p);
       const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
-      const r = await place.push(() => began(at));
-      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: at };
+      // An AI that had this place before left its copy there, and what it did.
+      const known = (copy ? [copy] : []).concat([...t.sessions].reverse().flatMap((s) => copyOf(t, s) ?? [])).filter((c) => c.hostId === at.hostId && samePlace(c.dir, at.dir));
+      const last = known.find((c) => !c.gone);
+      const r = await place.push({ known: last, lostOk: !last && known.length > 0, made: (id, sure) => began({ ...at, id, ...(sure ? {} : { maybe: true }) }) });
+      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: { ...at, id: r.id } };
     },
     pull: async (t, s) => {
       const at = copyOf(t, s);
+      // Never made: it ended before that. Or put away, and nothing was left in it.
+      if (at ? at.gone : !s.placeCwd) return { ok: true };
       const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
-      const r = await place.pull();
+      const r = await place.pull(at);
       if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
       // Its lead merges the branch, and over there it has none to commit to.
       // The folder is this subtask's alone, so all of it belongs to the branch, also what another AI left before a handover.
@@ -422,6 +443,7 @@ export function createTaskService(deps: Deps) {
     get: (id) => engine.get(id)?.env,
     set: engine.setEnv,
     dataDir: envDir,
+    saveNow: () => flushSave(),
     takenPorts: () => engine.list().flatMap((t) => t.env?.port ?? []),
   });
   /** Counts the stops of a task's server, so that a start still waiting for the setup command gives up. */
@@ -442,8 +464,14 @@ export function createTaskService(deps: Deps) {
   type Copy = NonNullable<TaskSession["copy"]>;
   const copyBy = (t: Task, p: AgentProfile | undefined): Copy | null =>
     p?.runtime.kind === "ssh" && t.worktree ? { hostId: p.runtime.hostId, dir: remoteDir(p.runtime.cwd, t.worktree.branch) } : null;
-  /** Sessions of earlier versions did not write down where their copy is; their profile says it. */
-  const copyOf = (t: Task, s: TaskSession): Copy | null => s.copy ?? (s.remote && s.placeCwd ? copyBy(t, settings.profiles.find((p) => p.id === s.profileId)) : null);
+  /** Sessions of earlier versions only wrote down the folder they worked in; the computer was that of their profile. */
+  const copyOf = (t: Task, s: TaskSession): Copy | null => {
+    if (s.copy || !s.remote || !s.placeCwd) return s.copy ?? null;
+    const rt = s.runtime ?? settings.profiles.find((p) => p.id === s.profileId)?.runtime;
+    return rt?.kind === "ssh" ? { hostId: rt.hostId, dir: s.placeCwd } : null;
+  };
+  /** One is as the user wrote it, the other may be the whole path. */
+  const samePlace = (a: string, b: string): boolean => a === b || path.posix.basename(a) === path.posix.basename(b);
 
   const places = new Map<string, SshPlace>();
   function placeAt(t: Task, copy: NonNullable<TaskSession["copy"]>): SshPlace | null {
@@ -523,6 +551,8 @@ export function createTaskService(deps: Deps) {
       return { text: "Stopped." };
     }
     if (action === "start") {
+      // It ended with the task; only the user turns it on again.
+      if (isFinished(t.status) || isFinished(rootOf(t).status)) return { error: "This task has ended. Do not start anything more." };
       const r = await startServer(t.id);
       return "error" in r ? { error: `The server did not start (${r.error}).\n${tail()}` } : { text: `Running at ${at(r.url)}` };
     }
@@ -537,30 +567,47 @@ export function createTaskService(deps: Deps) {
     const used = new Map<string, Copy>();
     for (const s of t.sessions) {
       const c = copyOf(t, s);
+      if (c?.gone) continue;
       if (c) used.set(`${c.hostId}|${c.dir}`, c);
       // Its profile is gone: nobody knows where its files are, or whether all of them came home.
       else if (s.remote && s.placeCwd) return { error: `place:no_host|${s.placeCwd}` };
     }
     if (!existsSync(cwd)) return used.size ? { error: "folder_missing" } : { ok: true };
-    const copies: SshPlace[] = [];
-    for (const c of used.values()) {
-      const place = placeAt(t, c);
-      if (!place) return { error: `place:no_host|${c.dir}` };
-      copies.push(place);
-    }
-    for (const c of copies) {
-      const r = await c.pull();
-      if ("error" in r) return { error: `place:${r.error}|${c.where}` };
+    // Removed is only the folder this task was given: another one may stand in its place.
+    if (!(await isOwnWorktree(cwd, t.worktree!.branch))) return { error: `not_ours|${cwd}` };
+    const copies = new Map<string, { place: SshPlace; copy: Copy }>();
+    const putAway = (id: string | undefined, c: Copy): void => {
+      for (const s of t.sessions) {
+        const own = copyOf(t, s);
+        if (own && (own === c || (own.hostId === c.hostId && (id ? own.id === id || (!own.id && samePlace(own.dir, c.dir)) : own.dir === c.dir)))) s.copy = { ...own, gone: true };
+      }
+    };
+    for (const copy of used.values()) {
+      const place = placeAt(t, copy);
+      if (!place) return { error: `place:no_host|${copy.dir}` };
+      const r = await place.pull(copy);
+      if ("error" in r) {
+        // Said once. Asked again, the user knows it, and nothing is left there to lose.
+        if (r.error === "lost") putAway(copy.id, copy);
+        return { error: `place:${r.error}|${place.where}` };
+      }
+      if (r.id) copies.set(r.id, { place, copy });
     }
     const status = await gitOut(cwd, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
     if (status === null) return { error: "unreadable" };
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
+    // Git was told not to look at them, so it says nothing of their changes either.
+    const hidden = (await gitOut(cwd, ["-c", "core.quotepath=off", "ls-files", "-v"]))?.split("\n").filter((l) => /^[a-zS] /.test(l) && existsSync(path.join(cwd, l.slice(2)))) ?? [];
+    if (hidden.length) return { error: `dirty:${hidden.length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
     if ("error" in cleaned) return cleaned;
-    for (const c of copies) {
-      const r = await c.remove();
-      if ("error" in r) return { error: `place:${r.error}|${c.where}` };
+    for (const [id, { place, copy }] of copies) {
+      const r = await place.remove({ id });
+      if ("error" in r) return { error: `place:${r.error}|${place.where}` };
+      putAway(id, copy);
     }
+    // What the clean-up command did to the folder counts too.
+    if (!(await isOwnWorktree(cwd, t.worktree!.branch))) return { error: `not_ours|${cwd}` };
     const gone = await removeWorktree(cwd);
     return "error" in gone ? { error: `failed|${gone.error}` } : { ok: true };
   }
@@ -570,7 +617,8 @@ export function createTaskService(deps: Deps) {
     ownPath: () => ownCliPath("opencode"),
     host: (id) => deps.hosts().find((h) => h.id === id),
     find: findProgram,
-    homeOf: (id) => path.join(dir(), "agents", id.replace(/[^\w-]/g, "_")),
+    // Two names that differ only in what a folder's name cannot hold are two agents, with two logins.
+    homeOf: (id) => path.join(dir(), "agents", /^[\w-]+$/.test(id) ? id : `${id.replace(/[^\w-]/g, "_")}-${createHash("sha256").update(id).digest("hex").slice(0, 8)}`),
     locale: deps.locale,
     signal: (cardId, s) => {
       engine.signal(cardId, s);
@@ -623,6 +671,7 @@ export function createTaskService(deps: Deps) {
     sessionId: string;
     prompt: string;
     addDirs: string[];
+    wanted: () => boolean;
     build: (port: number) => TaskLaunch;
     /** An agent without a screen of its own is opened here instead of in a terminal. */
     acp?: (port: number) => Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }>;
@@ -633,8 +682,10 @@ export function createTaskService(deps: Deps) {
       agent: spec.agent,
       sessionId: spec.sessionId,
       prompt: spec.prompt,
+      // Stopped while its window was being made: nothing is said to it.
+      wanted: () => !spec.prompt || engine.mayRun(spec.token),
       addDirs: spec.agent === "claude" ? [] : spec.addDirs,
-      ...(speaksAcp(spec.agent) ? { acp: (port: number) => openAcpSession(acp, cardId, spec, port) } : {}),
+      ...(speaksAcp(spec.agent) ? { acp: (port: number) => openAcpSession({ ...acp, wanted: () => engine.mayRun(spec.token), current: () => engine.taskByToken(spec.token) !== undefined }, cardId, spec, port) } : {}),
       build: (port) => {
         const here = `http://127.0.0.1:${port}`;
         const c = settings.connections.find((x) => x.id === spec.profile.connection);
@@ -763,7 +814,7 @@ export function createTaskService(deps: Deps) {
             if (over()) return false;
             if (t.policy.permission !== "ask" || !card) return true;
             return (await engine.askApproval(card, { tool: name, detail: what, risks: [] }))?.allow === true && !over();
-          });
+          }, () => !over() && engine.mayRun(token));
           if (r.image && isQaRole(t.role)) saveShot(token, t.id, r);
           return r;
         }
@@ -908,7 +959,7 @@ export function createTaskService(deps: Deps) {
     agents: agentsInstalled(),
     signedOut: signedOut(),
     missing: missing(),
-    hosts: deps.hosts().map((h) => ({ id: h.id, name: h.name || h.host })),
+    hosts: deps.hosts().map((h) => ({ id: h.id, name: h.name || h.host, ...(h.name && h.name !== h.host ? {} : { bare: true as const }) })),
     accounts: engine.accounts(),
     decisions: engine.decisions(),
     live: activity.live(),

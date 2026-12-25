@@ -358,3 +358,33 @@ describe("오류, 종료와 실행 점검", () => {
     expect(await probeAcp({ ...command(""), file: fixture + ".missing" })).toMatchObject({ ok: false, error: expect.stringContaining("ENOENT") });
   });
 });
+
+describe("세 번째 검수에서 나온 것", () => {
+  it("시작하기 전에 멈춘 업무의 첫 요청을 보내지 않는다", async () => {
+    let on = false;
+    const r = run("요청 기록", "", { wanted: () => on });
+    await r.idle();
+    expect(r.texts).toEqual([]);
+    on = true;
+    r.write("다시\r");
+    await r.wait(() => r.texts.length > 0);
+    expect(r.errors).toEqual([]);
+  });
+  it("끝난 도구를 늦은 소식으로 다시 진행 중이라 하지 않는다", async () => {
+    const r = run("늦은 소식");
+    await r.idle();
+    expect(r.tools.at(-1)!.status).toBe("completed");
+  });
+  it("편집이 건드리는 파일을 모두 센다", async () => {
+    const r = run("여러 파일");
+    await r.idle();
+    expect(r.tools[0]!.paths).toEqual(["/work/a", "/etc/b", "../c"]);
+  });
+  it("취소에 답하지 않는 에이전트를 끝낸다", async () => {
+    const r = run("무응답", "", { cancelMs: 100 });
+    await r.wait(() => r.tools.length > 0);
+    r.write("\x03");
+    await r.wait(() => r.exits.length === 1);
+    expect(r.states.at(-1)).toBe("idle");
+  });
+});

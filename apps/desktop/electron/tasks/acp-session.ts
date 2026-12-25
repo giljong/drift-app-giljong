@@ -11,10 +11,11 @@ import { createAcpBackend, type AcpEvents, type AcpPermission, type AcpTool } fr
 import type { ApprovalAnswer, LaunchSpec, SessionSignal } from "./engine";
 import { TASK_MCP } from "./launch";
 import { commandOf, dockerArgs, dockerHost, gitDirOf, localProgram, removeContainer, seenFromBox, sshProgram } from "./place";
+import { cleanOutput } from "./env-runner";
 import { leadsTo } from "./real-path";
 import { rec } from "./steps";
 import { toolCall, type ToolCallRef } from "./tool-call";
-import { TOOL_NAMES } from "./tools";
+import { REVIEW_TOOL_NAMES, TOOL_NAMES } from "./tools";
 import type { SavedSession } from "@drift/core";
 
 /** Variables that name folders of this computer. */
@@ -62,14 +63,14 @@ function reallyInside(dir: string, file: string): boolean {
  * What Drift may answer for the user: its own bookkeeping, and edits in the task's folder when they
  * allowed those. `far`: the folder is on another computer, where links cannot be looked at.
  */
-export function answersItself(tool: Pick<AcpTool, "kind" | "title" | "paths" | "diffs">, permission: TaskPermission, cwd: string, far = false): boolean {
+export function answersItself(tool: Pick<AcpTool, "kind" | "title" | "paths" | "diffs">, permission: TaskPermission, cwd: string, far = false, tools: ReadonlySet<string> = TOOL_NAMES): boolean {
   if (tool.kind === "edit") {
     const files = [...tool.paths, ...(tool.diffs ?? []).map((d) => d.path)];
     return permission === "edits" && !far && files.length > 0 && files.every((p) => reallyInside(cwd, p));
   }
   if (tool.diffs?.length || /^(execute|delete|move|fetch|switch_mode)$/.test(tool.kind)) return false;
   // Each of them is checked again where it runs.
-  return TOOL_NAMES.has(new RegExp(`^(?:mcp__)?${TASK_MCP}[_:./ -]+([a-z_]+)$`).exec(tool.title.trim())?.[1] ?? "");
+  return tools.has(new RegExp(`^(?:mcp__)?${TASK_MCP}[_:./ -]+([a-z_]+)$`).exec(tool.title.trim())?.[1] ?? "");
 }
 
 /** Words of a command as one line that shows where each begins and ends. */
@@ -82,10 +83,13 @@ export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" 
   const args = Array.isArray(i.args) ? commandLine(i.args) : "";
   const line = [commandLine(i.command), args].filter(Boolean).join(" ");
   if (line) input.command = line;
-  const diffs = tool.diffs ?? [];
+  // Said only in what it passes on: which text goes, and which comes.
+  const [before, after] = [i.oldString ?? i.old_string, i.newString ?? i.new_string ?? i.patchText ?? i.patch ?? i.content];
+  const own = tool.kind === "edit" && !tool.diffs?.length && tool.paths.length > 1 && (typeof before === "string" || typeof after === "string") ? [{ path: tool.paths[0]!, before: typeof before === "string" ? before : "", after: typeof after === "string" ? after : "" }] : [];
+  const diffs = tool.diffs?.length ? tool.diffs : own;
   const runs = tool.kind === "execute" ? line : "";
   // Allowed as one, so all of it is shown: every file, and a command next to them.
-  const others = /^(edit|delete|move|read)$/.test(tool.kind) ? tool.paths.filter((p) => !diffs.some((d) => d.path === p)) : [];
+  const others = /^(edit|delete|move|read)$/.test(tool.kind) || (diffs.length && runs) ? tool.paths.filter((p) => !diffs.some((d) => d.path === p)) : [];
   if (diffs.length + others.length + (runs ? 1 : 0) > 1) {
     const name = { delete: "Delete", move: "Move", read: "Read" }[tool.kind] ?? "Edit";
     const command = runs ? toolCall({ tool_name: "Bash", tool_input: { command: runs } }, cwd) : null;
@@ -123,12 +127,12 @@ export function stepOf(tool: AcpTool): Step & { id: string } {
   // toolGroup() knows the verbs of the CLIs; ACP's own kinds are named after them.
   const name = { execute: "exec", search: "search", fetch: "web_fetch", edit: "edit", delete: "delete", move: "move", read: "read" }[tool.kind] ?? tool.title;
   // Masked before it is cut: half a secret is not recognised.
-  const out = change.length ? maskSecrets(change.slice(0, 60).join("\n")) : maskSecrets(tool.output ?? "").slice(-1600);
+  const out = change.length ? cleanOutput(change.slice(0, 60).join("\n")) : cleanOutput(tool.output ?? "").slice(-1600);
   return {
     id: tool.id,
     kind: "tool",
     tool: name,
-    text: maskSecrets(what).slice(0, 4000),
+    text: cleanOutput(what).slice(0, 4000),
     state: tool.status === "completed" ? "ok" : tool.status === "failed" ? "fail" : "run",
     ...(out && (change.length || tool.kind === "execute" || tool.status === "failed") ? { out } : {}),
     ...(typeof i.description === "string" && i.description ? { note: maskSecrets(oneLine(i.description)).slice(0, 300) } : {}),
@@ -158,6 +162,9 @@ export type AcpDeps = {
   homeOf: (profileId: string) => string;
   locale: () => "ko" | "en";
   signal: (cardId: string, s: SessionSignal) => void;
+  /** The task still wants it to begin; and it is still the one that works on the task. */
+  wanted?: () => boolean;
+  current?: () => boolean;
   ask: (cardId: string, a: Pick<Approval, "tool" | "detail" | "risks">, call: ToolCallRef) => Promise<ApprovalAnswer | null>;
   /** Answered in the session's own terminal, or taken back by the agent. */
   answered: (cardId: string, call: ToolCallRef) => void;
@@ -169,7 +176,7 @@ export type AcpDeps = {
 };
 
 type Program = { file: string; args: string[]; spawnCwd: string; env: Record<string, string> };
-type Ready = Program & { host: string; port: number; after?: () => void };
+type Ready = Program & { host: string; port: number; after?: () => boolean };
 
 /** The process to start for a profile. `vars` go to the agent, wherever it runs. */
 export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: string; cwd: string; placeCwd?: string; port: number; vars: Record<string, string>; readOnly?: boolean; write?: string[]; read?: string[] }): Promise<Ready | { error: "no_cli" | "no_host" | "no_docker" }> {
@@ -192,14 +199,18 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
     const git = o.cwd ? await gitDirOf(o.cwd) : null;
     // Never the name of another container: this one is removed by it.
     const name = `drift-${o.name.replace(/[^\w.-]/g, "-")}-${randomBytes(4).toString("hex")}`;
-    const args = dockerArgs({ image: rt.image, command, name, cwd: o.cwd, readOnly: o.readOnly, write: [...(git && !o.readOnly ? [git] : []), ...(o.write ?? [])], read: [...(git && o.readOnly ? [git] : []), ...(o.read ?? [])], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
-    return { file: docker, args, spawnCwd: o.cwd, env, host: dockerHost(), port: o.port, after: () => removeContainer(docker, name) };
+    // Docker writes the container's id there once it has made it.
+    const made = path.join(home, `${name}.cid`);
+    const args = dockerArgs({ image: rt.image, command, name, cidfile: made, cwd: o.cwd, readOnly: o.readOnly, write: [...(git && !o.readOnly ? [git] : []), ...(o.write ?? [])], read: [...(git && o.readOnly ? [git] : []), ...(o.read ?? [])], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
+    return { file: docker, args, spawnCwd: o.cwd, env, host: dockerHost(), port: o.port, after: () => removeContainer(docker, made) };
   }
   const here = localProgram(p, deps.ownPath(), o.cwd, { ...env, ...o.vars });
   return here ? { ...here, host: "127.0.0.1", port: o.port } : { error: "no_cli" };
 }
 
-export async function openAcpSession(deps: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
+export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
+  // One that was replaced has nothing to say about the card any more.
+  const deps: AcpDeps = { ...all, signal: (id, s) => { if (all.current?.() ?? true) all.signal(id, s); } };
   const vars = { ...spec.env };
   if (isOpenCode(spec.profile)) {
     vars.OPENCODE_CONFIG_CONTENT = openCodeConfig(spec, vars.OPENCODE_CONFIG_CONTENT ?? (spec.profile.runtime.kind === "local" ? deps.env().OPENCODE_CONFIG_CONTENT : undefined));
@@ -212,7 +223,7 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
   const events: AcpEvents = {
     // A request Drift answers itself is no reason to call the user: ask() says so for the others.
     onState: (s) => { if (s !== "attention") deps.signal(cardId, { type: s }); },
-    onSession: (id) => deps.signal(cardId, { type: "session-id", id }),
+    onSession: (id, anew) => deps.signal(cardId, { type: "session-id", id, ...(anew ? { anew } : {}) }),
     onTool: (tool) => {
       if (!answersItself(tool, "cli", cwd)) deps.step(spec.taskId, stepOf(tool));
     },
@@ -223,7 +234,7 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
       if (!p.options.some((o) => /^allow/.test(o.kind))) return pickOption(p, { allow: false });
       const far = spec.profile.runtime.kind === "ssh";
       const card = describeCall(p.tool, cwd);
-      const answer = answersItself(p.tool, spec.permission, cwd, far) ? { allow: true } : await deps.ask(cardId, card, { tool: card.tool, id: p.tool.id, input: {} });
+      const answer = answersItself(p.tool, spec.permission, cwd, far, readOnly ? REVIEW_TOOL_NAMES : TOOL_NAMES) ? { allow: true } : await deps.ask(cardId, card, { tool: card.tool, id: p.tool.id, input: {} });
       if (!answer) return null;
       if (!answer.allow && answer.message) deps.tell(spec.taskId, answer.message);
       const choice = pickOption(p, answer);
@@ -248,11 +259,12 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
       freshPrompt: spec.freshPrompt,
       model: spec.profile.model,
       readOnly,
+      wanted: deps.wanted,
       locale: deps.locale(),
     },
     events
   );
   if (!run.after) return { ok: true, backend };
   const { after } = run;
-  return { ok: true, backend: { ...backend, dispose: () => { const done = backend.dispose(); after(); return done; } } };
+  return { ok: true, backend: { ...backend, dispose: () => { const done = backend.dispose(); if (!after()) void Promise.resolve(done).then(after); return done; } } };
 }

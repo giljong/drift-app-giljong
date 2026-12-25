@@ -1566,3 +1566,142 @@ describe("work that is not development", () => {
     expect(b.t(id).policy.decisions).toBe("recommend");
   });
 });
+
+describe("what the third review found", () => {
+  const local = { kind: "local" };
+  const far = { id: "far", agent: "opencode", runtime: { kind: "ssh", hostId: "h" } };
+  const carry = { canSplit: async () => true, push: async () => ({ ok: true as const, cwd: "/there" }), pull: async () => ({ ok: true as const }) };
+  const onlyFar = { profiles: [far, ...["claude", "codex", "gemini", "cursor"].map((agent) => ({ id: agent, agent, runtime: local, auto: false }))], defaultProfileId: "far", policy: { qa: "always" } };
+  const code = { "src/pay.ts": { added: ["export const pay = (n: number) => n * 2;"], removed: [] } };
+
+  it("does not give a second review to an AI that was not allowed to do the first", async () => {
+    const h = world({ settings: onlyFar, deps: carry });
+    h.w.diffs = code;
+    const a = await h.start("결제 로직 수정");
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "2";
+    await h.report(a);
+    await h.settle();
+    h.e.recheck(a);
+    await h.settle(5000);
+    expect(h.w.opened.map((o) => o.taskId)).toEqual([a]);
+    expect(h.t(a).status).toBe("waiting");
+  });
+
+  it("takes no verdict about a version that was changed since", async () => {
+    const h = world({ settings: { policy: { qa: "always" } } });
+    h.w.diffs = code;
+    const a = await h.start("결제 로직 수정");
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "2";
+    await h.report(a);
+    await h.settle();
+    const q = `${a}.Q1`;
+    await h.work(q);
+    const old = h.w.tokens[q]!;
+    h.e.instruct(a, "범위 변경");
+    await h.settle();
+    expect(h.w.closed).toContain(h.w.cards[q]);
+    const late = () => h.e.callTool(old, "qa_report", { verdict: "pass", summary: "정상 ok", cases: [{ name: "main", result: "pass" }] });
+    expect(await late()).toHaveProperty("error");
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "3";
+    await h.report(a);
+    await h.settle();
+    expect(await late()).toHaveProperty("error");
+    await h.settle();
+    expect(h.t(a).status).toBe("checking");
+  });
+
+  it.each(["pause", "cancel"] as const)("gives nobody the task when the window opens only after %s", async (how) => {
+    const asked: OpenRequest[] = [];
+    const h = world({ deps: { open: async (r) => { asked.push(r); return { ok: true }; } } });
+    const a = await h.start("late window");
+    expect(asked).toHaveLength(1);
+    h.e[how](a);
+    expect(h.e.launchFor(asked[0]!.cardId)).toEqual({ error: "stopped" });
+    await h.settle();
+    if (how === "cancel") return;
+    h.e.instruct(a, "이것도 해 줘");
+    h.e.resume(a);
+    await h.settle();
+    const spec = h.e.launchFor(asked.at(-1)!.cardId) as LaunchSpec;
+    expect(spec.prompt).toContain("late window");
+    expect(spec.prompt.match(/이것도 해 줘/g)).toHaveLength(1);
+  });
+
+  it("does not let a session go on that was opened just before the task was stopped", async () => {
+    const h = world();
+    const a = await h.start();
+    const token = h.w.tokens[a]!;
+    expect(h.e.mayRun(token)).toBe(true);
+    h.e.pause(a);
+    expect(h.e.mayRun(token)).toBe(false);
+    // Its last word was on its way.
+    await h.sig(a, "working");
+    expect(h.t(a).status).toBe("paused");
+    expect(await h.report(a)).toHaveProperty("error");
+    expect(h.t(a)).toMatchObject({ status: "paused" });
+    expect(h.t(a).report).toBeUndefined();
+  });
+
+  it("starts no part when the whole was stopped while the computer was looked at", async () => {
+    let measured: Array<() => void> | null = null;
+    const h = world({ deps: { canSplit: async () => { if (measured) await new Promise<void>((r) => { measured!.push(r); }); return true; } } });
+    const a = await h.start();
+    await h.work(a);
+    measured = [];
+    await h.call(a, "task_delegate", plan({ workspace: "worktree" }));
+    const before = h.w.opened.length;
+    h.e.pause(a);
+    for (const go of measured) go();
+    measured = null;
+    await h.settle(5000);
+    expect(h.w.opened).toHaveLength(before);
+    expect(h.t(`${a}.1`).status).not.toBe("running");
+  });
+
+  it("does not turn a cancelled task over when the answer comes late", async () => {
+    let answer!: () => void;
+    const h = world({ settings: { profiles: [far], defaultProfileId: "claude" }, deps: { ...carry, turnError: async () => null, gitPlace: async () => { await new Promise<void>((r) => { answer = r; }); return { root: "/p", branch: "main", head: "abc", dirty: 2 }; } } });
+    const a = await h.start("apart");
+    await h.work(a);
+    const done = h.e.handoff(a, "codex");
+    await h.settle();
+    h.e.cancel(a);
+    answer?.();
+    await done;
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "cancelled", profileId: "claude" });
+    expect(h.w.opened).toHaveLength(1);
+  });
+
+  it("opens one window for a conversation that is asked for twice", async () => {
+    const h = world();
+    const a = await h.start();
+    await h.work(a);
+    await h.report(a);
+    await h.sig(a, "closed");
+    const n = h.w.opened.length;
+    const [x, y] = await Promise.all([h.e.showSession(a), h.e.showSession(a)]);
+    expect(x).toEqual(y);
+    expect(h.w.opened).toHaveLength(n + 1);
+  });
+
+  it("tells a conversation that had to begin anew what the task is", async () => {
+    const h = world();
+    const a = await h.start("the whole goal");
+    await h.work(a);
+    await h.endTurn(a);
+    h.e.pause(a);
+    await h.sig(a, "closed");
+    await h.e.showSession(a);
+    h.e.signal(h.w.cards[a]!, { type: "session-id", id: "another", anew: true });
+    await h.sig(a, "idle");
+    h.e.instruct(a, "now the second part");
+    await h.settle(3000);
+    const last = [...h.w.sent.map((x) => x.text), ...h.w.prompts[a]!.slice(1)].find((x) => x.includes("now the second part"))!;
+    expect(last).toContain("the whole goal");
+    expect(last.match(/now the second part/g)).toHaveLength(1);
+  });
+});
