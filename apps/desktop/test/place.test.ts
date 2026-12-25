@@ -5,7 +5,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SavedSession } from "@drift/core";
 import { removeWorktree } from "../electron/claude-projects";
-import { commandOf, createSshPlace, dockerArgs, dockerHost, remoteDir, splitCommand, sshProgram } from "../electron/tasks/place";
+import { commandOf, createSshPlace, dockerArgs, dockerHost, remoteDir, seenFromBox, splitCommand, sshProgram } from "../electron/tasks/place";
 
 const session = { id: "h", name: "Box", host: "box.example", user: "me", port: 22 } as unknown as SavedSession;
 
@@ -23,6 +23,8 @@ describe("commands", () => {
     expect(a.slice(-3)).toEqual(["img", "opencode", "acp"]);
     expect(a).not.toContain("--network");
     expect(dockerArgs({ ...p, readOnly: true, platform: "linux" })).toEqual(expect.arrayContaining(["--network", "host", 'type=bind,"source=/w","target=/w",readonly']));
+    expect(seenFromBox("http://t1.localhost:5/x", "darwin")).toBe("http://host.docker.internal:5/x");
+    expect(seenFromBox("http://t1.localhost:5/x", "linux")).toBe("http://t1.localhost:5/x");
     expect(dockerHost("darwin")).toBe("host.docker.internal");
   });
   it("asks nothing over SSH, and quotes what goes to the other shell", () => {

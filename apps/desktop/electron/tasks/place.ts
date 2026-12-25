@@ -64,6 +64,13 @@ export function dockerArgs(p: { image: string; command: string[]; name: string; 
 /** Drift's local server as seen from inside. */
 export const dockerHost = (platform: NodeJS.Platform = process.platform): string => (platform === "linux" ? "127.0.0.1" : "host.docker.internal");
 
+/** A task's server runs on this computer; in there `localhost` is the container. */
+export function seenFromBox(url: string, platform: NodeJS.Platform = process.platform): string {
+  const u = new URL(url);
+  if (dockerHost(platform) !== "127.0.0.1") u.hostname = dockerHost(platform);
+  return u.href;
+}
+
 /** The folder that holds a worktree's git data, when it is not inside the folder itself. */
 export async function gitDirOf(cwd: string): Promise<string | null> {
   const out = (await run("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out.trim();

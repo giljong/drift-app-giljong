@@ -9,7 +9,7 @@ import type { AgentProfile, TaskPermission } from "../../src/shared/task-core";
 import { createAcpBackend, type AcpEvents, type AcpPermission, type AcpTool } from "./acp";
 import type { ApprovalAnswer, LaunchSpec, SessionSignal } from "./engine";
 import { TASK_MCP } from "./launch";
-import { commandOf, dockerArgs, dockerHost, gitDirOf, localProgram, removeContainer, sshProgram } from "./place";
+import { commandOf, dockerArgs, dockerHost, gitDirOf, localProgram, removeContainer, seenFromBox, sshProgram } from "./place";
 import { rec } from "./steps";
 import { toolCall } from "./tool-call";
 import type { SavedSession } from "@drift/core";
@@ -142,7 +142,7 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
     mkdirSync(home, { recursive: true });
     const git = o.cwd ? await gitDirOf(o.cwd) : null;
     const name = `drift-${o.name.replace(/[^\w.-]/g, "-")}`;
-    const args = dockerArgs({ image: rt.image, command, name, cwd: o.cwd, readOnly: o.readOnly, write: [...(git ? [git] : []), ...(o.write ?? [])], read: o.read ?? [], home, vars: o.vars });
+    const args = dockerArgs({ image: rt.image, command, name, cwd: o.cwd, readOnly: o.readOnly, write: [...(git ? [git] : []), ...(o.write ?? [])], read: o.read ?? [], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
     return { file: docker, args, spawnCwd: o.cwd, env, host: dockerHost(), port: o.port, after: () => removeContainer(docker, name) };
   }
   const here = localProgram(p, deps.ownPath(), o.cwd, { ...env, ...o.vars });

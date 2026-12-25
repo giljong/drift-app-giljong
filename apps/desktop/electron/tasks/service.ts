@@ -33,7 +33,7 @@ import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
 import { openAcpSession, programFor, type AcpDeps } from "./acp-session";
 import { createEnvRunner } from "./env-runner";
-import { createSshPlace, localProgram, remoteDir, type SshPlace } from "./place";
+import { createSshPlace, localProgram, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
 import { envVars, taskUrl, type EnvConfig } from "../../src/shared/task-env";
 import type { LocalPtyBackend } from "@drift/host-local";
@@ -483,6 +483,8 @@ export function createTaskService(deps: Deps) {
     const action = String((args as { action?: unknown })?.action ?? "status");
     const env = (): Task["env"] => engine.get(envOwner(t, rootOf(t)).id)?.env;
     const tail = (): string => serverLog(t.id).slice(-3000);
+    const boxed = settings.profiles.find((p) => p.id === t.profileId)?.runtime.kind === "docker";
+    const at = (url: string): string => (boxed ? `${seenFromBox(url)} (from your container; the user opens ${url})` : url);
     if (action === "log") return { text: tail() || "No output yet." };
     if (action === "stop") {
       await stopServer(t.id);
@@ -490,10 +492,10 @@ export function createTaskService(deps: Deps) {
     }
     if (action === "start") {
       const r = await startServer(t.id);
-      return "error" in r ? { error: `The server did not start (${r.error}).\n${tail()}` } : { text: `Running at ${r.url}` };
+      return "error" in r ? { error: `The server did not start (${r.error}).\n${tail()}` } : { text: `Running at ${at(r.url)}` };
     }
     const s = env()?.server;
-    return { text: s?.phase === "on" ? `Running at ${s.url}` : `Not running (${s?.phase ?? "off"}).` };
+    return { text: s?.phase === "on" ? `Running at ${at(s.url!)}` : `Not running (${s?.phase ?? "off"}).` };
   }
 
   /** What nobody has committed stays; ignored files such as installed packages go with the folder. */
