@@ -93,7 +93,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 서버(실제 PostgreSQL) | 통과, 24개 |
 | Android 단위 테스트 | 통과, 17개 |
 
-4차 뒤 macOS(Apple Silicon)에서: 데스크톱 611개 통과(2개 건너뜀), 서버 24개 통과(Homebrew PostgreSQL 16을 임시로 실행), Android 21개 통과(2026-12-25).
+4차 뒤 macOS(Apple Silicon)에서: 데스크톱 633개 통과(2개 건너뜀), 서버 24개 통과(Homebrew PostgreSQL 16을 임시로 실행), Android 21개 통과(2026-12-25).
 
 실제로 실행해 확인한 것:
 
@@ -114,7 +114,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 휴대폰의 음성 입력, 오래 방치한 뒤의 알림, 실제 휴대폰에서 웹 화면 보기와 연결 해제 뒤의 안내 문구(에뮬레이터에서는 확인) | 시간이 걸리거나 사용자가 직접 말해야 함 | [8장](#8-android-앱-빌드와-pc-연결) |
 | **4차 변경의 Windows 동작** | 4차는 macOS에서만 개발하고 확인함 | Windows에서 `./scripts/verify.sh`, 베타 빌드, 실제 업무 하나 |
 | Windows 설치 파일의 설치·업데이트 적용·제거 | 스마트 앱 컨트롤이 서명 없는 파일을 막음 | 코드 서명을 하거나 이 기능이 꺼진 PC에서 [BETA.md](BETA.md) 순서대로 |
-| AI의 계획 목록 표시, 동시 실행 수가 찼을 때의 시작 버튼 | 시험한 세션에 할 일 도구가 없었음, 엔진 테스트로만 확인 | [PROGRESS.md](PROGRESS.md#4차-10-진행-상황-표시와-프로젝트-화면-2026-12-25) |
+| AI의 계획 목록 표시 | 시험한 세션에 할 일 도구가 없었음 | [PROGRESS.md](PROGRESS.md#4차-10-진행-상황-표시와-프로젝트-화면-2026-12-25) |
 | Cursor | 개발 PC의 정책이 CLI를 막음 | 로그인한 Cursor CLI로 업무 하나 실행 |
 | Gemini CLI | 설치하지 않음 | 설치와 로그인 뒤 업무 하나 실행 |
 | DeepSeek 등 유료 서비스 | 키 없음. 요금이 든다 | 사용자 승인 뒤 `설정 → AI 팀 → 직접 연결한 AI 서비스`에서 키 입력 → `확인하고 저장` → "도구 ✓" 확인 |
@@ -130,8 +130,8 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 결함(Windows) | Visual Studio C++ 도구가 없으면 `npm install`이 `node-pty` 재빌드에서 실패한다. 우회 방법은 [10장](#10-환경별-설정과-주의사항) | 루트 `package.json`의 `postinstall` |
 | 제한 | 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있다. 외부 푸시를 쓰지 않기로 한 결과다 | `apps/mobile` |
 | 제한 | 협업 서버는 한 대로만 운영한다 | `apps/server` |
-| 제한 | 협업 모드의 보드는 고른 팀 프로젝트와 상관없이 모든 카드를 보인다. 팀 프로젝트는 폴더와 이어져 있지 않다 | `main.ts`의 `syncBoardScope` |
-| 과제 | 창이 보이는 동안 끝남·확인 필요를 알리는 빛과 캐릭터가 계속 움직여 CPU를 쓴다. 이번에 생긴 것은 아니다 | `styles.css`의 `claude-unseen-glow` |
+| 제한 | 팀 프로젝트는 폴더와 이어져 있지 않다. 보드는 팀 업무에서 시작한 개인 업무로 카드를 고르므로, 협업 모드에서 연 일반 터미널은 연 때 고른 프로젝트에 속한다 | `src/shared/board-scope.ts` |
+| 주의 | 끝없이 도는 CSS 애니메이션은 `calm-motion.ts`가 초당 12번으로 묶는다. 새 애니메이션도 이 방식을 따르는지 CPU로 확인한다 | `src/renderer/calm-motion.ts` |
 | 과제 | 푸시할 때 테스트를 돌리는 CI가 없다. 워크플로는 Windows 릴리스용 하나다 | `.github/workflows` |
 | 과제 | 서버 테스트는 DB 주소를 주지 않으면 건너뛴다. `npm test` 통과만으로 서버가 검증된 것은 아니다 | `apps/server/test` |
 | 과제 | `git-changes.test.ts`는 PC에 부하가 크면 5초 제한에 걸릴 수 있다. 제한을 늘리지 말고 부하 없이 다시 돌린다 | `apps/desktop/test` |
