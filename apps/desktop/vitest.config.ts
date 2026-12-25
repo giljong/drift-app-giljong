@@ -7,7 +7,9 @@ import { defineConfig } from "vitest/config";
  * one file at a time.
  */
 const PROCESS_TESTS = [
+  "test/acp.test.ts",
   "test/desktop-ai.test.ts",
+  "test/env-runner.test.ts",
   "test/git-changes.test.ts",
   "test/next-step-host.test.ts",
   "test/task-git-tree.test.ts",

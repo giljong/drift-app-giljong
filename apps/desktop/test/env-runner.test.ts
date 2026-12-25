@@ -1,0 +1,332 @@
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { cleanOutput, createEnvRunner } from "../electron/tasks/env-runner";
+import { envVars, normalizeEnvConfig, taskUrl, type EnvConfig, type TaskEnv } from "../src/shared/task-env";
+
+const posix = process.platform !== "win32";
+const NODE = JSON.stringify(process.execPath);
+const undo: Array<() => void> = [];
+afterEach(() => { for (const f of undo.splice(0).reverse()) f(); });
+
+function tempDir(): string {
+  const d = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-env-")));
+  undo.push(() => rmSync(d, { recursive: true, force: true }));
+  return d;
+}
+
+function setup(start: Record<string, TaskEnv> = {}) {
+  const store = new Map(Object.entries(start));
+  const history: string[] = [];
+  const base = tempDir();
+  const clock = { ahead: 0 };
+  const runner = createEnvRunner({
+    shellEnv: () => ({ ...process.env, CI: "1" }),
+    get: (id) => store.get(id),
+    set: (id, env) => { store.set(id, env); history.push(`${id}:${env.server?.phase ?? "-"}`); },
+    dataDir: (id) => path.join(base, "data", id),
+    takenPorts: () => [...store.values()].map((e) => e.port),
+    now: () => Date.now() + clock.ahead,
+  });
+  undo.push(() => runner.dispose());
+  const cwd = path.join(base, "work");
+  const source = path.join(base, "source");
+  mkdirSync(cwd);
+  mkdirSync(source);
+  const script = (name: string, code: string): string => { writeFileSync(path.join(base, name), code); return `${NODE} ${JSON.stringify(path.join(base, name))}`; };
+  return { runner, store, history, base, cwd, source, script, clock };
+}
+
+async function until(what: () => boolean | Promise<boolean>, ms = 8000): Promise<void> {
+  for (const end = Date.now() + ms; !(await what()); ) {
+    if (Date.now() > end) throw new Error(`never happened: ${what}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+const isAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const portOf = (url: string): number => Number(new URL(url).port);
+const fetchPort = async (port: number): Promise<string> => (await fetch(`http://127.0.0.1:${port}/`)).text();
+const serve = (port: string, body = '"ok"') => `require("http").createServer((q, s) => s.end(${body})).listen(${port}, "127.0.0.1");`;
+const ok = (r: { ok: true; url: string } | { error: string }): string => { if ("error" in r) throw new Error(r.error); return r.url; };
+
+describe("settings", () => {
+  it("keeps only what may run, and refuses rather than cuts", () => {
+    expect(normalizeEnvConfig(null)).toBeUndefined();
+    expect(normalizeEnvConfig({ setup: "  ", copy: [], vars: {}, keepServer: false })).toBeUndefined();
+    expect(normalizeEnvConfig({ setup: " npm ci ", dev: "x".repeat(5000), cleanup: 3, keepServer: true })).toEqual({ setup: "npm ci", keepServer: true });
+    expect(normalizeEnvConfig({ copy: [".env.local", "./a//b/", "/etc/passwd", "C:\\x", "../up", "a/../../b", "", ".", ".git", "a/.GIT/config", 4] })).toEqual({ copy: [".env.local", "a/b"] });
+    expect(normalizeEnvConfig({ vars: { OK_1: "a", "1X": "b", "A-B": "c", PATH: "d", Home: "e", DRIFT_TASK_ID: "f", PORT: "1", N: 3 } })).toEqual({ vars: { OK_1: "a" } });
+  });
+
+  it("puts in our own variables and nothing else", () => {
+    const v = envVars("T7.3", { port: 21001 }, { vars: { API: "http://localhost:$PORT/${DRIFT_TASK_ID}", OTHER: "$PORTAL $HOME ${SECRET}" } }, { data: "/d" });
+    expect(v).toEqual({
+      API: "http://localhost:21001/T7.3", OTHER: "$PORTAL $HOME ${SECRET}",
+      PORT: "21001", DRIFT_TASK_PORT: "21001", DRIFT_TASK_URL: "http://t7-3.localhost:21001/", DRIFT_TASK_DATA: "/d", DRIFT_TASK_ID: "T7.3",
+    });
+    expect(taskUrl("업무", 1)).toBe("http://task.localhost:1/");
+    expect(new URL(taskUrl(`${"a".repeat(62)}..b`, 80)).hostname.split(".")[0]).toBe("a".repeat(62));
+  });
+});
+
+describe("output", () => {
+  it("hides what looks like a secret and drops colours", () => {
+    const raw = [
+      "\x1b[32mready\x1b[0m", "10%\r50%\rdone\r", "STRIPE_KEY=sk_1", "token: abc", '{"password":"p w"}', "Authorization: Basic dXNlcjpwYXNz",
+      "postgres://me:hunter2@db/x", "Bearer abcdefghijklmnop", "value plain-secret here", "PORT=3000",
+    ].join("\n");
+    expect(cleanOutput(raw, ["plain-secret"]).split("\n")).toEqual([
+      "ready", "done", "STRIPE_KEY=[hidden]", "token: [hidden]", '{"password":[hidden]}', "Authorization: [hidden]",
+      "postgres://me:[hidden]@db/x", "Bearer [hidden]", "value [hidden] here", "PORT=3000",
+    ]);
+  });
+});
+
+describe("ports", () => {
+  it("keeps a free port, leaves a used one, and gives no port twice", async () => {
+    const { runner, store } = setup();
+    const [a, b, c] = await Promise.all(["T1", "T2", "T1"].map((id) => runner.ensurePort(id)));
+    expect(a).not.toBe(b);
+    expect(c).toBe(a);
+    expect(store.get("T1")).toEqual({ port: a });
+    const other = net.createServer();
+    await new Promise<void>((r) => other.listen(a, "127.0.0.1", r));
+    undo.push(() => other.close());
+    const next = await runner.ensurePort("T1");
+    expect([a, b]).not.toContain(next);
+  });
+});
+
+describe("setup", () => {
+  it("copies without following links outside and without overwriting", async () => {
+    const { runner, store, base, cwd, source } = setup();
+    writeFileSync(path.join(base, "outside.txt"), "outside");
+    mkdirSync(path.join(base, "outdir"));
+    writeFileSync(path.join(base, "outdir", "x"), "outside");
+    mkdirSync(path.join(source, "lib", "deep"), { recursive: true });
+    writeFileSync(path.join(source, "lib", "deep", "a.txt"), "a");
+    writeFileSync(path.join(source, ".env"), "NEW=1");
+    writeFileSync(path.join(source, ".env.local"), "L=1");
+    writeFileSync(path.join(cwd, ".env"), "MINE=1");
+    symlinkSync("deep/a.txt", path.join(source, "lib", "in"));
+    symlinkSync(path.join(source, "lib", "deep", "a.txt"), path.join(source, "lib", "abs"));
+    symlinkSync("../../outside.txt", path.join(source, "lib", "out"));
+    symlinkSync(path.join(base, "outdir"), path.join(source, "linked"));
+    // A folder of the work folder that leads outside is not written into.
+    mkdirSync(path.join(source, "conf"));
+    writeFileSync(path.join(source, "conf", "k"), "k");
+    symlinkSync(path.join(base, "outdir"), path.join(cwd, "conf"));
+
+    const copy = [".env", ".env.local", "lib", "linked", "linked/x", "conf", "conf/k", "missing"];
+    expect(await runner.prepare("T1", { cwd, source, cfg: { copy } })).toEqual({ ok: true });
+    expect(store.get("T1")?.copied).toEqual([".env.local", "lib"]);
+    expect(readFileSync(path.join(cwd, ".env"), "utf8")).toBe("MINE=1");
+    expect(readFileSync(path.join(cwd, "lib", "deep", "a.txt"), "utf8")).toBe("a");
+    expect(readlinkSync(path.join(cwd, "lib", "in"))).toBe("deep/a.txt");
+    expect(realpathSync(path.join(cwd, "lib", "abs"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
+    expect(existsSync(path.join(cwd, "lib", "out"))).toBe(false);
+    expect(() => lstatSync(path.join(cwd, "linked"))).toThrow();
+    expect(existsSync(path.join(base, "outdir", "k"))).toBe(false);
+  });
+
+  it("runs once for two calls, with the task's variables and without CI", async () => {
+    const { runner, store, base, cwd, source, script } = setup();
+    const cmd = script("s.js", `require("fs").appendFileSync("ran", JSON.stringify([process.env.PORT, process.env.CI ?? null, process.env.MODE, require("fs").existsSync(process.env.DRIFT_TASK_DATA)]) + "\\n")`);
+    const p = { cwd, source, cfg: { setup: cmd, vars: { MODE: "m$PORT" } } };
+    expect(await Promise.all([runner.prepare("T1", p), runner.prepare("T1", p)])).toEqual([{ ok: true }, { ok: true }]);
+    const port = store.get("T1")!.port;
+    expect(readFileSync(path.join(cwd, "ran"), "utf8").trim()).toBe(JSON.stringify([String(port), null, `m${port}`, true]));
+    expect(store.get("T1")?.setup).toMatchObject({ state: "done", code: 0 });
+    expect(existsSync(path.join(base, "data", "T1"))).toBe(true);
+  });
+
+  it("reports a failed command with its last output, secrets hidden", async () => {
+    const { runner, store, cwd, source, script } = setup();
+    const cmd = script("f.js", `console.error("x".repeat(100000)); console.error("API_TOKEN=abc123 " + process.env.DB_PASSWORD); console.error("no lockfile"); process.exitCode = 3;`);
+    expect(await runner.prepare("T1", { cwd, source, cfg: { setup: cmd, vars: { DB_PASSWORD: "hunter22" } } })).toEqual({ error: "setup_failed" });
+    const s = store.get("T1")!.setup!;
+    expect(s).toMatchObject({ state: "failed", code: 3 });
+    expect(s.tail!.length).toBeLessThanOrEqual(2000);
+    expect(s.tail).toContain("no lockfile");
+    expect(runner.log("T1")).toContain("API_TOKEN=[hidden] [hidden]");
+    expect(runner.log("T1")).not.toMatch(/abc123|hunter22/);
+    expect(runner.log("T1").length).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("stops a command that takes longer than ten minutes", async () => {
+    const { runner, store, cwd, source, script, clock } = setup();
+    const done = runner.prepare("T1", { cwd, source, cfg: { setup: script("w.js", "setInterval(() => {}, 1000)") } });
+    await until(() => runner.pids("T1").length === 1);
+    const [pid] = runner.pids("T1");
+    clock.ahead = 11 * 60_000;
+    expect(await done).toEqual({ error: "setup_timeout" });
+    expect(store.get("T1")?.setup?.state).toBe("failed");
+    expect(isAlive(pid)).toBe(false);
+  });
+});
+
+describe("server", () => {
+  it("runs two tasks next to each other and starts each only once", async () => {
+    const { runner, store, cwd, script } = setup();
+    const dev = script("s.js", serve("process.env.PORT", "process.env.DRIFT_TASK_ID"));
+    const [a, again, b] = (await Promise.all(["T1", "T1", "T2"].map((id) => runner.startServer(id, { cwd, cfg: { dev } })))).map(ok);
+    expect(again).toBe(a);
+    expect(a).toBe(taskUrl("T1", store.get("T1")!.port));
+    expect(await fetchPort(portOf(a))).toBe("T1");
+    expect(await fetchPort(portOf(b))).toBe("T2");
+    const pid = store.get("T1")!.server!.pid;
+    expect(store.get("T1")?.server).toMatchObject({ phase: "on", url: a });
+    if (posix) expect(store.get("T1")?.server?.startMark).toBeTruthy();
+    expect(ok(await runner.startServer("T1", { cwd, cfg: { dev } }))).toBe(a);
+    expect(store.get("T1")!.server!.pid).toBe(pid);
+    // Stop, start and stop crossing each other: the last word counts, on the same port.
+    const stop = runner.stopServer("T1");
+    const restart = runner.startServer("T1", { cwd, cfg: { dev } });
+    await stop;
+    expect(ok(await restart)).toBe(a);
+    const third = [runner.stopServer("T1"), runner.startServer("T1", { cwd, cfg: { dev } }), runner.stopServer("T1")] as const;
+    expect(await third[1]).toEqual({ error: "stopped" });
+    await Promise.all(third);
+    expect(store.get("T1")?.server?.phase).toBe("stopped");
+    expect(runner.pids("T1")).toEqual([]);
+    expect(await fetchPort(portOf(b))).toBe("T2");
+  });
+
+  it.skipIf(!posix)("finds the address of a server that ignores $PORT", async () => {
+    const { runner, store, cwd, script } = setup();
+    const url = ok(await runner.startServer("T1", { cwd, cfg: { dev: script("i.js", serve("0")) } }));
+    expect(portOf(url)).not.toBe(store.get("T1")!.port);
+    expect(await fetchPort(portOf(url))).toBe("ok");
+  });
+
+  it("can be stopped while it starts", async () => {
+    const { runner, store, cwd, script } = setup();
+    const start = runner.startServer("T1", { cwd, cfg: { dev: script("n.js", "setInterval(() => {}, 1000)") } });
+    await until(() => runner.pids("T1").length > 0);
+    const [pid] = runner.pids("T1");
+    await runner.stopServer("T1");
+    expect(await start).toEqual({ error: "stopped" });
+    expect(store.get("T1")?.server).toMatchObject({ phase: "stopped" });
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it("gives up on a server that opens nothing within a minute", async () => {
+    const { runner, store, cwd, script, clock } = setup();
+    const start = runner.startServer("T1", { cwd, cfg: { dev: script("n.js", "setInterval(() => {}, 1000)") } });
+    await until(() => runner.pids("T1").length > 0);
+    const [pid] = runner.pids("T1");
+    clock.ahead = 61_000;
+    expect(await start).toEqual({ error: "port_timeout" });
+    expect(store.get("T1")?.server?.phase).toBe("failed");
+    expect(isAlive(pid)).toBe(false);
+  });
+
+  it.skipIf(!posix)("ends grandchildren too, also those that ignore SIGTERM", async () => {
+    const { runner, cwd, script } = setup();
+    const leaf = script("leaf.js", `process.on("SIGTERM", () => {}); require("fs").writeFileSync("leaf", String(process.pid)); ${serve("process.env.PORT")}`);
+    const mid = script("mid.js", `require("child_process").spawn(${JSON.stringify(leaf)}, { shell: true, stdio: "inherit" }); setInterval(() => {}, 1000);`);
+    ok(await runner.startServer("T1", { cwd, cfg: { dev: `${mid}; true` } }));
+    const pid = Number(readFileSync(path.join(cwd, "leaf"), "utf8"));
+    expect(isAlive(pid)).toBe(true);
+    await runner.stopServer("T1");
+    await until(() => !isAlive(pid));
+  });
+
+  it.skipIf(!posix)("keeps hold of a server whose shell ended first", async () => {
+    const { runner, store, cwd, script } = setup();
+    const url = ok(await runner.startServer("T1", { cwd, cfg: { dev: `${script("s.js", serve("process.env.PORT", "String(process.pid)"))} &` } }));
+    const pid = Number(await fetchPort(portOf(url)));
+    await until(() => store.get("T1")?.server?.pid === pid);
+    expect(runner.pids("T1")).toEqual([pid]);
+    expect(store.get("T1")?.server?.phase).toBe("on");
+    await runner.stopServer("T1");
+    await until(() => !isAlive(pid));
+  });
+
+  it("notes a server that dies on its own and does not start it again", async () => {
+    const { runner, store, history, cwd, script } = setup();
+    const dev = script("d.js", `require("http").createServer((q, s) => { s.end("bye", () => { console.error("boom"); process.exit(q.url === "/ok" ? 0 : 7); }); }).listen(process.env.PORT, "127.0.0.1");`);
+    const url = ok(await runner.startServer("T1", { cwd, cfg: { dev } }));
+    await fetchPort(portOf(url));
+    await until(() => store.get("T1")?.server?.phase === "failed");
+    expect(store.get("T1")?.server).toMatchObject({ code: 7, tail: "boom" });
+    expect(runner.pids("T1")).toEqual([]);
+    expect(history.filter((h, i) => h !== history[i - 1])).toEqual(["T1:-", "T1:starting", "T1:on", "T1:failed"]);
+    // One that never gets as far, and a command that does not exist.
+    expect(await runner.startServer("T1", { cwd, cfg: { dev: "drift-no-such-command" } })).toEqual({ error: "server_exited" });
+    expect(await runner.startServer("T1", { cwd: path.join(cwd, "none"), cfg: { dev } })).toEqual({ error: "folder_missing" });
+    expect(await runner.startServer("T1", { cwd, cfg: {} })).toEqual({ error: "no_command" });
+  });
+
+  it("ends everything at once when the app quits", async () => {
+    const { runner, store, cwd, source, script } = setup();
+    ok(await runner.startServer("T1", { cwd, cfg: { dev: script("s.js", serve("process.env.PORT")) } }));
+    const prep = runner.prepare("T2", { cwd, source, cfg: { setup: script("w.js", "setInterval(() => {}, 1000)") } });
+    await until(() => runner.pids("T2").length > 0);
+    const pids = [...runner.pids("T1"), ...runner.pids("T2")];
+    runner.dispose();
+    expect(store.get("T1")?.server?.phase).toBe("stopped");
+    expect(store.get("T2")?.setup?.state).toBe("failed");
+    expect(await prep).toEqual({ error: "stopped" });
+    await until(() => pids.every((p) => !isAlive(p)));
+    expect(await runner.startServer("T1", { cwd, cfg: { dev: "true" } })).toEqual({ error: "stopped" });
+  });
+});
+
+describe.skipIf(!posix)("after a crash", () => {
+  function leftover(): ChildProcess {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    undo.push(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
+    return child;
+  }
+  const mark = (pid: number): string => execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }).trim();
+
+  it("ends the old server only when its start time is the stored one", async () => {
+    const [mine, foreign, unmarked] = [leftover(), leftover(), leftover()];
+    const server = (pid: number, startMark?: string): TaskEnv => ({ port: 21500, server: { phase: "on", pid, startMark, url: "http://x/" } });
+    const { runner, store } = setup({
+      T1: { ...server(mine.pid!, mark(mine.pid!)), setup: { state: "running", at: 1 } },
+      T2: server(foreign.pid!, "Mon Jan  1 00:00:00 2001"),
+      T3: server(unmarked.pid!),
+    });
+    await runner.recover(["T1", "T2", "T3", "T4"]);
+    await until(() => mine.exitCode !== null || mine.signalCode !== null);
+    expect(isAlive(foreign.pid!)).toBe(true);
+    expect(isAlive(unmarked.pid!)).toBe(true);
+    for (const id of ["T1", "T2", "T3"]) expect(store.get(id)?.server).toMatchObject({ phase: "stopped", pid: undefined });
+    expect(store.get("T1")?.setup?.state).toBe("failed");
+  });
+});
+
+describe("clean-up", () => {
+  it("stops the server, runs the command, then removes only the task's data", async () => {
+    const { runner, store, base, cwd, script } = setup();
+    const cfg: EnvConfig = { dev: script("s.js", serve("process.env.PORT")), cleanup: script("c.js", `require("fs").writeFileSync("cleaned", process.env.DRIFT_TASK_DATA)`) };
+    ok(await runner.startServer("T1", { cwd, cfg }));
+    const data = path.join(base, "data", "T1");
+    mkdirSync(path.join(base, "data", "T2"));
+    writeFileSync(path.join(data, "db"), "x");
+    // A failing command leaves the data for another try.
+    expect(await runner.cleanup("T1", { cwd, cfg: { cleanup: "exit 4" } })).toEqual({ error: "cleanup_failed" });
+    expect(store.get("T1")?.server?.phase).toBe("stopped");
+    expect(existsSync(path.join(data, "db"))).toBe(true);
+    expect(await runner.cleanup("T1", { cwd, cfg })).toEqual({ ok: true });
+    expect(readFileSync(path.join(cwd, "cleaned"), "utf8")).toBe(data);
+    expect(existsSync(data)).toBe(false);
+    expect(existsSync(path.join(base, "data", "T2"))).toBe(true);
+    expect(existsSync(cwd)).toBe(true);
+  });
+
+  it("refuses a data folder that holds the work folder", async () => {
+    const base = tempDir();
+    const cwd = path.join(base, "work");
+    mkdirSync(cwd);
+    const runner = createEnvRunner({ shellEnv: () => process.env, get: () => undefined, set: () => undefined, dataDir: () => base, takenPorts: () => [] });
+    expect(await runner.cleanup("T1", { cwd, cfg: undefined })).toEqual({ error: "data_dir_refused" });
+    expect(existsSync(cwd)).toBe(true);
+  });
+});
