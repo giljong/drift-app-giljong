@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -139,4 +139,29 @@ it("parseDiffLines keeps lines that look like headers, deletions and binaries ap
   expect(d.get("a.sql")).toMatchObject({ added: ["++ new"], removed: ["-- old"] });
   expect(d.get("gone.ts")).toMatchObject({ removed: ["x"] });
   expect(d.get("p.png")).toMatchObject({ binary: true });
+});
+
+describe.skipIf(process.platform === "win32")("links and what may be run", { timeout: 30_000 }, () => {
+  it("never reads what a link leads to, and sees both when they change", async () => {
+    const outside = mkdtempSync(path.join(os.tmpdir(), "drift-tree-out-"));
+    dirs.push(outside);
+    writeFileSync(path.join(outside, "key"), "TOP SECRET");
+    git("init", "-q");
+    put("run.sh", "echo hi\n");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    const before = await takeSnapshot(dir);
+    symlinkSync(path.join(outside, "key"), path.join(dir, "link"));
+    chmodSync(path.join(dir, "run.sh"), 0o755);
+    const after = await takeSnapshot(dir);
+    expect(await changedFiles(dir, before, after)).toEqual(["link", "run.sh"]);
+    expect(JSON.stringify([await changesSince(dir, before), await diffSince(dir, before, "link"), await changeDetails(dir, before, ["link"])])).not.toContain("TOP SECRET");
+    // Where it leads to is no change of this folder.
+    writeFileSync(path.join(outside, "key"), "ANOTHER");
+    expect(await changedFiles(dir, after, await takeSnapshot(dir))).toEqual([]);
+    // Neither is it one when they are committed as they were.
+    git("add", "-A");
+    git("commit", "-qm", "two");
+    expect(await changedFiles(dir, after, await takeSnapshot(dir))).toEqual([]);
+  });
 });

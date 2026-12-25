@@ -3,7 +3,7 @@
  * AI's word: a snapshot when the task starts, compared when it reports.
  * Folders without git fall back to file size + mtime.
  */
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import path from "node:path";
 import type { FileChange } from "../../src/shared/qa-plan";
 import { changedBetween, type TreeSnapshot } from "../../src/shared/task-core";
@@ -22,9 +22,21 @@ export async function gitRootOf(cwd: string): Promise<string | null> {
   return out ? path.resolve(out) : null;
 }
 
+/** What a file says. A link is only where it points to: what is there may lie outside, and belongs to nobody here. */
+async function contentOf(file: string, max = Infinity): Promise<string | null> {
+  try {
+    const st = await lstat(file);
+    if (st.isSymbolicLink()) return await readlink(file);
+    return st.isFile() && st.size <= max ? await readFile(file, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
 async function statId(file: string): Promise<string> {
   try {
-    const st = await stat(file);
+    const st = await lstat(file);
+    if (st.isSymbolicLink()) return `link:${await readlink(file)}`;
     return `${st.size}:${Math.round(st.mtimeMs)}`;
   } catch {
     return "gone";
@@ -69,17 +81,20 @@ export async function takeSnapshot(cwd: string): Promise<TreeSnapshot> {
   const list = [...names].sort().slice(0, MAX_FILES);
   const files: Record<string, string> = {};
   const present: string[] = [];
+  const runs = new Set<string>();
   for (const f of list) {
     const id = await statId(path.join(root, f));
-    if (id === "gone") files[f] = "gone";
+    if (id === "gone" || id.startsWith("link:")) files[f] = id;
     else present.push(f);
+    const st = await lstat(path.join(root, f)).catch(() => null);
+    if (process.platform !== "win32" && st?.isFile() && st.mode & 0o100) runs.add(f);
   }
   // Content ids, not mtimes: a file rewritten with the same content is unchanged.
   const ids = present.length
     ? (await git(root, ["hash-object", "--no-filters", "--stdin-paths"], `${present.join("\n")}\n`))?.trim().split("\n")
     : [];
   for (const [i, f] of present.entries()) {
-    files[f] = ids && ids.length === present.length ? ids[i]!.trim() : await statId(path.join(root, f));
+    files[f] = `${ids && ids.length === present.length ? ids[i]!.trim() : await statId(path.join(root, f))}${runs.has(f) ? ":x" : ""}`;
   }
   return { git: true, head, files };
 }
@@ -94,8 +109,10 @@ export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnap
     // Dirty before, committed unchanged since: the task did not touch it.
     for (const f of Object.keys(from.files)) {
       if (to.files[f] || !out.has(f)) continue;
-      const now = (await git(root, ["rev-parse", "--verify", "--quiet", `${to.head}:${f}`]))?.trim();
-      if (now && now === from.files[f]) out.delete(f);
+      const [mode = "", , blob = ""] = (await git(root, ["ls-tree", to.head, "--", f]))?.trim().split(/\s+/) ?? [];
+      const now = mode === "120000" ? `link:${await git(root, ["cat-file", "blob", blob])}` : `${blob}${mode === "100755" ? ":x" : ""}`;
+      // Earlier versions did not note whether it can be run.
+      if (blob && (now === from.files[f] || blob === from.files[f])) out.delete(f);
     }
   }
   return [...out].sort();
@@ -132,14 +149,8 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
   if (files.length > MAX_DETAIL_FILES) return files.map((path) => ({ path }));
   const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
   const textOf = async (f: string): Promise<string | undefined> => {
-    try {
-      const file = path.join(root, f);
-      if ((await stat(file)).size > 4 * MAX_TEXT) return undefined;
-      const text = await readFile(file, "utf8");
-      return text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
-    } catch {
-      return undefined;
-    }
+    const text = await contentOf(path.join(root, f), 4 * MAX_TEXT);
+    return text === null || text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
   };
   // Dirty before the task: git cannot tell its edits from the older ones.
   const clean = from.git && from.head ? files.filter((f) => !from.files[f]) : [];
@@ -219,13 +230,13 @@ export async function changesSince(cwd: string, from: TreeSnapshot, only?: strin
     }
   }
   const out = await Promise.all(files.map(async (f): Promise<TaskChange> => {
-    const size = await stat(path.join(root, f)).then((s) => s.size, () => -1);
+    const size = await lstat(path.join(root, f)).then((s) => s.size, () => -1);
     const had = from.git ? inBase.has(f) || (from.files[f] !== undefined && from.files[f] !== "gone") : from.files[f] !== undefined;
     const c: TaskChange = { path: f, kind: size < 0 ? "gone" : had ? "changed" : "new", ...(from.git && from.files[f] ? { before: true } : {}) };
     const n = count.get(f);
     if (n) [c.added, c.removed] = n;
     else if (c.kind === "new" && size < MAX_DIFF) {
-      const text = await readFile(path.join(root, f), "utf8").catch(() => "\0");
+      const text = (await contentOf(path.join(root, f))) ?? "\0";
       if (!text.includes("\0")) [c.added, c.removed] = [text ? text.replace(/\n$/, "").split("\n").length : 0, 0];
     }
     return c;
@@ -241,7 +252,7 @@ export async function diffSince(cwd: string, from: TreeSnapshot, file: string): 
   if (known) return { diff: known.slice(0, MAX_DIFF), truncated: known.length > MAX_DIFF };
   // Without git there is nothing to compare with; a new file is all new.
   if (!from.git && from.files[file] !== undefined) return { error: "no_before" };
-  const text = await readFile(path.join(root, file), "utf8").catch(() => null);
+  const text = await contentOf(path.join(root, file));
   if (text === null) return { error: "gone" };
   if (text.includes("\0")) return { error: "binary" };
   const lines = text.replace(/\n$/, "").split("\n");
