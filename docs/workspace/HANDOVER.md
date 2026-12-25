@@ -80,6 +80,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | | 휴대폰의 단계별 목록·옵션·프로젝트 기억(#1)과 긴 오류 기록 수정. **커밋 제목에는 뒤의 것만 적혀 있다** | `c22fddf` |
 | | 첫 사용과 AI 연결 | `34aac8b` |
 | | 업무의 웹 화면, 밖에서 쓰기 안내 | `ca0806f` |
+| | 진행 기록, 대기 이유와 시작 방법, 프로젝트 화면(PC·Android) | `git log --grep="진행 기록"` |
 | 안정화 | 키체인 확인 중 앱이 멈추던 문제, 휴대폰 인증서가 새로 만들어지던 문제 | `git log` |
 
 ## 4. 검증 결과
@@ -92,7 +93,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 서버(실제 PostgreSQL) | 통과, 24개 |
 | Android 단위 테스트 | 통과, 17개 |
 
-4차 뒤 macOS(Apple Silicon)에서: 데스크톱 590개 통과(2개 건너뜀), Android 19개 통과. 서버 테스트는 Docker가 없어 실행하지 못했고, 4차에서 서버 코드는 바꾸지 않았다.
+4차 뒤 macOS(Apple Silicon)에서: 데스크톱 611개 통과(2개 건너뜀), 서버 24개 통과(Homebrew PostgreSQL 16을 임시로 실행), Android 21개 통과(2026-12-25).
 
 실제로 실행해 확인한 것:
 
@@ -113,6 +114,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 휴대폰의 음성 입력, 오래 방치한 뒤의 알림, 실제 휴대폰에서 웹 화면 보기와 연결 해제 뒤의 안내 문구(에뮬레이터에서는 확인) | 시간이 걸리거나 사용자가 직접 말해야 함 | [8장](#8-android-앱-빌드와-pc-연결) |
 | **4차 변경의 Windows 동작** | 4차는 macOS에서만 개발하고 확인함 | Windows에서 `./scripts/verify.sh`, 베타 빌드, 실제 업무 하나 |
 | Windows 설치 파일의 설치·업데이트 적용·제거 | 스마트 앱 컨트롤이 서명 없는 파일을 막음 | 코드 서명을 하거나 이 기능이 꺼진 PC에서 [BETA.md](BETA.md) 순서대로 |
+| AI의 계획 목록 표시, 동시 실행 수가 찼을 때의 시작 버튼 | 시험한 세션에 할 일 도구가 없었음, 엔진 테스트로만 확인 | [PROGRESS.md](PROGRESS.md#4차-10-진행-상황-표시와-프로젝트-화면-2026-12-25) |
 | Cursor | 개발 PC의 정책이 CLI를 막음 | 로그인한 Cursor CLI로 업무 하나 실행 |
 | Gemini CLI | 설치하지 않음 | 설치와 로그인 뒤 업무 하나 실행 |
 | DeepSeek 등 유료 서비스 | 키 없음. 요금이 든다 | 사용자 승인 뒤 `설정 → AI 팀 → 직접 연결한 AI 서비스`에서 키 입력 → `확인하고 저장` → "도구 ✓" 확인 |
@@ -128,6 +130,8 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 결함(Windows) | Visual Studio C++ 도구가 없으면 `npm install`이 `node-pty` 재빌드에서 실패한다. 우회 방법은 [10장](#10-환경별-설정과-주의사항) | 루트 `package.json`의 `postinstall` |
 | 제한 | 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있다. 외부 푸시를 쓰지 않기로 한 결과다 | `apps/mobile` |
 | 제한 | 협업 서버는 한 대로만 운영한다 | `apps/server` |
+| 제한 | 협업 모드의 보드는 고른 팀 프로젝트와 상관없이 모든 카드를 보인다. 팀 프로젝트는 폴더와 이어져 있지 않다 | `main.ts`의 `syncBoardScope` |
+| 과제 | 창이 보이는 동안 끝남·확인 필요를 알리는 빛과 캐릭터가 계속 움직여 CPU를 쓴다. 이번에 생긴 것은 아니다 | `styles.css`의 `claude-unseen-glow` |
 | 과제 | 푸시할 때 테스트를 돌리는 CI가 없다. 워크플로는 Windows 릴리스용 하나다 | `.github/workflows` |
 | 과제 | 서버 테스트는 DB 주소를 주지 않으면 건너뛴다. `npm test` 통과만으로 서버가 검증된 것은 아니다 | `apps/server/test` |
 | 과제 | `git-changes.test.ts`는 PC에 부하가 크면 5초 제한에 걸릴 수 있다. 제한을 늘리지 말고 부하 없이 다시 돌린다 | `apps/desktop/test` |
@@ -278,7 +282,7 @@ Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가
 | --- | --- | --- | --- |
 | 1 | **3차 완료 확인** | 구현과 푸시, Windows 검증 | macOS는 실제 AI 업무까지 확인함([PROGRESS.md](PROGRESS.md#4차-6-macos의-실제-ai-업무-2026-12-25)). 실제 Android 연결도 확인함([PROGRESS.md](PROGRESS.md#4차-7-실제-휴대폰-2026-12-25)) |
 | 2 | **4차 선행 [#4](https://github.com/giljong/drift-app-giljong/issues/4)** 터미널 성능 | xterm.js 6 기본 렌더러(WebGL 애드온 없음). `src/renderer/main.ts`, `packages/host-local` | **마침.** 엔진은 그대로 두었다. [PERFORMANCE.md](PERFORMANCE.md) |
-| 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 보기 여섯 개, 휴대폰의 단계별 목록·옵션·프로젝트 기억 | **구현과 에뮬레이터 확인을 마침.** 실제 휴대폰은 5장. [FEATURES.md](FEATURES.md) |
+| 3 | **4차 [#1](https://github.com/giljong/drift-app-giljong/issues/1)** 사람 중심 보드 | 보기 여섯 개, 휴대폰의 단계별 목록·옵션·프로젝트 기억 | **구현과 에뮬레이터 확인을 마침.** 진행 기록·대기 이유·프로젝트 화면을 보완했다([PROGRESS.md](PROGRESS.md#4차-10-진행-상황-표시와-프로젝트-화면-2026-12-25)). 실제 휴대폰은 5장. [FEATURES.md](FEATURES.md) |
 | 4 | **온보딩** | 시작 안내, CLI 설치·로그인·실행 차단 구분, 공식 설치 안내 (`support-ui.ts`, `electron/support/health.ts`) | **구현을 마침**(경로 직접 지정, 로그인 취소, PATH, 새 사용자 재현). 실제 설치·로그인을 처음부터 해 보는 것은 베타 테스터로 확인 |
 | 5 | **웹 Live Preview** | 업무별 주소, 서버 찾기, PC 웹 카드, 휴대폰 중계 | **구현과 에뮬레이터 확인을 마침.** 실제 휴대폰은 5장. [FEATURES.md](FEATURES.md#업무의-웹-화면-live-preview) |
 | 6 | **외부 네트워크 원격 관제** (베타 필수) | 앱의 연결 방식, `설정 → 휴대폰`의 단계별 안내, 새 주소 자동 전달 | **5G와 Tailscale로 확인을 마침.** [PROGRESS.md](PROGRESS.md#4차-8-외부-네트워크-2026-12-25) |
