@@ -37,7 +37,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** Why a computer did not do what was asked; `code` is the computer's word, or one of this app. */
-class LinkError(val code: String) : IOException(code)
+/** [said]: the reason in words, when the computer sent some. */
+class LinkError(val code: String, val said: String = "") : IOException(code)
 
 enum class Conn { Connecting, Online, Offline, /** The computer does not know this phone any more. */ Removed, /** One of the two apps is too old. */ Outdated }
 
@@ -242,7 +243,7 @@ class PcLink(
             try {
                 sent = true
                 val r = send(slow, "cmd", body = body.toRequestBody(JSON)) { json.parseToJsonElement(it.body.string()).jsonObject }
-                r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it) }
+                r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it, r["say"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
                 return r
             } catch (e: LinkError) {
                 throw e

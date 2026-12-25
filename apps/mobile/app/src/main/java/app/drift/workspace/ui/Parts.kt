@@ -124,7 +124,7 @@ fun CoroutineScope.attempt(c: Context, done: () -> Unit = {}, work: suspend () -
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
-        say(c.getString(errorText(e)))
+        say((e as? LinkError)?.said?.ifEmpty { null } ?: c.getString(errorText(e)))
     } finally {
         done()
     }

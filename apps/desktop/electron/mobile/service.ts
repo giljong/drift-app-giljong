@@ -6,7 +6,7 @@ import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileV
 import type { Decision } from "../../src/shared/decisions";
 import { AUTO_PROFILE, homeOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
-import { decisionTitle } from "../../src/renderer/tasks-format.js";
+import { decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
 import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
@@ -93,6 +93,13 @@ export function createMobileService(deps: MobileDeps) {
     notes: deps.tasks.memory.list(folder).map((n) => ({ id: n.id, kind: n.kind, text: n.text, pinned: Boolean(n.pinned), by: n.from === "user" ? t("task.mem.byYou") : t("task.mem.byTask", { id: n.from }) })),
   });
 
+  /** The reason in words, where there are any: the app knows only the codes it was built with. */
+  function said(r: Reply): Reply {
+    if (!("error" in r)) return r;
+    const say = errorLine(String(r.error));
+    return say === r.error ? r : { ...r, say };
+  }
+
   async function run(cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
     setLocale(deps.locale());
     const id = str(args.id, 80);
@@ -105,10 +112,13 @@ export function createMobileService(deps: MobileDeps) {
       case "pause": return ((await deps.tasks.act("pause", id)) ?? { ok: true }) as Reply;
       case "act": {
         const action = str(args.action, 20) as PhoneAction;
-        return PHONE_ACTIONS.includes(action) ? (((await deps.tasks.act(action, id)) ?? { ok: true }) as Reply) : { error: "unknown_action" };
+        if (!PHONE_ACTIONS.includes(action)) return { error: "unknown_action" };
+        const did = Promise.resolve(deps.tasks.act(action, id)).then((r) => (r ?? { ok: true }) as Reply);
+        // A server takes its time; the phone sees in the task how that went.
+        return said(await (action === "server-start" ? Promise.race([did, new Promise<Reply>((r) => setTimeout(r, 10_000, { ok: true }))]) : did));
       }
       case "instruct": return deps.tasks.instruct(id, str(args.text), files!) as Reply;
-      case "handoff": return deps.tasks.handoff(id, str(args.profileId, 80)) as Reply;
+      case "handoff": return said((await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply);
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
       case "memory": {
         const folder = str(args.folder, 1000);

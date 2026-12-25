@@ -131,6 +131,14 @@ class LinkTest {
         assertEquals(1, seen.count { it.first == "/cmd" })
     }
 
+    @Test fun theReasonInWordsIsKept() = runBlocking {
+        cmd = { MockResponse(body = """{"error":"worktree:dirty","say":"Not committed yet"}""") }
+        val l = link()
+        l.wait(Conn.Online)
+        val e = assertThrows(LinkError::class.java) { runBlocking { l.command("act", emptyMap()) } }
+        assertEquals("Not committed yet", e.said)
+    }
+
     @Test fun withoutConnectionNothingIsSentOrKept() = runBlocking {
         val l = link()
         l.wait(Conn.Online)
