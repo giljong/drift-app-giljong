@@ -53,12 +53,14 @@ class Notices(private val app: Context) {
         if (ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED || android.os.Build.VERSION.SDK_INT < 33) runCatching { nm.notify(tag, 1, n) }
     }
 
-    fun alert(pc: Pc, a: Alert) {
+    /** [quiet]: the user is in the app and sees it there. Only a notification that is still up is brought up to date. */
+    fun alert(pc: Pc, a: Alert, quiet: Boolean = false) {
         val asks = a.kind in ASKING
         val tag = "${pc.id}/${a.taskId}"
+        if (quiet && !open.has(tag)) return
         if (asks) open.add(tag, System.currentTimeMillis())
         // One notification per task: the newest news about it, not a pile.
-        show(tag, build(if (asks) ASK else NEWS, a.title, a.text, link(pc.id, a.taskId), pc.name).setWhen(a.at).setShowWhen(true).build())
+        show(tag, build(if (asks) ASK else NEWS, a.title, a.text, link(pc.id, a.taskId), pc.name).setWhen(a.at).setShowWhen(true).setSilent(quiet).build())
     }
 
     fun team(space: Space?, n: TeamNotice, who: String) {
@@ -129,6 +131,7 @@ class Asked {
     private val all = HashMap<String, Entry>()
 
     @Synchronized fun add(tag: String, now: Long) { all[tag] = Entry(now) }
+    @Synchronized fun has(tag: String): Boolean = tag in all
     @Synchronized fun drop(prefix: String): List<String> = all.keys.filter { it.startsWith(prefix) }.onEach { all.remove(it) }
     @Synchronized fun gone(prefix: String, waiting: Set<String>, now: Long): List<String> {
         for ((k, e) in all) if (k in waiting) e.listed = true

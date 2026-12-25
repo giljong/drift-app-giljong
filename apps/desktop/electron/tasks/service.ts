@@ -25,7 +25,6 @@ import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree } from "../claude-projects";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
 import type { TeamService } from "../team/service";
-import { maskSecrets } from "../../src/shared/task-handoff";
 import type { DocWindow } from "../doc-window";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
@@ -37,6 +36,7 @@ import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail, conversation, type Step } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
+import { toolCall } from "./tool-call";
 import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
@@ -370,7 +370,7 @@ export function createTaskService(deps: Deps) {
     if (event === "PermissionRequest") return; // askPermission()
     // The call ran: its prompt was answered in the terminal.
     if (event === "PostToolUse" || event === "PostToolUseFailure") {
-      const mark = callMark(raw);
+      const mark = toolCall(raw);
       engine.dropApprovals(cardId, (a) => a.detail === mark.detail && a.tool === mark.tool);
     }
     const s: SessionSignal =
@@ -384,14 +384,6 @@ export function createTaskService(deps: Deps) {
     engine.signal(cardId, s);
   }
 
-  /** What a tool call does, in one line the user can judge. */
-  function callMark(raw: unknown): { tool: string; detail: string } {
-    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    const i = (o.tool_input && typeof o.tool_input === "object" ? o.tool_input : {}) as Record<string, unknown>;
-    const main = [i.command, i.file_path, i.notebook_path, i.url, i.query, i.path].find((x) => typeof x === "string" && x) as string | undefined;
-    return { tool: String(o.tool_name ?? "?"), detail: maskSecrets(main ?? JSON.stringify(i)).slice(0, 2000) };
-  }
-
   /**
    * Claude's official way to let someone else answer its permission prompt. The
    * reply grants this one call only: no rule is stored and no mode is changed.
@@ -400,7 +392,7 @@ export function createTaskService(deps: Deps) {
     if (!engine.taskByCard(cardId)) return null;
     const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
     const input = (o.tool_input && typeof o.tool_input === "object" ? o.tool_input : {}) as Record<string, unknown>;
-    const mark = callMark(raw);
+    const mark = toolCall(raw);
     let question: Approval["question"];
     let asked = "";
     if (mark.tool === "ExitPlanMode") return null;
@@ -414,8 +406,9 @@ export function createTaskService(deps: Deps) {
       question = { text: asked, options: options.map((x) => ({ label: String(x.label ?? ""), ...(x.description ? { detail: String(x.description) } : {}) })).filter((x) => x.label) };
     }
     const answer = await engine.askApproval(cardId, {
-      ...mark,
-      risks: approvalRisks(mark.tool, mark.detail),
+      tool: mark.tool,
+      detail: mark.detail,
+      risks: approvalRisks(mark.tool, mark.target),
       ...(typeof input.description === "string" ? { note: input.description.slice(0, 300) } : {}),
       ...(question ? { question } : {}),
     });

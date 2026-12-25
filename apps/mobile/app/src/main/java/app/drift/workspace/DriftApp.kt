@@ -141,7 +141,7 @@ class DriftApp : Application(), DefaultLifecycleObserver {
 
     private fun alert(pc: Pc, a: Alert) {
         val s = _saved.value.settings
-        if (!visible && a.kind !in s.off && a.folder !in pc.muted) notices.alert(pc, a)
+        if (a.kind !in s.off && a.folder !in pc.muted) notices.alert(pc, a, quiet = visible)
     }
 
     private suspend fun watchLost(list: List<PcView>) {
