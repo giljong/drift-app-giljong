@@ -93,7 +93,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 서버(실제 PostgreSQL) | 통과, 24개 |
 | Android 단위 테스트 | 통과, 17개 |
 
-4차 뒤 macOS(Apple Silicon)에서: 데스크톱 633개 통과(2개 건너뜀), 서버 24개 통과(Homebrew PostgreSQL 16을 임시로 실행), Android 21개 통과(2026-12-25).
+4차 뒤 macOS(Apple Silicon)에서: 데스크톱 634개 통과(2개 건너뜀), 서버 24개 통과(Homebrew PostgreSQL 16을 임시로 실행), Android 21개 통과(2026-12-25).
 
 실제로 실행해 확인한 것:
 

@@ -416,6 +416,18 @@ describe("new work and project notes from a phone", () => {
     expect(row).not.toHaveProperty("qa");
   });
 
+  it("says on a phone what a passed review leaves open, and that later changes need a new one", () => {
+    const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "done", session: "idle", sessions: [], dependsOn: [], scope: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], activeMs: 0, updatedAt: 1,
+      report: { summary: "Done", changedFiles: [], artifacts: [], checks: [], unverified: [] },
+      qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", verdict: "pass", startedAt: 1, verify: { status: "failed", summary: "typecheck" }, results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: ["Node 22"], evidence: [], at: 1 } } }] } as unknown as TaskView;
+    const s = { tasks: [x], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], accounts: {}, services: {} } as unknown as TasksState;
+    const sections = () => createView(() => s).detail("T1", () => "")!.sections;
+    expect(sections().map((k) => k.id).slice(0, 2)).toEqual(["checks", "result"]);
+    expect(JSON.stringify(sections()[0])).toMatch(/Failed: typecheck.*1 not verified/);
+    x.qaStale = true;
+    expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("Run it again") });
+  });
+
   it("tells a phone the projects, what an AI does, and how a waiting task can start", () => {
     const task = (o: object): TaskView => ({ id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "running", session: "working", sessions: [], dependsOn: [], scope: [], qa: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1, ...o }) as unknown as TaskView;
     const s = {
