@@ -36,7 +36,7 @@ import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail, conversation, type Step } from "./session-log";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
-import { toolCall } from "./tool-call";
+import { toolCall, toolCallRef } from "./tool-call";
 import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
@@ -370,8 +370,7 @@ export function createTaskService(deps: Deps) {
     if (event === "PermissionRequest") return; // askPermission()
     // The call ran: its prompt was answered in the terminal.
     if (event === "PostToolUse" || event === "PostToolUseFailure") {
-      const mark = toolCall(raw);
-      engine.dropApprovals(cardId, (a) => a.detail === mark.detail && a.tool === mark.tool);
+      engine.finishToolCall(cardId, toolCallRef(raw));
     }
     const s: SessionSignal =
       /^sessionstart$/i.test(event)
@@ -389,10 +388,11 @@ export function createTaskService(deps: Deps) {
    * reply grants this one call only: no rule is stored and no mode is changed.
    */
   async function askPermission(cardId: string, raw: unknown): Promise<object | null> {
-    if (!engine.taskByCard(cardId)) return null;
-    const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-    const input = (o.tool_input && typeof o.tool_input === "object" ? o.tool_input : {}) as Record<string, unknown>;
-    const mark = toolCall(raw);
+    const task = engine.taskByCard(cardId);
+    if (!task) return null;
+    const call = toolCallRef(raw);
+    const { input } = call;
+    const mark = toolCall(raw, task.cwd);
     let question: Approval["question"];
     let asked = "";
     if (mark.tool === "ExitPlanMode") return null;
@@ -411,7 +411,7 @@ export function createTaskService(deps: Deps) {
       risks: approvalRisks(mark.tool, mark.target),
       ...(typeof input.description === "string" ? { note: input.description.slice(0, 300) } : {}),
       ...(question ? { question } : {}),
-    });
+    }, call);
     if (!answer) return null;
     const reply = (decision: object) => ({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
     if (answer.stop) return reply({ behavior: "deny", message: "The user stopped this task.", interrupt: true });

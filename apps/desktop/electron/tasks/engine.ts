@@ -6,6 +6,8 @@
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import type { ToolCallRef } from "./tool-call";
 import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
 import { chooseProfile, mayAutoUse, type RouteNeed, type RouteReason } from "../../src/shared/routing";
 import {
@@ -219,7 +221,7 @@ export function createTaskEngine(deps: EngineDeps) {
   const heard = new Set<string>();
   const stuck = new Set<string>();
   /** Permission prompts a CLI holds open for an answer, newest last. Gone after a restart, like the prompts. */
-  const approvals = new Map<string, Approval & { cardId: string; resolve: (a: ApprovalAnswer | null) => void }>();
+  const approvals = new Map<string, Approval & { cardId: string; call?: ToolCallRef; resolve: (a: ApprovalAnswer | null) => void }>();
   const byCard = new Map<string, string>();
   const tokens = new Map<string, string>();
   const launches = new Map<string, LaunchSpec>();
@@ -1588,15 +1590,24 @@ export function createTaskEngine(deps: EngineDeps) {
    * PermissionRequest hook). The terminal keeps its own prompt; whoever answers
    * first wins. Null = no answer from here.
    */
-  function askApproval(cardId: string, a: Pick<Approval, "tool" | "detail" | "note" | "risks" | "question">): Promise<ApprovalAnswer | null> {
+  function askApproval(cardId: string, a: Pick<Approval, "tool" | "detail" | "note" | "risks" | "question">, call?: ToolCallRef): Promise<ApprovalAnswer | null> {
     const t = get(byCard.get(cardId) ?? "");
     if (!t || cur(t)?.cardId !== cardId) return Promise.resolve(null);
     return new Promise((resolve) => {
       const id = deps.newId();
-      approvals.set(id, { ...a, id, taskId: t.id, cardId, at: now(), resolve });
+      approvals.set(id, { ...a, id, taskId: t.id, cardId, call, at: now(), resolve });
       signal(cardId, { type: "attention", text: "prompt" });
       log(t, "approval:asked", `${a.tool}: ${a.detail}`);
     });
+  }
+
+  /** One completed call can close only one prompt. Prefer its ID, then the
+   * original input when either hook lacks an ID. Display text can collide. */
+  function finishToolCall(cardId: string, call: ToolCallRef): void {
+    const pending = [...approvals.values()].filter((a) => a.cardId === cardId && a.tool === call.tool);
+    const byId = call.id && pending.find((a) => a.call?.id === call.id);
+    const match = byId || pending.find((a) => a.call && (!call.id || !a.call.id) && isDeepStrictEqual(a.call.input, call.input));
+    if (match) dropApprovals(cardId, (a) => a.id === match.id);
   }
 
   /** The prompt was answered in the terminal, or its session is gone. */
@@ -1640,7 +1651,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const settings = deps.settings();
     return decisionsOf({
       tasks: [...tasks.values()],
-      approvals: [...approvals.values()].map(({ resolve: _r, cardId: _c, ...a }) => a),
+      approvals: [...approvals.values()].map(({ resolve: _r, cardId: _c, call: _call, ...a }) => a),
       handoverTo: (t) => {
         const best = pickSuccessor(settings, profileOf(t), accounts, now(), (p) => deps.usable?.(p) ?? true)?.id;
         return settings.profiles
@@ -2150,6 +2161,7 @@ export function createTaskEngine(deps: EngineDeps) {
     decisions,
     decide,
     askApproval,
+    finishToolCall,
     dropApprovals,
     archive,
     setPreview,
