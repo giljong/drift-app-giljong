@@ -1,0 +1,118 @@
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { SavedSession } from "@drift/core";
+import { createSshPlace, remoteDir } from "../electron/tasks/place";
+import { again, asOld, dir, far, git, local, place, put, read, session, shim, ssh, there, twoComputers } from "./place-world";
+
+describe.skipIf(process.platform === "win32")("files that git does not see as they are", { timeout: 30_000 }, () => {
+  twoComputers();
+
+  it("goes by its own note when the connection is written in another way", async () => {
+    await place().push();
+    put(there(), "a.txt", "agent\n");
+    writeFileSync(path.join(there(), ".git/refs/drift/done.lock"), "");
+    expect(await place().pull()).toMatchObject({ ok: true });
+    rmSync(path.join(there(), ".git/refs/drift/done.lock"));
+    put(local, "a.txt", "turned back\n");
+    const same = createSshPlace({ session: { ...session, port: 2200 } as SavedSession, dir: remoteDir(undefined, "t1"), local, ssh });
+    expect(await same.pull()).toMatchObject({ ok: true });
+    expect(read(local, "a.txt")).toBe("turned back\n");
+  });
+
+  it("changes nothing here when it cannot write down that it did", async () => {
+    const p = place();
+    const { id } = (await p.push()) as { id: string };
+    put(there(), "a.txt", "agent\n");
+    const lock = path.join(local, ".git/refs/drift", `${id}.lock`);
+    writeFileSync(lock, "");
+    expect(await p.pull()).toMatchObject({ error: "failed" });
+    expect(read(local, "a.txt")).toContain("one");
+    rmSync(lock);
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(read(local, "a.txt")).toBe("agent\n");
+  });
+
+  it("ends a removal that was cut off, before or after it was looked through", async () => {
+    const p = place();
+    const { id } = (await p.push()) as { id: string };
+    renameSync(there(), `${there()}.gone`);
+    put(`${there()}.gone`, "late.txt", "late");
+    expect(await p.remove({ id })).toEqual({ ok: true });
+    expect(read(local, "late.txt")).toBe("late");
+    expect(existsSync(`${there()}.gone`)).toBe(false);
+    const q = place();
+    const again = (await q.push()) as { id: string };
+    // Only a part of it was removed: what is missing was not deleted by the agent.
+    renameSync(there(), `${there()}.${again.id}.del`);
+    rmSync(path.join(`${there()}.${again.id}.del`, "a.txt"));
+    expect(await place().remove({ id: again.id })).toEqual({ ok: true });
+    expect(existsSync(`${there()}.${again.id}.del`)).toBe(false);
+    expect(read(local, "a.txt")).toContain("one");
+  });
+
+  it("sees files that git was told not to look at", async () => {
+    const p = place();
+    await p.push();
+    execFileSync("git", ["-C", there(), "update-index", "--assume-unchanged", "a.txt"]);
+    put(there(), "a.txt", "agent\n");
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(read(local, "a.txt")).toBe("agent\n");
+    git("update-index", "--skip-worktree", "a.txt");
+    put(local, "a.txt", "mine\n");
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(read(there(), "a.txt")).toBe("mine\n");
+  });
+
+  it("writes over no file that git leaves out", async () => {
+    put(local, "secret", "mine");
+    const p = place();
+    await p.push();
+    put(there(), ".gitignore", "");
+    put(there(), "secret", "theirs");
+    expect(await p.pull()).toMatchObject({ error: "both_changed", text: "secret" });
+    expect(read(local, "secret")).toBe("mine");
+    rmSync(path.join(local, "secret"));
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(read(local, "secret")).toBe("theirs");
+    // The other way round, in a folder that is left out as a whole.
+    put(local, ".gitignore", "out/\n");
+    await p.push();
+    put(there(), "out/x.txt", "theirs");
+    put(local, ".gitignore", "");
+    put(local, "out/x.txt", "mine");
+    expect(await p.push()).toMatchObject({ error: "both_changed", text: "out/x.txt" });
+    expect(read(there(), "out/x.txt")).toBe("theirs");
+    put(local, "out/y.txt", "new");
+    rmSync(path.join(local, "out/x.txt"));
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(read(there(), "out/y.txt")).toBe("new");
+  });
+
+  it("does not leave behind what is in a repository of its own", async () => {
+    const p = place();
+    await p.push();
+    const inner = path.join(there(), "inner");
+    execFileSync("git", ["init", "-q", inner]);
+    put(inner, "x.txt", "x");
+    const own = (...a: string[]) => execFileSync("git", ["-C", inner, "-c", "user.name=a", "-c", "user.email=a@a", ...a]);
+    own("add", "-A");
+    own("commit", "-qm", "x");
+    expect(await p.pull()).toMatchObject({ error: "submodule", text: "inner" });
+    expect(await p.remove()).toMatchObject({ error: "submodule" });
+    expect(read(inner, "x.txt")).toBe("x");
+  });
+
+  it("carries a name of which only the case changed", async () => {
+    const p = place();
+    await p.push();
+    renameSync(path.join(there(), "a.txt"), path.join(there(), "A.txt"));
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(readdirSync(local).filter((f) => /^a\.txt$/i.test(f))).toEqual(["A.txt"]);
+    expect(read(local, "A.txt")).toContain("one");
+    renameSync(path.join(local, "A.txt"), path.join(local, "a.TXT"));
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(readdirSync(there()).filter((f) => /^a\.txt$/i.test(f))).toEqual(["a.TXT"]);
+  });
+});
