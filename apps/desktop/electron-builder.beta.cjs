@@ -34,7 +34,7 @@ if (process.platform === "win32") {
 }
 
 /** Counts up with every build that is handed out. */
-const BETA = 1;
+const BETA = 2;
 const NAME = "Drift Workspace";
 const APP_ID = "app.drift.workspace.beta";
 const updateUrl = (process.env.DRIFT_UPDATE_URL ?? "").trim();
