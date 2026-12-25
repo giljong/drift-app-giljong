@@ -867,3 +867,4 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .tv-lines > li > .tk-mini { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-row-why.tk-tone-need { color: var(--warn, #e0b060); }
 .tk-row-why.tk-tone-bad { color: var(--danger); }
+.tk-env-form { display: flex; flex-direction: column; gap: 10px; }
