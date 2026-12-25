@@ -171,8 +171,11 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           n("waiting") ? esc(t("task.view.nWait", { n: String(n("waiting")) })) : "",
         ].filter(Boolean);
         const now = busyHere[0];
+        // What the user has to look at comes before what goes on by itself.
+        const first = rs.find((r) => stage(r) === "need") ?? (now ? undefined : rs.find((r) => stage(r) === "waiting"));
+        const asks = first ? `<small${stage(first) === "need" ? ' class="tk-tone-need"' : ""}>${esc(`${deps.status(first).text}: ${first.title}`)}</small>` : "";
         return `<li><button type="button" class="pj-card" data-pick-project="${esc(p.dir)}" title="${esc(p.dir)}"><b>${esc(deps.projectName(p.dir))}</b><small>${counts.join(" · ") || esc(t(rs.length ? "project.quiet" : "project.empty"))}</small>
-          ${now ? `<small class="tv-live">${esc(`${[...new Set(busyHere.map(deps.who))].join(", ")} · ${now.id === now.rootId ? now.title : isQaRole(now.role) ? t(`task.role.${now.role}`) : now.title}`)}</small>` : last ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
+          ${asks}${now ? `<small class="tv-live">${esc(`${[...new Set(busyHere.map(deps.who))].join(", ")} · ${now.id === now.rootId ? now.title : isQaRole(now.role) ? t(`task.role.${now.role}`) : now.title}`)}</small>` : last && !asks ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
       });
       return `<section><h2>${esc(t("task.view.projects"))}<em>${cards.length}</em></h2><ul class="pj-cards">${cards.join("")}<li><button type="button" class="pj-card is-add" data-add-project>${icons.folderPlus(14)}<b>${esc(t("project.add"))}</b></button></li></ul></section>`;
     };

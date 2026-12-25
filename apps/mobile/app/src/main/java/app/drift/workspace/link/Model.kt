@@ -31,7 +31,7 @@ data class TaskRow(
 
 /** `last`: the task that ended last, when nothing runs. */
 @Serializable
-data class ProjectRow(val dir: String, val name: String = "", val path: String = "", val need: Int = 0, val working: Int = 0, val waiting: Int = 0, val live: String = "", val last: String = "")
+data class ProjectRow(val dir: String, val name: String = "", val path: String = "", val need: Int = 0, val working: Int = 0, val waiting: Int = 0, val live: String = "", val ask: String = "", val last: String = "")
 
 /** In this order on the first screen: what needs the user, then what runs, then what waits. */
 val STAGES = listOf("need", "working", "checking", "waiting")

@@ -205,7 +205,9 @@ private fun ProjectCard(p: PcView, x: ProjectRow, withPc: Boolean, selected: Boo
             if (x.working > 0) PillView(Pill(stringResource(R.string.working_n, x.working), "work"))
             if (x.waiting > 0) PillView(Pill(stringResource(R.string.queued_n, x.waiting), "rest"))
         }
-        val line = x.live.ifEmpty { x.last }
+        // What the user has to look at comes before what goes on by itself.
+        if (x.ask.isNotEmpty()) Text(x.ask, style = MaterialTheme.typography.bodySmall, color = toneColor("need"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val line = x.live.ifEmpty { if (x.ask.isEmpty()) x.last else "" }
         if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall, color = if (x.live.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else toneColor("work"), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (withPc) Hint(p.pc.name)
     }

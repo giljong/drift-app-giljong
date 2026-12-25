@@ -1261,7 +1261,9 @@ function createWindow(): void {
   });
 
   mainWindow.once("ready-to-show", () => {
-    mainWindow?.show();
+    // The user went on typing elsewhere while this was starting: come up behind, without the keyboard.
+    if (process.platform === "darwin" && !app.isActive()) mainWindow?.showInactive();
+    else mainWindow?.show();
   });
   // Automations may open cards only after the renderer mounted its listeners.
   automationsRendererReady = false;

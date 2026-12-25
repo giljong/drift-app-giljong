@@ -47,7 +47,7 @@ export type TaskRow = {
   /** What an AI of it does right now; "" when nothing is known. */
   live: string;
 };
-export type ProjectRow = { dir: string; name: string; path: string; need: number; working: number; waiting: number; live: string; last: string };
+export type ProjectRow = { dir: string; name: string; path: string; need: number; working: number; waiting: number; live: string; ask: string; last: string };
 export type FlowView = {
   /** Newest first. */
   items: Array<{ key: string; at: number; kind: FlowKind; who: string; title: string; body: string; md: boolean; diff: boolean; state: string; ms: number }>;
@@ -193,11 +193,17 @@ export function createView(state: () => TasksState) {
         const at = rs.map((r) => stageOf(asTask(r), family(s, r.id).map(asTask)));
         const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working" && !isFinished(x.status));
         const done = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, b) => b.finishedAt! - a.finishedAt!)[0];
+        const said = (k: string): string => {
+          const r = rs[at.findIndex((v) => v === k)];
+          return r ? `${statusText(asTask(r))}: ${r.title}` : "";
+        };
         return {
           dir: p.dir, name: nameOfProject(s, p.dir), path: shortPath(p.dir, 3),
           need: at.filter((k) => k === "need").length, working: at.filter((k) => k === "working" || k === "checking").length, waiting: at.filter((k) => k === "waiting").length,
           live: doing[0] ? `${[...new Set(doing.map((x) => profile(s, x)))].join(", ")} · ${isQaRole(doing[0].role) ? t(`task.role.${doing[0].role}`) : doing[0].title}` : "",
-          last: done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : "",
+          // Older apps show `last` only: there it says what waits, when nothing else would.
+          ask: said("need"),
+          last: said("need") || (doing.length ? "" : said("waiting")) || (done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : ""),
         };
       }),
     /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */

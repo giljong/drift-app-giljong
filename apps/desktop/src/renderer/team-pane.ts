@@ -32,6 +32,8 @@ export type TeamPane = {
   configured: () => boolean;
   /** Projects of the workspace on screen, for the switch in the title bar; null while signed out. */
   projects: () => ProjectSource | null;
+  /** Team project of a team task, by the entry id its personal task remembers; "" = in none, null = not known here. */
+  projectOfEntry: (entryId: string) => string | null;
   /** A personal task made from a team task changed. */
   refreshLinked: () => void;
   relabel: () => void;
@@ -45,6 +47,7 @@ export function mountTeamPane(deps: {
   delegate: (seed: { goal: string; cwd?: string; origin: TaskOrigin }) => void;
   linkedTask: (entryId: string) => { id: string; status: string; dir: string } | null;
   openTask: (taskId: string) => void;
+  /** Another project was chosen, or the team's data changed. */
   onProject: () => void;
 }): TeamPane {
   const api = window.cursorTerm.team;
@@ -631,11 +634,13 @@ export function mountTeamPane(deps: {
   api.onChanged((next) => {
     v = next;
     render();
+    deps.onProject();
   });
   api.onFocus((p) => open(p.workspaceId, p.taskId));
   void api.state().then((s) => {
     v = s;
     render();
+    deps.onProject();
   });
 
   function projects(): ProjectSource | null {
@@ -659,6 +664,13 @@ export function mountTeamPane(deps: {
 
   return {
     projects,
+    projectOfEntry(entryId) {
+      for (const w of v?.workspaces ?? []) {
+        const x = w.tasks.find((k) => teamEntryId(k.id) === entryId);
+        if (x) return x.projectId ?? "";
+      }
+      return null;
+    },
     setActive(on) {
       active = on;
       deps.stageHost.classList.toggle("hidden", !on);

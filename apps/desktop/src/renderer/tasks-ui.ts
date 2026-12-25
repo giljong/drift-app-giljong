@@ -75,6 +75,10 @@ export type TasksUi = {
   projects: () => ProjectSource;
   /** Project of a task's card or of a session a task opened. */
   projectOfCard: (cardId: string, taskId?: string) => string | null;
+  /** Where the task behind a card came from (origin of its root): "" = from nowhere, null = no task's card. */
+  entryOfCard: (cardId: string, taskId?: string) => string | null;
+  /** Where each personal task came from, with the project folder it works in. */
+  linkedDirs: () => Array<{ entry: string; dir: string }>;
   /** Project a folder lies in, worktrees of its tasks included. */
   projectOfPath: (dir: string) => string | null;
   settings: () => TaskSettings | null;
@@ -1420,18 +1424,23 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
 
   /** Session card → project, worked out again after every change. */
-  let owners: { cards: Map<string, string>; dirs: Array<[string, string]> } | null = null;
+  let owners: { cards: Map<string, string>; entries: Map<string, string>; dirs: Array<[string, string]> } | null = null;
   function ownersNow(): NonNullable<typeof owners> {
     if (owners) return owners;
     const cards = new Map<string, string>();
+    const entries = new Map<string, string>();
     const dirs: Array<[string, string]> = allProjects().map((p) => [p.dir, p.dir]);
     for (const x of tasks.values()) {
-      const dir = homeOf(tasks.get(x.rootId) ?? x);
-      for (const s of x.sessions) cards.set(s.cardId, dir);
+      const root = tasks.get(x.rootId) ?? x;
+      const dir = homeOf(root);
+      for (const s of x.sessions) {
+        cards.set(s.cardId, dir);
+        entries.set(s.cardId, root.origin?.entryId ?? "");
+      }
       if (x.worktree) dirs.push([x.worktree.path, dir]);
     }
     // The deepest folder wins: a project may lie inside another one.
-    owners = { cards, dirs: dirs.sort((a, b) => b[0].length - a[0].length) };
+    owners = { cards, entries, dirs: dirs.sort((a, b) => b[0].length - a[0].length) };
     return owners;
   }
 
@@ -1498,6 +1507,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const x = taskId ? tasks.get(taskId) : undefined;
       return x ? homeOf(tasks.get(x.rootId) ?? x) : (ownersNow().cards.get(cardId) ?? null);
     },
+    entryOfCard(cardId, taskId) {
+      const x = taskId ? tasks.get(taskId) : undefined;
+      return x ? ((tasks.get(x.rootId) ?? x).origin?.entryId ?? "") : (ownersNow().entries.get(cardId) ?? null);
+    },
+    linkedDirs: () => roots().flatMap((x) => (x.origin?.entryId ? [{ entry: x.origin.entryId, dir: homeOf(x) }] : [])),
     projectOfPath: (dir) => ownersNow().dirs.find(([p]) => dir === p || dir.startsWith(`${p}/`) || dir.startsWith(`${p}\\`))?.[1] ?? null,
     settings: () => settings,
     relabel() {

@@ -42,6 +42,9 @@ import {
 } from "./subagent-flow.js";
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
+import { calmMotion } from "./calm-motion.js";
+import { guardTerminalKeys, guardWindowKeys } from "./stray-guard.js";
+import { inFolderProject, inTeamProject, type ScopeCard, type TeamLinks } from "../shared/board-scope.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
@@ -133,7 +136,11 @@ type TabView = {
   hostRo?: ResizeObserver;
   /** Ignore fit/resize until this time so the first prompt keeps a stable COLUMNS. */
   sizeFreezeUntil?: number;
+  /** Holds back keys that were not meant for a question of the CLI. */
+  stray: ReturnType<typeof guardTerminalKeys>;
 };
+
+const strayKeyToast = (): void => void showToast(t("app.strayKey"), "info", { detail: t("app.strayKey.detail") });
 
 const TERM_SEARCH_OPTS: ISearchOptions = {
   caseSensitive: false,
@@ -3169,36 +3176,65 @@ function cardProject(c: BoardCard, depth = 0): string | null {
   return c.kind === "terminal" || c.kind === "claude" ? "" : null;
 }
 
+/** Card → team project it was opened in. Kept apart: a team project is no folder. */
+const TEAM_OWNERS_KEY = "drift.board.teamOwners";
+const teamOwners = ((): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(TEAM_OWNERS_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+})();
+
+function scopeCard(c: BoardCard, depth = 0): ScopeCard {
+  const entry = tasksUi?.entryOfCard(c.id, c.kind === "task" ? c.taskId : undefined) ?? null;
+  // What came out of another card (a file, a page, a sub-agent) stays with it.
+  if (entry === null && !teamOwners[c.id] && "sourceCardId" in c && c.sourceCardId && depth < 8) {
+    const source = board.findCard(c.sourceCardId);
+    if (source && source.id !== c.id) return scopeCard(source, depth + 1);
+  }
+  return { entry, owner: teamOwners[c.id], dir: cardProject(c) };
+}
+
 let scopeCards = new Set<string>();
 let boardRestored = false;
 function syncBoardScope(): void {
   if (!boardRestored || !tasksUi) return;
-  const now = workMode === "team" ? "" : tasksUi.projects().current();
+  const team = workMode === "team";
+  const now = (team ? teamPane?.projects()?.current() : tasksUi.projects().current()) ?? "";
   const all = board.getCards();
   if (now) {
     // Opened while this project was chosen, and of no other: it belongs here.
+    const owners = team ? teamOwners : cardOwners;
     let news = false;
     for (const c of all) {
-      if (scopeCards.has(c.id) || cardOwners[c.id] || cardProject(c)) continue;
-      cardOwners[c.id] = now;
+      if (scopeCards.has(c.id) || owners[c.id]) continue;
+      if (team ? scopeCard(c).entry !== null : cardProject(c)) continue;
+      owners[c.id] = now;
       news = true;
     }
     if (news) {
       const there = new Set(all.map((c) => c.id));
-      for (const id of Object.keys(cardOwners)) if (!there.has(id)) delete cardOwners[id];
+      for (const id of Object.keys(owners)) if (!there.has(id)) delete owners[id];
       try {
-        localStorage.setItem(OWNERS_KEY, JSON.stringify(cardOwners));
+        localStorage.setItem(team ? TEAM_OWNERS_KEY : OWNERS_KEY, JSON.stringify(owners));
       } catch {
         /* no storage */
       }
     }
   }
   scopeCards = new Set(all.map((c) => c.id));
-  board.setScope(now, (c) => {
-    if (!now) return true;
-    const p = cardProject(c);
-    return p === null || p === now;
-  });
+  const linked = tasksUi.linkedDirs();
+  const projectOf = (entry: string): string | null => teamPane?.projectOfEntry(entry) ?? null;
+  const dirs = new Map<string, Set<string>>();
+  const links: TeamLinks = {
+    projectOf,
+    dirs: (p) => {
+      if (!dirs.has(p)) dirs.set(p, new Set(linked.filter((l) => projectOf(l.entry) === p).map((l) => l.dir)));
+      return dirs.get(p)!;
+    },
+  };
+  board.setScope(now && team ? `team:${now}` : now, (c) => !now || (team ? inTeamProject : inFolderProject)(scopeCard(c), now, links));
 }
 
 async function ensureClaudeThen(open: () => Promise<unknown>): Promise<void> {
@@ -4930,7 +4966,10 @@ teamPane = mountTeamPane({
     setNav("tasks");
     tasksUi?.open(id);
   },
-  onProject: () => projectSwitch?.render(),
+  onProject: () => {
+    projectSwitch?.render();
+    syncBoardScope();
+  },
 });
 
 // 휴대폰 연결 (mobile-ui.ts)
@@ -5980,12 +6019,15 @@ function mountTabView(
   window.setTimeout(() => remeasureAndRefit(term, tabId), 1500);
   bindPtySizeToTerm(term, tabId);
 
+  const stray = guardTerminalKeys(term, strayKeyToast);
   term.onData((data) => {
+    if (!stray.data(data)) return;
     void api.writeTerminal(tabId, data);
     fanoutBroadcastInput(tabId, data);
   });
 
   term.attachCustomKeyEventHandler((ev) => {
+    if (!stray.key(ev)) return false;
     if (ev.key === "Enter" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (ev.type === "keydown") {
         handleShiftEnter(term, ev, (data) => {
@@ -6073,6 +6115,7 @@ function mountTabView(
     el,
     findBar,
     findInput,
+    stray,
     lastCols: 0,
     lastRows: 0,
   };
@@ -6333,12 +6376,15 @@ function mountClaudeTabView(
   window.setTimeout(() => remeasureAndRefit(term, tabId), 1500);
   bindPtySizeToTerm(term, tabId);
 
+  const stray = guardTerminalKeys(term, strayKeyToast, { startsCli: true });
   term.onData((data) => {
+    if (!stray.data(data)) return;
     agentActivity.noteInput(cardId, data);
     void api.writeTerminal(tabId, data);
   });
 
   term.attachCustomKeyEventHandler((ev) => {
+    if (!stray.key(ev)) return false;
     if (ev.key === "Enter" && ev.shiftKey && !ev.metaKey && !ev.ctrlKey && !ev.altKey) {
       if (ev.type === "keydown") {
         handleShiftEnter(term, ev, (data) => void api.writeTerminal(tabId, data));
@@ -6405,6 +6451,7 @@ function mountClaudeTabView(
     el,
     findBar,
     findInput,
+    stray,
     lastCols: 0,
     lastRows: 0,
   };
@@ -7162,6 +7209,7 @@ async function closeTab(
   }
   if (tab.fitTimer != null) window.clearTimeout(tab.fitTimer);
   tab.hostRo?.disconnect();
+  tab.stray.dispose();
   tab.search.clearDecorations();
   tab.findBar.remove();
   tab.term.dispose();
@@ -8505,6 +8553,8 @@ document.querySelectorAll<HTMLButtonElement>(".rail-btn[data-nav]").forEach((btn
 });
 
 api.onShortcut((payload) => handleShortcut(payload));
+guardWindowKeys(strayKeyToast);
+calmMotion();
 api.onSeen((seen) => document.documentElement.classList.toggle("unseen", !seen));
 
 window.addEventListener("keydown", (e) => {
