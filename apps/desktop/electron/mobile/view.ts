@@ -109,7 +109,7 @@ export function createView(state: () => TasksState) {
     const says = isFinished(x.status) && x.status !== "failed" ? x : (all.find((k) => needsUser(asTask(k))) ?? x);
     const st = statusOf(asTask(says), x);
     const held = waitView(asTask(says), s.tasks.map(asTask));
-    const doing = all.find((k) => k.session === "working" && live(s, k));
+    const doing = all.find((k) => k.session === "working" && !isFinished(k.status) && live(s, k));
     const last = x.qa.at(-1);
     const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
     return {
@@ -191,7 +191,7 @@ export function createView(state: () => TasksState) {
       projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), Object.keys(s.settings.projects)).slice(0, 100).map((p) => {
         const rs = p.roots as TaskView[];
         const at = rs.map((r) => stageOf(asTask(r), family(s, r.id).map(asTask)));
-        const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working");
+        const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working" && !isFinished(x.status));
         const done = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, b) => b.finishedAt! - a.finishedAt!)[0];
         return {
           dir: p.dir, name: nameOfProject(s, p.dir), path: shortPath(p.dir, 3),
@@ -208,7 +208,7 @@ export function createView(state: () => TasksState) {
       return {
         items: items.map((i) => ({ key: i.key, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").slice(0, 6000), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
-        note: log.source === "none" && x.sessions.length ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
+        note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
         steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${k.text}` : k.text })),
       };
     },

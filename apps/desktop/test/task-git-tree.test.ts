@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { gitOut } from "../electron/git-worker";
-import { changeDetails, changedFiles, gitPlace, parseDiffLines, takeSnapshot, testedFiles } from "../electron/tasks/git-tree";
+import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, parseDiffLines, takeSnapshot, testedFiles } from "../electron/tasks/git-tree";
 
 const dirs: string[] = [];
 let dir = "";
@@ -32,6 +32,37 @@ describe("gitOut", { timeout: 30_000 }, () => {
     expect(a?.trim()).toBe("true");
     expect(bad).toBeNull();
     expect(b?.trim()).toBe("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+  });
+});
+
+describe("what a task changed", { timeout: 30_000 }, () => {
+  it("counts from the task's start, also over a commit, and says what was dirty before", async () => {
+    git("init", "-q", "-b", "main");
+    put("a.txt", "1\n");
+    put("b.txt", "1\n");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    put("b.txt", "mine\n");
+    const from = await takeSnapshot(dir);
+    put("a.txt", "1\n2\n");
+    git("add", "a.txt");
+    git("commit", "-qm", "two");
+    put("b.txt", "mine\nAI\n");
+    put("새 파일.md", "hello\n");
+    const c = await changesSince(dir, from);
+    expect(c).toMatchObject({ git: true, branch: "main", more: 0 });
+    expect(c.files.map((f) => [f.path, f.kind, Boolean(f.before)]).sort()).toEqual([["a.txt", "changed", false], ["b.txt", "changed", true], ["새 파일.md", "new", false]]);
+    expect(c.files.find((f) => f.path === "a.txt")).toMatchObject({ added: 1, removed: 0 });
+    expect(await diffSince(dir, from, "a.txt")).toMatchObject({ diff: expect.stringContaining("+2") });
+    expect(await diffSince(dir, from, "새 파일.md")).toMatchObject({ diff: expect.stringContaining("+hello") });
+    expect((await changesSince(dir, from, ["a.txt"])).files.map((f) => f.path)).toEqual(["a.txt"]);
+  });
+  it("works in a folder without Git, and says that there is nothing to compare with", async () => {
+    put("a.txt", "1");
+    const from = await takeSnapshot(dir);
+    put("a.txt", "22");
+    expect(await changesSince(dir, from)).toMatchObject({ git: false, files: [{ path: "a.txt", kind: "changed" }] });
+    expect(await diffSince(dir, from, "a.txt")).toEqual({ error: "no_before" });
   });
 });
 

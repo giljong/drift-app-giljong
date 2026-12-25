@@ -30,7 +30,7 @@ export type FlowItem = {
 /** What tells how AIs work together; of the parts of a task the whole shows only these. */
 const TOGETHER = /^(delegated|asked|messaged|reported|decided|proposal|handoff:|qa:|start:|error:|status:(blocked|failed|cancelled)$)/;
 
-const lineOf = (s: string): string => plain(s.split("\n").find((l) => l.trim())?.trim() ?? "");
+const lineOf = (s: string): string => plain(s.split("\n").find((l) => l.trim())?.trim() ?? "").replace(/^[-*] (\[[ x]\] )?/, "");
 const cut = (s: string, n = 180): string => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** What a call was, in words; the CLI's own name for tools nobody has a word for. */
@@ -40,7 +40,7 @@ export function toolText(s: Pick<Step, "tool">): string {
 }
 
 /** Paths are read from the folder the task works in. */
-export const nearPath = (s: string, cwd: string): string => (cwd ? s.replaceAll(`${cwd}/`, "").replaceAll(`${cwd}\\`, "") : s);
+export const nearPath = (s: string, cwd: string): string => (cwd ? s.replace(`cd ${cwd} && `, "").replace(`cd ${cwd}; `, "").replaceAll(`${cwd}/`, "").replaceAll(`${cwd}\\`, "") : s);
 
 function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
   const out: FlowItem[] = [];

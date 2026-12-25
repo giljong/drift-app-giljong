@@ -66,7 +66,7 @@ export const clockTime = (at: number): string =>
   new Date(at).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 
 /** One-line previews: an AI's Markdown marks are noise there. */
-export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/`+|\*\*/g, "");
+export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, "$1").replace(/`+|\*\*/g, "");
 
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
@@ -99,7 +99,11 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 
 /** A line of a task's history; empty for what only the engine cares about. */
 export function eventText(e: { type: string; text: string }): string {
-  if (e.type.startsWith("status:")) return t(`task.status.${e.type.slice(7)}`);
+  if (e.type.startsWith("status:")) {
+    // A state alone does not say why it changed.
+    const why = e.text ? plain(reasonText({ status: "queued", statusReason: e.text, role: "lead" })).split("\n")[0]! : "";
+    return `${t(`task.status.${e.type.slice(7)}`)}${why ? `: ${why}` : ""}`;
+  }
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
   if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
   if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {

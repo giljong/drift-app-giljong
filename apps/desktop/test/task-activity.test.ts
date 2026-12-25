@@ -136,3 +136,21 @@ it("groups the CLIs' different names for the same thing", () => {
   expect(toolGroup("mcp__drift_tasks__web_open")).toBe("web");
   expect(toolGroup()).toBe("other");
 });
+
+it("finds the log of a Codex that has not named its conversation yet", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "drift-act-"));
+  try {
+    const file = path.join(dir, "log.jsonl");
+    writeFileSync(file, `${JSON.stringify({ type: "event_msg", timestamp: at(0), payload: { type: "item_completed", started_at_ms: 1, completed_at_ms: 2, item: { type: "AgentMessage", content: [{ type: "Text", text: "읽는 중" }] } } })}\n`);
+    const session = { cardId: "c", sessionId: "", agent: "codex", profileId: "codex", startedAt: 0 } as TaskSession;
+    let asked = 0;
+    const a = createActivity({ subject: () => ({ sessions: [session], working: false }), changed: () => undefined, find: () => (asked++, "sid"), files: (s) => (s.sessionId === "sid" ? [file] : []) });
+    expect((await a.log("T1")).steps.map((x) => x.text)).toEqual(["읽는 중"]);
+    await a.log("T1");
+    expect(asked).toBe(1);
+    expect(session.sessionId).toBe("");
+    a.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

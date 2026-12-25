@@ -338,6 +338,7 @@ export function createTaskService(deps: Deps) {
       return t ? { sessions: t.sessions, working: t.session === "working" } : null;
     },
     changed: (id, live) => void deps.send("tasks:live", { id, live }),
+    find: (s, id) => findCodexSession(s, engine.get(id)?.cwd ?? "", id),
   });
 
   // ── called by the hook server / PTY layer ─────────────────────────────

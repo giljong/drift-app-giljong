@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { eventText } from "../src/renderer/tasks-format";
+import { flowOf, liveLine } from "../src/renderer/tasks-flow";
+import { normalizeSettings, settingsFor, type Task } from "../src/shared/task-core";
+import { projectsOf } from "../src/shared/task-waits";
+
+const task = (o: Partial<Task>): Task => ({ id: "T1", rootId: "T1", role: "lead", title: "Coupon", goal: "", projectDir: "/a", cwd: "/a", status: "running", session: "working", dependsOn: [], events: [], questions: [], updatedAt: 1, ...o }) as Task;
+
+describe("projects", () => {
+  it("are the folders of tasks and those the user added, each once, latest first", () => {
+    const list = projectsOf([task({ updatedAt: 5 }), task({ id: "T2", projectDir: "/wt/x", home: "/a", updatedAt: 9 }), task({ id: "T3", projectDir: "/b", archived: true })], ["/c", "/a"]);
+    expect(list.map((p) => [p.dir, p.roots.map((r) => r.id)])).toEqual([["/a", ["T1", "T2"]], ["/c", []]]);
+  });
+  it("change only what they set", () => {
+    const s = normalizeSettings({ policy: { qa: "off" }, projects: { "/a": { name: " Shop ", policy: { qa: "always", nonsense: 1 } }, "": {} } });
+    expect(Object.keys(s.projects)).toEqual(["/a"]);
+    expect(settingsFor(s, "/a").policy).toEqual({ ...s.policy, qa: "always" });
+    expect(settingsFor(s, "/b")).toBe(s);
+    expect(normalizeSettings(JSON.parse(JSON.stringify(s)))).toEqual(s);
+    expect(normalizeSettings({}).projects).toEqual({});
+  });
+});
+
+describe("history", () => {
+  const ev = (at: number, type: string, text = "") => ({ at, type, text });
+  it("puts records of the CLI and the engine in one order and folds looking around", () => {
+    const x = task({ events: [ev(1, "created"), ev(50, "reported", "Done")] });
+    const kid = task({ id: "T2", events: [ev(30, "status:running"), ev(31, "asked", "T1: Which API?")] });
+    const f = flowOf(x, [x, kid], { steps: [
+      { kind: "user", text: "[Drift task T1] brief", at: 2 },
+      { kind: "tool", tool: "Read", text: "/a/x.ts", at: 10, state: "ok" },
+      { kind: "tool", tool: "Grep", text: "sum", at: 11, state: "ok" },
+      { kind: "tool", tool: "Bash", text: "cd /a && npm test", at: 20, state: "fail", out: "bad" },
+      { kind: "ai", text: "- [x] **First**\nmore", at: 40 },
+    ] }, (k) => k.id);
+    expect(f.map((i) => [i.at, i.kind])).toEqual([[1, "team"], [11, "do"], [20, "do"], [31, "team"], [40, "say"], [50, "team"]]);
+    expect(f[1]!.body!.split("\n")).toHaveLength(2);
+    expect(f[2]).toMatchObject({ state: "fail", body: "bad" });
+    expect(f[2]!.title).toMatch(/npm test$/);
+    expect(f[2]!.title).not.toContain("cd /a");
+    expect(f[3]!.who).toBe("T2");
+    expect(f[4]).toMatchObject({ title: "First", md: true });
+  });
+  it("says why a state changed and never shows the name of a text", () => {
+    for (const s of ["waiting", "queued", "blocked", "paused", "done"]) expect(eventText({ type: `status:${s}`, text: "" })).not.toContain("task.");
+    expect(eventText({ type: "status:waiting", text: "attention:start" })).not.toMatch(/attention|task\./);
+    for (const h of ["worktree", "first", "over", "start"]) expect(eventText({ type: `start:${h}`, text: "T9" })).not.toBe("");
+  });
+  it("has no current work for a session at rest", () => {
+    const l = { at: 1, said: "I look", tool: "Bash", what: "ls", state: "ok" as const };
+    expect(liveLine(task({}), l)).toBe("I look");
+    expect(liveLine(task({ session: "idle", status: "done" }), l)).toBe("");
+  });
+});

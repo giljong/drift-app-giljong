@@ -149,7 +149,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const s = deps.status(x);
       return line(r, r.title, `${at(r)}<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(plain(s.note.split("\n")[0]!))}`, quick(r), s.tone, x.id);
     };
-    const busy = list.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working" || x.status === "running").map((x) => ({ x, r })));
+    const busy = list.flatMap((r) => deps.family(r.id).filter((x) => !isFinished(x.status) && (x.session === "working" || x.status === "running")).map((x) => ({ x, r })));
     const next = list.filter((r) => r.status === "queued");
     const ended = list.filter((r) => r.finishedAt && stage(r) === "finished" && r.status !== "cancelled").sort((p, q) => q.finishedAt! - p.finishedAt!).slice(0, 6);
     const line = (r: TaskView, title: string, sub: string, side: string, tone: Tone, id = r.id, now = ""): string => `
@@ -163,7 +163,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const cards = deps.projects().map((p) => {
         const rs = p.roots as TaskView[];
         const n = (...s: Stage[]): number => rs.filter((r) => s.includes(stage(r))).length;
-        const busyHere = rs.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working"));
+        const busyHere = rs.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working" && !isFinished(x.status)));
         const last = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, c) => c.finishedAt! - a.finishedAt!)[0];
         const counts = [
           n("need") ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(n("need")) }))}</span>` : "",
@@ -179,7 +179,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const others = dir ? deps.decisions().filter((d) => !roots.has(d.rootId) && homeOf(deps.roots().find((r) => r.id === d.rootId) ?? ({ projectDir: dir } as TaskView)) !== dir) : [];
     const all = deps.roots().filter((r) => !r.archived).flatMap((r) => deps.family(r.id));
     const ais = deps.ais().map((p) => {
-      const doing = all.filter((x) => x.profileId === p.id && x.session === "working").length;
+      const doing = all.filter((x) => x.profileId === p.id && x.session === "working" && !isFinished(x.status)).length;
       return `<li class="tv-ai"><b>${esc(p.label)}</b><small>${[p.out ? `<span class="tk-tone-need">${esc(t("ai.state.out"))}</span>` : doing ? `<span class="tk-tone-work">${esc(t("task.view.nDoing", { n: String(doing) }))}</span>` : esc(t("task.view.idle")), esc(p.use)].filter(Boolean).join(" · ")}</small></li>`;
     });
     return `<div class="tv-home"><div class="tv-main">

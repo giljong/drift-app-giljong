@@ -20,9 +20,13 @@ const CHANGES_MS = 5000;
 const KINDS: Array<FlowKind | ""> = ["", "say", "do", "team"];
 const ICON: Record<FlowKind, () => string> = { say: () => icons.message(12), do: () => icons.terminal(12), team: () => icons.users(12) };
 
+/** Their record is there as soon as they begin. */
+export const KEEPS_RECORD = new Set<string>(["claude", "codex"]);
+
 /** "2 min ago" says better than a clock whether an AI is still at it. */
 export function ago(at: number, now = Date.now()): string {
-  const min = Math.round((now - at) / 60_000);
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return t("task.flow.justNow");
   const f = new Intl.RelativeTimeFormat(getLocale() === "ko" ? "ko" : "en", { numeric: "auto" });
   return min < 60 ? f.format(-min, "minute") : min < 1440 ? f.format(-Math.round(min / 60), "hour") : f.format(-Math.round(min / 1440), "day");
 }
@@ -78,11 +82,11 @@ export function mountProgress(deps: {
     const log = logs.get(x.id);
     const all = flowOf(x as Task, deps.family(x.rootId) as Task[], log ?? { steps: [] }, deps.nameOf).reverse();
     const items = only ? all.filter((i) => i.kind === only) : all;
-    const none = !log ? "" : log.source === "none" && x.sessions.length ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "";
+    const none = !log ? "" : log.source === "none" && x.sessions.length && !KEEPS_RECORD.has(x.agent) ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "";
     const row = (i: (typeof items)[number]): string => {
       const line = `<time title="${esc(clockTime(i.at))}">${i.at ? esc(secondTime(i.at)) : ""}</time>${ICON[i.kind]()}<span class="tp-what">${i.who ? `<em>${esc(i.who)}</em> ` : ""}${esc(i.title)}</span>${i.state === "fail" ? `<b class="tk-tone-bad">${esc(t("task.flow.failed"))}</b>` : i.state === "run" && x.session === "working" ? `<b class="tk-tone-work">${esc(t("task.flow.running"))}</b>` : i.ms !== undefined && i.ms >= 1000 ? `<small>${esc(elapsed(i.ms))}</small>` : ""}`;
       const body = i.body ? (i.md ? `<div class="msg-body md">${renderMarkdown(i.body)}</div>` : i.diff ? diffHtml(i.body, true) : `<pre>${esc(i.body)}</pre>`) : "";
-      return `<li class="is-${i.kind}">${body ? `<details data-tp="${esc(i.key)}"${open.has(i.key) ? " open" : ""}><summary>${line}</summary>${body}</details>` : `<div>${line}</div>`}</li>`;
+      return `<li class="is-${i.kind}">${body ? `<details data-tp="${esc(i.key)}"${open.has(i.key) ? " open" : ""}><summary>${line}<i class="tp-more">${icons.chevronRight(12)}</i></summary>${body}</details>` : `<div>${line}</div>`}</li>`;
     };
     return `<div class="tp-tools"><div class="ib-seg" role="radiogroup" aria-label="${esc(t("task.flow.show"))}">${KINDS.map((k) => `<button type="button" role="radio" aria-checked="${k === only}" class="${k === only ? "on" : ""}" data-tp-only="${k}">${esc(t(`task.flow.kind.${k || "all"}`))}</button>`).join("")}</div></div>
       ${none ? `<p class="tk-hint">${esc(none)}</p>` : ""}
@@ -98,7 +102,7 @@ export function mountProgress(deps: {
     if ("error" in c) return `<p class="tk-hint">${esc(t(c.error === "folder_gone" ? "task.reason.folder_gone" : "task.changes.noBase"))}</p>`;
     if (!c.files.length) return `<p class="tk-hint">${esc(t("task.changes.none"))}</p>`;
     const sum = (k: "added" | "removed"): number => c.files.reduce((n, f) => n + (f[k] ?? 0), 0);
-    return `<p class="tk-hint">${esc(t(x.id === x.rootId ? "task.changes.since" : "task.changes.part", { n: String(c.files.length + c.more) }))} <span class="tp-add">+${sum("added")}</span> <span class="tp-del">−${sum("removed")}</span></p>
+    return `<p class="tk-hint">${esc(t(x.id === x.rootId ? "task.changes.since" : "task.changes.part", { n: String(c.files.length + c.more) }))}${c.files.some((f) => f.added !== undefined) ? ` <span class="tp-add">+${sum("added")}</span> <span class="tp-del">−${sum("removed")}</span>` : ""}</p>
       <ul class="tp-files">${c.files.map((f) => {
         const key = `${x.id}|${f.path}`;
         const d = diffs.get(key);

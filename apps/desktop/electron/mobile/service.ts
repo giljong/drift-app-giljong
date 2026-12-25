@@ -204,7 +204,7 @@ export function createMobileService(deps: MobileDeps) {
       diff: async (q) => {
         setLocale(deps.locale());
         const r = await deps.tasks.changeDiff(q.get("id") ?? "", q.get("path") ?? "");
-        return "error" in r ? { error: "not_found", note: view.diffError(r.error) } : r;
+        return "error" in r ? { diff: "", truncated: false, note: view.diffError(r.error) } : r;
       },
       usage: async (q) => {
         setLocale(deps.locale());

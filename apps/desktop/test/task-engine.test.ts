@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskEngine, type EngineState, type OpenRequest } from "../electron/tasks/engine";
-import { homeOf, normalizeSettings, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
+import { waitOf } from "../src/shared/task-waits";
+import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 /** The engine with a fake board, working tree and AI sessions. */
-function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[] } = {}) {
+function world(o: { split?: boolean; settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[] } = {}) {
   let n = 0;
   const w = {
     opened: [] as OpenRequest[],
@@ -60,6 +61,7 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
     sessionTail: async (s) => `last words of ${s.agent}`,
     gitPlace: async () => ({ root: "/p", branch: "main", head: "abc", dirty: 2 }),
     verify: async () => w.verify,
+    canSplit: async () => Boolean(o.split),
     addWorktree: async (_r, branch) => ({ path: `/wt/${branch}` }),
     taskDir: (id) => `/data/${id}`,
     freePort: async () => 5000 + ++n,
@@ -106,6 +108,51 @@ function world(o: { settings?: unknown; state?: EngineState; verify?: LocalVerif
   };
   return h;
 }
+
+describe("a task that has to wait", () => {
+  it("names the task in its folder and offers a worktree only where one can be made", async () => {
+    const plain = world();
+    const a = await plain.start("first");
+    const b = await plain.start("second");
+    expect(plain.t(b)).toMatchObject({ status: "queued", statusReason: "files", heldBy: [a] });
+    expect(waitOf(plain.t(b), [plain.t(a), plain.t(b)])).toMatchObject({ why: "folder", how: ["start"] });
+    const h = world({ split: true });
+    const c = await h.start("first");
+    const d = await h.start("second");
+    expect(waitOf(h.t(d), [h.t(c), h.t(d)])!.how).toEqual(["worktree", "start"]);
+    expect(await h.e.startNow(d, "worktree")).toMatchObject({ ok: true });
+    await h.settle();
+    expect(h.t(d)).toMatchObject({ status: "running" });
+    expect(h.t(d).worktree!.path).toContain("/wt/");
+    expect(h.t(d).cwd).not.toBe(h.t(c).cwd);
+    expect(homeOf(h.t(d))).toBe("/p");
+    expect(h.t(d).events.some((e) => e.type === "start:worktree" && e.text === c)).toBe(true);
+  });
+  it("lifts only the limit that was named", async () => {
+    const h = world({ settings: { maxParallel: 1 } });
+    const a = await h.start("first");
+    const b = await h.start("second", { cwd: "/q" });
+    await h.settle(5);
+    const c = await h.start("third", { cwd: "/r" });
+    expect(h.t(c)).toMatchObject({ statusReason: "slots" });
+    const all = (): Task[] => [a, b, c].map(h.t);
+    expect(waitOf(h.t(b), all())!.how).toEqual(["over"]);
+    expect(waitOf(h.t(c), all())!.how).toEqual(["first", "over"]);
+    // Sharing a folder is not what this one waits for.
+    expect(await h.e.startNow(c, "start")).toHaveProperty("error");
+    expect(h.t(c).status).toBe("queued");
+    await h.e.startNow(c, "first");
+    await h.settle();
+    expect(h.t(c).status).toBe("queued");
+    await h.work(a);
+    await h.report(a);
+    await h.endTurn(a);
+    expect([h.t(b).status, h.t(c).status]).toEqual(["queued", "running"]);
+    await h.e.startNow(b, "over");
+    await h.settle();
+    expect(h.t(b).status).toBe("running");
+  });
+});
 
 describe("automatic choice", () => {
   const local = { kind: "local" };

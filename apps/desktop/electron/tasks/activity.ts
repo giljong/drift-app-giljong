@@ -22,6 +22,8 @@ export type ActivityDeps = {
   subject: (taskId: string) => Subject | null;
   changed: (taskId: string, live: Live) => void;
   files?: (s: TaskSession) => string[];
+  /** Codex names its conversation only after the first turn; until then its log is found by what it was told. */
+  find?: (s: TaskSession, taskId: string) => string;
   now?: () => number;
 };
 
@@ -37,6 +39,14 @@ export function createActivity(deps: ActivityDeps) {
   const news = new Map<string, NodeJS.Timeout>();
   const watched = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
+
+  const found = new Map<string, string>();
+  function named(s: TaskSession, taskId: string): TaskSession {
+    if (s.sessionId || !readable(s)) return s;
+    const id = found.get(s.cardId) ?? deps.find?.(s, taskId) ?? "";
+    if (id) found.set(s.cardId, id);
+    return { ...s, sessionId: id };
+  }
 
   const keyOf = (s: TaskSession): string => `${s.agent}|${s.configDir ?? ""}|${s.sessionId}`;
 
@@ -98,7 +108,8 @@ export function createActivity(deps: ActivityDeps) {
   }
 
   async function look(taskId: string): Promise<void> {
-    const s = deps.subject(taskId)?.sessions.at(-1);
+    const last = deps.subject(taskId)?.sessions.at(-1);
+    const s = last && named(last, taskId);
     if (!s || !readable(s) || !s.sessionId) return;
     const f = follow(s);
     if (!f) return;
@@ -148,7 +159,7 @@ export function createActivity(deps: ActivityDeps) {
     live: (): Record<string, Live> => Object.fromEntries(live),
     /** Everything known of a task's sessions, oldest first. */
     async log(taskId: string): Promise<ActivityLog> {
-      const all = deps.subject(taskId)?.sessions ?? [];
+      const all = (deps.subject(taskId)?.sessions ?? []).map((s) => named(s, taskId));
       const out: ActivityLog = { steps: [], plan: [], source: "none" };
       const seen = new Set<string>();
       for (const s of all) {

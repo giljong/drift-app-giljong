@@ -415,6 +415,25 @@ describe("new work and project notes from a phone", () => {
     expect(row).toMatchObject({ id: "T1", stage: "need", status: { tone: "need" }, files: 0, total: 1 });
     expect(row).not.toHaveProperty("qa");
   });
+
+  it("tells a phone the projects, what an AI does, and how a waiting task can start", () => {
+    const task = (o: object): TaskView => ({ id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "running", session: "working", sessions: [], dependsOn: [], scope: [], qa: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1, ...o }) as unknown as TaskView;
+    const s = {
+      tasks: [task({}), task({ id: "T2", rootId: "T2", title: "Two", status: "queued", session: "none", statusReason: "files", heldBy: ["T1"], canSplit: true })],
+      settings: normalizeSettings({ projects: { "/a": { name: "Shop" }, "/b": {} } }), decisions: [], live: { T1: { at: 5, tool: "Bash", what: "npm test", state: "run" } }, agents: { claude: true }, signedOut: [], accounts: {}, services: {},
+    } as unknown as TasksState;
+    const v = createView(() => s);
+    expect(v.projects(s)).toMatchObject([{ dir: "/a", name: "Shop", working: 1, waiting: 1 }, { dir: "/b", name: "b", working: 0, live: "", last: "" }]);
+    expect(v.rows(s).find((r) => r.id === "T1")!.live).toContain("npm test");
+    const d = v.detail("T2", () => "")!;
+    expect(d.wait).toMatchObject({ by: [{ id: "T1" }] });
+    expect(d.actions.filter((a) => a.hint).map((a) => a.id)).toEqual(expect.arrayContaining(["worktree", "start"]));
+    expect(d.actions.find((a) => a.id === "start")!.confirm).toContain("T1");
+    expect(d.actions.find((a) => a.id === "worktree")!.confirm).toBe("");
+    const f = v.activity(s.tasks[0]!, { steps: [{ kind: "tool", tool: "Bash", text: "npm test", at: 5, state: "fail", out: "1 failed" }], plan: [], source: "log" });
+    expect(f.items[0]).toMatchObject({ kind: "do", state: "fail", body: "1 failed" });
+    expect(f.steps).toEqual([{ kind: "tool", text: "[Bash] npm test" }]);
+  });
 });
 
 it("puts everything a phone needs into the QR code", () => {
