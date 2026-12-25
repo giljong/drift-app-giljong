@@ -19,7 +19,8 @@
 
 - 저장소 `https://github.com/giljong/drift-app-giljong`, 브랜치 `feature/personal-ai-workspace`. `main`은 원본 Drift 0.40.2이고 병합하지 않았다.
 - 1~4차와 Android 앱을 마쳤다. **5차(#7)는 사용자가 순서를 바꿔 베타 전에 진행하도록 승인했다**(2026-12-25). 구현을 마쳤고, 결과와 한계는 [PROGRESS.md](PROGRESS.md#5차-2-구현한-것과-한계)에 있다.
-- **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다.
+- **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다. 휴대폰에 beta.3을 설치했다면 앱을 지우고 beta.2를 설치한 뒤 다시 연결해야 한다.
+- **5차 버전:** `beta.3`. 설치 파일은 `~/Dev/drift-releases/5th-beta.3/`에 있다. 배포하지 않았다.
 - 모든 변경은 푸시되어 있다.
 - 1~3차는 Windows 11에서 개발했다. 4차부터 macOS(Apple Silicon)에서 이어 간다. macOS에서 확인한 것은 [PROGRESS.md](PROGRESS.md#macos-개발-환경-2026-12-24)에 있다.
 - 설치 파일은 배포하지 않았다. 외부 릴리스도 하지 않았다.
