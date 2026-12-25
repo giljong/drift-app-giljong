@@ -6,6 +6,13 @@
  */
 import { isFinished, isQaRole, needsUser, roundDefects, type Task, type TaskQuestion } from "./task-core";
 
+/** Short, and another one for another text. */
+const textMark = (s: string): string => {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(h, 33) ^ s.charCodeAt(i)) >>> 0;
+  return `x${h.toString(36)}`;
+};
+
 export type DecisionKind =
   /** An AI asks: a choice, a direction, a fact only the user knows. */
   | "question"
@@ -194,7 +201,8 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
       const shown = t.statusReason === "result";
       const defects = last ? roundDefects(last) : [];
       add({
-        id: `${t.id}:${shown ? "result" : "qa"}:${last?.n ?? 0}:${t.statusReason ?? ""}`,
+        // The reason tells two of them apart; one in free words does so without being readable.
+        id: `${t.id}:${shown ? "result" : "qa"}:${last?.n ?? 0}:${/^\w*$/.test(t.statusReason ?? "") ? (t.statusReason ?? "") : textMark(t.statusReason!)}`,
         kind: shown ? "result" : "qa",
         reason: t.statusReason ?? "decision",
         text: shown ? (t.report?.summary ?? "") : defects.length ? defects.map((d) => d.title).join("\n") : Object.values(last?.results ?? {}).map((r) => r!.summary).join("\n"),

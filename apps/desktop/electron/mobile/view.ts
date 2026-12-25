@@ -2,6 +2,7 @@
  * What a phone shows of this computer's tasks. The words, colours and order come from the same
  * functions as in the window (src/renderer/tasks-format.ts), so the app on the phone only draws.
  */
+import os from "node:os";
 import path from "node:path";
 import type { Decision } from "../../src/shared/decisions";
 import {
@@ -9,6 +10,7 @@ import {
   type AgentProfile, type QaKind, type QaRound, type Task,
   homeOf,
   canRunProfile,
+  canTakeOver,
 } from "../../src/shared/task-core";
 import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
@@ -16,7 +18,7 @@ import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
   agentName, clockTime, decisionBody, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
-  bareReason,
+  bareReason, foundText, ON_PC, whyText,
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
@@ -104,17 +106,45 @@ export function decisionView(d: Decision): DecisionView {
 const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; };
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
 
-/** Reasons and records as they may leave this computer: codes, without folders and names of other computers. */
+/**
+ * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
+ * What the user and the AIs wrote themselves (questions, reports) stays as it is.
+ */
 export function forPhone(s: TasksState): TasksState {
+  const home = os.homedir();
+  const tasks = s.tasks.map((x): TaskView => {
+    const own = new Set([...x.questions.map((q) => q.text), ...x.addenda.map((a) => a.text), x.report?.summary ?? ""]);
+    const why = (r: string): string => (own.has(r) ? r : bareReason(r));
+    // Output of the project's own checks, read here in full: its folders by their short names.
+    const near = (out: string): string => [x.cwd, x.projectDir, homeOf(asTask(x))].reduce((v, dir) => (dir ? v.split(dir).join(".") : v), out).split(home).join("~");
+    return {
+      ...x,
+      ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
+      ...(x.hold ? { hold: { ...x.hold, text: t(`task.reason.${ON_PC}`) } } : {}),
+      ...(x.env ? { env: {
+        ...x.env,
+        ...(x.env.server?.error ? { server: { ...x.env.server, error: bareReason(x.env.server.error) } } : {}),
+        ...(x.env.setup?.error ? { setup: { ...x.env.setup, error: bareReason(x.env.setup.error) } } : {}),
+      } } : {}),
+      events: x.events.map((e) => (/^(status:|error:|place:|env:|session:(error|attention)|snapshot:|folder:kept)/.test(e.type) ? { ...e, text: why(e.text) } : e)),
+      qa: x.qa.map((r) => ({
+        ...r,
+        ...(r.verify ? { verify: r.verify.status === "error" ? { status: r.verify.status, summary: t(`task.reason.${ON_PC}`) } : { ...r.verify, summary: near(r.verify.summary), ...(r.verify.detail ? { detail: near(r.verify.detail) } : {}) } } : {}),
+        results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
+      })),
+    };
+  });
   return {
     ...s,
-    tasks: s.tasks.map((x) => ({
-      ...x,
-      ...(x.statusReason ? { statusReason: bareReason(x.statusReason) } : {}),
-      ...(x.env?.server?.error ? { env: { ...x.env, server: { ...x.env.server, error: bareReason(x.env.server.error) } } } : {}),
-      events: x.events.map((e) => (/^(status:|error:|place:|env:|session:error|snapshot:|folder:kept)/.test(e.type) ? { ...e, text: bareReason(e.text) } : e)),
-    })),
-    decisions: s.decisions.map((d) => (d.kind === "stuck" && !s.tasks.find((x) => x.id === d.taskId)?.report ? { ...d, text: bareReason(d.text) } : d)),
+    tasks,
+    decisions: s.decisions.map((d) => {
+      const x = tasks.find((k) => k.id === d.taskId);
+      if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
+      if (d.kind === "stuck") return { ...d, text: x?.report?.summary ?? bareReason(d.text) };
+      if (d.kind !== "qa") return d;
+      const raw = s.tasks.find((k) => k.id === d.taskId)?.qa.at(-1)?.results ?? {};
+      return { ...d, reason: bareReason(d.reason), text: Object.values(raw).reduce((v, r) => (r?.verdict === "error" ? v.split(r.summary).join(whyText(bareReason(r.summary))) : v), d.text) };
+    }),
   };
 }
 
@@ -163,7 +193,7 @@ export function createView(raw: () => TasksState) {
     for (const k of kinds) {
       const res = r.results[k];
       const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
-      out.push({ t: "rows", items: [{ title: t(`task.role.qa-${k}`), ...(res ? { sub: res.summary } : {}), pill: { text: t(`task.verdict.${v}`), tone: verdictTone(v) } }] });
+      out.push({ t: "rows", items: [{ title: t(`task.role.qa-${k}`), ...(res ? { sub: foundText(res) } : {}), pill: { text: t(`task.verdict.${v}`), tone: verdictTone(v) } }] });
       if (!res) continue;
       if (res.adjusted) out.push({ t: "hint", text: t(`task.adjusted.${res.adjusted}`) });
       for (const d of res.defects)
@@ -239,8 +269,10 @@ export function createView(raw: () => TasksState) {
         };
       }),
     /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */
-    activity(x: TaskView, log: ActivityLog): FlowView & { steps: Array<{ kind: string; text: string }> } {
+    activity(id: string, log: ActivityLog): (FlowView & { steps: Array<{ kind: string; text: string }> }) | null {
       const s = state();
+      const x = s.tasks.find((k) => k.id === id);
+      if (!x) return null;
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
       return {
@@ -362,7 +394,7 @@ export function createView(raw: () => TasksState) {
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
         actions: actions(s, x, root), decisions: mine,
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
-        handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId).map(({ id: pid, label }) => ({ id: pid, label })),
+        handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId && (!x.sessions.length || canTakeOver(s.settings.profiles.find((k) => k.id === p.id)!, x))).map(({ id: pid, label }) => ({ id: pid, label })),
         git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(pageOf(root))), sections,
       };
     },

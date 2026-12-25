@@ -5,8 +5,8 @@ import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
 import { mountConnections } from "./tasks-connections.js";
 import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, placeWorks, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
-import { inTurn } from "./tasks-projects.js";
 import { ACP_COMMANDS, placeFrom, profilePlaceHtml } from "./tasks-env.js";
+import { mergeSettings } from "../shared/settings-merge.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { agentName, clockTime, esc, whyText } from "./tasks-format.js";
@@ -14,6 +14,8 @@ import { showToast } from "./toast.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
   let s: TaskSettings | null = null;
+  /** What `s` was made from: only the difference is written. */
+  let stored: TaskSettings | null = null;
   let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true, cursor: true, opencode: true, acp: true };
   let missing: string[] = [];
   let hosts: Array<{ id: string; name: string }> = [];
@@ -22,13 +24,17 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   /** What stands in the image field while it cannot be saved. */
   const images = new Map<string, string>();
   const checked = new Map<string, string>();
+  const checking = new Map<string, symbol>();
   let accounts: Record<string, AccountState> = {};
   let services: Record<string, ServiceInfo> = {};
   // Its own part of the page: redrawing the settings must not throw away a half-filled form.
   const servicesEl = document.createElement("div");
   servicesEl.className = "tk-services";
   const connections = mountConnections(servicesEl, api, (r) => {
-    s = r.settings;
+    // Only the services are new; what is being changed here meanwhile stays.
+    if (s && stored) s = mergeSettings(r.settings, stored, s);
+    else s = r.settings;
+    stored = r.settings;
     services = r.services;
     render();
     onSaved();
@@ -47,14 +53,17 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     values.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
 
   let saves = 0;
+  let writing: Promise<unknown> = Promise.resolve();
   async function save(): Promise<void> {
     if (!s) return;
     const mine = ++saves;
     const sent = s;
-    const got = await inTurn(async () => api.saveSettings({ ...sent, projects: (await api.state()).settings.projects }));
+    const asked = api.saveSettings(sent, stored ?? undefined);
+    writing = asked.catch(() => undefined);
+    const got = await asked;
     // A later save carries this one's changes too; its answer is the one to show.
     if (mine !== saves) return;
-    s = got;
+    s = stored = got;
     missing = (await api.state()).missing;
     render();
     onSaved();
@@ -142,6 +151,23 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     connections.show({ settings: s, services });
   }
 
+  /** The leave to choose it automatically was given for the program and the place it had. */
+  function elsewhere(p: AgentProfile, part: Partial<AgentProfile>): AgentProfile {
+    const next = { ...p, ...part };
+    if (JSON.stringify([p.command, p.runtime]) !== JSON.stringify([next.command, next.runtime])) delete next.auto;
+    return next;
+  }
+
+  /** Only that line: a field somebody is typing in stays as it is. */
+  function sayCheck(id: string, text: string): void {
+    if (text) checked.set(id, text);
+    else checked.delete(id);
+    const line = [...host.querySelectorAll<HTMLElement>("[data-profile]")].find((x) => x.dataset.profile === id)?.querySelector<HTMLElement>("[data-checked]");
+    if (!line) return;
+    line.textContent = text;
+    line.hidden = !text;
+  }
+
   host.addEventListener("change", (e) => {
     if (!s) return;
     const el = e.target as HTMLInputElement;
@@ -154,6 +180,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           if (p.id !== id) return p;
           // Account and model belong to what it ran on before, and so does the leave to choose it automatically.
           const { connection: _c, configDir: _d, model: _m, command: _k, auto: _a, ...old } = p;
+          for (const m of [checked, picked, images]) m.delete(id);
           const rest = { ...old, runtime: { kind: "local" as const } };
           return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
         }),
@@ -172,11 +199,11 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       }
       picked.delete(id);
       images.delete(id);
-      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, runtime } : p)) };
+      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? elsewhere(p, { runtime }) : p)) };
     } else if (id && el.dataset.f) {
       checked.delete(id);
       const f = el.dataset.f;
-      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) } : p)) };
+      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? (f === "command" ? elsewhere(p, { command: el.value.trim() || undefined }) : { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) }) : p)) };
     } else if (el.matches("[data-default]")) s = { ...s, defaultProfileId: el.value };
     else if (el.dataset.role) {
       const roles = { ...s.roles };
@@ -207,15 +234,18 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile!;
       const what = (): string => { const p = s?.profiles.find((x) => x.id === id); return JSON.stringify([p?.agent, p?.command, p?.runtime, picked.get(id)]); };
       const asked = what();
-      checked.set(id, t("task.set.checking"));
-      render();
-      void inTurn(async () => undefined).then(() => api.checkAgent(id)).then((r) => {
+      const mine = Symbol();
+      checking.set(id, mine);
+      sayCheck(id, t("task.set.checking"));
+      void writing.then(() => (what() === asked ? api.checkAgent(id) : null)).catch((err) => ({ ok: false as const, error: String(err) })).then((r) => {
+        // A newer check speaks for itself.
+        if (checking.get(id) !== mine) return;
+        checking.delete(id);
         // Changed meanwhile: this says nothing about what is on screen now.
-        if (what() !== asked) return;
-        checked.set(id, r.ok
+        if (!r || what() !== asked) return sayCheck(id, "");
+        sayCheck(id, r.ok
           ? [t("task.set.checkOk", { name: [r.name, r.version].filter(Boolean).join(" ") }), r.tools ? "" : t("task.set.check.noTools"), r.resume ? "" : t("task.set.check.noResume"), r.login ? t("task.set.check.login") : ""].filter(Boolean).join(" ")
           : t("task.set.checkBad", { error: whyText(r.error) }));
-        render();
       });
     } else if (el.matches("[data-remove]")) {
       const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile;
@@ -227,7 +257,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   return {
     async show(): Promise<void> {
       const st = await api.state();
-      s = st.settings;
+      // On its way to being saved: shown again it must not be the state before.
+      s = s && stored ? mergeSettings(st.settings, stored, s) : st.settings;
+      stored = st.settings;
       installed = st.agents;
       accounts = st.accounts;
       services = st.services;

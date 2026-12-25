@@ -31,6 +31,10 @@ export const placeWorks = (p: Pick<AgentProfile, "agent" | "connection" | "runti
 export const canRunProfile = (p: AgentProfile, x: { agents: Record<TaskAgent, boolean>; missing: readonly string[] }): boolean =>
   placeWorks(p) && commandKnown(p) && !x.missing.includes(p.id) && (speaksAcp(p.agent) || x.agents[p.agent]);
 
+/** Files go to another computer only from a folder that is the task's alone, and reviewers look at the one here. */
+export const canTakeOver = (p: Pick<AgentProfile, "runtime">, t: Pick<Task, "worktree" | "role">): boolean =>
+  p.runtime.kind !== "ssh" || (Boolean(t.worktree) && !t.worktree?.part && !isQaRole(t.role));
+
 /** What the AI is responsible for — independent of which AI it is. */
 export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui" | "qa-doc";
 export const TASK_ROLES: readonly TaskRole[] = [
@@ -228,6 +232,8 @@ export type TaskSession = {
   configDir?: string;
   /** Which program and place, when agent and configDir do not say it (placeOf). */
   place?: string;
+  /** Where it was opened, to say it: the text in `place` cannot be taken apart again. */
+  runtime?: TaskRuntime;
   /** Its folder on another computer. */
   placeCwd?: string;
   /** The copy it works in over there. Kept here: the profile may be changed later. */
@@ -424,6 +430,8 @@ export type Task = {
   home?: string;
   /** The web page this task works on (shared/preview.ts); set by the user. */
   preview?: string;
+  /** Put there by the task's own server; false: the user chose it. */
+  previewAuto?: boolean;
   workspace: "shared" | "worktree";
   /** `removed`: the folder was tidied away; the branch is still there. */
   worktree?: { path: string; branch: string; removed?: boolean; /** Made from a folder inside its repository, so it holds more than that. */ part?: true };

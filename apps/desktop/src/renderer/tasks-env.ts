@@ -33,7 +33,7 @@ export function profilePlaceHtml(p: AgentProfile, hosts: Array<{ id: string; nam
     ${now.startsWith("ssh:") ? `<label class="tk-field tk-grow"><span>${esc(t("task.set.remoteCwd"))}</span><input data-place-cwd spellcheck="false" placeholder="~/.drift/work" value="${esc(rt.kind === "ssh" ? (rt.cwd ?? "") : "")}" /></label>` : ""}
     <button type="button" class="ghost tk-btn" data-check${commandKnown(p) && !open ? "" : " disabled"}>${esc(t("task.set.check"))}</button>
     ${commandKnown(p) ? "" : `<small class="tk-warn">${esc(t("task.set.commandNone"))}</small>`}
-    ${checked ? `<small class="tk-hint" role="status">${esc(checked)}</small>` : ""}
+    <small class="tk-hint" role="status" data-checked${checked ? "" : " hidden"}>${esc(checked)}</small>
     <small class="tk-hint">${esc(t(now === "docker" ? "task.set.dockerHint" : now.startsWith("ssh:") ? "task.set.sshHint" : "task.set.acpHint"))}</small>`;
 }
 
@@ -63,8 +63,8 @@ export function projectEnvHtml(e: EnvConfig | undefined): string {
     </div></section>`;
 }
 
-/** What the form says. The main process checks it once more (normalizeEnvConfig). */
-export function readProjectEnv(host: ParentNode): EnvConfig | undefined {
+/** What the form says. What cannot be kept (projectEnvProblems tells it) does not take the stored value with it. */
+export function readProjectEnv(host: ParentNode, stored?: EnvConfig): EnvConfig | undefined {
   const out: EnvConfig = {};
   host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-pj-env]").forEach((el) => {
     const key = el.dataset.pjEnv!;
@@ -74,9 +74,26 @@ export function readProjectEnv(host: ParentNode): EnvConfig | undefined {
     } else if (key === "copy" || key === "vars") {
       const rows = v.split("\n").map((r) => r.trim()).filter(Boolean);
       if (!rows.length) return;
-      if (key === "copy") out.copy = rows;
-      else out.vars = Object.fromEntries(rows.filter((r) => r.indexOf("=") > 0).map((r) => [r.slice(0, r.indexOf("=")).trim(), r.slice(r.indexOf("=") + 1).trim()]));
-    } else if (v && (key === "setup" || key === "dev" || key === "cleanup")) out[key] = v;
+      if (key === "copy") {
+        const good = rows.filter((r) => normalizeEnvConfig({ copy: [r] }));
+        const all = good.length < rows.length ? [...new Set([...good, ...(stored?.copy ?? [])])] : good;
+        if (all.length) out.copy = all.slice(0, MAX_COPY);
+        return;
+      }
+      const vars: Record<string, string> = {};
+      let bad = false;
+      for (const r of rows) {
+        const at = r.indexOf("=");
+        const [name, value] = [r.slice(0, Math.max(0, at)).trim(), r.slice(at + 1).trim()];
+        if (at > 0 && normalizeEnvConfig({ vars: { [name]: value } })) vars[name] = value;
+        else bad = true;
+      }
+      const all = bad ? { ...stored?.vars, ...vars } : vars;
+      if (Object.keys(all).length) out.vars = all;
+    } else if (v && (key === "setup" || key === "dev" || key === "cleanup")) {
+      const kept = normalizeEnvConfig({ [key]: v }) ? v : stored?.[key];
+      if (kept) out[key] = kept;
+    }
   });
   return Object.keys(out).length ? out : undefined;
 }
@@ -125,10 +142,10 @@ export type EnvFacts = {
 /** Where the AI of a task runs, when that is not simply here: the place its session was opened in, not what the profile says by now. */
 export function placeLabel(x: Pick<TaskView, "sessions" | "profileId">, profiles: readonly AgentProfile[], hosts: ReadonlyArray<{ id: string; name: string }>): string {
   const s = x.sessions.at(-1);
-  const rt = profiles.find((p) => p.id === x.profileId)?.runtime;
-  const at = s ? (/(?:^|@)((?:ssh|docker):.+)$/.exec(s.place ?? "")?.[1] ?? "") : rt?.kind === "ssh" ? `ssh:${rt.hostId}` : rt?.kind === "docker" ? `docker:${rt.image}` : "";
-  const what = at.slice(at.indexOf(":") + 1);
-  return !at ? "" : at.startsWith("docker:") ? `Docker · ${what}` : `SSH · ${hosts.find((h) => h.id === what)?.name ?? t("task.env.place.gone")}`;
+  const rt = s ? s.runtime : profiles.find((p) => p.id === x.profileId)?.runtime;
+  if (rt?.kind === "ssh") return `SSH · ${hosts.find((h) => h.id === rt.hostId)?.name ?? t("task.env.place.gone")}`;
+  // The image's own name: before it can stand the address of a registry.
+  return rt?.kind === "docker" ? `Docker · ${rt.image.split("/").at(-1)}` : "";
 }
 
 /** The same facts for the window and the phone. */
@@ -139,7 +156,7 @@ export function envFacts(x: TaskView, family: readonly TaskView[], cfg: EnvConfi
   const rows: Array<[string, string]> = [];
   if (place) rows.push([t("task.env.place"), place]);
   if (x.worktree) rows.push([t("task.env.folder"), t(x.worktree.removed ? "task.env.folder.gone" : "task.env.folder.own", { branch: x.worktree.branch })]);
-  if (env?.setup) rows.push([t("task.env.setup"), t(`task.env.setup.${env.setup.state}`)]);
+  if (env?.setup) rows.push([t("task.env.setup"), [t(`task.env.setup.${env.setup.state}`), env.setup.state === "failed" && env.setup.error ? errorLine(env.setup.error) : ""].filter(Boolean).join(" · ")]);
   if (env?.port && (env.server || cfg?.dev)) rows.push([t("task.env.port"), String(env.server?.phase === "on" && env.server.url ? new URL(env.server.url).port : env.port)]);
   const phase = env?.server?.phase ?? "off";
   const busy = phase === "on" || phase === "starting";

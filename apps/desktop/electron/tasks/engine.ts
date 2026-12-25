@@ -75,6 +75,7 @@ import {
   placeOf,
   settingsFor,
   placeWorks,
+  canTakeOver,
 } from "../../src/shared/task-core";
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
@@ -495,7 +496,7 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Works in a copy of the folder on another computer. */
   const away = (p: AgentProfile): boolean => p.runtime.kind === "ssh";
   /** Can go on with this task: files are only carried to another computer from a folder that is the task's alone. */
-  const usableFor = (t: Task) => (p: AgentProfile): boolean => (deps.usable?.(p) ?? true) && placeWorks(p) && (!away(p) || (Boolean(t.worktree) && !t.worktree?.part && !isQaRole(t.role)));
+  const usableFor = (t: Task) => (p: AgentProfile): boolean => (deps.usable?.(p) ?? true) && placeWorks(p) && canTakeOver(p, t);
   const mayUse = (p: AgentProfile): boolean => mayAutoUse(p, deps.traits?.(p).paid ?? false);
 
   /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
@@ -610,6 +611,7 @@ export function createTaskEngine(deps: EngineDeps) {
         ...(profile.configDir ? { configDir: profile.configDir } : {}),
         ...(t.model ? { model: t.model } : {}),
         ...(place ? { place } : {}),
+        ...(profile.runtime.kind === "local" ? {} : { runtime: profile.runtime }),
         ...(away(profile) ? { remote: true } : {}),
         startedAt: now(),
       });
@@ -2399,11 +2401,12 @@ export function createTaskEngine(deps: EngineDeps) {
     touch(t);
   }
 
-  function setPreview(id: string, url: string): Result {
+  function setPreview(id: string, url: string, auto = false): Result {
     const root = get(id);
     if (!root || root.role !== "lead") return { error: "not_found" };
     if (url) root.preview = url;
     else delete root.preview;
+    root.previewAuto = auto;
     touch(root);
     return { ok: true };
   }

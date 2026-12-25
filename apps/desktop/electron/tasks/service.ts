@@ -1,5 +1,6 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
 import type { IpcMain } from "electron";
+import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { randomUUID } from "node:crypto";
@@ -25,6 +26,7 @@ import {
   homeOf,
   speaksAcp,
   placeWorks,
+  commandKnown,
 } from "../../src/shared/task-core";
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
@@ -215,8 +217,10 @@ export function createTaskService(deps: Deps) {
   const services = (): Record<string, ServiceInfo> =>
     Object.fromEntries(settings.connections.map((c) => [c.id, { state: stateOf(c), hasKey: deps.secrets.has(secretName(c.id)), use: relay.use(c.id), overLimit: relay.overLimit(c) }]));
 
-  function saveSettings(raw: unknown): TaskSettings {
-    settings = withHomes(normalizeSettings(raw));
+  /** `base`: what the writer had read; only its own changes since then are taken over. */
+  function saveSettings(raw: unknown, base?: unknown): TaskSettings {
+    const asked = base ? mergeSettings(settings, base as TaskSettings, raw as TaskSettings) : (raw as TaskSettings);
+    settings = withHomes(base ? keepCommands(asked, normalizeSettings(asked), settings) : normalizeSettings(asked));
     gone.at = 0;
     writeJson(settingsFile(), settings);
     void engine.tick();
@@ -233,7 +237,7 @@ export function createTaskService(deps: Deps) {
     const ready = c.model && (c.auth === "none" || deps.secrets.has(secretName(c.id)));
     const check = ready ? await relay.check(c, deps.secrets.get(secretName(c.id))) : undefined;
     const next = check ? { ...c, check } : c;
-    saveSettings({ ...settings, connections: before ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
+    saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
     return { settings, services: services() };
   }
   function removeConnection(id: string): { settings: TaskSettings; services: Record<string, ServiceInfo> } {
@@ -425,7 +429,7 @@ export function createTaskService(deps: Deps) {
   void runner.recover(engine.list().filter((t) => t.env).map((t) => t.id));
 
   function isMissing(p: AgentProfile): boolean {
-    if (!placeWorks(p)) return true;
+    if (!placeWorks(p) || !commandKnown(p)) return true;
     if (p.runtime.kind === "ssh") {
       const { hostId } = p.runtime;
       return !deps.hosts().some((h) => h.id === hostId);
@@ -487,8 +491,8 @@ export function createTaskService(deps: Deps) {
     const r = await runner.startServer(owner.id, { cwd, cfg });
     if ("error" in r) return r;
     // The page of a task is its server's, unless the user chose another one.
-    const now = engine.get(owner.id)?.preview;
-    if (owner.id === owner.rootId && (!now || serverUrls(owner.id).test(now))) engine.setPreview(owner.id, now ? new URL(new URL(now).pathname, r.url).href : r.url);
+    const { preview: now, previewAuto: auto } = engine.get(owner.id) ?? {};
+    if (owner.id === owner.rootId && (!now || (auto ?? serverUrls(owner.id).test(now)))) engine.setPreview(owner.id, now ? new URL(new URL(now).pathname, r.url).href : r.url, true);
     return r;
   }
   async function stopServer(id: string): Promise<{ ok: true } | { error: string }> {
@@ -1050,7 +1054,7 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
-    ipc.handle("tasks:settings", (_e, raw): TaskSettings => saveSettings(raw));
+    ipc.handle("tasks:settings", (_e, raw, base?: unknown): TaskSettings => saveSettings(raw, base));
     ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
     ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
     ipc.handle("tasks:changes", (_e, id: string) => changes(String(id)));

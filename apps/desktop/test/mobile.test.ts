@@ -5,13 +5,15 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fingerprint, makeCertificate } from "../electron/mobile/cert";
-import { createLink, type Link, type LinkDeps } from "../electron/mobile/server";
+import { createLink, plainReply, type Link, type LinkDeps } from "../electron/mobile/server";
 import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
 import { createView, decisionView, forPhone } from "../electron/mobile/view";
 import { normalizeSettings } from "../src/shared/task-core";
 import { isOwnNetwork, isPrivateNet, mayDo, pairingLink } from "../src/shared/mobile";
 import { pageOf } from "../src/shared/task-env";
-import type { Decision } from "../src/shared/decisions";
+import { decisionsOf, type Decision } from "../src/shared/decisions";
+import { bareReason, reasonText } from "../src/renderer/tasks-format";
+import { nearPath } from "../src/renderer/tasks-flow";
 import type { TasksState, TaskView } from "../electron/tasks/service";
 
 let dir = "";
@@ -303,10 +305,24 @@ describe("commands", () => {
     const token = await pair("full");
     const body = { id: ID(77), cmd: "act", args: { id: "T-1", action: "server-start" } };
     expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, pending: true });
+    // The phone asks again meanwhile, and Drift is closed meanwhile: neither calls it done.
+    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, pending: true });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(Object.values((JSON.parse(readFileSync(path.join(dir, "link.json"), "utf8")) as { done: Record<string, { result: unknown }> }).done)).toMatchObject([{ result: null }]);
     end({ error: "port_timeout" });
     await new Promise((r) => setTimeout(r, 20));
     expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "port_timeout" });
     expect(link.view().log.filter((l) => l.what === "server-start").map((l) => l.ok)).toEqual([false]);
+  });
+
+  it("sends no words of an error, also not of one an earlier version kept", async () => {
+    expect(plainReply({ error: "ssh me@box.example:/srv/x failed", say: "x" } as never)).toEqual({ error: "failed" });
+    for (const error of ["no_folder", "dirty:3", "place:unreachable", "env:windows_value|TOKEN"]) expect(plainReply({ error } as never)).toEqual({ error });
+    link.dispose();
+    link = make({ run: async () => { throw new Error("ENOENT /Users/me/secret folder/x"); } });
+    await link.start();
+    const token = await pair("full");
+    expect((await call("POST", "/cmd", { token, body: { id: ID(78), cmd: "act", args: {} } })).body).toEqual({ error: "failed" });
   });
 
   it("use only files the same phone sent", async () => {
@@ -445,7 +461,7 @@ describe("new work and project notes from a phone", () => {
 
   it("sends reasons as words and codes, never folders or names of other computers", () => {
     const secret = ["me@box.example", "/Users/me", "/srv/x"];
-    const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/p/a", cwd: "/p/a", profileId: "claude", agent: "claude", status: "failed", session: "none", sessions: [{ agent: "opencode", place: "opencode acp@ssh:h1", startedAt: 1 }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,
+    const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/p/a", cwd: "/p/a", profileId: "claude", agent: "claude", status: "failed", session: "none", sessions: [{ agent: "opencode", place: "opencode acp@ssh:h1", runtime: { kind: "ssh", hostId: "h1" }, startedAt: 1 }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,
       statusReason: "place:unreachable|ssh me@box.example:/srv/x failed", worktree: { path: "/p/wt", branch: "b" },
       events: [{ type: "place:error", at: 1, text: "place:unreachable|me@box.example:/srv/x" }, { type: "status:failed", at: 2, text: "Error: cannot open /Users/me/secret here" }, { type: "folder:kept", at: 3, text: "failed|/Users/me/wt is locked" }] } as unknown as TaskView;
     const d = { id: "d", kind: "stuck", taskId: "T1", rootId: "T1", taskTitle: "One", reason: "failed", at: 1, text: x.statusReason, options: [] } as unknown as Decision;
@@ -459,8 +475,37 @@ describe("new work and project notes from a phone", () => {
     expect(all).toContain("SSH · Box");
     // The folder of the failed task can be put away from the phone as well.
     expect(v.detail("T1", () => "")!.actions.map((a) => a.id)).toContain("tidy");
-    const f = v.activity(x, { steps: [{ kind: "tool", tool: "Bash", text: "cat /p/a/x.txt", at: 5, state: "ok" }], plan: [], source: "log" });
+    const f = v.activity(x.id, { steps: [{ kind: "tool", tool: "Bash", text: "cat /p/a/x.txt", at: 5, state: "ok" }], plan: [], source: "log" });
     expect(JSON.stringify(f)).not.toContain("/p/a");
+  });
+
+  it("lets nothing through but codes and what people wrote, wherever an error is shown", () => {
+    const bad = "cannot reach build-host:22 in /Users/me/My Secret Folder/app";
+    const base = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/Users/me/My Secret Folder/app", cwd: "/Users/me/My Secret Folder/app", profileId: "claude", agent: "claude", session: "none", sessions: [], dependsOn: [], scope: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1 };
+    const x = { ...base, status: "waiting", waitingFor: "account", statusReason: bad, hold: { kind: "account", text: bad },
+      env: { port: 1, server: { phase: "failed", error: bad }, setup: { state: "failed", at: 1, error: bad } },
+      events: ["status:waiting", "error:account", "session:error", "session:attention", "env:error"].map((type) => ({ type, at: 1, text: bad })),
+      qa: [{ n: 1, kinds: ["func"], carried: [], reason: "code", files: [], results: { func: { verdict: "error", summary: bad, cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verify: { status: "error", summary: bad, detail: bad }, verdict: "error", startedAt: 1 }] } as unknown as TaskView;
+    const gate = { ...x, id: "T2", rootId: "T2", waitingFor: "decision", hold: undefined, statusReason: `gate: ${bad}` } as TaskView;
+    const s = (tasks: TaskView[]): TasksState => ({ tasks, settings: normalizeSettings({}), decisions: decisionsOf({ tasks: tasks as never, approvals: [], handoverTo: () => [] }), live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} }) as unknown as TasksState;
+    const raw = s([x, gate]);
+    expect(raw.decisions.map((d) => d.kind).sort()).toEqual(["account", "qa"]);
+    const safe = forPhone(raw);
+    const v = createView(() => raw);
+    const out = ["T1", "T2"].map((id) => ({ ...v.detail(id, () => "")!, sections: v.detail(id, () => "")!.sections.filter((k) => k.id !== "details") }));
+    const flow = v.activity("T1", { steps: [], plan: [], source: "log" });
+    const all = JSON.stringify([out, v.rows(safe).map(({ folder: _f, ...r }) => r), safe.decisions.map(decisionView), flow]);
+    for (const w of ["build-host", "Secret", "Folder/app"]) expect(all).not.toContain(w);
+    expect(all).toContain("The computer shows the details");
+    // Questions and reports are said as they were written, also when they look like one of our codes.
+    const q = { ...base, status: "waiting", waitingFor: "question", statusReason: "env: which one, prod or dev?", qa: [], events: [{ type: "status:waiting", at: 1, text: "env: which one, prod or dev?" }], questions: [{ id: "q", from: "T1", to: "user", text: "env: which one, prod or dev?", at: 1 }] } as unknown as TaskView;
+    expect(createView(() => s([q])).rows(forPhone(s([q])))[0]!.note).toContain("env: which one, prod or dev?");
+    expect(reasonText({ ...q, role: "lead" } as never)).toBe("env: which one, prod or dev?");
+    expect(["env:windows_value|API_URL", "place:failed Error: x", "place:both_changed|a.js", "worktree: /x", "dependency:T1.2", "verify_failed"].map(bareReason)).toEqual(["env:windows_value|API_URL", "place:failed", "place:both_changed", "worktree_failed", "dependency:T1.2", "verify_failed"]);
+  });
+
+  it("takes a folder off a path only where the path begins", () => {
+    expect(nearPath("cd /p/a && cat /p/a/x.txt '/p/a/y z' /backup/p/a/x", "/p/a")).toBe("cat x.txt 'y z' /backup/p/a/x");
   });
 
   it("shows the page of a task's own server only while that server runs", () => {
@@ -469,6 +514,7 @@ describe("new work and project notes from a phone", () => {
     expect(pageOf(t("on", "http://t7.localhost:5000/"))).toBeUndefined();
     for (const p of ["stopped", "failed", "starting"]) expect(pageOf(t(p))).toBeUndefined();
     expect(pageOf({ id: "T7", preview: "http://t7.localhost:4231/" })).toBeUndefined();
+    expect(pageOf({ id: "T7", preview: "http://t7.localhost:4231/", previewAuto: false })).toBe("http://t7.localhost:4231/");
     expect(pageOf({ id: "T7", preview: "http://localhost:3000/" })).toBe("http://localhost:3000/");
   });
 
@@ -506,9 +552,9 @@ describe("new work and project notes from a phone", () => {
     expect(d.actions.filter((a) => a.hint).map((a) => a.id)).toEqual(expect.arrayContaining(["worktree", "start"]));
     expect(d.actions.find((a) => a.id === "start")!.confirm).toContain("T1");
     expect(d.actions.find((a) => a.id === "worktree")!.confirm).toBe("");
-    const f = v.activity(s.tasks[0]!, { steps: [{ kind: "tool", tool: "Bash", text: "npm test", at: 5, state: "fail", out: "1 failed" }], plan: [], source: "log" });
-    expect(f.items[0]).toMatchObject({ kind: "do", state: "fail", body: "1 failed" });
-    expect(f.steps).toEqual([{ kind: "tool", text: "[Bash] npm test" }]);
+    const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test", at: 5, state: "fail", out: "1 failed" }], plan: [], source: "log" });
+    expect(f!.items[0]).toMatchObject({ kind: "do", state: "fail", body: "1 failed" });
+    expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm test" }]);
   });
 });
 

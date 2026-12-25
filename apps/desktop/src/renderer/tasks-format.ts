@@ -96,16 +96,20 @@ export function verdictTone(v: string): Tone {
   return v === "skipped" ? "rest" : "need";
 }
 
-const FOLDER_OR_HOST = /(?:\b[\w.-]+@[\w.-]+(?::[^\s"']*)?)|(?:(?<![\w:/])(?:~|[A-Za-z]:)?[\\/][^\s"'`|,;]{2,})/g;
+/** Everything that is not one of our codes: said without what it was. */
+export const ON_PC = "on_pc";
 /**
- * The reason without what was added to it for this computer's own screen: that can name folders and other computers.
- * What is not one of our codes loses those names.
+ * The reason without anything that was added to it for this computer's own screen: that can name folders and
+ * other computers. Only what has the form of our codes goes through; nobody can tell a path in free words for sure.
  */
 export function bareReason(r: string): string {
+  if (!r || /^dependency:[\w.]+$|^attention:(start|submit|prompt)$|^dirty:\d+$|^windows_value\|[A-Za-z_]\w*$/.test(r)) return r;
+  if (r.startsWith("attention:")) return "attention:prompt";
   if (r.startsWith("worktree: ")) return "worktree_failed";
-  if (/^(env|place):/.test(r)) return r.split("|")[0]!.replace(/^(\w+:\s*\w+)[\s\S]*$/, "$1");
-  if (/^\w+\|/.test(r)) return r.slice(0, r.indexOf("|"));
-  return r.replace(FOLDER_OR_HOST, "…");
+  const at = /^(env|place):([a-z]+(?:_[a-z]+)*)(?=[|\s]|$)/.exec(r);
+  if (at) return r.startsWith("env:windows_value|") ? `env:${bareReason(r.slice(4))}` : at[0];
+  if (/^(env|place):\S/.test(r)) return `${r.slice(0, r.indexOf(":"))}:${ON_PC}`;
+  return /^([a-z]+(?:_[a-z]+)*)(\||$)/.exec(r)?.[1] ?? ON_PC;
 }
 
 /** An error code of a button in words; anything else as it came. */
@@ -120,6 +124,9 @@ export function errorLine(error: string): string {
 /** A recorded reason in words, wherever it is shown. */
 export const whyText = (reason: string, role: Task["role"] = "lead"): string => reasonText({ status: "queued", statusReason: reason, role });
 
+/** What a reviewer found; for one that broke down, why. */
+export const foundText = (r: { verdict: string; summary: string }): string => (r.verdict === "error" ? whyText(r.summary) : r.summary);
+
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
 export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold">): string {
   if (x.status === "waiting" && x.waitingFor === "limit") {
@@ -129,9 +136,11 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   if (x.status === "waiting" && x.waitingFor === "account") return t("task.hold.account", { text: x.hold?.text ?? "" });
   const r = x.statusReason;
   if (!r) return "";
-  if (/^(env|place):|^worktree: /.test(r)) {
+  // Somebody's own words, whatever they look like.
+  if (x.status === "waiting" && (x.waitingFor === "question" || x.waitingFor === "peer")) return r;
+  if (/^(env|place):\S|^worktree: /.test(r)) {
     const [code = "", ...text] = r.slice(r.indexOf(":") + 1).trim().split("|");
-    if (r.startsWith("env:")) return t("task.reason.env", { text: errorLine(code) });
+    if (r.startsWith("env:")) return t("task.reason.env", { text: errorLine(r.slice(4)) });
     if (r.startsWith("worktree")) return code;
     return [known(`task.reason.place.${code.split(" ")[0]}`) || t("task.reason.place.failed"), text.join("|").trim()].filter(Boolean).join("\n");
   }
@@ -175,7 +184,7 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
   if (isQaRole(x.role) && x.status === "done") {
     const kind = qaKindOf(x.role);
     const r = [...(root?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
-    if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: r.summary };
+    if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: foundText(r) };
   }
   return { text: statusText(x), tone: statusTone(x), note: reasonText(x) || (x.report?.summary ?? "") };
 }

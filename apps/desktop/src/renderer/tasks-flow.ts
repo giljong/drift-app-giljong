@@ -40,7 +40,12 @@ export function toolText(s: Pick<Step, "tool">): string {
 }
 
 /** Paths are read from the folder the task works in. */
-export const nearPath = (s: string, cwd: string): string => (cwd ? s.replace(`cd ${cwd} && `, "").replace(`cd ${cwd}; `, "").replaceAll(`${cwd}/`, "").replaceAll(`${cwd}\\`, "") : s);
+export function nearPath(s: string, cwd: string): string {
+  if (!cwd) return s;
+  const dir = cwd.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Only where a path begins: "/x/repo" may also be the end of another one.
+  return s.replace(new RegExp(`(^|[\\s;&|(])cd ${dir}(?: && |; )`), "$1").replace(new RegExp(`(^|[\\s"'\`=:,;&|()<>\\[\\]{}])${dir}[\\\\/]`, "g"), "$1");
+}
 
 function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
   const out: FlowItem[] = [];

@@ -59,6 +59,13 @@ export type Snapshot = { rows: Array<{ id: string }>; rest: Record<string, unkno
 const sha = (s: string): Buffer => createHash("sha256").update(s).digest();
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
 
+/** An answer as it may be sent and kept: without what is still under way, and only with an error that is a code. Earlier versions kept whole messages. */
+export function plainReply(r: Reply): Reply {
+  const { later: _later, ...rest } = r as Reply & { later?: unknown };
+  if (!("error" in rest) || /^(\w+|(place|env|dirty):\w+|(env:)?windows_value\|\w+)$/.test(String(rest.error))) return rest as Reply;
+  return { error: "failed" };
+}
+
 export function createLink(deps: LinkDeps) {
   const now = deps.now ?? Date.now;
   const file = (): string => path.join(deps.dir(), "link.json");
@@ -294,19 +301,28 @@ export function createLink(deps: LinkDeps) {
     const key = `${d.id}:${b.id}`;
     const past = saved.done[key];
     // Started before a restart and never finished: whether it ran is not known, so it is not run again.
-    if (past) return send(res, 200, running.has(key) ? await running.get(key) : (past.result ?? { error: "unknown_result" }));
+    if (past) return send(res, 200, running.has(key) ? await running.get(key) : plainReply((past.result ?? { error: "unknown_result" }) as Reply));
     saved.done[key] = { at: now(), result: null };
     save();
-    const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => ({ error: err instanceof Error ? err.message.slice(0, 200) : "failed" }));
-    running.set(key, work);
-    const { later, ...result } = (await work) as Reply & { later?: Promise<Reply> };
-    saved.done[key] = { at: now(), result };
+    const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => {
+      // Its words may name folders of this computer.
+      console.error("[mobile] command failed", cmd, err);
+      return { error: "failed" };
+    });
+    const answer = work.then((r) => plainReply(r));
+    running.set(key, answer);
+    const later = ((await work) as { later?: Promise<Reply> }).later;
+    const result = await answer;
+    // Still under way: after a restart nobody knows how it went, so nothing is written down as done yet.
+    saved.done[key] = { at: now(), result: later ? null : result };
     // Still under way when it was answered: what came of it replaces the answer and is noted then.
     void later?.catch((): Reply => ({ error: "failed" })).then((r) => {
-      if (saved.done[key]) saved.done[key] = { at: now(), result: r };
+      if (saved.done[key]) saved.done[key] = { at: now(), result: plainReply(r) };
+      running.delete(key);
+      save();
       note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id, 80), !("error" in r));
     });
-    running.delete(key);
+    if (!later) running.delete(key);
     const old = Object.entries(saved.done).filter(([k]) => !running.has(k)).sort((a, z) => a[1].at - z[1].at);
     for (const [k] of old.slice(0, Math.max(0, old.length - REMEMBER))) delete saved.done[k];
     save();

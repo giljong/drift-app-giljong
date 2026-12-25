@@ -154,7 +154,7 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean)
 }
 
 /** What the form says, next to what was set before. Empty choices follow the general settings again. */
-export function readProjectForm(host: HTMLElement): ProjectSettings {
+export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): ProjectSettings {
   const out: ProjectSettings = {};
   const name = host.querySelector<HTMLInputElement>("[data-pj-name]")?.value.trim();
   if (name) out.name = name;
@@ -169,29 +169,20 @@ export function readProjectForm(host: HTMLElement): ProjectSettings {
     else Object.assign(policy, { [key]: on });
   });
   if (Object.keys(policy).length) out.policy = policy;
-  const env = readProjectEnv(host);
+  const env = readProjectEnv(host, stored?.env);
   if (env) out.env = env;
   return out;
 }
 
-let queue: Promise<unknown> = Promise.resolve();
-/** Settings are read, changed and written as a whole: one after the other, or the later one undoes the earlier. */
-export function inTurn<T>(work: () => Promise<T>): Promise<T> {
-  const p = queue.then(work, work);
-  queue = p.catch(() => undefined);
-  return p;
-}
-
 /** Saves on top of what is stored now: the settings window may have changed other things. */
 export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = []): Promise<TaskSettings> {
-  const saved = await inTurn(async () => {
   const { settings } = await api.state();
   const projects = { ...settings.projects };
   if (next) projects[dir] = next;
   else delete projects[dir];
-  return api.saveSettings({ ...settings, projects });
-  });
-  if (problems.length) showToast(t("project.env.bad"), "error", { detail: problems.slice(0, 6).join("\n"), ms: 9000 });
+  const saved = await api.saveSettings({ ...settings, projects }, settings);
+  if (next && !saved.projects[dir]) showToast(t("project.notKept"), "error", { detail: t("project.notKept.detail"), ms: 9000 });
+  else if (problems.length) showToast(t("project.env.bad"), "error", { detail: problems.slice(0, 6).join("\n"), ms: 9000 });
   else showToast(t("task.set.saved"), "ok", { ms: 1500 });
   return saved;
 }

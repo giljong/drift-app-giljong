@@ -94,7 +94,7 @@ describe("following sessions", () => {
     writeFileSync(file, "");
     const heard: string[] = [];
     const t = { sessions: [{ cardId: "c", sessionId: "s", agent, startedAt: 0 } as TaskSession], working: true };
-    const a = createActivity({ subject: () => t, changed: (_id, l) => heard.push(l.what ?? l.said ?? ""), files: () => (agent === "gemini" ? [] : [file]) });
+    const a = createActivity({ subject: () => t, changed: (_id, l) => heard.push(l?.what ?? l?.said ?? ""), files: () => (agent === "gemini" ? [] : [file]) });
     return { file, heard, t, a };
   };
   it("reads on from where it stopped, also when a line was cut in the middle of a letter", async () => {
@@ -136,6 +136,19 @@ describe("following sessions", () => {
     a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "third", state: "ok" });
     a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "fourth", state: "run" });
     expect((await a.log("T1")).steps.map((s) => s.text)).toEqual(["old", "left open", "new", "third", "fourth"]);
+    a.dispose();
+  });
+  it("forgets what the session before it did last", () => {
+    const t = { sessions: [{ cardId: "a", sessionId: "s", agent: "opencode", startedAt: 1 } as TaskSession], working: true };
+    const said: unknown[] = [];
+    const a = createActivity({ subject: () => t, changed: (_id, l) => said.push(l), files: () => [] });
+    a.noteTask("T1");
+    a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "old", state: "run" });
+    a.noteTask("T1");
+    expect(a.live().T1).toBeTruthy();
+    t.sessions.push({ cardId: "b", sessionId: "", agent: "opencode", startedAt: 2 } as TaskSession);
+    a.noteTask("T1");
+    expect([a.live().T1, said.at(-1)]).toEqual([undefined, null]);
     a.dispose();
   });
   it("says where the information comes from when a CLI keeps no readable record", async () => {

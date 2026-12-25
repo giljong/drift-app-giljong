@@ -30,6 +30,7 @@ import { AUTO_PROFILE,
   homeOf,
   settingsFor,
   canRunProfile,
+  canTakeOver,
 } from "../shared/task-core.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
@@ -37,7 +38,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, eventText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, eventText, foundText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -140,6 +141,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** What the tasks use, and output of their servers: asked for while it is on screen. */
   let resources: ResourceView | null = null;
   const envLogs = new Map<string, string>();
+  let logAsked = 0;
   const canRun = (p: AgentProfile): boolean => canRunProfile(p, { agents, missing });
   let accounts: TasksState["accounts"] = {};
   let signedOut: string[] = [];
@@ -214,7 +216,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function handoffSelect(x: TaskView, primary = false): string {
     const root = tasks.get(x.rootId);
     const closed = x.status === "cancelled" || root?.archived || (x.id !== x.rootId && (!root || isFinished(root.status))) || (isQaRole(x.role) && root?.status !== "checking");
-    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && canRun(p) && !signedOut.includes(p.id));
+    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && canRun(p) && (!x.sessions.length || canTakeOver(p, x)) && !signedOut.includes(p.id));
     if (closed || !others.length) return "";
     return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
       <option value="">${esc(t("task.act.handoff"))}</option>
@@ -406,7 +408,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         if (await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") })) await start(true);
         return;
       }
-      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error === "ai_signed_out" ? t("task.new.signedOut") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : r.error });
+      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error === "ai_signed_out" ? t("task.new.signedOut") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : errorLine(r.error) });
       return;
     }
     if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
@@ -677,7 +679,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <div class="tk-qa">
           <div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div>
           ${res.adjusted ? `<p class="tk-hint">${esc(t(`task.adjusted.${res.adjusted}`))}</p>` : ""}
-          <p>${esc(res.summary)}</p>
+          <p>${esc(foundText(res))}</p>
           ${res.defects.length ? `<h4>${esc(t("task.sec.defects"))}</h4>${res.defects
             .map(
               (x) => `<details class="tk-defect" data-key="def:${esc(root.id)}:${r.n}:${k}:${esc(x.title)}"${toggled.get(`def:${root.id}:${r.n}:${k}:${x.title}`) ?? latest ? " open" : ""}><summary><i class="tk-sev tk-sev-${x.severity}"></i>${esc(x.title)}</summary><dl>${(["steps", "expected", "actual", "cause", "evidence"] as const)
@@ -826,7 +828,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     measuring = true;
     try {
       resources = await api.resources();
+      const mine = envLogs.has(x.id) ? ++logAsked : logAsked;
       const text = envLogs.has(x.id) ? await api.serverLog(x.id) : "";
+      if (mine !== logAsked) return;
       // Folded, or another task opened, while the answer was on its way.
       if (envLogs.has(x.id)) envLogs.set(x.id, text);
     } finally {
@@ -1056,7 +1060,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
     else if (view === "project" && el.closest("[data-body]")) {
       const dir = setupOf;
-      void saveProject(api, dir, readProjectForm(bodyEl), projectEnvProblems(bodyEl)).then((s) => {
+      void saveProject(api, dir, readProjectForm(bodyEl, settings?.projects[dir]), projectEnvProblems(bodyEl)).then((s) => {
         settings = s;
         renderComposer();
         renderList();
@@ -1170,8 +1174,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (!id || el.open === envLogs.has(id)) return;
       if (!el.open) return void envLogs.delete(id);
       envLogs.set(id, "");
+      const mine = ++logAsked;
       void api.serverLog(id).then((text) => {
-        if (!envLogs.has(id)) return;
+        // Closed and opened again meanwhile: the later answer is the one to show.
+        if (!envLogs.has(id) || mine !== logAsked) return;
         envLogs.set(id, text);
         if (sel === id) renderDrawer();
       });
@@ -1437,7 +1443,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const stirred = new Set<string>();
   let stirring = 0;
   api.onLive((p) => {
-    live.set(p.id, p.live);
+    if (p.live) live.set(p.id, p.live);
+    else live.delete(p.id);
     stirred.add(p.id);
     stirring ||= window.setTimeout(() => {
       stirring = 0;
@@ -1469,6 +1476,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     hosts = s.hosts;
     accounts = s.accounts;
     decisions = s.decisions;
+    live.clear();
     for (const [id, l] of Object.entries(s.live)) live.set(id, l);
     if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], Object.keys(s.settings.projects)).some((p) => p.dir === project)) project = "";
     for (const x of s.tasks) {

@@ -1,9 +1,10 @@
 /** First-run guide, and Settings › Help & feedback (state of this PC, outside connections, reports). */
 import type { SupportBridge, TasksBridge, TeamBridge } from "../../electron/preload";
 import type { FeedbackView, SupportState } from "../../electron/support/service";
+import type { TasksState } from "../../electron/tasks/service";
 import type { TeamView } from "../../electron/team/service";
 import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health, type KnownAgent } from "../shared/support.js";
-import { AUTO_PROFILE, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
+import { AUTO_PROFILE, canRunProfile, type AgentProfile, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -109,7 +110,10 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
 
   const STEPS = ["use", "ai", "work", "first"] as const;
   let guideEl: HTMLElement | null = null;
-  const g = { step: 0, team: false, cwd: "", settings: null as TaskSettings | null, state: null as SupportState | null, folder: "", busy: false };
+  const g = { step: 0, team: false, cwd: "", settings: null as TaskSettings | null, state: null as SupportState | null, folder: "", busy: false, has: null as Pick<TasksState, "agents" | "missing"> | null };
+
+  /** The same answer as in every other list to choose from. */
+  const canRun = (p: AgentProfile): boolean => !g.has || canRunProfile(p, g.has);
 
   /** A first task given to an AI that cannot start it would be a bad beginning. */
   async function preferReady(): Promise<void> {
@@ -117,7 +121,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     const now = s?.profiles.find((p) => p.id === s.defaultProfileId);
     const tool = now && !now.connection && !now.configDir ? tools?.find((x) => x.agent === now.agent) : undefined;
     if (!tool || (tool.installed && tool.login !== "out")) return;
-    const ready = s!.profiles.find((p) => !p.connection && !p.configDir && tools!.some((x) => x.agent === p.agent && x.installed && x.login === "in"));
+    const ready = s!.profiles.find((p) => canRun(p) && !p.connection && !p.configDir && tools!.some((x) => x.agent === p.agent && x.installed && x.login === "in"));
     if (ready) await saveSettings((k) => ({ ...k, defaultProfileId: ready.id }));
   }
 
@@ -126,7 +130,11 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     paintGuide();
     paintHelp();
     tools = await deps.api.tools(true);
-    if (guideEl) await preferReady();
+    if (guideEl) {
+      // Installed meanwhile, it can be chosen now.
+      g.has = await deps.tasks.state();
+      await preferReady();
+    }
     paintGuide();
     paintHelp();
   }
@@ -144,7 +152,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
         return `<h3>${esc(t("guide.ai"))}</h3><p class="tk-hint">${esc(t("guide.ai.sub"))}</p>
           ${toolList()}
           <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="key">${esc(t("guide.ai.key"))}</button></div>
-          ${s ? `<label class="tk-field"><span>${esc(t("guide.ai.default"))}</span><select data-default>${[[AUTO_PROFILE, t("task.set.autoPick")], ...s.profiles.filter((p) => p.id === s.defaultProfileId || !tools || tools.some((x) => x.agent === p.agent && x.installed)).map((p) => [p.id, p.label])].map(([v, l]) => `<option value="${esc(v!)}"${v === s.defaultProfileId ? " selected" : ""}>${esc(l!)}</option>`).join("")}</select></label>` : ""}`;
+          ${s ? `<label class="tk-field"><span>${esc(t("guide.ai.default"))}</span><select data-default>${[[AUTO_PROFILE, t("task.set.autoPick")], ...s.profiles.filter((p) => p.id === s.defaultProfileId || canRun(p)).map((p) => [p.id, p.label])].map(([v, l]) => `<option value="${esc(v!)}"${v === s.defaultProfileId ? " selected" : ""}>${esc(l!)}</option>`).join("")}</select></label>` : ""}`;
       }
       case "work":
         return `<h3>${esc(t("guide.work"))}</h3>
@@ -182,7 +190,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   const focusGuide = (): void => (guideEl?.querySelector<HTMLElement>("[data-do=next]") ?? guideEl?.querySelector<HTMLElement>(".modal"))?.focus();
 
   async function saveSettings(change: (s: TaskSettings) => TaskSettings): Promise<void> {
-    if (g.settings) g.settings = await deps.tasks.saveSettings(change(g.settings));
+    if (g.settings) g.settings = await deps.tasks.saveSettings(change(g.settings), g.settings);
   }
 
   async function guideClick(e: Event): Promise<void> {
@@ -249,6 +257,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     void Promise.all([deps.api.state(), deps.tasks.state(), deps.api.health()]).then(([s, k, h]) => {
       g.state = s;
       g.settings = k.settings;
+      g.has = k;
       g.folder = h.items.find((i) => i.id === "folder")?.detail ?? "";
       tools = h.tools;
       return preferReady().then(paintGuide);

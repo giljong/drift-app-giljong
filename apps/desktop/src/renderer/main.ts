@@ -6586,10 +6586,11 @@ async function openClaudeSession(input: {
     return card;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    input.onError?.(msg);
     if (!input.agent && isClaudeCliMissingError(msg)) {
       showClaudeMissingCliToast();
     } else {
-      showToast(t("claude.openFailed"), "error", {
+      showToast(input.agent ? t("agent.openFailed", { name: agentName(input.agent) }) : t("claude.openFailed"), "error", {
         detail: t("claude.openFailed.detail", { error: msg }),
         ms: 7000,
       });

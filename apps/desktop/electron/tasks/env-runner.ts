@@ -422,7 +422,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
   async function doPrepare(id: string, slot: Slot, p: { cwd: string; source: string; cfg: EnvConfig }): Promise<Done> {
     const at = now();
     const fail = (error: string, from: number, code?: number | null): Done => {
-      patch(id, { setup: { state: "failed", at, ms: now() - at, ...(code === undefined ? {} : { code }), tail: slot.log.tail(from) } });
+      patch(id, { setup: { state: "failed", at, ms: now() - at, ...(code === undefined ? {} : { code }), error: error.slice(0, 200), tail: slot.log.tail(from) } });
       return { error };
     };
     const cancelled = (): boolean => slot.cancel || disposed;
@@ -613,7 +613,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     if (!env) return;
     if (env.setup?.state === "running" && !slots.get(id)?.prep) {
       await endLeft(env.setup, env.setup.at);
-      patch(id, { setup: { ...env.setup, state: "failed", code: null, pid: undefined, startMark: undefined } });
+      patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped", pid: undefined, startMark: undefined } });
     }
     if (env.cleaning && !slots.get(id)?.closing) {
       await endLeft(env.cleaning, env.cleaning.at);
@@ -716,7 +716,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         slot.server?.halt();
         const env = deps.get(id);
         if (slot.server && env?.server) patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, url: undefined });
-        if (env?.setup?.state === "running") patch(id, { setup: { ...env.setup, state: "failed", code: null } });
+        if (env?.setup?.state === "running") patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped" } });
       }
       disposed = true;
       if (WIN) {

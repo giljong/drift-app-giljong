@@ -23,6 +23,8 @@ import { createView, forPhone } from "./view";
  */
 export type MobileDeps = {
   dataDir: () => string;
+  /** How long a phone waits for a server to start before it hears "still starting". */
+  patience?: number;
   secrets: SecretStore;
   tasks: TaskService["client"];
   hostName: string;
@@ -117,8 +119,11 @@ export function createMobileService(deps: MobileDeps) {
         const action = str(args.action, 20) as PhoneAction;
         if (!PHONE_ACTIONS.includes(action)) return { error: "unknown_action" };
         const did = Promise.resolve(deps.tasks.act(action, id)).then((r) => (r ?? { ok: true }) as Reply);
+        if (action !== "server-start") return did;
         // A server takes its time; the phone sees in the task how that went.
-        return action === "server-start" ? Promise.race([did, new Promise<Reply>((r) => setTimeout(r, 10_000, { ok: true, pending: true, later: did.then(said) }))]) : did;
+        let timer: NodeJS.Timeout | undefined;
+        const slow = new Promise<Reply>((r) => { timer = setTimeout(() => r({ ok: true, pending: true, later: did.then(said, () => ({ error: "failed" })) }), deps.patience ?? 10_000); });
+        return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
       case "instruct": return deps.tasks.instruct(id, str(args.text), files!) as Reply;
       case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply;
@@ -209,8 +214,8 @@ export function createMobileService(deps: MobileDeps) {
       },
       log: async (q) => {
         setLocale(deps.locale());
-        const x = treeOf(q.get("id") ?? "").find((k) => k.id === q.get("id"));
-        return x ? view.activity(x, await deps.tasks.activity(x.id)) : { error: "not_found" };
+        const id = q.get("id") ?? "";
+        return (treeOf(id).length ? view.activity(id, await deps.tasks.activity(id)) : null) ?? { error: "not_found" };
       },
       // Since the task began, as in the window: what was dirty before is not the AI's.
       changes: async (q) => {

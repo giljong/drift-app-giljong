@@ -1067,7 +1067,8 @@ export type TasksBridge = {
   /** Starts an agent once to see whether it answers. No AI is asked. */
   checkAgent: (profileId: string) => Promise<AgentCheck>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
-  saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
+  /** `base`: the settings that were read before the change; only what differs from them is written. */
+  saveSettings: (settings: TaskSettings, base?: TaskSettings) => Promise<TaskSettings>;
   /** `key` goes one way: it is stored encrypted and never comes back. */
   saveConnection: (connection: Connection, key?: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }>;
   removeConnection: (id: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> }>;
@@ -1076,7 +1077,7 @@ export type TasksBridge = {
   changeDiff: (id: string, file: string) => Promise<{ diff: string; truncated: boolean } | { error: string }>;
   /** Steps and checklist of a task's sessions, from what their CLIs recorded. */
   activity: (id: string) => Promise<ActivityLog>;
-  onLive: (cb: (p: { id: string; live: Live }) => void) => () => void;
+  onLive: (cb: (p: { id: string; live: Live | null }) => void) => () => void;
   usage: () => Promise<TaskUsage>;
   evidence: (id: string, file: string) => Promise<TaskEvidence>;
   reveal: (id: string, file: string) => Promise<boolean>;
@@ -1765,7 +1766,7 @@ const api: DesktopApi = {
     resources: () => ipcRenderer.invoke("tasks:resources"),
     checkAgent: (id) => ipcRenderer.invoke("tasks:check-agent", id),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
-    saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
+    saveSettings: (settings, base) => ipcRenderer.invoke("tasks:settings", settings, base),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
     removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),
     changes: (id) => ipcRenderer.invoke("tasks:changes", id),

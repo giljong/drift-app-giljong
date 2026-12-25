@@ -22,7 +22,7 @@ export type ServerPhase = "off" | "starting" | "on" | "failed" | "stopped";
 export type TaskEnv = {
   /** The task's own; used again as long as it is free. */
   port: number;
-  setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string };
+  setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string; /** Why it failed, as a code. */ error?: string };
   copied?: string[];
   /** The clean-up command at work: after a crash of the app this tells whose process it is. */
   cleaning?: { pid: number; at: number };
@@ -92,8 +92,9 @@ export function taskUrl(id: string, port: number): string {
 }
 
 /** The page of a task, while it is there: at the address of its own server only as long as that runs. */
-export function pageOf(t: { id: string; preview?: string; env?: TaskEnv }): string | undefined {
-  if (!t.preview || new URL(t.preview).hostname !== new URL(taskUrl(t.id, 1)).hostname) return t.preview;
+export function pageOf(t: { id: string; preview?: string; previewAuto?: boolean; env?: TaskEnv }): string | undefined {
+  // Without the note (earlier versions) the address says whose it is.
+  if (!t.preview || t.previewAuto === false || new URL(t.preview).hostname !== new URL(taskUrl(t.id, 1)).hostname) return t.preview;
   const s = t.env?.server;
   return s?.phase === "on" && s.url && new URL(s.url).origin === new URL(t.preview).origin ? t.preview : undefined;
 }

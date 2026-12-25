@@ -21,7 +21,8 @@ type Subject = { sessions: TaskSession[]; working: boolean };
 
 export type ActivityDeps = {
   subject: (taskId: string) => Subject | null;
-  changed: (taskId: string, live: Live) => void;
+  /** null: nothing is known any more. */
+  changed: (taskId: string, live: Live | null) => void;
   files?: (s: TaskSession) => string[];
   /** Codex names its conversation only after the first turn; until then its log is found by what it was told. */
   find?: (s: TaskSession, taskId: string) => string;
@@ -42,6 +43,8 @@ export function createActivity(deps: ActivityDeps) {
   /** What agents told over ACP, all of it. */
   const protocol = new Map<string, Protocol>();
   const live = new Map<string, Live>();
+  /** Whose doing `live` is. */
+  const shown = new Map<string, string>();
   const news = new Map<string, NodeJS.Timeout>();
   const watched = new Set<string>();
   let timer: NodeJS.Timeout | null = null;
@@ -138,6 +141,10 @@ export function createActivity(deps: ActivityDeps) {
   function noteTask(taskId: string): void {
     const t = deps.subject(taskId);
     const s = t?.sessions.at(-1);
+    // Another session: what the one before it did last is not what happens now.
+    const session = s ? `${s.cardId}|${s.startedAt}` : "";
+    if (shown.has(taskId) && shown.get(taskId) !== session && live.delete(taskId)) deps.changed(taskId, null);
+    shown.set(taskId, session);
     if (t?.working && s?.agent === "codex" && !s.remote) watched.add(taskId);
     else if (watched.delete(taskId)) poke(taskId);
     if (watched.size && !timer) {
