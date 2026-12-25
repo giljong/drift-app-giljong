@@ -165,7 +165,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                         if (d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (d.log) FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
+                        FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
                         if (d.git || d.log) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
                         if (d.preview) FilledTonalButton({ open("preview/${p.pc.id}/$root") }, enabled = full) { Text(stringResource(R.string.preview)) }
                         // An older computer sends no options and has no notes for phones either.
@@ -174,7 +174,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 }
             }
             items(d.decisions, { "d-${it.id}" }) { DecisionCard(p, it, openTask = null) }
-            items(d.sections, { "s-${it.id}" }) { s ->
+            // States and messages stand in the record, together with what the AI did.
+            items(d.sections.filter { it.id != "activity" }, { "s-${it.id}" }) { s ->
                 Panel {
                     Fold(s.title, s.open, "$id-${s.id}") {
                         Blocks(s.blocks, p.link, scope, { open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")

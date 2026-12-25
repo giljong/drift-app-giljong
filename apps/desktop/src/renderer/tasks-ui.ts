@@ -568,7 +568,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const why = waitOf(asTask(x), list_())!.why;
     return `
       <div class="tk-need tk-need-rest" role="status">
-        <b>${esc(statusText(asTask(x)))}</b><p>${esc(w.line)}</p>
+        <b>${esc(statusText(asTask(x)))}</b><p>${esc(w.by.length ? w.short : w.line)}</p>
         ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" data-open="${esc(v.id)}"><i class="tk-dot tk-${s.tone}"></i><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
         ${w.how.length ? `<ul class="tk-how">${w.how.map((h, i) => `<li>${btn(h.id, i ? "ghost" : "primary", h.label)}<span>${esc(h.detail)}</span></li>`).join("")}</ul>` : ""}
         <p class="tk-hint">${esc(w.hint)}${why === "slots" ? ` <button type="button" class="tk-link" data-parallel>${esc(t("task.waitFor.slots.setting", { n: String(settings?.maxParallel ?? "") }))}</button>` : ""}</p>

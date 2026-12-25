@@ -116,6 +116,8 @@ export function waitLine(w: Wait): string {
 
 export type WaitView = {
   line: string;
+  /** The same without the task, for where that stands below. */
+  short: string;
   /** Why the best way out is not offered, or what happens by itself. */
   hint: string;
   by: Task[];
@@ -128,6 +130,7 @@ export function waitView(x: Task, all: readonly Task[]): WaitView | null {
   const names = w.by.map((o) => `‘${cut(taskName(o), 60)}’`).join(", ") || t("task.waitFor.other");
   return {
     line: waitLine(w),
+    short: t(`task.waitFor.${w.why}.none`),
     hint: w.why === "folder" && !w.how.includes("worktree") && !x.worktree ? t("task.waitFor.noSplit") : t(`task.waitFor.${w.why}.then`),
     by: w.by,
     how: w.how.map((id) => ({

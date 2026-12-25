@@ -45,7 +45,7 @@ describe.skipIf(!DATABASE)("desktop client", () => {
     const heard: { notices: string[]; requests: RequestList[] } = { notices: [], requests: [] };
     const team: TeamService = createTeamService({
       dir: () => dir,
-      secrets: { available: () => true, has: (n) => secrets.has(n), get: (n) => secrets.get(n) ?? "", set: (n, v) => (v ? secrets.set(n, v) : secrets.delete(n), true) },
+      secrets: { available: () => true, ready: async () => undefined, has: (n) => secrets.has(n), get: (n) => secrets.get(n) ?? "", set: (n, v) => (v ? secrets.set(n, v) : secrets.delete(n), true) },
       fetch, device: () => "PC", openExternal: o.open ?? (() => undefined), changed: () => undefined,
       notify: (n) => heard.notices.push(n.body), onRequests: (l) => heard.requests.push(l),
     });
