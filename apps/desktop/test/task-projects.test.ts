@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checksOf, eventText, qaShort, sessionText } from "../src/renderer/tasks-format";
+import { checksOf, eventText, preparing, qaShort, sessionText } from "../src/renderer/tasks-format";
 import { busyLine, familyLive, flowOf, helpersOf, liveLine } from "../src/renderer/tasks-flow";
 import { liveOf, type Step } from "../src/shared/activity";
 import { normalizeSettings, settingsFor, type Task } from "../src/shared/task-core";
@@ -23,17 +23,23 @@ describe("projects", () => {
 });
 
 describe("what a list says", () => {
-  const round = (o: object) => ({ qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa">;
+  const round = (o: object) => ({ status: "done", qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa" | "status">;
   it("a pass does not hide failing project checks, open points or later changes", () => {
     expect(qaShort(round({}))).toEqual({ text: "검수 통과", tone: "ok" });
     const bad = round({ verify: { status: "failed", summary: "typecheck ✗" } });
     expect(qaShort(bad)).toEqual({ text: "검수 통과 · 프로젝트 검사 실패", tone: "need" });
-    expect(checksOf(bad.qa[0]!).map((c) => [c.text, c.tone])).toEqual([["실패: typecheck ✗", "bad"], ["통과", "ok"]]);
+    expect(checksOf(bad).map((c) => [c.text, c.tone])).toEqual([["실패: typecheck ✗", "bad"], ["통과", "ok"]]);
     expect(qaShort({ ...round({}), qaStale: true })?.tone).toBe("need");
     const open = round({});
     open.qa[0]!.results.func!.unverified = ["a", "b"];
     expect(qaShort(open)?.text).toContain("미확인 2개");
-    expect(qaShort({ qa: [] })).toBeNull();
+    expect(qaShort({ status: "done", qa: [] })).toBeNull();
+    // A new check has begun: what was found before is not today's result.
+    const again = { ...bad, status: "checking" as const };
+    expect(preparing(again)).toBe(true);
+    expect(qaShort(again)).toEqual({ text: "검수 진행 중", tone: "review" });
+    expect(checksOf(again).map((c) => c.text)).toEqual(["진행 중"]);
+    expect(eventText({ type: "qa:pass", text: "failed" })).toBe("독립 검수 종합: 통과 · 프로젝트 검사 실패");
   });
   it("names whoever works, with their own task", () => {
     const root = task({ status: "delegated", session: "idle" });
@@ -60,7 +66,10 @@ describe("what a list says", () => {
     const long = "x".repeat(255);
     const f = flowOf(task({}), [], { steps: [{ kind: "ai", text: long }, { kind: "tool", tool: "Bash", text: "a\nb", state: "ok" }] }, () => "");
     expect(f.map((i) => i.body)).toEqual([long, "a\nb"]);
-    for (const [type, text] of [["qa:start", "func+ui"], ["qa:pass", ""], ["qa:fail", ""], ["qa:skipped", "docsOnly"]]) expect(eventText({ type: type!, text: text! })).toMatch(/^검수 /);
+    // With its label in front a shorter command is cut as well.
+    const near = "y".repeat(178);
+    expect(flowOf(task({}), [], { steps: [{ kind: "tool", tool: "Bash", text: near, state: "ok" }] }, () => "")[0]!.body).toBe(near);
+    for (const [type, text] of [["qa:start", "func+ui"], ["qa:pass", ""], ["qa:fail", ""], ["qa:skipped", "docsOnly"]]) expect(eventText({ type: type!, text: text! })).toMatch(/검수 /);
   });
 });
 

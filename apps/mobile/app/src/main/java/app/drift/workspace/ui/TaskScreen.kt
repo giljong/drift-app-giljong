@@ -321,16 +321,17 @@ fun ChangesScreen(p: PcView, id: String) {
     // While an AI works, files go on changing; the list is read along, and once more when it ends.
     val row = p.state.snapshot.rows.find { id == it.id || id.startsWith("${it.id}.") }
     val busy = row != null && !row.finished
+    var read by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(p.pc.id, id, p.state.conn, busy, row?.updatedAt) {
         while (p.state.conn == Conn.Online) {
-            try { changes = p.link.changes(id); failed = null } catch (e: java.io.IOException) { failed = e }
+            try { changes = p.link.changes(id); failed = null; read++ } catch (e: java.io.IOException) { failed = e }
             if (!busy) break
             delay(10_000)
         }
     }
-    val now = changes?.files?.find { it.path == file }
     LaunchedEffect(file) { diff = null }
-    LaunchedEffect(file, now?.add, now?.del, p.state.conn) { if (file.isNotEmpty() && p.state.conn == Conn.Online) scope.attempt(c) { diff = p.link.diff(id, file) } }
+    // The same number of lines may be other lines, so an open file is read with every look at the list.
+    LaunchedEffect(file, read, p.state.conn) { if (file.isNotEmpty() && p.state.conn == Conn.Online) scope.attempt(c) { diff = p.link.diff(id, file) } }
     val x = changes
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp)) {
         item { StaleNote(p); if (x == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else if (!x.repo) Hint(x.note.ifEmpty { stringResource(R.string.no_git) }) else { Hint(if (x.note.isEmpty()) stringResource(R.string.changes_sub, x.branch) else listOf(x.note, x.branch).filter { it.isNotEmpty() }.joinToString(" · ")); if (x.files.isEmpty() && x.note.isEmpty()) Hint(stringResource(R.string.no_changes)) } }

@@ -1339,7 +1339,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     round.verdict = verdict;
     round.finishedAt = now();
-    log(root, `qa:${verdict}`);
+    // The verdict is the reviewers'; failing project checks are said next to it.
+    log(root, `qa:${verdict}`, round.verify?.status === "failed" || round.verify?.status === "error" ? round.verify.status : "");
     void tick();
     if (verdict === "pass") {
       finish(root);

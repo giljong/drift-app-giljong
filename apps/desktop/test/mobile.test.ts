@@ -425,6 +425,12 @@ describe("new work and project notes from a phone", () => {
     const v = createView(() => s);
     expect(v.projects(s)).toMatchObject([{ dir: "/a", name: "Shop", working: 1, waiting: 1 }, { dir: "/b", name: "b", working: 0, live: "", last: "" }]);
     expect(v.rows(s).find((r) => r.id === "T1")!.live).toContain("npm test");
+    // A call that ends without a new time is news as well.
+    const pulse = () => v.rows(s).find((r) => r.id === "T1")!.pulse;
+    const before = pulse();
+    s.live.T1!.state = "fail";
+    expect(pulse()).not.toBe(before);
+    s.live.T1!.state = "run";
     const d = v.detail("T2", () => "")!;
     expect(d.wait).toMatchObject({ by: [{ id: "T1" }] });
     expect(d.actions.filter((a) => a.hint).map((a) => a.id)).toEqual(expect.arrayContaining(["worktree", "start"]));

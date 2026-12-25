@@ -35,7 +35,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, checksOf, clockTime, decisionLine, elapsed, esc, eventText, plain, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, checksOf, clockTime, decisionLine, elapsed, esc, eventText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -431,7 +431,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           ${kids.length ? `<span>${esc(t("task.list.subs", { done: String(p.done), total: String(p.total) }))}</span>` : ""}
           ${project ? "" : `<span class="tk-row-path" title="${esc(homeOf(root))}">${esc(projectName(homeOf(root)))}</span>`}
         </span>
-        ${isFinished(root.status) && qaShort(root) && qaShort(root)!.tone !== "ok" ? `<span class="tk-row-why tk-tone-${qaShort(root)!.tone}">${esc(qaShort(root)!.text)}</span>` : ""}
+        ${isFinished(root.status) && qaShort(root) && (qaShort(root)!.tone !== "ok" || qaNotes(root)) ? `<span class="tk-row-why tk-tone-${qaShort(root)!.tone}">${esc(qaShort(root)!.text)}</span>` : ""}
         ${doing && !asked ? `<span class="tk-row-why tk-row-live">${esc(doing)}</span>` : ""}
         ${reason && !isFinished(root.status) ? `<span class="tk-row-why">${esc(plain(reason))}</span>` : ""}
       </button>`;
@@ -696,6 +696,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const [last, ...older] = [...root.qa].reverse();
     return `
       ${root.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}
+      ${preparing(root) ? `<p class="tk-hint">${esc(t("task.qa.preparing"))}</p>` : ""}
       ${roundHtml(root, last!, true)}
       ${older.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${older.map((r) => esc(t("task.qa.round", { n: String(r.n) }))).join(", ")}</summary>${older.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}`;
   }
@@ -776,7 +777,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${needHtml(x)}
       ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
       ${progress.nowHtml(x)}
-      ${isRoot && x.qa.length ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
+      ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
       ${section(t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
@@ -805,14 +806,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   const seeQa = (): string => `<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
   function checksHtml(x: TaskView): string {
-    const r = x.qa.at(-1);
-    return r ? `<ul class="tk-checks">${checksOf(r).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>${seeQa()}` : "";
+    const r = checksOf(x);
+    return r.length ? `<ul class="tk-checks">${r.map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>${seeQa()}` : "";
   }
   /** The last check in short; its own tab has all of it. */
   function qaLine(x: TaskView): string {
     const r = x.qa.at(-1)!;
     const s = qaShort(x);
-    return `<p>${s ? tone(s.text, s.tone) : tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${s ? `<ul class="tk-checks">${checksOf(r).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>` : ""}${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}${seeQa()}`;
+    return `<p>${s ? tone(s.text, s.tone) : tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${s ? `<ul class="tk-checks">${checksOf(x).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>` : ""}${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}${seeQa()}`;
   }
 
   const when = clockTime;

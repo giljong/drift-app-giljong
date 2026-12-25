@@ -319,7 +319,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   function drawWires(): void {
     deps.stage.querySelectorAll<HTMLElement>(".tv-chain").forEach((sec) => {
       const flow = sec.querySelector<HTMLElement>(".tv-flow")!;
-      const o = flow.getBoundingClientRect();
+      // The lines scroll with the cards, so they are measured from where the drawing begins.
+      const o = flow.querySelector("svg")!.getBoundingClientRect();
       const at = (id: string): DOMRect | undefined => flow.querySelector(`[data-node="${CSS.escape(id)}"]`)?.getBoundingClientRect();
       flow.querySelector("svg")!.innerHTML = (sec.dataset.links ?? "")
         .split(" ")

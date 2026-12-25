@@ -78,7 +78,7 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
     const what = nearPath(s.text, cwd);
     const title = s.note ? oneLine(s.note) : `${toolText(s)}: ${oneLine(what) || (s.tool ?? "")}`;
     // What the line leaves out is there after opening it.
-    const body = [s.note || what.length > 180 || what.includes("\n") ? what : "", s.out ?? ""].filter(Boolean).join("\n\n");
+    const body = [s.note || title.length > 180 || oneLine(what) !== what ? what : "", s.out ?? ""].filter(Boolean).join("\n\n");
     out.push({ key: `t${at}:${s.text.slice(0, 60)}`, at, kind: "do", title: cut(title), state: s.state, ...(s.ms !== undefined ? { ms: s.ms } : {}), ...(body ? { body } : {}), ...(body && g === "edit" ? { diff: true } : {}) });
   });
   flush();

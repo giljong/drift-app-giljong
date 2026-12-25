@@ -45,6 +45,7 @@ export type Live = {
 };
 
 export const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
+const short = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
 const firstLine = (s: string): string => s.split("\n").find((l) => l.trim())?.trim() ?? "";
 
 export function liveOf(steps: readonly Step[], plan: readonly PlanItem[]): Live | undefined {
@@ -67,8 +68,8 @@ export function liveOf(steps: readonly Step[], plan: readonly PlanItem[]): Live 
   }
   return {
     at: last?.at ?? 0,
-    ...(said ? { said: firstLine(said.text).slice(0, 240) } : {}),
-    ...(tool ? { tool: tool.tool, what: oneLine(tool.text).slice(0, 200), ...(tool.note ? { note: firstLine(tool.note).slice(0, 200) } : {}), state: tool.state, ...(spoke ? { spoke } : {}) } : {}),
+    ...(said ? { said: short(firstLine(said.text), 240) } : {}),
+    ...(tool ? { tool: tool.tool, what: short(oneLine(tool.text), 200), ...(tool.note ? { note: short(firstLine(tool.note), 200) } : {}), state: tool.state, ...(spoke ? { spoke } : {}) } : {}),
     ...(plan.length ? { plan: { done: plan.filter((p) => p.state === "done").length, total: plan.length, ...(plan.find((p) => p.state === "doing") ? { now: plan.find((p) => p.state === "doing")!.text.slice(0, 160) } : {}) } } : {}),
   };
 }

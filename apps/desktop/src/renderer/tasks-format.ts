@@ -47,8 +47,14 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 
 type Said = { text: string; tone: Tone };
 const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
-/** Every check of a round by itself: the project's own, and each reviewer's. */
-export function checksOf(r: QaRound): Array<Said & { name: string }> {
+type Checked = Pick<Task, "status" | "qa" | "qaStale">;
+/** Checking has begun and there is no new round yet: the last verdict is about older work. */
+export const preparing = (x: Pick<Task, "status" | "qa">): boolean => x.status === "checking" && (!x.qa.length || Boolean(x.qa.at(-1)!.verdict));
+/** Every check of the current round by itself: the project's own, and each reviewer's. */
+export function checksOf(x: Checked): Array<Said & { name: string }> {
+  if (preparing(x)) return [{ name: t("task.qa.verify"), text: t("task.verdict.running"), tone: "review" }];
+  const r = x.qa.at(-1);
+  if (!r || r.verdict === "skipped") return [];
   const v = r.verify;
   return [
     ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
@@ -58,24 +64,28 @@ export function checksOf(r: QaRound): Array<Said & { name: string }> {
     }),
   ];
 }
+/** What a verdict alone would hide: small defects and what nobody could check. */
+export function qaNotes(x: Checked): string {
+  if (preparing(x)) return "";
+  const all = Object.values(x.qa.at(-1)?.results ?? {});
+  const found = all.flatMap((k) => k?.defects ?? []);
+  const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
+  return [
+    found.length ? t(found.every((d) => d.severity === "low") ? "task.qa.minor" : "task.qa.found", { n: String(found.length) }) : "",
+    open ? t("task.qa.open", { n: String(open) }) : "",
+  ].filter(Boolean).join(" · ");
+}
 /** A review in a few words for lists. A pass does not hide what stands next to it. */
-export function qaShort(x: Pick<Task, "qa" | "qaStale">): Said | null {
+export function qaShort(x: Checked): Said | null {
+  if (preparing(x)) return { text: `${t("task.sec.qa")} ${t("task.verdict.running")}`, tone: "review" };
   const r = x.qa.at(-1);
   if (!r || r.verdict === "skipped") return null;
   if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "need" };
   const v = r.verdict ?? "running";
-  const all = Object.values(r.results);
-  const found = all.flatMap((k) => k?.defects ?? []);
-  const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
-  const low = found.every((d) => d.severity === "low");
+  const bad = verifyFailed(r);
   return {
-    text: [
-      `${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`,
-      verifyFailed(r) ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "",
-      found.length ? t(low ? "task.qa.minor" : "task.qa.found", { n: String(found.length) }) : "",
-      open ? t("task.qa.open", { n: String(open) }) : "",
-    ].filter(Boolean).join(" · "),
-    tone: verifyFailed(r) && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
+    text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "", qaNotes(x)].filter(Boolean).join(" · "),
+    tone: bad && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
   };
 }
 
@@ -152,7 +162,7 @@ export function eventText(e: { type: string; text: string }): string {
   if (e.type === "qa:start") return t("task.event.qa:start", { text: e.text.split("+").map((k) => t(`task.role.qa-${k}`)).join(", ") });
   if (e.type === "qa:skipped") return `${t("task.sec.qa")} · ${t(`task.qaWhy.${e.text}`)}`;
   const whole = e.type.match(/^qa:(pass|fail|unverified|error)$/);
-  if (whole) return t("task.event.qa:end", { text: t(`task.verdict.${whole[1]}`) });
+  if (whole) return `${t("task.event.qa:end", { text: t(`task.verdict.${whole[1]}`) })}${e.text ? ` · ${t("task.qa.verify")} ${t(`task.verdict.${e.text === "failed" ? "fail" : "error"}`)}` : ""}`;
   if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
     const [by = "", ...rest] = e.text.split("|");
     const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });
