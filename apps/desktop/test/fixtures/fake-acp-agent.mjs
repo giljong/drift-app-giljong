@@ -110,9 +110,10 @@ function prompt(id, params) {
       break;
     case "승인":
     case "쓰기":
+    case "명령":
     case "승인 철회":
       waiting = true;
-      send(event({ ...tool, kind: text === "쓰기" ? "edit" : "read" }));
+      send(event({ ...tool, kind: text === "쓰기" ? "edit" : text === "명령" ? "execute" : "read" }));
       send({ id: "permission", method: "session/request_permission", params: { sessionId, toolCall: { toolCallId: "call" }, options } });
       if (text === "승인 철회") send({ method: "$/cancel_request", params: { requestId: "permission" } });
       return;

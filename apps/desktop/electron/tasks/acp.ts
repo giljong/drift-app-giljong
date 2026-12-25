@@ -546,7 +546,8 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     if (method !== "session/request_permission" || id === undefined) return false;
     const call = rec(params.toolCall);
     const tool = toolOf(call, tools.get(str(call.toolCallId)));
-    const restrict = launch.readOnly && !["read", "search", "think", "fetch"].includes(tool.kind);
+    // A reviewer runs tests and uses its task tools: only what changes files is off the table.
+    const restrict = launch.readOnly && ["edit", "delete", "move", "switch_mode"].includes(tool.kind);
     const options = rows(params.options).map((o) => ({
       id: str(o.optionId), name: clean(str(o.name)), kind: clean(str(o.kind)),
     })).filter((o) => o.id && o.name && (!restrict || o.kind === "reject_once" || o.kind === "reject_always"));

@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
 import type { AcpPermission, AcpTool } from "../electron/tasks/acp";
-import { answersItself, describeCall, isOpenCode, openCodeConfig, pickOption, stepOf } from "../electron/tasks/acp-session";
+import type { LaunchSpec, SessionSignal } from "../electron/tasks/engine";
+import { type AcpDeps, answersItself, describeCall, isOpenCode, openAcpSession, openCodeConfig, pickOption, stepOf } from "../electron/tasks/acp-session";
 
 const tool = (o: Partial<AcpTool>): AcpTool => ({ id: "1", kind: "other", title: "", paths: [], status: "pending", ...o }) as AcpTool;
 
@@ -56,5 +58,34 @@ describe("words for a call", () => {
   });
   it("turns calls into steps with their result", () => {
     expect(stepOf(tool({ kind: "execute", input: { command: "ls" }, status: "failed", output: "no" }))).toMatchObject({ text: "ls", state: "fail", out: "no" });
+  });
+});
+
+describe("a reviewer's session", () => {
+  const agent = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url));
+  async function review(prompt: string) {
+    const asked: string[] = [];
+    const said: string[] = [];
+    const deps = {
+      env: () => ({ PATH: process.env.PATH ?? "" }), ownPath: () => null, host: () => undefined, find: () => null, homeOf: () => "", locale: () => "ko",
+      signal: (_: string, s: SessionSignal) => { if (s.type === "attention") asked.push("terminal"); },
+      ask: async (_: string, a: { tool: string }) => { asked.push(a.tool); return { allow: true }; },
+      tell: () => undefined, step: (_: string, s: { kind: string; text: string }) => { if (s.kind === "ai") said.push(s.text); }, plan: () => undefined, cost: () => undefined,
+    } as unknown as AcpDeps;
+    const profile = { id: "a", label: "A", agent: "acp", command: `"${process.execPath}" "${agent}"`, runtime: { kind: "local" } };
+    const r = await openAcpSession(deps, "c1", { taskId: "T1.Q1", token: "x", cwd: process.cwd(), env: {}, profile, permission: "auto", readOnlyDir: process.cwd(), addDirs: [], readDirs: [], prompt } as unknown as LaunchSpec, 1);
+    if (!r.ok) throw new Error(r.error);
+    try {
+      await vi.waitFor(() => expect(said).toHaveLength(1), 5000);
+    } finally {
+      await r.backend.dispose();
+    }
+    return { asked, said };
+  }
+  it("runs a command the user allowed", async () => {
+    expect(await review("명령")).toEqual({ asked: ["Bash"], said: ["yes"] });
+  });
+  it("is refused a change to files without troubling the user", async () => {
+    expect(await review("쓰기")).toEqual({ asked: [], said: ["no"] });
   });
 });

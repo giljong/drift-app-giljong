@@ -169,11 +169,16 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
     onText: (text) => deps.step(spec.taskId, { kind: "ai", text: maskSecrets(text.trim()).slice(0, 6000) }),
     onPlan: (list) => deps.plan(spec.taskId, list.map((e) => ({ text: e.text.slice(0, 300), state: e.status === "completed" ? "done" : e.status === "in_progress" ? "doing" : "todo" }))),
     onPermission: async (p) => {
+      // Nothing in it can be allowed (a reviewer that wants to write): no reason to ask the user.
+      if (!p.options.some((o) => /^allow/.test(o.kind))) return pickOption(p, { allow: false });
       if (answersItself(p.tool, spec.permission, cwd)) return pickOption(p, { allow: true });
       const answer = await deps.ask(cardId, describeCall(p.tool, cwd));
       if (!answer) return null;
       if (!answer.allow && answer.message) deps.tell(spec.taskId, answer.message);
-      return pickOption(p, answer);
+      const choice = pickOption(p, answer);
+      // It offers no "only this once": the question stays open in the terminal, and the task says so.
+      if (!choice) deps.signal(cardId, { type: "attention", text: "prompt" });
+      return choice;
     },
     onUsage: (u) => {
       if (u.costUsd) deps.cost(cardId, u.costUsd);
