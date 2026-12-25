@@ -79,10 +79,12 @@ import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountSupport, type SupportUi } from "./support-ui.js";
 import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
+import { mountProjectSwitch } from "./tasks-projects.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
 import type {
+  BoardCard,
   BoardFocus,
   BoardPersistedState,
   ClaudeCard,
@@ -346,6 +348,7 @@ app.innerHTML = `
           <button type="button" data-mode-btn="personal" data-i18n-title="mode.personalTip" aria-pressed="false"><span data-i18n="mode.personal">Personal</span><em data-mode-badge="personal"></em></button>
           <button type="button" data-mode-btn="team" data-i18n-title="mode.teamTip" aria-pressed="true"><span data-i18n="mode.team">Team</span><em data-mode-badge="team"></em></button>
         </div>
+        <div class="pj-host hidden" id="project-switch"></div>
         <div class="strip-metric" id="strip-cpu" data-i18n-title="strip.cpuTitle" title="CPU load">
           <span class="strip-metric-ico ok">${icons.cpu(13)}</span>
           <span class="strip-metric-label" id="strip-cpu-label">CPU</span>
@@ -3094,6 +3097,7 @@ board = createBoardPane(els.boardStage, {
   onLayoutChange: () => {
     scheduleBoardSave();
     stripCrew.refresh();
+    syncBoardScope();
   },
   onUnseenChange: () => stripCrew.refresh(),
 });
@@ -3138,6 +3142,74 @@ subagentDeps = {
 };
 
 let projectsRail: ProjectsRailController | null = null;
+let projectSwitch: ReturnType<typeof mountProjectSwitch> | null = null;
+
+// ── which project a card belongs to ─────────────────────────────────────
+// Card → project it was opened in. Folders change with every `cd`; this does not.
+const OWNERS_KEY = "drift.board.owners";
+const cardOwners = ((): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(OWNERS_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+})();
+
+/** "" = of no project; null = has no folder, so it may be of any. */
+function cardProject(c: BoardCard, depth = 0): string | null {
+  const ofTask = tasksUi?.projectOfCard(c.id, c.kind === "task" ? c.taskId : undefined);
+  if (ofTask) return ofTask;
+  if (cardOwners[c.id]) return cardOwners[c.id];
+  if ("sourceCardId" in c && c.sourceCardId && depth < 8) {
+    const source = board.findCard(c.sourceCardId);
+    if (source && source.id !== c.id) return cardProject(source, depth + 1);
+  }
+  const cwd = c.kind === "claude" ? c.cwd : c.kind === "terminal" ? tabCwds.get(c.tabId) || c.cwd : undefined;
+  if (cwd) return tasksUi?.projectOfPath(cwd) ?? "";
+  return c.kind === "terminal" || c.kind === "claude" ? "" : null;
+}
+
+let scopeCards = new Set<string>();
+let boardRestored = false;
+function syncBoardScope(): void {
+  if (!boardRestored || !tasksUi) return;
+  const now = workMode === "team" ? "" : tasksUi.projects().current();
+  const all = board.getCards();
+  if (now) {
+    // Opened while this project was chosen, and of no other: it belongs here.
+    let news = false;
+    for (const c of all) {
+      if (scopeCards.has(c.id) || cardOwners[c.id] || cardProject(c)) continue;
+      cardOwners[c.id] = now;
+      news = true;
+    }
+    if (news) {
+      const there = new Set(all.map((c) => c.id));
+      for (const id of Object.keys(cardOwners)) if (!there.has(id)) delete cardOwners[id];
+      try {
+        localStorage.setItem(OWNERS_KEY, JSON.stringify(cardOwners));
+      } catch {
+        /* no storage */
+      }
+    }
+  }
+  scopeCards = new Set(all.map((c) => c.id));
+  board.setScope(now, (c) => {
+    if (!now) return true;
+    const p = cardProject(c);
+    return p === null || p === now;
+  });
+}
+
+async function ensureClaudeThen(open: () => Promise<unknown>): Promise<void> {
+  const detected = await api.detectClaude();
+  if (!detected.ok || detected.source !== "path") {
+    showClaudeMissingCliToast({ allowBundled: Boolean(detected.ok && detected.source === "bundled") });
+    return;
+  }
+  await open();
+  projectsRail?.scheduleRefresh();
+}
 let gitPane: GitPaneController | null = null;
 let gitFolders: ProjectFolder[] = [];
 
@@ -4778,7 +4850,23 @@ tasksUi = mountTasksUi({
     if (card?.kind === "claude" && card.minimized) void closeTab(card.tabId, { force: true });
   },
   board,
+  onProject: (dir) => {
+    projectSwitch?.render();
+    if (dir) projectsRail?.setActiveCwd(dir);
+    syncBoardScope();
+  },
+  sessions: (dir) => board.getCards().flatMap((c) => {
+    if (c.kind !== "claude" && c.kind !== "terminal") return [];
+    if (cardProject(c) !== dir) return [];
+    return [{ cardId: c.id, title: c.title, kind: c.kind, status: c.kind === "claude" ? (c.agentStatus ?? "idle") : "" }];
+  }),
+  openSession: (dir, kind) => {
+    if (kind === "terminal") void openLocal({ cwd: dir });
+    else void ensureClaudeThen(() => openClaudeSession({ cwd: dir }));
+  },
   onChange: () => {
+    projectSwitch?.render();
+    syncBoardScope();
     board.refreshLinks();
     inboxPane?.refreshLinked();
     teamPane?.refreshLinked();
@@ -4789,6 +4877,15 @@ tasksUi = mountTasksUi({
     ...(codexUsage?.windows ?? []).map((w) => ({ label: "Codex", left: 100 - w.usedPercent })),
   ],
 });
+projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, () => (workMode === "team" ? teamPane?.projects() : tasksUi?.projects()) ?? null);
+window.addEventListener("keydown", (e) => {
+  // ⌘⇧P / Ctrl+Shift+P: switch the project
+  if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== "KeyP") return;
+  e.preventDefault();
+  e.stopPropagation();
+  projectSwitch?.toggle();
+}, true);
+
 taskSettings = mountTaskSettings(document.getElementById("settings-tasks")!, api.tasks, () => tasksUi?.setActive(true));
 
 // The engine asks for a session card; prompts and tools stay in the main process.
@@ -4833,6 +4930,7 @@ teamPane = mountTeamPane({
     setNav("tasks");
     tasksUi?.open(id);
   },
+  onProject: () => projectSwitch?.render(),
 });
 
 // 휴대폰 연결 (mobile-ui.ts)
@@ -5163,6 +5261,8 @@ function setWorkMode(next: WorkMode): void {
     localStorage.setItem(MODE_KEY, next);
   } catch { /* 저장 못 해도 동작에는 영향 없음 */ }
   syncModeSwitch();
+  projectSwitch?.render();
+  syncBoardScope();
   rail?.setMode(next);
   const nav = lastNavByMode.get(next) ?? (next === "personal" ? "tasks" : teamPane?.configured() || !inboxPane?.configured() ? "team" : "inbox");
   setNav(rail?.has(nav as RailNavId) ? nav : "sessions");
@@ -9181,6 +9281,9 @@ void (async () => {
       () => undefined // the task list could not be read: leave the board alone
     );
     await restoreSavedClaude(savedBoard);
+    scopeCards = new Set(board.getCards().map((c) => c.id));
+    boardRestored = true;
+    syncBoardScope();
     applySnowOptionsToBoard();
     applyAutumnOptionsToBoard();
     applySakuraOptionsToBoard();

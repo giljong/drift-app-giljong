@@ -15,11 +15,14 @@ import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { clockTime, esc } from "./tasks-format.js";
 import { showToast } from "./toast.js";
+import type { ProjectSource } from "./tasks-projects.js";
 
 const STATUSES: TeamStatus[] = ["todo", "doing", "review", "done", "cancelled"];
 const TONE: Record<TeamStatus, string> = { todo: "rest", doing: "work", review: "review", done: "ok", cancelled: "rest" };
 const RUN_TONE = { working: "work", waiting: "need", done: "ok", failed: "bad", stopped: "rest" } as const;
 const SPACE_KEY = "drift.team.workspace";
+/** Workspace → project on screen. */
+const PROJECT_KEY = "drift.team.projects";
 type Filter = "mine" | "open" | "closed";
 type Form = "password" | "join" | "reset";
 
@@ -27,6 +30,8 @@ export type TeamPane = {
   setActive: (on: boolean) => void;
   open: (workspaceId: string, taskId: string | null) => void;
   configured: () => boolean;
+  /** Projects of the workspace on screen, for the switch in the title bar; null while signed out. */
+  projects: () => ProjectSource | null;
   /** A personal task made from a team task changed. */
   refreshLinked: () => void;
   relabel: () => void;
@@ -37,9 +42,10 @@ export function mountTeamPane(deps: {
   stageHost: HTMLElement;
   onBadge: (n: number) => void;
   show: () => void;
-  delegate: (seed: { goal: string; origin: TaskOrigin }) => void;
-  linkedTask: (entryId: string) => { id: string; status: string } | null;
+  delegate: (seed: { goal: string; cwd?: string; origin: TaskOrigin }) => void;
+  linkedTask: (entryId: string) => { id: string; status: string; dir: string } | null;
   openTask: (taskId: string) => void;
+  onProject: () => void;
 }): TeamPane {
   const api = window.cursorTerm.team;
   let v: TeamView | null = null;
@@ -62,8 +68,10 @@ export function mountTeamPane(deps: {
   /** Notices already reported as read. */
   const told = new Set<string>();
 
+  let chosen: Record<string, string> = {};
   try {
     spaceId = localStorage.getItem(SPACE_KEY) ?? "";
+    chosen = JSON.parse(localStorage.getItem(PROJECT_KEY) ?? "{}") ?? {};
   } catch {
     /* no storage */
   }
@@ -77,6 +85,22 @@ export function mountTeamPane(deps: {
 
   const space = (): TeamCopy | undefined => v?.workspaces.find((w) => w.id === spaceId) ?? v?.workspaces[0];
   const me = (): string => v?.user?.id ?? "";
+  const project = (w = space()): string => (w && w.projects.some((p) => p.id === chosen[w.id]) ? chosen[w.id]! : "");
+  function pickProject(id: string): void {
+    const w = space();
+    if (!w) return;
+    chosen = { ...chosen, [w.id]: id };
+    try {
+      localStorage.setItem(PROJECT_KEY, JSON.stringify(chosen));
+    } catch {
+      /* no storage */
+    }
+    if (shown?.kind === "task" && id && w.tasks.find((x) => shown?.kind === "task" && x.id === shown.id)?.projectId !== id) shown = null;
+    render();
+    const field = listEl.querySelector<HTMLSelectElement>('[data-keep="new-project"]');
+    if (field) field.value = id;
+    deps.onProject();
+  }
   const online = (): boolean => v?.link.state === "online";
   const nameOf = (id: string | null, w = space()): string => w?.members.find((m) => m.id === id)?.name ?? "?";
   const who = (a: Actor): string => (a.agent ? t("team.byAi", { ai: a.agent, name: nameOf(a.userId) }) : nameOf(a.userId));
@@ -212,7 +236,8 @@ export function mountTeamPane(deps: {
     if (!w) {
       return `${head}<div class="tk-empty"><p>${esc(t(online() ? "team.noSpace" : "team.link.connecting"))}</p>${online() ? `<button type="button" class="ghost" data-do="space">${esc(t("team.space"))}</button>` : ""}</div>`;
     }
-    const tasks = w.tasks.filter((x) => (filter === "closed") === (x.status === "done" || x.status === "cancelled") && (filter !== "mine" || x.assigneeId === me() || (x.requesterId === me() && !x.assigneeId) || x.run?.userId === me()));
+    const only = project(w);
+    const tasks = w.tasks.filter((x) => (!only || x.projectId === only) && (filter === "closed") === (x.status === "done" || x.status === "cancelled") && (filter !== "mine" || x.assigneeId === me() || (x.requesterId === me() && !x.assigneeId) || x.run?.userId === me()));
     tasks.sort((a, b) => (filter === "closed" ? b.updatedAt - a.updatedAt : STATUSES.indexOf(b.status) - STATUSES.indexOf(a.status) || b.updatedAt - a.updatedAt));
     const on = new Set(v.online[w.id] ?? []);
     return `${head}
@@ -220,7 +245,7 @@ export function mountTeamPane(deps: {
         <input data-keep="new" maxlength="200" placeholder="${esc(t("team.new"))}" aria-label="${esc(t("team.new"))}" />
         <div class="tk-new-row">
           <label class="tk-chip tk-chip-select"><select data-keep="new-who" aria-label="${esc(t("team.field.assigneeId"))}">${peopleOptions(w, null)}</select></label>
-          ${w.projects.length ? `<label class="tk-chip tk-chip-select"><select data-keep="new-project" aria-label="${esc(t("team.field.projectId"))}">${projectOptions(w, null)}</select></label>` : ""}
+          ${w.projects.length ? `<label class="tk-chip tk-chip-select"><select data-keep="new-project" aria-label="${esc(t("team.field.projectId"))}">${projectOptions(w, only || null)}</select></label>` : ""}
           <button type="submit" class="primary tk-btn">${esc(t("team.add"))}</button>
         </div>
       </form>
@@ -518,12 +543,16 @@ export function mountTeamPane(deps: {
         return;
       }
       case "linked": return deps.openTask(arg);
-      case "delegate":
+      case "delegate": {
         if (!w || !x) return;
+        // The folder this computer used last for the same project. It is known here only.
+        const before = x.projectId ? w.tasks.filter((k) => k.projectId === x.projectId).map((k) => deps.linkedTask(teamEntryId(k.id))?.dir).find(Boolean) : undefined;
         return deps.delegate({
           goal: requestOf(x),
+          ...(before ? { cwd: before } : {}),
           origin: originOf(w, x, crypto.randomUUID()),
         });
+      }
       case "file": {
         const r = await api.download({ workspaceId: w!.id, fileId: arg, name: el.dataset.name ?? "file" });
         if ("error" in r) {
@@ -609,7 +638,27 @@ export function mountTeamPane(deps: {
     render();
   });
 
+  function projects(): ProjectSource | null {
+    const w = space();
+    if (!w || !v?.user || v.link.state === "signed_out" || !w.projects.length) return null;
+    return {
+      rows: () => w.projects.filter((p) => !p.archived).map((p) => {
+        const own = w.tasks.filter((x) => x.projectId === p.id);
+        return {
+          id: p.id, name: p.name, path: "",
+          // In review and asked for by this user: they are the one to look at it.
+          need: own.filter((x) => x.status === "review" && x.requesterId === me()).length,
+          live: own.filter((x) => x.status === "doing" || (x.run && isActive(x.run.state))).length,
+        };
+      }),
+      current: () => project(w),
+      pick: pickProject,
+      add: () => { if (shown?.kind !== "space") show({ kind: "space" }); },
+    };
+  }
+
   return {
+    projects,
     setActive(on) {
       active = on;
       deps.stageHost.classList.toggle("hidden", !on);

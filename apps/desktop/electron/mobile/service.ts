@@ -12,7 +12,6 @@ import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
-import { readChangeDiff, readChanges } from "../git-changes";
 import { createLink, type Reply, type Upload } from "./server";
 import { createView } from "./view";
 
@@ -84,10 +83,9 @@ export function createMobileService(deps: MobileDeps) {
     const root = all.find((x) => x.id === id)?.rootId;
     return all.filter((x) => x.rootId === root);
   };
-  const cwdOf = (q: URLSearchParams): string => treeOf(q.get("id") ?? "").find((x) => x.id === q.get("id"))?.cwd ?? "";
   /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
   const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> =>
-    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).map(homeOf)])].slice(0, 60).map((p) => ({ path: p, name: path.basename(p) }));
+    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(deps.tasks.state().settings.projects).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).map(homeOf)])].slice(0, 60).map((p) => ({ path: p, name: path.basename(p) }));
 
   const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
   const memoryOf = (folder: string): Reply => ({
@@ -163,6 +161,7 @@ export function createMobileService(deps: MobileDeps) {
         rows: view.rows(s),
         rest: {
           decisions: view.decisions(s),
+          projects: view.projects(s),
           profiles: [{ id: AUTO_PROFILE, label: t("task.set.autoPick"), ready: true }, ...view.profiles(s)],
           defaultProfile: s.settings.defaultProfileId,
           folders: folders(s.tasks),
@@ -192,35 +191,24 @@ export function createMobileService(deps: MobileDeps) {
         const folder = q.get("folder") ?? "";
         return known(folder) ? memoryOf(folder) : { error: "no_folder" };
       },
-      log: async (q) => ({ steps: await deps.tasks.conversation(q.get("id") ?? "") }),
+      log: async (q) => {
+        setLocale(deps.locale());
+        const x = treeOf(q.get("id") ?? "").find((k) => k.id === q.get("id"));
+        return x ? view.activity(x, await deps.tasks.activity(x.id)) : { error: "not_found" };
+      },
+      // Since the task began, as in the window: what was dirty before is not the AI's.
       changes: async (q) => {
-        const cwd = cwdOf(q);
-        const c = cwd ? await readChanges(cwd) : { repo: false as const };
-        if (!c.repo) return { repo: false, files: [] };
-        return {
-          repo: true, branch: c.branch ?? "",
-          files: c.files.slice(0, 500).map((f) => ({
-            path: f.path, status: f.unstaged?.status ?? f.staged?.status ?? "",
-            add: (f.unstaged?.add ?? 0) + (f.staged?.add ?? 0), del: (f.unstaged?.del ?? 0) + (f.staged?.del ?? 0),
-          })),
-        };
+        setLocale(deps.locale());
+        return view.changes(await deps.tasks.changes(q.get("id") ?? ""));
       },
       diff: async (q) => {
-        const cwd = cwdOf(q);
-        const c = cwd ? await readChanges(cwd) : { repo: false as const };
-        // Looked up in git's own list, so that a path cannot lead out of the folder.
-        const f = c.repo ? c.files.find((x) => x.path === q.get("path")) : undefined;
-        if (!c.repo || !f) return { error: "not_found" };
-        const parts = await Promise.all([
-          f.staged ? readChangeDiff(c.root, f.path, "staged", false) : null,
-          f.unstaged ? readChangeDiff(c.root, f.path, "unstaged", /^(\?|\?\?|U|A)$/.test(f.unstaged.status) && !f.staged) : null,
-        ]);
-        const diffs = parts.flatMap((p) => (p && "diff" in p ? [p] : []));
-        return diffs.length ? { diff: diffs.map((d) => d.diff).join("\n"), truncated: diffs.some((d) => d.truncated) } : { error: "not_found" };
-      },
-      usage: async () => {
         setLocale(deps.locale());
-        return { sections: view.usage(await deps.tasks.usage()) };
+        const r = await deps.tasks.changeDiff(q.get("id") ?? "", q.get("path") ?? "");
+        return "error" in r ? { error: "not_found", note: view.diffError(r.error) } : r;
+      },
+      usage: async (q) => {
+        setLocale(deps.locale());
+        return { sections: view.usage(await deps.tasks.usage(), q.get("project") ?? "") };
       },
     },
     run,
@@ -228,6 +216,7 @@ export function createMobileService(deps: MobileDeps) {
 
   // What was already waiting when Drift started is not news.
   let waiting: Set<string> | null = null;
+  let liveTimer: NodeJS.Timeout | null = null;
   function alert(x: Pick<Task, "id" | "title" | "projectDir">, kind: AlertKind, text: string): void {
     link.alert({ kind, taskId: x.id, title: x.title, text, folder: x.projectDir });
   }
@@ -251,6 +240,12 @@ export function createMobileService(deps: MobileDeps) {
         }
       }
       link.push();
+    },
+    /** An AI did its next step: worth a look, not worth more than one a second or two. */
+    liveChanged(): void {
+      if (!link.settings().on || liveTimer) return;
+      liveTimer = setTimeout(() => { liveTimer = null; link.push(); }, 1500);
+      liveTimer.unref?.();
     },
     /** What the desktop notifies about, too. A question or approval is told as a decision above. */
     notice(x: Task, kind: TaskNotice): void {

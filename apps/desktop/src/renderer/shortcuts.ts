@@ -53,6 +53,13 @@ export const SHORTCUTS: ShortcutDef[] = [
     win: "Ctrl+B",
   },
   {
+    id: "switch-project",
+    category: "general",
+    labelKey: "shortcuts.switchProject",
+    mac: "⌘⇧P",
+    win: "Ctrl+Shift+P",
+  },
+  {
     id: "find",
     category: "general",
     labelKey: "shortcuts.find",

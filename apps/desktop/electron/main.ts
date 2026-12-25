@@ -4150,7 +4150,7 @@ app.whenReady().then(async () => {
       if (channel === "tasks:changed") {
         mobileService?.tasksChanged();
         background.tasksChanged();
-      }
+      } else if (channel === "tasks:live") mobileService?.liveChanged();
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       mainWindow.webContents.send(channel, payload);
       return true;

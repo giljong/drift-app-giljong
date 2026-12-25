@@ -7,13 +7,19 @@ import type { TaskAction, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
 import { homeOf, isFinished, isQaRole, needsUser, type Task } from "../shared/task-core.js";
 import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter } from "../shared/task-views.js";
-import { getLocale, t } from "./i18n.js";
+import type { ProjectView } from "../shared/task-waits.js";
+import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { clockTime, decisionLine, elapsed, esc, plain, shortPath, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { ago } from "./tasks-progress.js";
+import { getLocale } from "./i18n.js";
 
 export const VIEWS = ["home", "stages", "list", "time", "chain", "board"] as const;
 export type ViewId = (typeof VIEWS)[number];
-const KEY = "drift.tasks.view";
+/** What was looked at last, per project; "" is the overview of all. */
+const KEY = "drift.tasks.views";
+const OLD_KEY = "drift.tasks.view";
+type Look = { view: ViewId; ended: boolean; hours: number };
 const HOUR = 3_600_000;
 const RANGES = [6, 24, 72, 168];
 
@@ -32,13 +38,28 @@ export type TaskViewsDeps = {
   /** AIs that can work here, with what is known of their plan. */
   ais: () => Array<{ id: string; label: string; use: string; out: boolean }>;
   tokens: (ids: string[]) => Promise<number | null>;
+  /** Folder of the project the user is in; "" = all of them. */
+  project: () => string;
+  projects: () => ProjectView[];
+  projectName: (dir: string) => string;
+  pickProject: (dir: string) => void;
+  addProject: () => void;
+  /** Git, sessions, notes and more of one project. */
+  side: (dir: string) => string;
+  sideAction: (what: string, arg: string) => void;
+  /** Tokens of all projects lately, and what is left of the plans. */
+  usage: () => string;
+  /** What its AI does right now, in one line; "" when nothing is known. */
+  live: (x: TaskView) => string;
+  /** The first thing that would get a held task going. */
+  startBy: (x: TaskView) => TaskAction | "";
   selected: () => string | null;
   open: (id: string) => void;
   act: (action: TaskAction, id: string) => void;
   example: (goal: string) => void;
 };
 
-export type TaskViews = { setActive: (on: boolean) => void; show: (v: ViewId) => void; render: () => void; relabel: () => void };
+export type TaskViews = { setActive: (on: boolean) => void; show: (v: ViewId) => void; render: () => void; relabel: () => void; /** Another project was chosen. */ projectChanged: () => void };
 
 const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
@@ -48,22 +69,41 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   let hours = 24;
   const filter: WorkFilter = { text: "", project: "", ended: false };
   const openRows = new Set<string>();
+  const looks = new Map<string, Look>();
+  const tops = new Map<string, number>();
   try {
-    const kept = localStorage.getItem(KEY) as ViewId;
-    if (VIEWS.includes(kept)) view = kept;
+    for (const [dir, l] of Object.entries(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, Look>)) if (VIEWS.includes(l?.view)) looks.set(dir, { view: l.view, ended: Boolean(l.ended), hours: RANGES.includes(l.hours) ? l.hours : 24 });
+    const old = localStorage.getItem(OLD_KEY) as ViewId;
+    if (!looks.size && VIEWS.includes(old)) looks.set("", { view: old, ended: false, hours: 24 });
   } catch {
     /* no storage */
+  }
+  let shownFor = "";
+  function take(dir: string): void {
+    const l = looks.get(dir);
+    view = l?.view ?? "home";
+    hours = l?.hours ?? 24;
+    Object.assign(filter, { project: dir, ended: l?.ended ?? false, text: "" });
+    shownFor = dir;
+  }
+  function keep(): void {
+    looks.set(shownFor, { view, ended: filter.ended, hours });
+    try {
+      localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(looks)));
+    } catch {
+      /* no storage */
+    }
   }
 
   deps.bar.innerHTML = `
     <div class="ib-seg ib-seg-inline" role="tablist" data-tabs></div>
     <div class="tv-filter" data-filter>
       <label class="tv-search">${icons.search(13)}<input type="search" data-text spellcheck="false" /></label>
-      <select data-project></select>
       <label class="tk-check"><input type="checkbox" data-ended /><span data-ended-label></span></label>
     </div>`;
   deps.stage.setAttribute("role", "tabpanel");
   const b = <T extends HTMLElement>(s: string): T => deps.bar.querySelector<T>(s)!;
+  take(deps.project());
 
   const kidsOf = (r: TaskView): TaskView[] => deps.family(r.id).filter((k) => k.id !== r.id && !isQaRole(k.role) && k.status !== "cancelled");
   const famTasks = (r: TaskView): Task[] => deps.family(r.id).map(deps.asTask);
@@ -74,11 +114,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     return ms > 0 ? elapsed(ms) : "";
   };
   const outputs = (r: TaskView): number => r.versions?.at(-1)?.files.length ?? r.report?.artifacts.length ?? 0;
-  const ago = (at: number): string => {
-    const min = Math.round((Date.now() - at) / 60_000);
-    const f = new Intl.RelativeTimeFormat(getLocale() === "ko" ? "ko" : "en", { numeric: "auto" });
-    return min < 60 ? f.format(-min, "minute") : min < 1440 ? f.format(-Math.round(min / 60), "hour") : f.format(-Math.round(min / 1440), "day");
-  };
+  /** Named only where tasks of several projects stand together. */
+  const place = (r: TaskView): string => (deps.project() ? "" : deps.projectName(homeOf(r)));
   /** The part that explains the state: whoever waits for the user speaks for the whole. */
   const speaker = (r: TaskView): TaskView => (isFinished(r.status) && r.status !== "failed" ? r : (deps.family(r.id).find((x) => needsUser(x)) ?? r));
   const workers = (r: TaskView): string => [...new Set(deps.family(r.id).filter((x) => x.sessions.length || x.id === r.id).map(deps.who))].join(", ");
@@ -92,7 +129,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   function quick(r: TaskView): string {
     const x = speaker(r);
     const [act, always]: [TaskAction | "", boolean] =
-      x.status === "paused" ? ["resume", true] : x.status === "failed" ? ["retry", true] : x.status === "queued" && x.statusReason === "files" ? ["start", true] : x.status === "running" || x.status === "delegated" ? ["pause", false] : ["", false];
+      x.status === "paused" ? ["resume", true] : x.status === "failed" ? ["retry", true] : x.status === "queued" && deps.startBy(x) ? [deps.startBy(x), true] : x.status === "running" || x.status === "delegated" ? ["pause", false] : ["", false];
     return act ? `<button type="button" class="tk-btn ghost tv-quick${always ? "" : " is-quiet"}" data-act="${act}" data-for="${esc(x.id)}">${esc(t(`task.act.${act}`))}</button>` : "";
   }
   const empty = (text: string): string => `<p class="tv-none">${esc(text)}</p>`;
@@ -110,38 +147,57 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const halted = (r: TaskView): string => {
       const x = speaker(r);
       const s = deps.status(x);
-      return line(r, r.title, `<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(plain(s.note.split("\n")[0]!))}`, quick(r), s.tone, x.id);
+      return line(r, r.title, `${at(r)}<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(plain(s.note.split("\n")[0]!))}`, quick(r), s.tone, x.id);
     };
     const busy = list.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working" || x.status === "running").map((x) => ({ x, r })));
     const next = list.filter((r) => r.status === "queued");
     const ended = list.filter((r) => r.finishedAt && stage(r) === "finished" && r.status !== "cancelled").sort((p, q) => q.finishedAt! - p.finishedAt!).slice(0, 6);
-    const line = (r: TaskView, title: string, sub: string, side: string, tone: Tone, id = r.id): string => `
-      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(title)}</b><small>${sub}</small></span></button>${side}</li>`;
+    const line = (r: TaskView, title: string, sub: string, side: string, tone: Tone, id = r.id, now = ""): string => `
+      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(title)}</b><small>${sub}</small>${now ? `<small class="tv-live">${esc(now)}</small>` : ""}</span></button>${side}</li>`;
+    const at = (r: TaskView): string => (place(r) ? `${esc(place(r))} · ` : "");
     const sec = (title: string, n: number, html: string): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}</h2>${html}</section>` : "");
     const ul = (rows: string[]): string => (rows.length ? `<ul class="tv-lines">${rows.join("")}</ul>` : "");
-    const projects = [...new Set(deps.roots().filter((r) => !r.archived).map(homeOf))].map((dir) => {
-      const rs = deps.roots().filter((r) => !r.archived && homeOf(r) === dir);
-      const need = rs.filter((r) => stage(r) === "need").length;
-      const live = rs.filter((r) => ["working", "checking", "waiting"].includes(stage(r))).length;
-      return `<li><button type="button" class="tv-line${filter.project === dir ? " on" : ""}" data-pick-project="${esc(dir)}" title="${esc(dir)}"><span><b>${esc(shortPath(dir, 1).replace(/^…\//, ""))}</b><small>${[need ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(need) }))}</span>` : "", esc(t("task.view.nLive", { n: String(live) })), esc(t("task.view.nAll", { n: String(rs.length) }))].filter(Boolean).join(" · ")}</small></span></button></li>`;
-    });
+    const dir = deps.project();
+    /** Every project with what goes on there; choosing one goes into it. */
+    const projects = (): string => {
+      const cards = deps.projects().map((p) => {
+        const rs = p.roots as TaskView[];
+        const n = (...s: Stage[]): number => rs.filter((r) => s.includes(stage(r))).length;
+        const busyHere = rs.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working"));
+        const last = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, c) => c.finishedAt! - a.finishedAt!)[0];
+        const counts = [
+          n("need") ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(n("need")) }))}</span>` : "",
+          n("working", "checking") ? `<span class="tk-tone-work">${esc(t("task.view.nLive", { n: String(n("working", "checking")) }))}</span>` : "",
+          n("waiting") ? esc(t("task.view.nWait", { n: String(n("waiting")) })) : "",
+        ].filter(Boolean);
+        const now = busyHere[0];
+        return `<li><button type="button" class="pj-card" data-pick-project="${esc(p.dir)}" title="${esc(p.dir)}"><b>${esc(deps.projectName(p.dir))}</b><small>${counts.join(" · ") || esc(t(rs.length ? "project.quiet" : "project.empty"))}</small>
+          ${now ? `<small class="tv-live">${esc(`${[...new Set(busyHere.map(deps.who))].join(", ")} · ${now.id === now.rootId ? now.title : isQaRole(now.role) ? t(`task.role.${now.role}`) : now.title}`)}</small>` : last ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
+      });
+      return `<section><h2>${esc(t("task.view.projects"))}<em>${cards.length}</em></h2><ul class="pj-cards">${cards.join("")}<li><button type="button" class="pj-card is-add" data-add-project>${icons.folderPlus(14)}<b>${esc(t("project.add"))}</b></button></li></ul></section>`;
+    };
+    const others = dir ? deps.decisions().filter((d) => !roots.has(d.rootId) && homeOf(deps.roots().find((r) => r.id === d.rootId) ?? ({ projectDir: dir } as TaskView)) !== dir) : [];
     const all = deps.roots().filter((r) => !r.archived).flatMap((r) => deps.family(r.id));
     const ais = deps.ais().map((p) => {
       const doing = all.filter((x) => x.profileId === p.id && x.session === "working").length;
       return `<li class="tv-ai"><b>${esc(p.label)}</b><small>${[p.out ? `<span class="tk-tone-need">${esc(t("ai.state.out"))}</span>` : doing ? `<span class="tk-tone-work">${esc(t("task.view.nDoing", { n: String(doing) }))}</span>` : esc(t("task.view.idle")), esc(p.use)].filter(Boolean).join(" · ")}</small></li>`;
     });
     return `<div class="tv-home"><div class="tv-main">
+        ${dir ? `<header class="pj-head"><h1>${esc(deps.projectName(dir))}</h1><small title="${esc(dir)}">${esc(shortPath(dir, 4))}</small></header>` : ""}
+        ${others.length ? `<button type="button" class="pj-others" data-pj-do="decisions" data-arg="">${esc(t("project.elsewhere", { n: String(others.length) }))}<span>${esc(t("project.look"))}</span></button>` : ""}
         <section><h2>${esc(t("task.view.asks"))}${asks.length + stopped.length ? `<em>${asks.length + stopped.length}</em>` : ""}</h2>
           ${asks.map((d) => deps.decision(d)).join("")}
           ${ul(stopped.map(halted))}
           ${asks.length + stopped.length ? "" : empty(t("task.view.asksNone"))}</section>
-        ${sec(t("task.view.now"), busy.length, ul(busy.map(({ x, r }) => line(r, x.id === r.id ? r.title : `${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}`, [esc(deps.who(x)), x.id === r.id ? "" : esc(r.title), esc(deps.status(x).text)].filter(Boolean).join(" · "), `<time>${esc(taskClock(deps.asTask(x)))}</time>`, deps.status(x).tone, x.id))))}
+        ${dir ? "" : projects()}
+        ${sec(t("task.view.now"), busy.length, ul(busy.map(({ x, r }) => line(r, x.id === r.id ? r.title : `${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}`, [esc(place(r)), esc(deps.who(x)), x.id === r.id ? "" : esc(r.title), esc(deps.status(x).text)].filter(Boolean).join(" · "), `<time>${esc(taskClock(deps.asTask(x)))}</time>`, deps.status(x).tone, x.id, deps.live(x)))))}
         ${sec(t("task.view.paused"), paused.length, ul(paused.map(halted)))}
-        ${sec(t("task.view.next"), next.length, ul(next.map((r) => line(r, r.title, esc(deps.status(r).note || deps.status(r).text), quick(r), "rest"))))}
-        ${sec(t("task.view.results"), 0, ul(ended.map((r) => line(r, r.title, esc(plain(r.report?.summary.split("\n")[0] ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok"))))}
+        ${sec(t("task.view.next"), next.length, ul(next.map((r) => line(r, r.title, at(r) + esc(deps.status(r).note || deps.status(r).text), quick(r), "rest"))))}
+        ${sec(t("task.view.results"), 0, ul(ended.map((r) => line(r, r.title, at(r) + esc(plain(r.report?.summary.split("\n")[0] ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok"))))}
       </div><aside class="tv-side">
-        ${sec(t("task.view.projects"), 0, ul(projects))}
+        ${dir ? deps.side(dir) : ""}
         ${sec(t("task.view.ais"), 0, ul(ais))}
+        ${dir ? "" : deps.usage()}
       </aside></div>`;
   }
 
@@ -152,14 +208,14 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const s = deps.status(x);
     const ask = deps.decisions().find((d) => d.rootId === r.id);
     const kids = kidsOf(r);
-    const why = plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
+    const why = (!ask && deps.live(x)) || plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
     return `
       <li class="tv-card${on(r)}">
         <button type="button" class="tv-card-open" data-open="${esc(r.id)}">
           <b>${esc(r.title)}</b>
           <span class="tk-tone-${s.tone}">${esc(s.text)}</span>
           ${why ? `<span class="tv-why">${esc(why)}</span>` : ""}
-          <small>${esc([deps.who(x), shortPath(homeOf(r), 1).replace(/^…\//, ""), activeMs(r)].filter(Boolean).join(" · "))}</small>
+          <small>${esc([deps.who(x), place(r), activeMs(r)].filter(Boolean).join(" · "))}</small>
         </button>
         <div class="tv-card-foot">${kids.length ? `<span>${esc(t("task.list.subs", { done: String(kids.filter((k) => k.status === "done").length), total: String(kids.length) }))}</span>` : ""}${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}${quick(r)}</div>
       </li>`;
@@ -183,7 +239,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const kids = sub ? [] : deps.family(x.id).filter((k) => k.id !== x.id);
       const parts = sub ? [] : kidsOf(x);
       return `<tr class="${sub ? "is-sub" : ""}${on(x)}">
-        <th scope="row">${kids.length ? `<button type="button" class="icon ghost tv-fold" data-fold="${esc(x.id)}" aria-expanded="${openRows.has(x.id)}" aria-label="${esc(t("task.view.parts"))}">${icons.chevronRight(12)}</button>` : `<i class="tv-fold"></i>`}<button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(sub && isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>${sub ? "" : `<small>${esc([shortPath(homeOf(r), 1).replace(/^…\//, ""), r.worktree?.branch, r.origin?.from ? t("task.view.from", { name: r.origin.from }) : ""].filter(Boolean).join(" · "))}</small>`}</button></th>
+        <th scope="row">${kids.length ? `<button type="button" class="icon ghost tv-fold" data-fold="${esc(x.id)}" aria-expanded="${openRows.has(x.id)}" aria-label="${esc(t("task.view.parts"))}">${icons.chevronRight(12)}</button>` : `<i class="tv-fold"></i>`}<button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(sub && isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>${sub ? "" : `<small>${esc([place(r), r.worktree?.branch, r.origin?.from ? t("task.view.from", { name: r.origin.from }) : ""].filter(Boolean).join(" · "))}</small>`}</button></th>
         <td><span class="tk-tone-${s.tone}">${esc(s.text)}</span></td>
         <td>${esc(sub ? deps.who(x) : workers(x))}</td>
         <td class="n">${parts.length ? `${parts.filter((k) => k.status === "done").length}/${parts.length}` : ""}</td>
@@ -287,11 +343,6 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const text = b<HTMLInputElement>("[data-text]");
     text.placeholder = t("task.view.search");
     text.setAttribute("aria-label", t("task.view.search"));
-    const dirs = [...new Set(deps.roots().filter((r) => !r.archived).map(homeOf))];
-    if (filter.project && !dirs.includes(filter.project)) filter.project = "";
-    const pick = b<HTMLSelectElement>("[data-project]");
-    if (document.activeElement !== pick) pick.innerHTML = `<option value="">${esc(t("task.view.allProjects"))}</option>${dirs.map((d) => `<option value="${esc(d)}"${d === filter.project ? " selected" : ""}>${esc(shortPath(d))}</option>`).join("")}`;
-    pick.setAttribute("aria-label", t("task.view.projects"));
     b("[data-ended-label]").textContent = t("task.view.ended");
     b<HTMLInputElement>("[data-ended]").checked = filter.ended;
     // The overview always ends with the latest results.
@@ -321,7 +372,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const top = deps.stage.scrollTop;
     const left = deps.stage.firstElementChild?.scrollLeft ?? 0;
     const list = deps.roots().filter((r) => matches(deps.asTask(r), famTasks(r), view === "home" ? { ...filter, ended: true } : filter));
-    const none = !deps.roots().some((r) => !r.archived);
+    // An empty project still has its folder, git and notes to show.
+    const none = !deps.project() && !deps.projects().length;
     deps.stage.innerHTML = none
       ? `<div class="tv-first"><h2>${esc(t("task.view.first"))}</h2><p>${esc(t("task.view.firstHint"))}</p>${["fix", "doc", "look"].map((k) => `<button type="button" class="ghost" data-example="${k}">${esc(t(`task.example.${k}`))}</button>`).join("")}</div>`
       : view === "home" ? home(list) : view === "stages" ? stages(list) : view === "list" ? table(list) : view === "time" ? timeline(list) : chain(list);
@@ -334,11 +386,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
 
   function show(v: ViewId): void {
     view = v;
-    try {
-      localStorage.setItem(KEY, v);
-    } catch {
-      /* no storage */
-    }
+    keep();
     deps.stage.scrollTop = 0;
     draw();
   }
@@ -359,8 +407,10 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   deps.bar.addEventListener("input", (e) => {
     const el = e.target as HTMLInputElement;
     if (el.matches("[data-text]")) filter.text = el.value;
-    else if (el.matches("[data-project]")) filter.project = el.value;
-    else if (el.matches("[data-ended]")) filter.ended = el.checked;
+    else if (el.matches("[data-ended]")) {
+      filter.ended = el.checked;
+      keep();
+    }
     render();
   });
   deps.stage.addEventListener("click", (e) => {
@@ -374,12 +424,14 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       draw();
     } else if (d.hours) {
       hours = Number(d.hours);
+      keep();
       draw();
-    } else if (d.pickProject !== undefined) {
-      filter.project = filter.project === d.pickProject ? "" : d.pickProject;
-      draw();
-    } else if (el.matches("[data-show-ended]")) {
+    } else if (d.pickProject !== undefined) deps.pickProject(d.pickProject);
+    else if (d.addProject !== undefined) deps.addProject();
+    else if (d.pjDo) deps.sideAction(d.pjDo, d.arg ?? "");
+    else if (el.matches("[data-show-ended]")) {
       filter.ended = true;
+      keep();
       draw();
     } else if (d.example) deps.example(t(`task.example.${d.example}`));
   });
@@ -394,6 +446,13 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     },
     show,
     render,
+    projectChanged() {
+      tops.set(shownFor, deps.stage.scrollTop);
+      take(deps.project());
+      b<HTMLInputElement>("[data-text]").value = "";
+      draw();
+      deps.stage.scrollTop = tops.get(shownFor) ?? 0;
+    },
     relabel: () => { if (active) draw(); },
   };
 }

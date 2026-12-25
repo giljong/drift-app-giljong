@@ -70,9 +70,11 @@ import {
   type Worker,
   untangled,
   homeOf,
+  settingsFor,
 } from "../../src/shared/task-core";
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
+import { startsOf, type StartHow } from "../../src/shared/task-waits";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
@@ -151,6 +153,8 @@ export type EngineDeps = {
   /** Which of these files the project's tests mention. */
   testedFiles: (cwd: string, files: string[]) => Promise<string[]>;
   verify: (cwd: string) => Promise<LocalVerify>;
+  /** The folder is a git repository's own root, so a task can get a worktree of it. */
+  canSplit?: (dir: string) => Promise<boolean>;
   addWorktree: (repo: string, branch: string) => Promise<{ path: string } | { error: string }>;
   /** Existing folder for a task's evidence and scratch files. */
   taskDir: (taskId: string) => string;
@@ -416,8 +420,8 @@ export function createTaskEngine(deps: EngineDeps) {
   // ── sessions ──────────────────────────────────────────────────────────
 
   function startPrompt(t: Task): string {
-    const settings = deps.settings();
     const root = rootOf(t);
+    const settings = settingsFor(deps.settings(), homeOf(root));
     const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(homeOf(root), `${root.goal}\n${t.goal}`) ?? []) : [];
     const files = root.attachments ?? [];
     if (t.role === "lead") {
@@ -452,7 +456,7 @@ export function createTaskEngine(deps: EngineDeps) {
 
   /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
   function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent } = {}): { profile: AgentProfile; why?: RouteReason[] } {
-    const settings = deps.settings();
+    const settings = settingsFor(deps.settings(), project);
     const asked = settings.profiles.find((p) => p.id === want.profileId);
     if (asked) return { profile: asked };
     const fixed = profileFor(settings, role, want);
@@ -1010,11 +1014,16 @@ export function createTaskEngine(deps: EngineDeps) {
           tickAgain = true;
         }
         for (const t of all) {
-          const why = t.status === "queued" ? d.held[t.id] : undefined;
-          if (t.status === "queued" && t.statusReason !== why) {
-            t.statusReason = why;
-            touch(t);
-          }
+          if (t.status !== "queued") continue;
+          const off = !usable.includes(t);
+          const why = off ? "parent" : d.held[t.id];
+          const by = off ? [t.rootId] : (d.by[t.id] ?? []);
+          if (t.statusReason === why && (t.heldBy ?? []).join() === by.join()) continue;
+          t.statusReason = why;
+          if (by.length) t.heldBy = by;
+          else delete t.heldBy;
+          if (why === "files" && t.role === "lead" && !t.worktree) void offerSplit(t);
+          touch(t);
         }
         for (const id of d.start) await start(get(id)!);
       } while (tickAgain);
@@ -1023,8 +1032,18 @@ export function createTaskEngine(deps: EngineDeps) {
     }
   }
 
+  async function offerSplit(t: Task): Promise<void> {
+    const ok = (await deps.canSplit?.(t.projectDir).catch(() => false)) ?? false;
+    if (Boolean(t.canSplit) === ok) return;
+    if (ok) t.canSplit = true;
+    else delete t.canSplit;
+    touch(t);
+  }
+
   async function start(t: Task): Promise<void> {
     if (t.status !== "queued") return;
+    // Each of these was said for this one start.
+    for (const k of ["force", "overSlots", "first", "heldBy", "canSplit"] as const) delete t[k];
     if (t.workspace === "worktree" && !t.worktree) {
       const branch = `drift/${t.id.toLowerCase().replace(/[^\w-]+/g, "-")}-${deps.newId().slice(0, 4)}`;
       const r = await deps.addWorktree(t.projectDir, branch);
@@ -1773,7 +1792,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function create(input: CreateInput): Result<{ id: string }> {
     const goal = cleanText(input.goal, 20_000);
     if (!goal) return { error: "empty_goal" };
-    const settings = deps.settings();
+    const settings = settingsFor(deps.settings(), input.cwd);
     const policy = normalizePolicy(input.policy, settings.policy);
     const files = input.attachments ?? [];
     const kind =
@@ -1954,11 +1973,20 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
-  /** Start although another task is working in the same folder. */
-  function startNow(id: string): Result {
+  /**
+   * Get a queued task going, by what it really waits for: `start` shares the folder with
+   * the task that is busy there, `worktree` gives it a folder of its own, `over` goes above
+   * the number of parallel AIs once, `first` puts it at the front of the queue.
+   */
+  function startNow(id: string, how: StartHow = "start"): Result {
     const t = get(id);
     if (!t || t.status !== "queued") return { error: "not_queued" };
-    t.force = true;
+    if (!startsOf(t).includes(how)) return { error: "other_reason" };
+    if (how === "start") t.force = true;
+    else if (how === "over") t.overSlots = true;
+    else if (how === "first") t.first = now();
+    else t.workspace = "worktree";
+    log(t, `start:${how}`, (t.heldBy ?? []).join(", "));
     void tick();
     return { ok: true };
   }

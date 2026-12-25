@@ -3,7 +3,7 @@ import type { IpcMain } from "electron";
 import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -21,6 +21,7 @@ import {
   isQaRole,
   titleFromGoal,
 } from "../../src/shared/task-core";
+import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree } from "../claude-projects";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
@@ -29,12 +30,15 @@ import type { DocWindow } from "../doc-window";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
-import { changeDetails, changedFiles, gitPlace, takeSnapshot, testedFiles } from "./git-tree";
+import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, takeSnapshot, testedFiles, type TaskChanges } from "./git-tree";
+import type { TreeSnapshot } from "../../src/shared/task-core";
 import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
 import { createAiRelay, type MonthUse } from "../ai-relay";
 import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
-import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail, conversation, type Step } from "./session-log";
+import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
+import { createActivity } from "./activity";
+import type { ActivityLog, Live } from "../../src/shared/activity";
 import { handleRpc, toolsFor, type ToolResult } from "./tools";
 import { toolCall, toolCallRef } from "./tool-call";
 import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
@@ -43,7 +47,7 @@ import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 export type TaskView = Omit<Task, "baseline" | "reviewed">;
 
 export type TaskAction =
-  | "pause" | "resume" | "cancel" | "retry" | "start" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell";
+  | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | StartHow;
 
 export type TaskOpenRequest = OpenRequest & { reqId: string };
 
@@ -59,6 +63,8 @@ export type TasksState = {
   accounts: Record<string, AccountState>;
   /** Everything that waits for the user, most urgent first. */
   decisions: Decision[];
+  /** Task → what its AI was last seen doing. */
+  live: Record<string, Live>;
 };
 
 export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[] };
@@ -247,6 +253,7 @@ export function createTaskService(deps: Deps) {
       saveTimer ??= setTimeout(flushSave, 300);
     },
     changed: (rootIds) => {
+      for (const id of rootIds) for (const t of engine.family(id)) activity.noteTask(t.id);
       deps.team.noteTasks(rootIds.flatMap((id) => engine.get(id) ?? []), (t) => AGENT_NAMES[t.agent]);
       tell(rootIds);
     },
@@ -292,6 +299,11 @@ export function createTaskService(deps: Deps) {
     changeDetails,
     testedFiles,
     verify: deps.verify,
+    canSplit: async (dir) => {
+      const g = await gitPlace(dir);
+      // A worktree starts from a commit, and holds the whole repository.
+      return Boolean(g?.head) && realpathSync(g!.root) === realpathSync(dir);
+    },
     addWorktree: (repo, branch) => addWorktree(repo, branch),
     taskDir,
     freePort: () =>
@@ -318,6 +330,14 @@ export function createTaskService(deps: Deps) {
     keepOutputs: files.keepOutputs,
     isCode: isCodeFolder,
     newId: randomUUID,
+  });
+
+  const activity = createActivity({
+    subject: (id) => {
+      const t = engine.get(id);
+      return t ? { sessions: t.sessions, working: t.session === "working" } : null;
+    },
+    changed: (id, live) => void deps.send("tasks:live", { id, live }),
   });
 
   // ── called by the hook server / PTY layer ─────────────────────────────
@@ -368,6 +388,12 @@ export function createTaskService(deps: Deps) {
       return;
     }
     if (event === "PermissionRequest") return; // askPermission()
+    activity.poke(task.id);
+    if (/^(BeforeTool|preToolUse)$/.test(event)) {
+      const call = toolCall(raw, task.cwd);
+      const [text = "", ...out] = call.detail.split("\n");
+      activity.noteCall(task.id, { tool: call.tool, text, out: out.join("\n") });
+    }
     // The call ran: its prompt was answered in the terminal.
     if (event === "PostToolUse" || event === "PostToolUseFailure") {
       engine.finishToolCall(cardId, toolCallRef(raw));
@@ -488,7 +514,7 @@ export function createTaskService(deps: Deps) {
       case "resume": return engine.resume(id);
       case "cancel": return engine.cancel(id);
       case "retry": return engine.retry(id);
-      case "start": return engine.startNow(id);
+      case "start": case "worktree": case "over": case "first": return engine.startNow(id, action);
       case "recheck": return engine.recheck(id);
       case "fix": return engine.requestFix(id);
       case "accept": return engine.accept(id);
@@ -586,7 +612,34 @@ export function createTaskService(deps: Deps) {
     signedOut: signedOut(),
     accounts: engine.accounts(),
     decisions: engine.decisions(),
+    live: activity.live(),
   });
+
+  /** Where a task's changes are counted from. */
+  function changeBase(id: string): { cwd: string; from: TreeSnapshot; only?: string[] } | null {
+    const t = engine.get(id);
+    const base = t && rootOf(t).baseline;
+    if (!t || !base) return null;
+    // A part in a worktree of its own began at the commit the whole started from.
+    if (t.id !== t.rootId && t.worktree) return { cwd: t.cwd, from: { git: true, head: base.head, files: {} } };
+    // What came after the end is somebody else's.
+    const only = ["done", "cancelled", "failed"].includes(t.status) || t.id !== t.rootId ? t.report?.changedFiles : undefined;
+    return { cwd: rootOf(t).projectDir, from: base, ...(only ? { only } : {}) };
+  }
+  async function changes(id: string): Promise<TaskChanges | { error: string }> {
+    const b = changeBase(id);
+    if (!b) return { error: "no_base" };
+    if (!existsSync(b.cwd)) return { error: "folder_gone" };
+    // It says that nothing changed.
+    if (b.only && !b.only.length) return { git: b.from.git, branch: "", files: [], more: 0 };
+    return changesSince(b.cwd, b.from, b.only);
+  }
+  async function changeDiff(id: string, file: string): Promise<{ diff: string; truncated: boolean } | { error: string }> {
+    const b = changeBase(id);
+    const list = await changes(id);
+    if (!b || "error" in list) return { error: "no_base" };
+    return list.files.some((f) => f.path === file) ? diffSince(b.cwd, b.from, file) : { error: "not_found" };
+  }
 
   /** More instructions, with files when there are some. */
   function instruct(id: string, text: string, incoming: IncomingFile[] = []): { ok: true } | { error: string } {
@@ -708,6 +761,9 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:settings", (_e, raw): TaskSettings => saveSettings(raw));
     ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
     ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
+    ipc.handle("tasks:changes", (_e, id: string) => changes(String(id)));
+    ipc.handle("tasks:change-diff", (_e, p: { id: string; file: string }) => changeDiff(String(p?.id ?? ""), String(p?.file ?? "")));
+    ipc.handle("tasks:activity", (_e, id: string): Promise<ActivityLog> => activity.log(String(id)));
     ipc.handle("tasks:usage", (): Promise<TaskUsage> => usage.collect(engine.list()));
     ipc.handle("tasks:evidence", (_e, p: { id: string; file: string }) => evidence(String(p?.id ?? ""), String(p?.file ?? "")));
     ipc.handle("tasks:reveal", (_e, p: { id: string; file: string }) => {
@@ -746,7 +802,9 @@ export function createTaskService(deps: Deps) {
     file: evidencePath,
     usage: (): Promise<TaskUsage> => usage.collect(engine.list()),
     memory: { list: memory.list, add: memory.add, edit: memory.edit },
-    conversation: (id: string): Promise<Step[]> => { const s = engine.get(id)?.sessions.at(-1); return s ? conversation(s) : Promise.resolve([]); },
+    activity: activity.log,
+    changes,
+    changeDiff,
   };
 
   return {
@@ -784,6 +842,7 @@ export function createTaskService(deps: Deps) {
     sessionOf: (cardId: string) => engine.taskByCard(cardId)?.session,
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {
+      activity.dispose();
       engine.dispose();
       relay.flush();
       flushSave();

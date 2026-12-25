@@ -1,0 +1,183 @@
+/**
+ * The project the user is in: the switch in the title bar, and what a project
+ * does differently from the general settings. A project is a folder; everything
+ * else about it is worked out from its tasks (src/shared/task-waits.ts).
+ */
+import type { TasksBridge } from "../../electron/preload";
+import { AUTO_PROFILE, HANDOFF_MODES, TASK_ROLES, settingsFor, type ProjectSettings, type TaskPolicy, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { t } from "./i18n.js";
+import { icons } from "./icons.js";
+import { esc, shortPath } from "./tasks-format.js";
+import { showToast } from "./toast.js";
+
+export type ProjectRow = { id: string; name: string; path: string; need: number; live: number };
+/** What the switch works on: folders in personal mode, the server's projects in team mode. */
+export type ProjectSource = {
+  rows: () => ProjectRow[];
+  current: () => string;
+  pick: (id: string) => void;
+  add?: () => void;
+  settings?: (id: string) => void;
+};
+
+export const folderName = (dir: string): string => dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
+
+export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSource | null) {
+  let pop: HTMLElement | null = null;
+  let find = "";
+
+  const badge = (r: Pick<ProjectRow, "need" | "live">): string =>
+    `${r.need ? `<em class="is-need" title="${esc(t("task.view.nNeed", { n: String(r.need) }))}">${r.need}</em>` : ""}${r.live ? `<em class="is-live" title="${esc(t("task.view.nLive", { n: String(r.live) }))}">${r.live}</em>` : ""}`;
+
+  function render(): void {
+    const s = source();
+    host.classList.toggle("hidden", !s);
+    if (!s) return close();
+    const rows = s.rows();
+    const now = rows.find((r) => r.id === s.current());
+    const elsewhere = rows.reduce((n, r) => n + (now && r.id !== now.id ? r.need : 0), 0);
+    host.innerHTML = `<button type="button" class="pj-switch" aria-haspopup="dialog" aria-expanded="${Boolean(pop)}" title="${esc(now ? now.path || now.name : t("project.switchTip"))}">${now ? icons.folder(13) : icons.layers(13)}<span>${esc(now?.name ?? t("project.all"))}</span>${elsewhere ? `<em class="is-need" title="${esc(t("project.elsewhere", { n: String(elsewhere) }))}">${elsewhere}</em>` : ""}${icons.chevronDown(11)}</button>`;
+    host.querySelector("button")!.onclick = () => (pop ? close() : open());
+    if (pop) list();
+  }
+
+  function list(): void {
+    const s = source();
+    const box = pop?.querySelector<HTMLElement>("[data-pj-list]");
+    if (!s || !box) return;
+    const words = find.toLowerCase().trim();
+    const rows = s.rows().filter((r) => `${r.name} ${r.path}`.toLowerCase().includes(words));
+    const all = s.rows().reduce((a, r) => ({ need: a.need + r.need, live: a.live + r.live }), { need: 0, live: 0 });
+    const row = (id: string, name: string, path: string, n: { need: number; live: number }): string =>
+      `<div class="pj-row"><button type="button" data-pj="${esc(id)}" aria-current="${id === s.current()}"><span><b>${esc(name)}</b>${path ? `<small>${esc(shortPath(path, 3))}</small>` : ""}</span>${badge(n)}${id === s.current() ? icons.check(13) : ""}</button>${id && s.settings ? `<button type="button" class="icon ghost" data-pj-set="${esc(id)}" title="${esc(t("project.settings"))}" aria-label="${esc(`${name}: ${t("project.settings")}`)}">${icons.settings(13)}</button>` : ""}</div>`;
+    box.innerHTML = `${words ? "" : row("", t("project.all"), "", all)}${rows.map((r) => row(r.id, r.name, r.path, r)).join("")}${words && !rows.length ? `<p class="tk-hint">${esc(t("project.none"))}</p>` : ""}`;
+  }
+
+  function open(): void {
+    const s = source();
+    if (!s || pop) return;
+    find = "";
+    pop = document.createElement("div");
+    pop.className = "pj-pop";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("project.switchTip"));
+    pop.innerHTML = `<input type="search" spellcheck="false" placeholder="${esc(t("project.find"))}" aria-label="${esc(t("project.find"))}"/><div data-pj-list></div>${s.add ? `<button type="button" class="ghost pj-add" data-pj-add>${icons.folderPlus(13)}<span>${esc(t("project.add"))}</span></button>` : ""}`;
+    const at = host.getBoundingClientRect();
+    pop.style.left = `${Math.min(at.left, window.innerWidth - 340)}px`;
+    pop.style.top = `${at.bottom + 6}px`;
+    document.body.append(pop);
+    render();
+    const input = pop.querySelector("input")!;
+    input.focus();
+    input.oninput = () => {
+      find = input.value;
+      list();
+    };
+    pop.addEventListener("click", (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>("button");
+      const src = source();
+      if (!el || !src) return;
+      close();
+      if (el.dataset.pj !== undefined) src.pick(el.dataset.pj);
+      else if (el.dataset.pjSet) src.settings?.(el.dataset.pjSet);
+      else src.add?.();
+    });
+    pop.addEventListener("keydown", (e) => {
+      const buttons = [...pop!.querySelectorAll<HTMLElement>("[data-pj]")];
+      const i = buttons.indexOf(document.activeElement as HTMLElement);
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close();
+        host.querySelector("button")?.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const next = i + (e.key === "ArrowDown" ? 1 : -1);
+        if (next < 0) input.focus();
+        else buttons[Math.min(next, buttons.length - 1)]?.focus();
+      } else if (e.key === "Enter" && e.target === input && !e.isComposing) {
+        e.preventDefault();
+        buttons[0]?.click();
+      }
+    });
+    window.addEventListener("pointerdown", outside, true);
+  }
+  function outside(e: Event): void {
+    const el = e.target as Node;
+    if (!pop?.contains(el) && !host.contains(el)) close();
+  }
+  function close(): void {
+    if (!pop) return;
+    window.removeEventListener("pointerdown", outside, true);
+    pop.remove();
+    pop = null;
+    host.querySelector("button")?.setAttribute("aria-expanded", "false");
+  }
+
+  return {
+    render,
+    toggle: () => (pop ? close() : open()),
+    /** Next or previous project, the overview included. */
+    step(by: 1 | -1): void {
+      const s = source();
+      if (!s) return;
+      const ids = ["", ...s.rows().map((r) => r.id)];
+      s.pick(ids[(Math.max(0, ids.indexOf(s.current())) + by + ids.length) % ids.length]!);
+    },
+  };
+}
+
+// ── settings of one project ───────────────────────────────────────────────
+
+const CHOICES = { decisions: ["ask", "recommend", "auto"], qa: ["auto", "always", "off"], delegation: ["auto", "off"], handoff: [...HANDOFF_MODES], permission: ["cli", "ask", "edits", "auto"] } as const;
+type Choice = keyof typeof CHOICES;
+
+export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean): string {
+  const p = s.projects[dir] ?? {};
+  const opts = (rows: Array<[string, string]>, now: string): string => rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
+  const general = (what: string): string => t("project.general", { what });
+  const profile = (id: string | undefined): string => (id === AUTO_PROFILE ? t("task.set.autoPick") : (s.profiles.find((x) => x.id === id)?.label ?? ""));
+  const role = (r: TaskRole): string =>
+    `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-pj-role="${r}">${opts([["", general(profile(s.roles[r] ?? s.defaultProfileId))], [AUTO_PROFILE, t("task.set.autoPick")], ...s.profiles.map((x): [string, string] => [x.id, x.label])], p.roles?.[r] ?? "")}</select></label>`;
+  const choice = (k: Choice): string =>
+    `<label class="tk-field"><span>${esc(t(`task.opt.${k}`))}</span><select data-pj-policy="${k}">${opts([["", general(t(`task.opt.${k}.${s.policy[k]}`))], ...CHOICES[k].map((v): [string, string] => [v, t(`task.opt.${k}.${v}`)])], p.policy?.[k] ?? "")}</select></label>`;
+  const yes = (key: string, label: string, now: boolean | undefined, base: boolean): string =>
+    `<label class="tk-field"><span>${esc(label)}</span><select data-pj-yes="${key}">${opts([["", general(t(base ? "project.on" : "project.off"))], ["true", t("project.on")], ["false", t("project.off")]], now === undefined ? "" : String(now))}</select></label>`;
+  return `<p class="tk-hint">${esc(dir)}</p>
+    <section class="tk-sec"><label class="tk-field"><span>${esc(t("project.name"))}</span><input data-pj-name maxlength="60" value="${esc(p.name ?? "")}" placeholder="${esc(folderName(dir))}"/></label></section>
+    <section class="tk-sec"><h3>${esc(t("task.set.roles"))}</h3><div class="tk-grid">${TASK_ROLES.map(role).join("")}</div></section>
+    <section class="tk-sec"><h3>${esc(t("project.policy"))}</h3><p class="tk-hint">${esc(t("project.policyHint"))}</p><div class="tk-grid">${(Object.keys(CHOICES) as Choice[]).map(choice).join("")}
+      ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
+      ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
+    ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
+}
+
+/** What the form says, next to what was set before. Empty choices follow the general settings again. */
+export function readProjectForm(host: HTMLElement): ProjectSettings {
+  const out: ProjectSettings = {};
+  const name = host.querySelector<HTMLInputElement>("[data-pj-name]")?.value.trim();
+  if (name) out.name = name;
+  const policy: Partial<TaskPolicy> = {};
+  host.querySelectorAll<HTMLSelectElement>("[data-pj-role]").forEach((el) => { if (el.value) (out.roles ??= {})[el.dataset.pjRole as TaskRole] = el.value; });
+  host.querySelectorAll<HTMLSelectElement>("[data-pj-policy]").forEach((el) => { if (el.value) Object.assign(policy, { [el.dataset.pjPolicy!]: el.value }); });
+  host.querySelectorAll<HTMLSelectElement>("[data-pj-yes]").forEach((el) => {
+    if (!el.value) return;
+    const on = el.value === "true";
+    const key = el.dataset.pjYes!;
+    if (key === "worktree" || key === "memory") out[key] = on;
+    else Object.assign(policy, { [key]: on });
+  });
+  if (Object.keys(policy).length) out.policy = policy;
+  return out;
+}
+
+/** Saves on top of what is stored now: the settings window may have changed other things. */
+export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null): Promise<TaskSettings> {
+  const { settings } = await api.state();
+  const projects = { ...settings.projects };
+  if (next) projects[dir] = next;
+  else delete projects[dir];
+  const saved = await api.saveSettings({ ...settings, projects });
+  showToast(t("task.set.saved"), "ok", { ms: 1500 });
+  return saved;
+}
+export { settingsFor };

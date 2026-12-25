@@ -4,7 +4,7 @@ import type { TaskView } from "../../electron/tasks/service";
 import type { TaskUsage } from "../../electron/tasks/usage";
 import { groupUsage, totalTokens, type TaskSettings, type UsageGroupBy, type UsageRow } from "../shared/task-core.js";
 import { t } from "./i18n.js";
-import { agentName, esc, shortPath } from "./tasks-format.js";
+import { agentName, esc } from "./tasks-format.js";
 
 const GROUPS: UsageGroupBy[] = ["rootId", "taskId", "model", "agent", "profileId", "role", "phase", "project", "day"];
 const PERIODS = [7, 30, 0];
@@ -17,7 +17,12 @@ export function mountUsageView(deps: {
   tasks: () => TaskView[];
   settings: () => TaskSettings | null;
   limits: () => Array<{ label: string; left: number; reset?: string }>;
+  /** The project the user is in, "" for all, and what a project is called. */
+  project: () => string;
+  projectName: (dir: string) => string;
 }) {
+  /** null: as the project on screen. */
+  let only: string | null = null;
   let by: UsageGroupBy = "rootId";
   let days = 30;
   let data: Promise<TaskUsage> | null = null;
@@ -36,22 +41,29 @@ export function mountUsageView(deps: {
     if (by === "profileId") return deps.settings()?.profiles.find((p) => p.id === key)?.label ?? key;
     if (by === "role") return t(`task.role.${key}`);
     if (by === "phase") return t(`task.use.phase.${key}`);
-    if (by === "project") return shortPath(key);
+    if (by === "project") return deps.projectName(key);
     if (by === "model") return key.replace(/^\w+:/, "");
     return key;
   }
 
   function inPeriod(rows: UsageRow[]): UsageRow[] {
     if (!days) return rows;
-    const from = new Date(Date.now() - (days - 1) * 86_400_000);
-    const key = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
-    return rows.filter((r) => r.day >= key);
+    return rows.filter((r) => r.day >= dayBefore(days - 1));
   }
+  function dayBefore(n: number): string {
+    const from = new Date(Date.now() - n * 86_400_000);
+    return `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
+  }
+  let sum: number | null = null;
+  let sumAt = 0;
+  const weekOf = (u: TaskUsage): number => u.rows.filter((r) => r.day >= dayBefore(6)).reduce((n, r) => n + totalTokens(r), 0);
 
   async function render(host: HTMLElement): Promise<void> {
     host.innerHTML = `<p class="tk-hint">…</p>`;
     const u = await load();
-    const rows = inPeriod(u.rows);
+    const dirs = [...new Set(u.rows.map((r) => r.project))];
+    const dir = only ?? deps.project();
+    const rows = inPeriod(u.rows).filter((r) => !dir || r.project === dir);
     const groups = groupUsage(rows, by);
     const max = Math.max(1, ...groups.map((g) => g.total));
     const total = rows.reduce((n, r) => n + totalTokens(r), 0);
@@ -69,6 +81,7 @@ export function mountUsageView(deps: {
       </div>
       <div class="tk-use-tools">
         <div class="ib-seg" role="radiogroup">${PERIODS.map((p) => `<button type="button" role="radio" aria-checked="${p === days}" class="${p === days ? "on" : ""}" data-days="${p}">${esc(t(`task.use.period.${p}`))}</button>`).join("")}</div>
+        <label class="tk-field tk-inline"><span>${esc(t("task.use.by.project"))}</span><select data-only><option value="">${esc(t("project.all"))}</option>${[...new Set([...dirs, ...(dir ? [dir] : [])])].map((p) => `<option value="${esc(p)}"${p === dir ? " selected" : ""}>${esc(deps.projectName(p))}</option>`).join("")}</select></label>
         <label class="tk-field tk-inline"><span>${esc(t("task.use.by"))}</span><select data-by>${GROUPS.map((g) => `<option value="${g}"${g === by ? " selected" : ""}>${esc(t(`task.use.by.${g}`))}</option>`).join("")}</select></label>
       </div>
       ${groups.length ? `
@@ -83,6 +96,10 @@ export function mountUsageView(deps: {
         void render(host);
       };
     });
+    host.querySelector<HTMLSelectElement>("[data-only]")!.onchange = (e) => {
+      only = (e.target as HTMLSelectElement).value;
+      void render(host);
+    };
     host.querySelector<HTMLSelectElement>("[data-by]")!.onchange = (e) => {
       by = (e.target as HTMLSelectElement).value as UsageGroupBy;
       void render(host);
@@ -90,7 +107,24 @@ export function mountUsageView(deps: {
   }
 
   return {
-    render: (host: HTMLElement) => void render(host),
+    render: (host: HTMLElement) => {
+      only = null;
+      void render(host);
+    },
+    /** All projects in two lines, for the overview. Drawn again when the records have been read. */
+    short(redraw: () => void): string {
+      const limits = deps.limits();
+      // The records grow all the time; for a number in passing once a minute is enough.
+      if (Date.now() - sumAt > 60_000) {
+        sumAt = Date.now();
+        void load().then((u) => { sum = weekOf(u); redraw(); }, () => undefined);
+      }
+      return `<section><h2>${esc(t("task.usage"))}</h2><p>${esc(sum === null ? "…" : t("project.week", { n: compact(sum) }))}</p>${limits.length ? `<ul class="pj-limits">${limits.map((l) => `<li><span>${esc(l.label)}</span><span class="tk-bar"><i style="width:${Math.max(0, Math.min(100, Math.round(l.left)))}%"></i></span><b>${esc(t("task.use.left", { n: String(Math.round(l.left)) }))}</b></li>`).join("")}</ul>` : `<p class="tk-hint">${esc(t("task.use.limitsNone"))}</p>`}<div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-do="usage">${esc(t("project.usageMore"))}</button></div></section>`;
+    },
+    async tokensOfProject(dir: string): Promise<number | null> {
+      const rows = (await load()).rows.filter((r) => r.project === dir && r.day >= dayBefore(29));
+      return rows.length ? rows.reduce((n, r) => n + totalTokens(r), 0) : null;
+    },
     /** Task events come in bursts; reading the records again every 10 s is enough. */
     invalidate: () => {
       if (Date.now() - loadedAt > 10_000) data = null;

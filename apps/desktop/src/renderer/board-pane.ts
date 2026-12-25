@@ -717,6 +717,12 @@ export type BoardPane = {
   syncBroadcastUi: (active: boolean, memberTabIds: Iterable<string>) => void;
   /** Redraw soft links (e.g. after terminal cwd changes). */
   refreshLinks: () => void;
+  /**
+   * Show only the cards of one project. The others stay where they are, keep
+   * their size and go on running; each project keeps its own view of the board.
+   */
+  setScope: (key: string, shown: (card: BoardCard) => boolean) => void;
+  isShown: (cardId: string) => boolean;
 };
 
 function uid(prefix: string): string {
@@ -2165,6 +2171,7 @@ export function createBoardPane(
   }
 
   function updateLinks(): void {
+    const cards = shownCards();
     // Only paint where cards (and so links) are — a world-sized SVG layer is
     // what blew Chromium's tile memory when zooming on big boards.
     const ext = contentExtents();
@@ -2305,12 +2312,61 @@ export function createBoardPane(
     }, 180);
   }
 
+  /** Cards of other projects (setScope). */
+  const elsewhere = new Set<string>();
+  const shownCards = (): BoardCard[] => (elsewhere.size ? cards.filter((c) => !elsewhere.has(c.id)) : cards);
+  let scopeKey: string | null = null;
+  const CAMERAS_KEY = "drift.board.cameras";
+  const cameras = ((): Record<string, { x: number; y: number; zoom: number }> => {
+    try {
+      return JSON.parse(localStorage.getItem(CAMERAS_KEY) ?? "{}") ?? {};
+    } catch {
+      return {};
+    }
+  })();
+  function keepCamera(): void {
+    if (scopeKey === null) return;
+    cameras[scopeKey] = { ...camera };
+    try {
+      localStorage.setItem(CAMERAS_KEY, JSON.stringify(cameras));
+    } catch {
+      /* no storage */
+    }
+  }
+  function setScope(key: string, shown: (card: BoardCard) => boolean): void {
+    const next = new Set(cards.filter((c) => !shown(c)).map((c) => c.id));
+    const moved = key !== scopeKey;
+    if (!moved && next.size === elsewhere.size && [...next].every((id) => elsewhere.has(id))) return;
+    if (moved) keepCamera();
+    elsewhere.clear();
+    for (const id of next) elsewhere.add(id);
+    for (const [id, el] of cardEls) {
+      el.classList.toggle("is-elsewhere", next.has(id));
+      el.inert = next.has(id);
+    }
+    if (focus && next.has(focus.cardId)) setFocus(null);
+    const first = scopeKey === null;
+    scopeKey = key;
+    const kept = cameras[key];
+    // At launch the board's own saved view counts.
+    if (moved && !first) {
+      if (kept && Number.isFinite(kept.x + kept.y + kept.zoom)) {
+        Object.assign(camera, { x: kept.x, y: kept.y, zoom: kept.zoom });
+        applyCamera(true);
+      } else if (shownCards().length) fitAll();
+    }
+    updateLinks();
+    markMinimapDirty();
+    updateMinimap();
+  }
+
   function contentExtents(): {
     minX: number;
     minY: number;
     maxX: number;
     maxY: number;
   } | null {
+    const cards = shownCards();
     if (cards.length === 0) return null;
     let minX = Infinity;
     let minY = Infinity;
@@ -2475,6 +2531,7 @@ export function createBoardPane(
   }
 
   function rebuildMinimapCards(): void {
+    const cards = shownCards();
     const { scale, ox, oy } = mapLayout();
     minimapWorld.innerHTML = "";
 
@@ -2644,6 +2701,7 @@ export function createBoardPane(
       tileCardIds = new Set(opts.ids);
     }
     if (opts?.keepView !== undefined) tileKeepView = opts.keepView;
+    const cards = shownCards();
     const tiles = cards.filter((c): c is PtyBoardCard => {
       if (!isPtyExpanded(c)) return false;
       if (tileCardIds && tileCardIds.size > 0) return tileCardIds.has(c.id);
@@ -2798,6 +2856,7 @@ export function createBoardPane(
    * everything else (memos, unlinked files/web…) in linked groups.
    */
   function arrangeCards(): void {
+    const cards = shownCards();
     if (cards.length === 0) return;
 
     setViewLocked(false);
@@ -3301,6 +3360,7 @@ export function createBoardPane(
   function focusNeighbor(
     dir: "left" | "right" | "up" | "down"
   ): boolean {
+    const cards = shownCards();
     if (cards.length === 0) return false;
     const current = focus
       ? cards.find((c) => c.id === focus!.cardId)
@@ -10256,6 +10316,8 @@ export function createBoardPane(
       updateLinks();
       schedulePersist();
     },
+    setScope,
+    isShown: (cardId) => !elsewhere.has(cardId),
     refreshLinks() {
       const pairIds = cwdPairIds(focus?.cardId);
       for (const [id, el] of cardEls) {

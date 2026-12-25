@@ -1,0 +1,179 @@
+/**
+ * Follows the sessions of tasks through the files their CLIs write anyway. Only
+ * what was added since the last look is read, and only when something says that
+ * there is news: a hook, or (Codex has none while it works) the size of its log.
+ */
+import { open, stat } from "node:fs/promises";
+import { liveOf, type ActivityLog, type Live, type Step } from "../../src/shared/activity";
+import type { TaskSession } from "../../src/shared/task-core";
+import { createStepReader, rec, type Row, type StepReader } from "./steps";
+import { sessionFiles } from "./usage";
+
+/** How much of a long record is read the first time. */
+const FIRST_BYTES = 1024 * 1024;
+const NEWS_MS = 300;
+const WATCH_MS = 2000;
+const KEEP = 60;
+
+type Follow = { file: string; at: number; rest: Buffer; reader: StepReader; busy: Promise<void>; used: number };
+type Subject = { sessions: TaskSession[]; working: boolean };
+
+export type ActivityDeps = {
+  subject: (taskId: string) => Subject | null;
+  changed: (taskId: string, live: Live) => void;
+  files?: (s: TaskSession) => string[];
+  now?: () => number;
+};
+
+const readable = (s: TaskSession): boolean => !s.remote && (s.agent === "claude" || s.agent === "codex");
+
+export function createActivity(deps: ActivityDeps) {
+  const now = deps.now ?? Date.now;
+  const files = deps.files ?? sessionFiles;
+  const follows = new Map<string, Follow>();
+  /** Tool calls told by hooks, of CLIs that keep no record Drift can read. */
+  const told = new Map<string, Step[]>();
+  const live = new Map<string, Live>();
+  const news = new Map<string, NodeJS.Timeout>();
+  const watched = new Set<string>();
+  let timer: NodeJS.Timeout | null = null;
+
+  const keyOf = (s: TaskSession): string => `${s.agent}|${s.configDir ?? ""}|${s.sessionId}`;
+
+  function follow(s: TaskSession): Follow | null {
+    const key = keyOf(s);
+    const known = follows.get(key);
+    if (known) {
+      known.used = now();
+      return known;
+    }
+    const file = files(s)[0];
+    if (!file) return null;
+    const f: Follow = { file, at: -1, rest: Buffer.alloc(0), reader: createStepReader(s.agent === "codex"), busy: Promise.resolve(), used: now() };
+    follows.set(key, f);
+    if (follows.size > KEEP) {
+      const oldest = [...follows].sort((a, b) => a[1].used - b[1].used)[0]!;
+      follows.delete(oldest[0]);
+    }
+    return f;
+  }
+
+  async function more(f: Follow): Promise<void> {
+    const { size } = await stat(f.file);
+    if (f.at >= 0 && size <= f.at) return;
+    const from = f.at < 0 ? Math.max(0, size - FIRST_BYTES) : f.at;
+    const cut = f.at < 0 && from > 0;
+    const fh = await open(f.file, "r");
+    let buf: Buffer;
+    try {
+      buf = Buffer.alloc(size - from);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, from);
+      buf = buf.subarray(0, bytesRead);
+    } finally {
+      await fh.close();
+    }
+    f.at = from + buf.length;
+    let data = Buffer.concat([f.rest, buf]);
+    if (cut) data = data.subarray(data.indexOf(10) + 1);
+    // The last line may be half written; it waits for its end, bytes and all.
+    const last = data.lastIndexOf(10) + 1;
+    f.rest = Buffer.from(data.subarray(last));
+    const rows: Row[] = [];
+    for (const line of data.toString("utf8", 0, last).split("\n")) {
+      if (!line.trim()) continue;
+      try {
+        rows.push(rec(JSON.parse(line)));
+      } catch {
+        /* not a record */
+      }
+    }
+    f.reader.push(rows);
+  }
+  const catchUp = (f: Follow): Promise<void> => (f.busy = f.busy.then(() => more(f)).catch(() => undefined));
+
+  function tell(taskId: string, next: Live | undefined): void {
+    if (!next || JSON.stringify(live.get(taskId)) === JSON.stringify(next)) return;
+    live.set(taskId, next);
+    deps.changed(taskId, next);
+  }
+
+  async function look(taskId: string): Promise<void> {
+    const s = deps.subject(taskId)?.sessions.at(-1);
+    if (!s || !readable(s) || !s.sessionId) return;
+    const f = follow(s);
+    if (!f) return;
+    await catchUp(f);
+    tell(taskId, liveOf(f.reader.steps(), f.reader.plan()));
+  }
+
+  /** Something happened in the task's session. Many calls in a row are one look. */
+  function poke(taskId: string): void {
+    if (news.has(taskId)) return;
+    const h = setTimeout(() => {
+      news.delete(taskId);
+      void look(taskId);
+    }, NEWS_MS);
+    h.unref?.();
+    news.set(taskId, h);
+  }
+
+  /** The task changed: is its Codex at work, so that its log has to be watched? */
+  function noteTask(taskId: string): void {
+    const t = deps.subject(taskId);
+    const s = t?.sessions.at(-1);
+    if (t?.working && s?.agent === "codex" && !s.remote) watched.add(taskId);
+    else if (watched.delete(taskId)) poke(taskId);
+    if (watched.size && !timer) {
+      timer = setInterval(() => watched.forEach((id) => void look(id)), WATCH_MS);
+      timer.unref?.();
+    } else if (!watched.size && timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  }
+
+  return {
+    poke,
+    noteTask,
+    /** A call a hook told of, for a CLI without a readable record. */
+    noteCall(taskId: string, call: { tool: string; text: string; out?: string }): void {
+      const s = deps.subject(taskId)?.sessions.at(-1);
+      if (!s || readable(s)) return;
+      const list = told.get(taskId) ?? [];
+      list.push({ kind: "tool", tool: call.tool, text: call.text.slice(0, 300), at: now(), ...(call.out ? { out: call.out.slice(0, 1600) } : {}) });
+      if (list.length > 200) list.shift();
+      told.set(taskId, list);
+      tell(taskId, liveOf(list, []));
+    },
+    live: (): Record<string, Live> => Object.fromEntries(live),
+    /** Everything known of a task's sessions, oldest first. */
+    async log(taskId: string): Promise<ActivityLog> {
+      const all = deps.subject(taskId)?.sessions ?? [];
+      const out: ActivityLog = { steps: [], plan: [], source: "none" };
+      const seen = new Set<string>();
+      for (const s of all) {
+        if (!readable(s) || !s.sessionId || seen.has(keyOf(s))) continue;
+        seen.add(keyOf(s));
+        const f = follow(s);
+        if (!f) continue;
+        await catchUp(f);
+        out.steps.push(...f.reader.steps());
+        out.plan = f.reader.plan();
+        out.source = "log";
+      }
+      const calls = told.get(taskId);
+      if (calls) {
+        out.steps = [...out.steps, ...calls].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+        if (out.source === "none") out.source = "calls";
+      }
+      return { ...out, steps: out.steps.slice(-600) };
+    },
+    dispose(): void {
+      if (timer) clearInterval(timer);
+      timer = null;
+      news.forEach((h) => clearTimeout(h));
+      news.clear();
+    },
+  };
+}
+export type Activity = ReturnType<typeof createActivity>;

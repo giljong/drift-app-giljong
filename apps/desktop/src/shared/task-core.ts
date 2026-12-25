@@ -116,6 +116,19 @@ export type TaskSettings = {
   maxParallel: number;
   /** Give the AI what earlier tasks noted about the project. */
   memory: boolean;
+  /** Folder → what is different there. A project the user added has an entry, even an empty one. */
+  projects: Record<string, ProjectSettings>;
+};
+
+/** What a project does differently from the general settings. Missing = as everywhere. */
+export type ProjectSettings = {
+  /** Shown instead of the folder's name. */
+  name?: string;
+  roles?: Partial<Record<TaskRole, string>>;
+  policy?: Partial<TaskPolicy>;
+  /** New tasks work in a git worktree of their own. */
+  worktree?: boolean;
+  memory?: boolean;
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
@@ -424,8 +437,16 @@ export type Task = {
   startedAt?: number;
   finishedAt?: number;
   archived?: boolean;
-  /** The user started it although another task works in the same folder. */
+  /** While `queued`: the tasks it waits for (reason in `statusReason`). */
+  heldBy?: string[];
+  /** While it waits for its folder: a git worktree of its own is possible. */
+  canSplit?: boolean;
+  /** The user started it although another task works in the same folder or files. Used up at the start. */
   force?: boolean;
+  /** The user started it above the number of parallel AIs. Used up at the start. */
+  overSlots?: boolean;
+  /** The user moved it to the front of the queue (epoch ms). */
+  first?: number;
 };
 
 /** Working tree at one moment. `files`: path → content id for dirty files. */
@@ -746,12 +767,12 @@ export function conflicts(a: Task, b: Task): boolean {
  * One root task at a time per folder: their edits and QA snapshots would mix.
  * (A task can run in its own worktree, or the user can start it anyway.)
  */
-function folderBusy(t: Task, tasks: Task[], starting: Task[]): boolean {
-  if (t.role !== "lead" || t.force || (t.workspace === "worktree" && !t.worktree)) return false;
+function folderBusy(t: Task, tasks: Task[], starting: Task[]): Task[] {
+  if (t.role !== "lead" || t.force || (t.workspace === "worktree" && !t.worktree)) return [];
   const active = (o: Task) =>
     o.status === "running" || o.status === "delegated" || o.status === "checking" ||
     (o.status === "waiting" && o.waitingFor === "approval");
-  return [...tasks.filter(active), ...starting].some(
+  return [...new Set([...tasks.filter(active), ...starting])].filter(
     (o) => o.role === "lead" && o.id !== t.id && samePath(o.projectDir, t.projectDir)
   );
 }
@@ -762,16 +783,22 @@ export type StartDecision = {
   blocked: Array<{ id: string; by: string }>;
   /** Ready, but held back (task id → why). */
   held: Record<string, "slots" | "deps" | "files">;
+  /** Held task → the tasks it waits for. */
+  by: Record<string, string[]>;
 };
 
 /** Which queued tasks may start now. */
 export function decideStarts(tasks: Task[], maxParallel: number): StartDecision {
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const active = tasks.filter((t) => holdsSlot(t));
-  const out: StartDecision = { start: [], blocked: [], held: {} };
+  const out: StartDecision = { start: [], blocked: [], held: {}, by: {} };
   let slots = Math.max(1, maxParallel) - active.length;
   const running = [...active];
-  const queued = tasks.filter((t) => t.status === "queued").sort((a, b) => a.createdAt - b.createdAt);
+  const queued = tasks.filter((t) => t.status === "queued").sort((a, b) => (b.first ?? 0) - (a.first ?? 0) || a.createdAt - b.createdAt);
+  const hold = (t: Task, why: StartDecision["held"][string], by: Task[]): void => {
+    out.held[t.id] = why;
+    out.by[t.id] = by.map((o) => o.id);
+  };
   for (const t of queued) {
     const deps = t.dependsOn.map((d) => byId.get(d)).filter((d): d is Task => Boolean(d));
     const dead = deps.find((d) => d.status === "failed" || d.status === "cancelled" || d.status === "blocked");
@@ -780,15 +807,16 @@ export function decideStarts(tasks: Task[], maxParallel: number): StartDecision 
       continue;
     }
     if (deps.some((d) => d.status !== "done")) {
-      out.held[t.id] = "deps";
+      hold(t, "deps", deps.filter((d) => d.status !== "done"));
       continue;
     }
-    if (folderBusy(t, tasks, running) || running.some((r) => conflicts(r, t))) {
-      out.held[t.id] = "files";
+    const busy = [...new Set([...folderBusy(t, tasks, running), ...(t.force ? [] : running.filter((r) => conflicts(r, t)))])];
+    if (busy.length) {
+      hold(t, "files", busy);
       continue;
     }
-    if (slots <= 0) {
-      out.held[t.id] = "slots";
+    if (slots <= 0 && !t.overSlots) {
+      hold(t, "slots", running);
       continue;
     }
     slots--;
@@ -914,7 +942,37 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),
     memory: o.memory !== false,
+    projects: normalizeProjects(o.projects, has),
   };
+}
+
+function normalizeProjects(raw: unknown, has: (id: unknown) => id is string): TaskSettings["projects"] {
+  const out: TaskSettings["projects"] = {};
+  for (const [dir, v] of Object.entries(raw && typeof raw === "object" ? raw : {}).slice(0, 200)) {
+    if (!dir.trim() || dir.length > 1000) continue;
+    const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+    const p: ProjectSettings = {};
+    const name = cleanText(x.name, 60);
+    if (name) p.name = name;
+    const roles = (x.roles && typeof x.roles === "object" ? x.roles : {}) as Record<string, unknown>;
+    for (const r of TASK_ROLES) if (has(roles[r]) || roles[r] === AUTO_PROFILE) (p.roles ??= {})[r] = roles[r] as string;
+    const given = (x.policy && typeof x.policy === "object" ? x.policy : {}) as Record<string, unknown>;
+    // Only what was set here: the rest keeps following the general settings.
+    const clean = normalizePolicy(given) as Record<string, unknown>;
+    const own = Object.fromEntries(Object.keys(DEFAULT_POLICY).filter((k) => given[k] !== undefined && given[k] === clean[k]).map((k) => [k, clean[k]]));
+    if (Object.keys(own).length) p.policy = own as Partial<TaskPolicy>;
+    if (typeof x.worktree === "boolean") p.worktree = x.worktree;
+    if (typeof x.memory === "boolean") p.memory = x.memory;
+    out[dir] = p;
+  }
+  return out;
+}
+
+/** The settings that count in a project: the general ones with what the project sets itself. */
+export function settingsFor(s: TaskSettings, dir: string): TaskSettings {
+  const p = s.projects[dir];
+  if (!p) return s;
+  return { ...s, roles: { ...s.roles, ...p.roles }, policy: { ...s.policy, ...p.policy }, memory: p.memory ?? s.memory };
 }
 
 export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {

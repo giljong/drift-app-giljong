@@ -18,6 +18,10 @@ import {
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
+import type { TaskChanges } from "../tasks/git-tree";
+import { liveOf, type ActivityLog } from "../../src/shared/activity";
+import { projectsOf } from "../../src/shared/task-waits";
+import { flowOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
 export type Pill = { text: string; tone: Tone };
 export type Block =
@@ -40,11 +44,24 @@ export type TaskRow = {
   updatedAt: number; workedMs: number; workingSince: number; finished: boolean; archived: boolean; team: string;
   /** Where it stands for the user (src/shared/task-views.ts). */
   stage: Stage; qa?: Pill; files: number;
+  /** What an AI of it does right now; "" when nothing is known. */
+  live: string;
 };
-export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string };
+export type ProjectRow = { dir: string; name: string; path: string; need: number; working: number; waiting: number; live: string; last: string };
+export type FlowView = {
+  /** Newest first. */
+  items: Array<{ key: string; at: number; kind: FlowKind; who: string; title: string; body: string; md: boolean; diff: boolean; state: string; ms: number }>;
+  plan: Array<{ text: string; state: string }>; said: string; now: string; at: number;
+  /** Why there is less to see than expected. */
+  note: string;
+};
+export type WaitInfo = { line: string; hint: string; by: Array<{ id: string; title: string; sub: string; pill: Pill }> };
+export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string; /** What it does, said next to the button. */ hint: string };
 export type TaskDetail = {
   id: string; rootId: string; parent: { id: string; title: string } | null; title: string; status: Pill; who: string; session: string;
   workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
+  /** What it waits for, when that is not the user. */
+  wait: WaitInfo | null; live: string; plan: string;
   handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; /** The computer can show the task's web page on the phone. */ preview: boolean; sections: Section[];
 };
 
@@ -75,9 +92,13 @@ export function decisionView(d: Decision): DecisionView {
   };
 }
 
+const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
+
 export function createView(state: () => TasksState) {
   const family = (s: TasksState, rootId: string): TaskView[] => s.tasks.filter((x) => x.rootId === rootId);
   const profile = (s: TasksState, x: Pick<TaskView, "profileId" | "agent">): string => s.settings.profiles.find((p) => p.id === x.profileId)?.label ?? agentName(x.agent);
+  const nameOfProject = (s: TasksState, dir: string): string => s.settings.projects[dir]?.name || base(dir);
+  const live = (s: TasksState, x: TaskView): string => liveLine(asTask(x), s.live[x.id]).slice(0, 200);
   const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = statusOf(asTask(x), root); return { text, tone }; };
 
   function row(s: TasksState, x: TaskView): TaskRow {
@@ -87,11 +108,13 @@ export function createView(state: () => TasksState) {
     // Whoever waits for the user speaks for the whole.
     const says = isFinished(x.status) && x.status !== "failed" ? x : (all.find((k) => needsUser(asTask(k))) ?? x);
     const st = statusOf(asTask(says), x);
+    const held = waitView(asTask(says), s.tasks.map(asTask));
+    const doing = all.find((k) => k.session === "working" && live(s, k));
     const last = x.qa.at(-1);
     const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
     return {
-      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain(st.note.split("\n")[0]!).slice(0, 200), who: profile(s, x),
-      folder: homeOf(x), project: base(homeOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
+      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? st.note).split("\n")[0]!).slice(0, 200), live: doing ? live(s, doing) : "", who: profile(s, x),
+      folder: homeOf(x), project: nameOfProject(s, homeOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
       finished: isFinished(x.status), archived: Boolean(x.archived), team: x.origin?.kind === "team" ? x.origin.channel : "",
@@ -126,16 +149,16 @@ export function createView(state: () => TasksState) {
   }
   const roundTitle = (r: QaRound): string => `${t("task.qa.round", { n: String(r.n) })} · ${t(`task.verdict.${r.verdict ?? "running"}`)}`;
 
-  function actions(x: TaskView, root: TaskView): ActionView[] {
+  function actions(s: TasksState, x: TaskView, root: TaskView): ActionView[] {
     const isRoot = x.id === x.rootId;
     const out: ActionView[] = [];
-    const add = (id: PhoneAction, tone: ActionView["tone"] = "", confirm = "", label = t(`task.act.${id}`)): void => { if (!out.some((a) => a.id === id)) out.push({ id, label, tone, confirm }); };
+    const add = (id: PhoneAction, tone: ActionView["tone"] = "", confirm = "", label = t(`task.act.${id}`), hint = tipOf(id)): void => { if (!out.some((a) => a.id === id)) out.push({ id, label, tone, confirm, hint }); };
     const live = !isFinished(root.status) || isRoot;
     if (live && x.hold) {
       if (x.hold.resetsAt && !x.hold.auto && x.hold.resetsAt > Date.now()) add("wait");
       add("resume", "", "", t("task.act.tryNow"));
     } else if (live && x.status === "paused") add("resume", "primary");
-    else if (live && x.status === "queued" && x.statusReason === "files") add("start", "primary");
+    else if (live && x.status === "queued") waitView(asTask(x), s.tasks.map(asTask))?.how.forEach((h, i) => add(h.id, i ? "" : "primary", h.confirm, h.label, h.detail));
     else if (live && x.waitingFor === "decision") {
       const failed = x.qa.at(-1)?.verdict === "fail";
       if (failed) add("fix", "primary");
@@ -164,6 +187,36 @@ export function createView(state: () => TasksState) {
   }
 
   return {
+    projects: (s: TasksState): ProjectRow[] =>
+      projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), Object.keys(s.settings.projects)).slice(0, 100).map((p) => {
+        const rs = p.roots as TaskView[];
+        const at = rs.map((r) => stageOf(asTask(r), family(s, r.id).map(asTask)));
+        const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working");
+        const done = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, b) => b.finishedAt! - a.finishedAt!)[0];
+        return {
+          dir: p.dir, name: nameOfProject(s, p.dir), path: shortPath(p.dir, 3),
+          need: at.filter((k) => k === "need").length, working: at.filter((k) => k === "working" || k === "checking").length, waiting: at.filter((k) => k === "waiting").length,
+          live: doing[0] ? `${[...new Set(doing.map((x) => profile(s, x)))].join(", ")} · ${isQaRole(doing[0].role) ? t(`task.role.${doing[0].role}`) : doing[0].title}` : "",
+          last: done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : "",
+        };
+      }),
+    /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */
+    activity(x: TaskView, log: ActivityLog): FlowView & { steps: Array<{ kind: string; text: string }> } {
+      const s = state();
+      const l = liveOf(log.steps, log.plan);
+      const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
+      return {
+        items: items.map((i) => ({ key: i.key, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").slice(0, 6000), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
+        plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
+        note: log.source === "none" && x.sessions.length ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
+        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${k.text}` : k.text })),
+      };
+    },
+    changes: (c: TaskChanges | { error: string }): Record<string, unknown> =>
+      "error" in c
+        ? { repo: false, files: [], note: t(c.error === "folder_gone" ? "task.reason.folder_gone" : "task.changes.noBase") }
+        : { repo: true, branch: c.branch, note: c.files.length ? t("task.changes.since", { n: String(c.files.length + c.more) }) : t("task.changes.none"), files: c.files.map((f) => ({ path: f.path, status: f.kind === "new" ? "A" : f.kind === "gone" ? "D" : "M", add: f.added ?? 0, del: f.removed ?? 0, note: f.before ? t("task.changes.before") : "" })) },
+    diffError: (error: string): string => t(`task.changes.error.${["no_before", "gone", "binary"].includes(error) ? error : "other"}`),
     rows: (s: TasksState): TaskRow[] => {
       const roots = s.tasks.filter((x) => x.id === x.rootId);
       const old = Date.now() - 60 * 86_400_000;
@@ -247,24 +300,28 @@ export function createView(state: () => TasksState) {
       const closed = x.status === "cancelled" || root.archived || (!isRoot && isFinished(root.status)) || (qa && root.status !== "checking");
       const mine = s.decisions.filter((d) => (isRoot ? d.rootId === x.id : d.taskId === x.id)).map(decisionView);
       const st = pillOf(x, root);
+      const all = s.tasks.map(asTask);
+      const w = waitView(asTask(x), all);
       return {
+        wait: w && { line: w.line, hint: w.hint, by: w.by.slice(0, 6).map((o) => ({ id: o.id, title: taskName(o), sub: live(s, o as TaskView) || profile(s, o as TaskView), pill: pillOf(o as TaskView, s.tasks.find((k) => k.id === o.rootId)) })) },
+        live: live(s, x), plan: planLine(s.live[x.id]),
         id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
         who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: t(`task.session.${x.session}`),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         // A reviewer is briefed by Drift only, so nobody steers its verdict.
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
-        actions: actions(x, root), decisions: mine,
+        actions: actions(s, x, root), decisions: mine,
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
         handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId).map(({ id: pid, label }) => ({ id: pid, label })),
         git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(root.preview)), sections,
       };
     },
 
-    usage(u: TaskUsage): Section[] {
+    usage(u: TaskUsage, project = ""): Section[] {
       const s = state();
       const from = new Date(Date.now() - 29 * 86_400_000);
       const day = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, "0")}-${String(from.getDate()).padStart(2, "0")}`;
-      const rows = u.rows.filter((r) => r.day >= day);
+      const rows = u.rows.filter((r) => r.day >= day && (!project || r.project === project));
       const usd = Object.values(u.estimatedUsd).reduce((a, b) => a + b, 0);
       const limits = s.settings.profiles.filter((p) => s.agents[p.agent] && p.runtime.kind === "local").map((p) => ({ p, a: s.accounts[accountKey(p)] })).filter((k) => k.a?.windows?.length);
       const name = (id: string): string => { const x = s.tasks.find((k) => k.id === id); return x ? `${id} ${x.title}` : id; };
@@ -274,9 +331,10 @@ export function createView(state: () => TasksState) {
           ? [{ t: "rows", items: limits.flatMap(({ p, a }) => a!.windows!.map((w) => ({ title: `${p.label} · ${w.name}`, side: `${Math.max(0, Math.round(100 - w.usedPercent))}%`, ...(w.resetsAt ? { sub: t("phone.reset", { time: clockTime(w.resetsAt) }) } : {}) }))) }]
           : [{ t: "hint", text: t("task.use.limitsNone") }] },
         { id: "tokens", title: `${t("task.use.tokens")} · ${t("task.use.period.30")}`, open: true, blocks: [
-          { t: "facts", rows: [[t("task.use.tokens"), compact(rows.reduce((n, r) => n + totalTokens(r), 0))], ...(usd > 0 ? [[t("task.use.estimate"), `≈ $${usd.toFixed(2)}`] as [string, string]] : [])] },
+          { t: "facts", rows: [[t("task.use.tokens"), compact(rows.reduce((n, r) => n + totalTokens(r), 0))], ...(usd > 0 && !project ? [[t("task.use.estimate"), `≈ $${usd.toFixed(2)}`] as [string, string]] : [])] },
           { t: "h", text: t("task.use.by.model") },
           { t: "rows", items: groupUsage(rows, "model").slice(0, 8).map((g) => ({ title: g.key.replace(/^\w+:/, ""), side: compact(g.total) })) },
+          ...(project ? [] : [{ t: "h", text: t("task.use.by.project") }, { t: "rows", items: groupUsage(rows, "project").slice(0, 20).map((g) => ({ title: nameOfProject(s, g.key), side: compact(g.total) })) }] as Block[]),
           { t: "h", text: t("task.use.by.rootId") },
           { t: "rows", items: groupUsage(rows, "rootId").slice(0, 20).map((g) => ({ title: name(g.key), side: compact(g.total) })) },
           ...(missing.length ? [{ t: "hint", text: t("task.use.missing", { list: missing.join(", ") }) } as Block] : []),

@@ -27,6 +27,7 @@ import { AUTO_PROFILE,
   type TaskPolicy,
   type TaskSettings,
   homeOf,
+  settingsFor,
 } from "../shared/task-core.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
@@ -41,10 +42,20 @@ import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
 import { openShareSheet } from "./tasks-share.js";
 import { mountUsageView } from "./tasks-usage.js";
 import { mountTaskViews } from "./tasks-views.js";
+import { mountProjectSide, type SessionRow } from "./tasks-home.js";
+import { mountProgress } from "./tasks-progress.js";
+import { liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
+import { folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
+import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
+import { stageOf } from "../shared/task-views.js";
+import type { Live } from "../shared/activity.js";
 import { showToast } from "./toast.js";
 
 const FOLDER_KEY = "drift.tasks.folder";
 const WIDTH_KEY = "drift.tasks.drawerWidth";
+const PROJECT_KEY = "drift.tasks.project";
+const TABS = ["info", "flow", "changes", "qa"] as const;
+type Tab = (typeof TABS)[number];
 
 /** `cwd` "-": a new folder for this task. */
 export type TaskSeed = { goal: string; cwd?: string; origin?: TaskOrigin; files?: Array<{ name: string; path: string }> };
@@ -60,7 +71,12 @@ export type TasksUi = {
   /** Session cards of finished or paused work are not reopened at launch. */
   shouldRestoreSession: (cardId: string) => boolean;
   /** Task made from this inbox entry, if any. */
-  linkedTo: (entryId: string) => { id: string; status: string } | null;
+  linkedTo: (entryId: string) => { id: string; status: string; dir: string } | null;
+  projects: () => ProjectSource;
+  /** Project of a task's card or of a session a task opened. */
+  projectOfCard: (cardId: string, taskId?: string) => string | null;
+  /** Project a folder lies in, worktrees of its tasks included. */
+  projectOfPath: (dir: string) => string | null;
   settings: () => TaskSettings | null;
   relabel: () => void;
   ready: Promise<void>;
@@ -99,6 +115,10 @@ export type TasksUiDeps = {
     findCard: (cardId: string) => { id: string } | undefined;
   };
   onChange: () => void;
+  /** The user went to another project ("" = all). */
+  onProject: (dir: string) => void;
+  sessions: (dir: string) => SessionRow[];
+  openSession: (dir: string, kind: "terminal" | "session") => void;
   onOpenDrawer: () => void;
   limits: () => Array<{ label: string; left: number; reset?: string }>;
 };
@@ -112,14 +132,25 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
   let sel: string | null = null;
-  let view: "task" | "usage" | "decisions" | "memory" = "task";
+  let view: "task" | "usage" | "decisions" | "memory" | "project" = "task";
+  const live = new Map<string, Live>();
+  const tabs = new Map<string, Tab>();
+  /** Folder of the project the user is in; "" = all. */
+  let project = "";
+  /** What was open in each project. */
+  const openIn = new Map<string, string | null>();
+  /** Folder chosen by hand while a project is selected. */
+  let other: string | null = null;
+  let leadPicked = false;
+  let setupOf = "";
   let drawerOpen = false;
   let active = false;
   let showArchived = false;
   let origin: TaskOrigin | undefined;
   let folder = "";
   let policy: Partial<TaskPolicy> = {};
-  let worktree = false;
+  /** null = as the project has it. */
+  let worktree: boolean | null = null;
   let kind: WorkKind | "" = "";
   let files: Array<{ name: string; path: string }> = [];
   const drafts = new Map<string, string>();
@@ -129,6 +160,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   try {
     folder = localStorage.getItem(FOLDER_KEY) ?? "";
+    project = localStorage.getItem(PROJECT_KEY) ?? "";
   } catch {
     /* no storage */
   }
@@ -146,6 +178,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const labelOf = (w: { profileId: string; agent: Task["agent"] }): string =>
     settings?.profiles.find((p) => p.id === w.profileId)?.label ?? agentName(w.agent);
   const profileLabel = (x: TaskView): string => labelOf(x);
+  const list_ = (): Task[] => [...tasks.values()] as Task[];
+  const inProject = (root: TaskView): boolean => !project || homeOf(root) === project;
+  const allProjects = () => projectsOf(roots() as Task[], Object.keys(settings?.projects ?? {}));
+  const projectName = (dir: string): string => settings?.projects[dir]?.name || folderName(dir);
+  /** Status with the task that is in the way named, where one is. */
+  const noted = (x: TaskView) => {
+    const s = statusOf(asTask(x), tasks.get(x.rootId));
+    const w = waitOf(asTask(x), list_());
+    return w ? { ...s, note: waitLine(w) } : s;
+  };
+  const liveOf = (x: TaskView): string => liveLine(x as Task, live.get(x.id));
 
   /** What is known about a profile's plan, in a few words. Nothing when nothing is known. */
   function useText(p: { agent: Task["agent"]; configDir?: string }): string {
@@ -229,7 +272,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     if (!settings) return;
     const keep = leadEl.value;
-    const base = settings.roles.lead ?? settings.defaultProfileId;
+    const effective = settingsFor(settings, cwd);
+    const base = effective.roles.lead ?? effective.defaultProfileId;
     leadEl.innerHTML =
       `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
       settings.profiles
@@ -237,9 +281,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         .map((p) => `<option value="${esc(p.id)}"${signedOut.includes(p.id) ? " disabled" : ""}>${esc([p.label, p.model, signedOut.includes(p.id) ? t("ai.state.out") : ""].filter(Boolean).join(" · "))}</option>`)
         .join("");
     const open = (id: string): boolean => [...leadEl.options].some((x) => x.value === id && !x.disabled);
-    leadEl.value = open(keep) ? keep : open(base) ? base : AUTO_PROFILE;
+    leadEl.value = leadPicked && open(keep) ? keep : open(base) ? base : AUTO_PROFILE;
     if (!leadEl.value && leadEl.options.length) leadEl.selectedIndex = 0;
-    const p = settings.policy;
+    const p = effective!.policy;
+    const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     q("[data-options-label]").textContent = [
       `${t("task.opt.qa")} ${t(`task.opt.qa.${policy.qa ?? p.qa}`)}`,
       `${t("task.opt.delegation")} ${t(`task.opt.delegation.${policy.delegation ?? p.delegation}`)}`,
@@ -254,7 +299,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
       <label class="tk-check"><input type="checkbox" data-opt-fix ${policy.autoFix ?? p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
       <label class="tk-check"><input type="checkbox" data-opt-confirm ${policy.confirmResult ?? p.confirmResult ? "checked" : ""}/>${esc(t("task.opt.confirmResult"))}</label>
-      <label class="tk-check"><input type="checkbox" data-opt-wt ${worktree ? "checked" : ""}/>${esc(t("task.opt.worktree"))}</label>`;
+      <label class="tk-check"><input type="checkbox" data-opt-wt ${wt ? "checked" : ""}/>${esc(t("task.opt.worktree"))}</label>`;
   }
 
   const growGoal = (): void => {
@@ -274,6 +319,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   deps.listHost.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
+    if (el === leadEl) leadPicked = true;
     if (name) policy = { ...policy, [name]: el.value };
     else if (el.matches("[data-opt-fix]")) policy = { ...policy, autoFix: (el as HTMLInputElement).checked };
     else if (el.matches("[data-opt-confirm]")) policy = { ...policy, confirmResult: (el as HTMLInputElement).checked };
@@ -288,7 +334,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
 
   /** "-" = the user wants no folder: Drift makes one for the task. */
-  const cwdNow = (): string => (folder === "-" ? "" : folder || deps.defaultFolder() || "");
+  const cwdNow = (): string => {
+    if (project) return other === "-" ? "" : (other ?? project);
+    return folder === "-" ? "" : folder || deps.defaultFolder() || "";
+  };
 
   function addFiles(list: Array<{ name: string; path: string }>): void {
     for (const f of list) if (f.path && !files.some((x) => x.path === f.path)) files.push({ name: f.name, path: f.path });
@@ -317,6 +366,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return picked;
   }
   function setFolder(next: string): void {
+    if (project) {
+      other = next === project ? null : next;
+      return;
+    }
     folder = next;
     try {
       localStorage.setItem(FOLDER_KEY, next);
@@ -332,7 +385,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const cwd = cwdNow();
     starting = true;
     startEl.disabled = true;
-    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && worktree, ...(takeOver ? { takeOver } : {}) });
+    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
     starting = false;
     if ("error" in r) {
       startEl.disabled = false;
@@ -344,14 +397,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       return;
     }
     if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
-    if (cwd) setFolder(cwd);
+    if (cwd && !project) setFolder(cwd);
+    other = null;
+    leadPicked = false;
     files = [];
     kind = "";
     goalEl.value = "";
     growGoal();
     origin = undefined;
     policy = {};
-    worktree = false;
+    worktree = null;
     renderComposer();
     open(r.id);
   }
@@ -362,31 +417,38 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const need = family(root.id).find((x) => needsUser(x));
     const shown = need && !isFinished(root.status) ? need : root;
     const asked = decisions.find((d) => d.rootId === root.id);
-    const reason = asked ? decisionLine(asked) : reasonText(asTask(shown));
+    const doing = isFinished(root.status) ? undefined : family(root.id).find((x) => x.session === "working" && liveOf(x));
+    const reason = asked ? decisionLine(asked) : shown === root && doing ? "" : noted(shown).note;
     return `
       <button type="button" class="tk-row${sel === root.id || (sel && tasks.get(sel)?.rootId === root.id) ? " on" : ""}" data-open="${esc(root.id)}">
         <span class="tk-row-top"><i class="tk-dot tk-${statusTone(asTask(shown))}"></i><b>${esc(root.title)}</b></span>
         <span class="tk-row-sub">
           <span class="tk-tone-${statusTone(asTask(shown))}">${esc(statusText(asTask(shown)))}</span>
           ${kids.length ? `<span>${esc(t("task.list.subs", { done: String(p.done), total: String(p.total) }))}</span>` : ""}
-          <span class="tk-row-path" title="${esc(root.projectDir)}">${esc(shortPath(root.projectDir))}</span>
+          ${project ? "" : `<span class="tk-row-path" title="${esc(homeOf(root))}">${esc(projectName(homeOf(root)))}</span>`}
         </span>
+        ${doing && !asked ? `<span class="tk-row-why tk-row-live">${esc(liveOf(doing))}</span>` : ""}
         ${reason && !isFinished(root.status) ? `<span class="tk-row-why">${esc(plain(reason))}</span>` : ""}
       </button>`;
   }
 
+  const here = (d: Decision): boolean => {
+    const r = tasks.get(d.rootId);
+    return !project || !r || homeOf(r) === project;
+  };
+
   function renderList(): void {
-    const all = roots();
-    const live = all.filter((r) => !r.archived);
-    const need = live.filter(familyNeedsUser);
-    const running = live.filter((r) => !need.includes(r) && !isFinished(r.status));
-    const ended = live.filter((r) => !need.includes(r) && isFinished(r.status));
+    const all = roots().filter(inProject);
+    const kept = all.filter((r) => !r.archived);
+    const need = kept.filter(familyNeedsUser);
+    const running = kept.filter((r) => !need.includes(r) && !isFinished(r.status));
+    const ended = kept.filter((r) => !need.includes(r) && isFinished(r.status));
     const archived = all.filter((r) => r.archived);
     const group = (label: string, list: TaskView[]) =>
       list.length ? `<h3 class="tk-group">${esc(label)}<span>${list.length}</span></h3>${list.map(rowHtml).join("")}` : "";
     const host = q("[data-list]");
     const top = host.scrollTop;
-    host.innerHTML = live.length || archived.length
+    host.innerHTML = kept.length || archived.length
       ? group(t("task.list.need"), need) +
         group(t("task.list.active"), running) +
         group(t("task.list.finished"), ended) +
@@ -397,8 +459,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     host.scrollTop = top;
     const open = q("[data-decisions]");
     open.classList.toggle("hidden", !decisions.length);
-    open.innerHTML = `<b>${esc(t("task.dec.title"))}</b><em>${decisions.length}</em>`;
-    deps.onBadge(need.length);
+    const away = project ? decisions.filter((d) => !here(d)).length : 0;
+    open.innerHTML = `<b>${esc(t("task.dec.title"))}</b>${away ? `<small>${esc(t("project.away", { n: String(away) }))}</small>` : ""}<em>${decisions.length}</em>`;
+    deps.onBadge(roots().filter((r) => !r.archived && familyNeedsUser(r)).length);
     views.render();
   }
 
@@ -426,7 +489,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.matches("[data-team]")) deps.openSettings();
   });
 
-  function showView(next: "usage" | "decisions" | "memory"): void {
+  function showView(next: "usage" | "decisions" | "memory" | "project"): void {
     view = next;
     drawerOpen = true;
     deps.onOpenDrawer();
@@ -450,9 +513,27 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   attachDrawerResize(deps.stageHost, d("[data-grip]"), WIDTH_KEY);
   const bodyEl = d("[data-body]");
   const sayEl = d<HTMLTextAreaElement>("[data-say-text]");
-  const usageView = mountUsageView({ api, tasks: () => [...tasks.values()], settings: () => settings, limits: deps.limits });
+  const usageView = mountUsageView({ api, tasks: () => [...tasks.values()], settings: () => settings, limits: deps.limits, project: () => project, projectName });
+  const progress = mountProgress({
+    api,
+    host: bodyEl,
+    task: (id) => tasks.get(id),
+    family,
+    nameOf: (x) => `${taskName(x)} · ${profileLabel(x as TaskView)}`,
+    live: (id) => live.get(id),
+    redraw: () => { if (view === "task" && drawerOpen && !held()) renderDrawer(); },
+    openFile: (f) => {
+      const x = sel ? tasks.get(sel) : undefined;
+      if (x) deps.openFile(`${x.worktree?.path ?? tasks.get(x.rootId)?.projectDir ?? x.cwd}/${f}`);
+    },
+  });
+  /** A redraw would close a list under the user's hand or drop the text they are marking. */
+  const held = (): boolean => {
+    const marked = window.getSelection();
+    return Boolean(document.activeElement?.matches("[data-handoff], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && bodyEl.contains(marked.anchorNode)));
+  };
 
-  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...roots().map(homeOf)])]);
+  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])]);
   memoryView.wire(bodyEl);
   wireOutputs(bodyEl, api, () => sel);
   const answers = wireDecisions(bodyEl, api, {
@@ -461,7 +542,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
 
   const btn = (action: TaskAction | string, cls = "ghost", label = t(`task.act.${action}`)): string =>
-    `<button type="button" class="${cls} tk-btn" data-act="${action}">${esc(label)}</button>`;
+    `<button type="button" class="${cls} tk-btn" data-act="${action}"${tip(action)}>${esc(label)}</button>`;
+  /** What will happen, before it does. */
+  const tip = (action: string): string => {
+    const s = t(`task.tip.${action}`);
+    return s === `task.tip.${action}` ? "" : ` title="${esc(s)}"`;
+  };
   const section = (title: string, html: string, key = "", openByDefault = true): string => {
     if (!html) return "";
     if (!key) return `<section class="tk-sec"><h3>${esc(title)}</h3>${html}</section>`;
@@ -475,10 +561,26 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       : "";
   const tone = (label: string, cls: string): string => `<span class="tk-pill tk-${cls}">${esc(label)}</span>`;
 
+  /** Why it does not go on, the task that is in the way, and only what would change that. */
+  function waitHtml(x: TaskView): string {
+    const w = waitView(asTask(x), list_());
+    if (!w) return "";
+    const why = waitOf(asTask(x), list_())!.why;
+    return `
+      <div class="tk-need tk-need-rest" role="status">
+        <b>${esc(statusText(asTask(x)))}</b><p>${esc(w.line)}</p>
+        ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" data-open="${esc(v.id)}"><i class="tk-dot tk-${s.tone}"></i><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
+        ${w.how.length ? `<ul class="tk-how">${w.how.map((h, i) => `<li>${btn(h.id, i ? "ghost" : "primary", h.label)}<span>${esc(h.detail)}</span></li>`).join("")}</ul>` : ""}
+        <p class="tk-hint">${esc(w.hint)}${why === "slots" ? ` <button type="button" class="tk-link" data-parallel>${esc(t("task.waitFor.slots.setting", { n: String(settings?.maxParallel ?? "") }))}</button>` : ""}</p>
+      </div>`;
+  }
+
   function needHtml(x: TaskView): string {
     const cards = decisionsFor(x.id);
     if (cards.length) return cards.map((d) => decisionHtml(d, { draft: answers.draftOf(d.id) })).join("");
-    const mine = needsUser(x) || x.hold || x.status === "paused" || (x.status === "queued" && x.statusReason === "files");
+    const wait = waitHtml(x);
+    if (wait) return wait;
+    const mine = needsUser(x) || x.hold || x.status === "paused";
     if (!mine || (x.id !== x.rootId && isFinished(tasks.get(x.rootId)?.status ?? "done"))) return "";
     const ask = x.waitingFor === "question" ? x.questions.filter((k) => k.to === "user" && !k.answer) : [];
     const actions =
@@ -486,9 +588,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ? `${handoffSelect(x, true)}${x.hold.resetsAt && !x.hold.auto && x.hold.resetsAt > Date.now() ? btn("wait") : ""}${btn("resume", "ghost", t("task.act.tryNow"))}`
         : x.status === "paused"
         ? btn("resume", "primary")
-        : x.status === "queued"
-          ? btn("start", "primary")
-          : x.waitingFor === "approval"
+        : x.waitingFor === "approval"
             ? btn("session", "primary")
             : x.waitingFor === "decision"
               ? [
@@ -516,6 +616,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <span class="tk-member-main">
           <b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>
           <small>${esc([isQaRole(x.role) ? "" : t(`task.role.${x.role}`), profileLabel(x), x.dependsOn.length ? t("task.meta.after", { ids: x.dependsOn.join(", ") }) : ""].filter(Boolean).join(" · "))}</small>
+          ${liveOf(x) ? `<small class="tv-live">${esc(liveOf(x))}</small>` : ""}
         </span>
         <span class="tk-member-side"><span class="tk-tone-${shownStatus(x).tone}">${esc(shownStatus(x).text)}</span><small>${esc(taskClock(asTask(x)))}</small></span>
       </button>`;
@@ -638,26 +739,44 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else found.delete(id);
   }
 
-  function detailHtml(x: TaskView): string {
+  const tabsOf = (x: TaskView): Tab[] => TABS.filter((k) => (k === "qa" ? x.id === x.rootId || isQaRole(x.role) : k !== "changes" || !isQaRole(x.role)));
+  const tabOf = (x: TaskView): Tab => {
+    const k = tabs.get(x.id) ?? "info";
+    return tabsOf(x).includes(k) ? k : "info";
+  };
+  function tabsHtml(x: TaskView): string {
+    const last = tasks.get(x.rootId)?.qa.at(-1);
+    const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
+    return `<div class="tk-tabs" role="tablist">${tabsOf(x).map((k) => `<button type="button" role="tab" aria-selected="${k === tabOf(x)}" class="${k === tabOf(x) ? "on" : ""}" data-tab="${k}">${esc(t(`task.tab.${k}`))}${k === "qa" && v ? `<i class="tk-dot tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}"></i>` : ""}</button>`).join("")}</div>`;
+  }
+
+  function tabHtml(x: TaskView): string {
     const root = tasks.get(x.rootId) ?? x;
+    switch (tabOf(x)) {
+      case "flow": return progress.flowHtml(x);
+      case "changes": return progress.changesHtml(x);
+      case "qa": return x.id === x.rootId
+        ? qaHtml(x) || `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`
+        : root.qa.length ? roundHtml(root, { ...root.qa.at(-1)!, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, true) : "";
+      default: return detailHtml(x);
+    }
+  }
+
+  function detailHtml(x: TaskView): string {
     const isRoot = x.id === x.rootId;
     const usd = x.sessions.reduce((n, s) => n + (s.costUsd ?? 0), 0);
-    const events = x.events
-      .map((e) => ({ at: e.at, text: eventText(e) }))
-      .filter((e) => e.text)
-      .reverse();
     const o = x.origin;
     const qs = x.questions.filter((k) => k.answer && k.answer !== "-");
     return `
       ${needHtml(x)}
       ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
+      ${progress.nowHtml(x)}
       ${section(t("task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
-      ${isRoot ? section(t("task.sec.qa"), qaHtml(x)) : ""}
-      ${isQaRole(x.role) && root.qa.length ? section(t("task.sec.qa"), roundHtml(root, { ...root.qa.at(-1)!, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, true)) : ""}
+      ${isRoot && x.qa.at(-1)?.verdict ? section(t("task.sec.qa"), qaLine(x)) : ""}
       ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
       ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
       ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.attachments?.length ? `<h4>${esc(t("task.sec.attachments"))}</h4><ul class="tk-files">${x.attachments.map((a) => `<li><button type="button" class="tk-link" data-attached="${esc(a.path)}">${esc(a.name)}</button></li>`).join("")}</ul>` : ""}${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
@@ -676,8 +795,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         </dl>`,
         `meta:${x.id}`,
         false
-      )}
-      ${section(t("task.sec.activity"), `<ol class="tk-events">${events.map((e) => `<li><time>${esc(when(e.at))}</time><span>${esc(e.text)}</span></li>`).join("")}</ol>`, `act:${x.id}`, false)}`;
+      )}`;
+  }
+
+  /** The last check in short; its own tab has all of it. */
+  function qaLine(x: TaskView): string {
+    const r = x.qa.at(-1)!;
+    const found = Object.values(r.results).reduce((n, k) => n + (k?.defects.length ?? 0), 0);
+    return `<p>${tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), found ? t("task.qa.found", { n: String(found) }) : r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
   }
 
   const when = clockTime;
@@ -707,7 +832,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ${(root?.kind ?? "dev") === "dev" ? btn("git") : ""}
         ${isRoot && isFinished(x.status) ? btn(x.archived ? "unarchive" : "archive") : ""}
         ${!isFinished(x.status) ? btn("cancel", "danger") : ""}
-      </div>`;
+      </div>
+      ${tabsHtml(x)}`;
   }
 
   let drawnFor = "";
@@ -717,13 +843,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const say = d<HTMLFormElement>("[data-say]");
     if (view !== "task") {
       say.classList.add("hidden");
-      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
+      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
       if (view === "decisions") {
         const top = bodyEl.scrollTop;
-        bodyEl.innerHTML = decisions.length ? decisions.map((d) => decisionHtml(d, { showTask: true, draft: answers.draftOf(d.id) })).join("") : `<p class="tk-hint">${esc(t("task.dec.empty"))}</p>`;
+        const cards = (ds: Decision[]): string => ds.map((d) => decisionHtml(d, { showTask: true, draft: answers.draftOf(d.id) })).join("");
+        // Of every project; the one the user is in comes first.
+        const groups = new Map<string, Decision[]>();
+        for (const d of [...decisions].sort((a, b) => Number(here(b)) - Number(here(a)))) {
+          const r = tasks.get(d.rootId);
+          const dir = r ? homeOf(r) : "";
+          groups.set(dir, [...(groups.get(dir) ?? []), d]);
+        }
+        bodyEl.innerHTML = decisions.length ? [...groups].map(([dir, ds]) => `${groups.size > 1 && dir ? `<h4 class="pj-group">${esc(projectName(dir))}</h4>` : ""}${cards(ds)}`).join("") : `<p class="tk-hint">${esc(t("task.dec.empty"))}</p>`;
         bodyEl.scrollTop = top;
       } else if (reset || drawnFor !== view) {
         if (view === "usage") usageView.render(bodyEl);
+        else if (view === "project") bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "";
         else memoryView.render(bodyEl, cwdNow() || undefined);
       }
       drawnFor = view;
@@ -737,7 +872,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     const top = reset || drawnFor !== x.id ? 0 : bodyEl.scrollTop;
     d("[data-head]").innerHTML = headHtml(x);
-    bodyEl.innerHTML = detailHtml(x);
+    if (reset || drawnFor !== x.id) progress.load(x.id, tabOf(x), true);
+    bodyEl.dataset.task = x.id;
+    bodyEl.innerHTML = tabHtml(x);
     bodyEl.scrollTop = top;
     // A reviewer is briefed by Drift only, so nobody steers its verdict.
     say.classList.toggle("hidden", isQaRole(x.role) || Boolean(x.archived));
@@ -828,18 +965,23 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (action === "board") return showOnBoard(id);
     if (action === "git") return deps.openGit(x.cwd);
     if (action === "share") return openShareSheet(x, () => renderDrawer());
+    if (START_HOW.includes(action as StartHow)) {
+      const how = waitView(asTask(x), list_())?.how.find((h) => h.id === action);
+      if (how?.confirm && !(await askFsConfirm({ title: how.label, body: how.confirm, okLabel: how.label, cancelLabel: t("files.dialogCancel") }))) return;
+    }
     if (action === "cancel") {
       const ok = await askFsConfirm({ title: t("task.cancelTitle"), body: t("task.cancelConfirm"), okLabel: t("task.cancelTitle"), cancelLabel: t("files.dialogCancel"), danger: true });
       if (!ok) return;
     }
     const r = await api.act(action as TaskAction, id);
     if ("error" in r) {
-      showToast(t("task.act.failed"), "error", { detail: r.error });
+      showToast(t("task.act.failed"), "error", { detail: r.error === "other_reason" ? t("task.how.changed") : r.error });
       return;
     }
     if (action === "session") {
       const card = (r as { cardId?: string }).cardId;
       if (card) {
+        goTo(x);
         views.show("board");
         deps.showSessionCard(card);
       }
@@ -864,6 +1006,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   deps.stageHost.addEventListener("change", (e) => {
     const el = e.target as HTMLSelectElement;
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
+    else if (view === "project" && el.closest("[data-body]")) {
+      void saveProject(api, setupOf, readProjectForm(bodyEl)).then((s) => {
+        settings = s;
+        renderComposer();
+        renderList();
+        d("[data-head] h2").textContent = t("project.settingsOf", { name: projectName(setupOf) });
+        deps.onChange();
+      });
+    }
   });
 
   function dropCards(rootId: string): void {
@@ -874,12 +1025,58 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
   }
 
+  /** Something of another project is put on the board: go there, so that it can be seen. */
+  function goTo(x: TaskView): void {
+    if (project && homeOf(tasks.get(x.rootId) ?? x) !== project) pickProject(homeOf(tasks.get(x.rootId) ?? x), true);
+  }
+
+  function pickProject(dir: string, keepOpen = false): void {
+    if (dir === project) return;
+    openIn.set(project, drawerOpen && view === "task" ? sel : null);
+    if (sel && sayEl.value) drafts.set(sel, sayEl.value);
+    project = dir;
+    other = null;
+    leadPicked = false;
+    worktree = null;
+    policy = {};
+    try {
+      localStorage.setItem(PROJECT_KEY, dir);
+    } catch {
+      /* no storage */
+    }
+    views.projectChanged();
+    if (!keepOpen) {
+      const before = openIn.get(dir);
+      if (before && tasks.has(before)) open(before);
+      else if (view === "task" || view === "project") close();
+      else renderDrawer(true);
+    }
+    renderComposer();
+    renderList();
+    deps.onProject(dir);
+  }
+
+  async function addProject(): Promise<void> {
+    const dir = await deps.pickFolder(project || undefined);
+    if (!dir) return;
+    if (!settings?.projects[dir]) settings = await saveProject(api, dir, settings?.projects[dir] ?? {});
+    pickProject(dir);
+  }
+
+  function setUp(dir: string): void {
+    setupOf = dir;
+    drawnFor = "";
+    deps.show();
+    showView("project");
+  }
+
   function showOnBoard(id: string): void {
     const x = tasks.get(id);
     if (!x) return;
     ensureCards(x.rootId, true);
     const card = deps.board.findTaskCard(id) ?? deps.board.findTaskCard(x.rootId);
     if (!card) return;
+    goTo(x);
     views.show("board");
     deps.board.focusCard(card.id);
   }
@@ -888,6 +1085,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button");
     if (!el) return;
     if (el.matches("[data-close]")) close();
+    else if (el.dataset.tab && sel) {
+      tabs.set(sel, el.dataset.tab as Tab);
+      renderDrawer(true);
+      d<HTMLElement>(`[data-head] [data-tab="${el.dataset.tab}"]`)?.focus();
+    } else if (el.matches("[data-parallel]")) deps.openSettings();
+    else if (el.matches("[data-pj-remove]")) void saveProject(api, setupOf, null).then((s) => {
+      settings = s;
+      if (project === setupOf) pickProject("");
+      else close();
+      deps.onChange();
+    });
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
@@ -957,7 +1165,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     roots,
     family,
     asTask,
-    status: (x) => statusOf(asTask(x), tasks.get(x.rootId)),
+    status: noted,
     who: profileLabel,
     decisions: () => decisions,
     decision: (d) => decisionHtml(d, { showTask: true, draft: viewAnswers.draftOf(d.id) }),
@@ -966,6 +1174,32 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         .filter((p) => p.runtime.kind === "local" && agents[p.agent])
         .map((p) => ({ id: p.id, label: [p.label, p.model].filter(Boolean).join(" · "), use: useText(p), out: signedOut.includes(p.id) })),
     tokens: (ids) => usageView.tokensOf(ids),
+    project: () => project,
+    projects: allProjects,
+    projectName,
+    pickProject: (dir) => pickProject(dir),
+    addProject: () => void addProject(),
+    side: (dir) => side.html(dir),
+    sideAction(what, arg) {
+      if (what === "decisions" || what === "memory" || what === "usage") showView(what);
+      else if (what === "settings") setUp(project);
+      else if (what === "git") deps.openGit(project);
+      else if (what === "terminal" || what === "session") {
+        views.show("board");
+        deps.openSession(project, what);
+      } else if (what === "card") {
+        views.show("board");
+        deps.showSessionCard(arg);
+      } else if (what === "task") open(arg);
+      else if (what === "web") void web("open", arg);
+      else if (what === "output") {
+        const cut = arg.indexOf("|");
+        void api.openOutput(arg.slice(0, cut), arg.slice(cut + 1)).then((ok) => { if (!ok) showToast(t("task.out.noOpen"), "error", { detail: arg.slice(cut + 1) }); });
+      }
+    },
+    usage: () => usageView.short(() => views.render()),
+    live: liveOf,
+    startBy: (x) => waitView(asTask(x), list_())?.how[0]?.id ?? "",
     selected: () => (drawerOpen && view === "task" ? sel : null),
     open: (id) => open(id),
     act: (action, id) => void act(action, id),
@@ -977,6 +1211,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       goalEl.setSelectionRange(goal.length, goal.length);
     },
   });
+  const side = mountProjectSide({ api, roots, family, settings: () => settings, sessions: deps.sessions, tokens: (dir) => usageView.tokensOfProject(dir), redraw: () => views.render() });
   // Next to an open drawer the views stay readable instead of running under it.
   const fitViews = (): void => {
     const w = deps.stageHost.classList.contains("open") && !deps.stageHost.classList.contains("hidden") ? deps.stageHost.offsetWidth + 10 : 0;
@@ -987,7 +1222,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   // ── board cards ───────────────────────────────────────────────────────
 
-  const shownStatus = (x: TaskView) => statusOf(x, tasks.get(x.rootId));
+  const shownStatus = noted;
 
   function renderCard(taskId: string, el: HTMLElement): void {
     const x = tasks.get(taskId);
@@ -1002,11 +1237,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const kids = isRoot ? children(x.id).filter((k) => !isQaRole(k.role) && k.status !== "cancelled") : [];
     const p = progressOf(asTask(x), kids.map(asTask));
     const last = isRoot ? x.qa.at(-1) : undefined;
-    const why = note.split("\n")[0]!;
+    const doing = liveOf(x);
+    const why = doing || note.split("\n")[0]!;
+    const plan = doing ? planLine(live.get(x.id)) : "";
     body.innerHTML = `
       <div class="task-card-top"><span class="tk-pill tk-${tn}">${esc(text)}</span><span class="task-card-who">${esc(`${t(`task.role.${x.role}`)} · ${profileLabel(x)}`)}</span><time>${esc(taskClock(asTask(x)))}</time></div>
-      <p class="task-card-why">${esc(plain(why))}</p>
+      <p class="task-card-why${doing ? " is-live" : ""}">${esc(plain(why))}</p>
       <div class="task-card-foot">
+        ${plan ? `<small>${esc(plan)}</small>` : ""}
         ${kids.length ? `<span class="tk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.done}"><i style="width:${Math.round((p.done / p.total) * 100)}%"></i></span><small>${p.done}/${p.total}</small>` : ""}
         ${last && last.verdict !== "skipped" ? [...last.carried, ...last.kinds].map((k) => { const v = last.carried.includes(k) ? "pass" : (last.results[k]?.verdict ?? (last.verdict ? "unverified" : "running")); return `<span class="tk-mini tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}">${esc(t(`task.role.qa-${k}`))} ${v === "pass" ? "✓" : v === "fail" ? "✕" : v === "running" ? "…" : "?"}</span>`; }).join("") : ""}
         ${x.sessions.length ? `<button type="button" class="ghost tk-btn" data-session>${esc(t("task.act.session"))}</button>` : ""}
@@ -1088,10 +1326,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         }, 5000);
       }
     }
+    owners = null;
     usageView.invalidate();
     renderList();
     // A redraw would close the list of AIs under the user's hand.
-    if (view === "usage" || view === "memory" || document.activeElement?.matches("[data-handoff], [data-out-compare]")) return deps.onChange();
+    if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-out-compare]")) return deps.onChange();
     // Nor may it take the field away someone is writing an answer in.
     const writing = document.activeElement?.closest<HTMLElement>("[data-dec-say]") ? document.activeElement.closest<HTMLElement>("[data-decision]")?.dataset.decision : undefined;
     renderDrawer();
@@ -1132,6 +1371,28 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }, 10_000);
 
   api.onChanged(apply);
+  // Steps of AIs come often: one look a second is as fast as anybody reads.
+  const stirred = new Set<string>();
+  let stirring = 0;
+  api.onLive((p) => {
+    live.set(p.id, p.live);
+    stirred.add(p.id);
+    stirring ||= window.setTimeout(() => {
+      stirring = 0;
+      for (const id of stirred) {
+        const x = tasks.get(id);
+        if (x) deps.board.refreshTask(id, cardTitle(x));
+      }
+      const x = sel && drawerOpen && view === "task" ? tasks.get(sel) : undefined;
+      if (x && family(x.rootId).some((k) => stirred.has(k.id))) {
+        const tab = tabOf(x);
+        if (tab !== "info" ? stirred.has(x.id) || tab === "changes" : live.get(x.id)?.plan && stirred.has(x.id)) progress.load(x.id, tab);
+        else if (tab === "info" && !held()) renderDrawer();
+      }
+      stirred.clear();
+      renderList();
+    }, 1000);
+  });
   api.onFocus((id) => {
     deps.show();
     open(id);
@@ -1144,15 +1405,35 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     signedOut = s.signedOut;
     accounts = s.accounts;
     decisions = s.decisions;
+    for (const [id, l] of Object.entries(s.live)) live.set(id, l);
+    if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], Object.keys(s.settings.projects)).some((p) => p.dir === project)) project = "";
     for (const x of s.tasks) {
       tasks.set(x.id, x);
       known.add(x.id);
     }
+    owners = null;
     renderComposer();
+    views.projectChanged();
     renderList();
     for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));
     deps.onChange();
   });
+
+  /** Session card → project, worked out again after every change. */
+  let owners: { cards: Map<string, string>; dirs: Array<[string, string]> } | null = null;
+  function ownersNow(): NonNullable<typeof owners> {
+    if (owners) return owners;
+    const cards = new Map<string, string>();
+    const dirs: Array<[string, string]> = allProjects().map((p) => [p.dir, p.dir]);
+    for (const x of tasks.values()) {
+      const dir = homeOf(tasks.get(x.rootId) ?? x);
+      for (const s of x.sessions) cards.set(s.cardId, dir);
+      if (x.worktree) dirs.push([x.worktree.path, dir]);
+    }
+    // The deepest folder wins: a project may lie inside another one.
+    owners = { cards, dirs: dirs.sort((a, b) => b[0].length - a[0].length) };
+    return owners;
+  }
 
   return {
     setActive(on) {
@@ -1165,6 +1446,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         signedOut = s.signedOut;
         settings = s.settings;
         accounts = s.accounts;
+        owners = null;
         renderComposer();
         views.render();
       });
@@ -1175,7 +1457,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       deps.show();
       goalEl.value = seed.goal;
       origin = seed.origin;
-      if (seed.cwd) setFolder(seed.cwd);
+      if (seed.cwd) {
+        // A task for another project than the one on screen goes there.
+        if (project && seed.cwd !== project && allProjects().some((p) => p.dir === seed.cwd)) pickProject(seed.cwd);
+        setFolder(seed.cwd);
+      }
       if (seed.files) files = seed.files;
       renderComposer();
       growGoal();
@@ -1196,8 +1482,23 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     },
     linkedTo(entryId) {
       const x = roots().find((r) => r.origin?.entryId === entryId && r.status !== "cancelled");
-      return x ? { id: x.id, status: statusText(asTask(x)) } : null;
+      return x ? { id: x.id, status: statusText(asTask(x)), dir: homeOf(x) } : null;
     },
+    projects: () => ({
+      rows: () => allProjects().map((p) => {
+        const at = p.roots.map((r) => stageOf(asTask(r as TaskView), family(r.id).map(asTask)));
+        return { id: p.dir, name: projectName(p.dir), path: p.dir, need: at.filter((k) => k === "need").length, live: at.filter((k) => k === "working" || k === "checking").length };
+      }),
+      current: () => project,
+      pick: (dir) => pickProject(dir),
+      add: () => void addProject(),
+      settings: setUp,
+    }),
+    projectOfCard(cardId, taskId) {
+      const x = taskId ? tasks.get(taskId) : undefined;
+      return x ? homeOf(tasks.get(x.rootId) ?? x) : (ownersNow().cards.get(cardId) ?? null);
+    },
+    projectOfPath: (dir) => ownersNow().dirs.find(([p]) => dir === p || dir.startsWith(`${p}/`) || dir.startsWith(`${p}\\`))?.[1] ?? null,
     settings: () => settings,
     relabel() {
       renderComposer();

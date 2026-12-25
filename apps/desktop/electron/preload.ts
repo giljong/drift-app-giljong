@@ -11,6 +11,8 @@ import type { Failure, SignIn, TeamChange, TeamView } from "./team/service";
 import type { ServerInfo } from "../src/shared/team-sync";
 import type { ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
+import type { TaskChanges } from "./tasks/git-tree";
+import type { ActivityLog, Live } from "../src/shared/activity";
 import type { TaskAgent, TaskSettings } from "../src/shared/task-core";
 import type {
   AppLocale,
@@ -1063,6 +1065,12 @@ export type TasksBridge = {
   /** `key` goes one way: it is stored encrypted and never comes back. */
   saveConnection: (connection: Connection, key?: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }>;
   removeConnection: (id: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> }>;
+  /** Files that differ since the task began, and the diff of one of them. */
+  changes: (id: string) => Promise<TaskChanges | { error: string }>;
+  changeDiff: (id: string, file: string) => Promise<{ diff: string; truncated: boolean } | { error: string }>;
+  /** Steps and checklist of a task's sessions, from what their CLIs recorded. */
+  activity: (id: string) => Promise<ActivityLog>;
+  onLive: (cb: (p: { id: string; live: Live }) => void) => () => void;
   usage: () => Promise<TaskUsage>;
   evidence: (id: string, file: string) => Promise<TaskEvidence>;
   reveal: (id: string, file: string) => Promise<boolean>;
@@ -1751,6 +1759,10 @@ const api: DesktopApi = {
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
     removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),
+    changes: (id) => ipcRenderer.invoke("tasks:changes", id),
+    changeDiff: (id, file) => ipcRenderer.invoke("tasks:change-diff", { id, file }),
+    activity: (id) => ipcRenderer.invoke("tasks:activity", id),
+    onLive: (cb) => subscribe("tasks:live", cb),
     usage: () => ipcRenderer.invoke("tasks:usage"),
     evidence: (id, file) => ipcRenderer.invoke("tasks:evidence", { id, file }),
     reveal: (id, file) => ipcRenderer.invoke("tasks:reveal", { id, file }),
