@@ -315,6 +315,8 @@ type ClaudeHostDeps = {
   /** One MCP message from a personal-workspace task session (electron/tasks). */
   /** Claude's PermissionRequest hook: resolves with the hook's reply, or null to leave it to the terminal. */
   askPermission?: (cardId: string, raw: unknown) => Promise<object | null>;
+  /** A task's session that was replaced or ended. */
+  runIsOver?: (run: string) => boolean;
   /** Calls of a session that runs on a connected AI service. */
   aiRelay?: (req: IncomingMessage, res: ServerResponse, token: string, rest: string, search: string) => Promise<void>;
   taskRpc?: (token: string, msg: Record<string, unknown>) => Promise<object | null>;
@@ -812,12 +814,16 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     };
   }
 
+  /** Which run of a task's card a hook comes from: one card may have had several. */
+  const runOf = (task?: TaskLaunch): string => task?.mcpUrl.split("/").pop() ?? "";
+  const runQuery = (task?: TaskLaunch): string => (task ? `?run=${encodeURIComponent(runOf(task))}` : "");
+
   function writeHookSettings(cardId: string, task?: TaskLaunch): string {
     const dir = ensureHooksDir();
     const hook = [
       {
         type: "http",
-        url: `http://127.0.0.1:${hookPort}/hook/${encodeURIComponent(cardId)}`,
+        url: `http://127.0.0.1:${hookPort}/hook/${encodeURIComponent(cardId)}${runQuery(task)}`,
         timeout: 3,
       },
     ];
@@ -908,10 +914,13 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   async function handleHookPost(
     cardId: string,
     req: IncomingMessage,
-    res: ServerResponse
+    res: ServerResponse,
+    run = ""
   ): Promise<void> {
     try {
       const rawText = await readBody(req);
+      // Late news of a process whose place another one has taken.
+      if (run && deps.runIsOver?.(run)) return sendJson(res, 200, {});
       let raw: unknown = rawText;
       try {
         raw = JSON.parse(rawText);
@@ -1155,7 +1164,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         }
         const hookMatch = url.pathname.match(/^\/hook\/([^/]+)$/);
         if (hookMatch && req.method === "POST") {
-          void handleHookPost(decodeURIComponent(hookMatch[1]!), req, res);
+          void handleHookPost(decodeURIComponent(hookMatch[1]!), req, res, url.searchParams.get("run") ?? "");
           return;
         }
         const taskMatch = url.pathname.match(/^\/task\/([\w-]+)$/);
@@ -1243,7 +1252,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: { ...cardEnv(input.cardId), ...task?.env },
+        env: { ...cardEnv(input.cardId), ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       return {
         ok: true,
@@ -1330,7 +1339,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: { ...cardEnv(input.cardId), ...task?.env },
+        env: { ...cardEnv(input.cardId), ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       agentByCard.set(input.cardId, input.agent);
       lastStatus.delete(input.cardId);

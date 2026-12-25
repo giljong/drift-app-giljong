@@ -1630,6 +1630,21 @@ describe("what the third review found", () => {
     expect(spec.prompt.match(/이것도 해 줘/g)).toHaveLength(1);
   });
 
+  it("gives the first goal to the new card only, when it was stopped and started before the window came", async () => {
+    const asked: OpenRequest[] = [];
+    const h = world({ deps: { open: async (r) => { asked.push(r); return { ok: true }; } } });
+    const a = await h.start("late window");
+    h.e.pause(a);
+    h.e.resume(a);
+    await h.settle();
+    h.e.cancel(a);
+    h.e.retry(a);
+    await h.settle();
+    expect(asked).toHaveLength(3);
+    expect(asked.slice(0, 2).map((r) => h.e.launchFor(r.cardId))).toEqual([{ error: "stopped" }, { error: "stopped" }]);
+    expect((h.e.launchFor(asked[2]!.cardId) as LaunchSpec).prompt).toContain("late window");
+  });
+
   it("does not let a session go on that was opened just before the task was stopped", async () => {
     const h = world();
     const a = await h.start();

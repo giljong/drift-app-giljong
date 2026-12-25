@@ -1188,6 +1188,7 @@ export function createTaskService(deps: Deps) {
       for (const t of engine.list()) n[t.status] = (n[t.status] ?? 0) + 1;
       return n;
     },
+    runIsOver: (run: string): boolean => !engine.taskByToken(run),
     isTaskCard: (cardId: string): boolean => Boolean(engine.taskByCard(cardId)),
     /** A session that checks someone else's work: nothing else may be put into it. */
     isReviewer: (cardId: string): boolean => isQaRole(engine.taskByCard(cardId)?.role ?? "lead"),

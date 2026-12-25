@@ -82,7 +82,7 @@ process.stdin.on("end", () => {
   if (!body.trim()) process.exit(0);
   const req = http.request({
     host: "127.0.0.1", port, method: "POST",
-    path: "/hook/" + encodeURIComponent(card),
+    path: "/hook/" + encodeURIComponent(card) + (process.env.DRIFT_RUN_ID ? "?run=" + encodeURIComponent(process.env.DRIFT_RUN_ID) : ""),
     headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
     timeout: 1500,
   }, (res) => { res.resume(); res.on("end", () => process.exit(0)); });

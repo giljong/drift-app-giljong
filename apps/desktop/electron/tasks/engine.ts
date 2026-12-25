@@ -611,11 +611,14 @@ export function createTaskEngine(deps: EngineDeps) {
     const anew = (): string => [startPrompt(t), note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
     const prompt = !resume || prev?.blank ? anew() : [note, extra].filter(Boolean).join("\n\n---\n\n");
     const place = placeOf(profile);
-    const cardId = prev?.cardId || cur(t)?.cardId || `task-${t.id}-${deps.newId().slice(0, 8)}`;
+    // A card that was called back stays so: its window may still come, and must not take what is meant for the new one.
+    const had = prev?.cardId || cur(t)?.cardId;
+    const cardId = had && !withdrawn.has(had) ? had : `task-${t.id}-${deps.newId().slice(0, 8)}`;
     if (prev) {
       // Last in the list = the one at work.
       t.sessions = [...t.sessions.filter((s) => s !== prev), prev];
       delete prev.endedAt;
+      prev.cardId = cardId;
     } else if (cur(t)) {
       // Opened before, but it never named its conversation.
       t.sessions.pop();
@@ -649,7 +652,7 @@ export function createTaskEngine(deps: EngineDeps) {
       clearTimer(`start:${t.id}`);
       if (openings.get(t.id) === mine) openings.delete(t.id);
       t.session = "closed";
-      launches.delete(cardId);
+      if (launches.delete(cardId)) withdrawn.add(cardId);
       putBack(t);
       log(t, "session:error", error);
       // Stopped meanwhile: nothing to fail, the next message opens it again.
@@ -789,7 +792,7 @@ export function createTaskEngine(deps: EngineDeps) {
     dropApprovals(s.cardId);
     s.endedAt = now();
     t.session = "closed";
-    launches.delete(s.cardId);
+    if (launches.delete(s.cardId)) withdrawn.add(s.cardId);
     costSeen.delete(s.cardId);
     log(t, "session:ended");
     // An open CLI continues by itself when its limit resets; a closed one cannot.
@@ -818,12 +821,13 @@ export function createTaskEngine(deps: EngineDeps) {
       env: { ...deps.envVars?.(envOwner(t, rootOf(t))), DRIFT_TASK_ID: t.id, DRIFT_TASK_DIR: dir },
     };
     launches.set(cardId, spec);
-    withdrawn.delete(cardId);
     return spec;
   }
 
   /** Called when a task's card opens its PTY (also when the board restores it). */
   function launchFor(cardId: string): LaunchSpec | { error: string } | null {
+    // The window was slow, and the task was stopped or given to another card meanwhile.
+    if (withdrawn.has(cardId)) return { error: "stopped" };
     const t = [...tasks.values()].find((x) => cur(x)?.cardId === cardId);
     if (!t) return null;
     byCard.set(cardId, t.id);
@@ -832,8 +836,6 @@ export function createTaskEngine(deps: EngineDeps) {
       launches.delete(cardId);
       return ready;
     }
-    // The window was slow, and the task was stopped meanwhile: there is no conversation to show.
-    if (!cur(t)!.sessionId && withdrawn.has(cardId)) return { error: "stopped" };
     // Board restore: reopen the conversation, send nothing.
     const no = cannotShow(t);
     if (no) return { error: no };
@@ -2588,6 +2590,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (live(t)) return { ok: true, cardId: s.cardId };
     const no = cannotShow(t);
     if (no) return { error: no };
+    if (withdrawn.has(s.cardId)) s.cardId = `task-${t.id}-${deps.newId().slice(0, 8)}`;
     byCard.set(s.cardId, t.id);
     const under = showing.get(s.cardId);
     if (under) return under;

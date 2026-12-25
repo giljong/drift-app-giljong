@@ -461,6 +461,7 @@ function ensureClaudeHost(): ClaudeHost {
       }
     },
     aiRelay: async (req, res, token, rest, search) => taskService?.aiRelay(req, res, token, rest, search),
+    runIsOver: (run) => taskService?.runIsOver(run) ?? false,
     askPermission: (cardId, raw) => taskService?.askPermission(cardId, raw) ?? Promise.resolve(null),
     taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
     writeToTab: (tabId, data) => {

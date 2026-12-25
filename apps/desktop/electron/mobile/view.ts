@@ -107,7 +107,7 @@ const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s 
 
 /** Of a call that failed only what it was: its words and its output may hold addresses, folders and more. */
 const programOf = (line: string): string => /^[\w.-]+$/.exec(line.trim().split(/\s+/)[0]!.split(/[\\/]/).at(-1)!)?.[0] ?? "";
-const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
+const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
 
 /**
  * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
@@ -130,7 +130,7 @@ export function forPhone(s: TasksState): TasksState {
       qa: x.qa.map((r) => ({
         ...r,
         ...(r.verify ? { // What a check printed can name anything of this computer.
-          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: r.verify.summary } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
+          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: [...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ") } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
         results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
       })),
     };
@@ -139,7 +139,7 @@ export function forPhone(s: TasksState): TasksState {
     ...s,
     tasks,
     hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
-    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, what: programOf(l.what ?? "") } : l])),
+    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l])),
     decisions: s.decisions.map((d) => {
       const x = tasks.find((k) => k.id === d.taskId);
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
