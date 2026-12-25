@@ -83,6 +83,7 @@ import { mountSupport, type SupportUi } from "./support-ui.js";
 import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountProjectSwitch } from "./tasks-projects.js";
+import { agentName, whyText } from "./tasks-format.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
 import { createPotomonBattleWindow } from "./potomon-battle-float.js";
@@ -4934,7 +4935,9 @@ api.tasks.onOpen((req) => {
     for (let i = 0; i < 20 && !board.findTaskCard(req.taskId); i++) await new Promise((r) => setTimeout(r, 50));
     const at = board.findTaskCard(req.taskId);
     const used = board.getCards().filter((c) => c.kind === "claude" && c.minimized && at && Math.abs(c.x - at.x) < 8 && c.y > at.y).length;
+    let failed = "";
     const card = await openClaudeSession({
+      onError: (e) => { failed = e; },
       cwd: req.cwd,
       agent: req.agent === "claude" ? undefined : req.agent,
       sessionId: req.sessionId || undefined,
@@ -4943,7 +4946,7 @@ api.tasks.onOpen((req) => {
       layout: { ...(at ? { x: at.x, y: at.y + at.h + 8 + used * 44 } : {}), minimized: true },
       activate: false,
     });
-    api.tasks.opened(req.reqId, card ? undefined : t("claude.openFailed"));
+    api.tasks.opened(req.reqId, card ? undefined : failed || t("task.reason.open_failed"));
     board.refreshLinks();
   })();
 });
@@ -6485,6 +6488,8 @@ async function openClaudeSession(input: {
   activate?: boolean;
   /** Restored / spawned sub-agent fields and last verify result. */
   meta?: SubagentMetaPatch;
+  /** Why no card came of it. */
+  onError?: (error: string) => void;
 }): Promise<ClaudeCard | null> {
   try {
     if (activeNav === "meetings") setNav("sessions");
@@ -6520,11 +6525,12 @@ async function openClaudeSession(input: {
       agent: input.agent,
     });
     if ("error" in opened) {
+      input.onError?.(opened.error);
       if (!input.agent && isClaudeCliMissingError(opened.error)) {
         showClaudeMissingCliToast();
       } else {
-        showToast(t("claude.openFailed"), "error", {
-          detail: t("claude.openFailed.detail", { error: opened.error }),
+        showToast(input.agent ? t("agent.openFailed", { name: agentName(input.agent) }) : t("claude.openFailed"), "error", {
+          detail: t("claude.openFailed.detail", { error: input.agent ? whyText(opened.error) : opened.error }),
           ms: 7000,
         });
       }

@@ -120,6 +120,19 @@ describe("following sessions", () => {
     expect(heard).toHaveLength(1);
     a.dispose();
   });
+  it("keeps the calls of two ACP sessions apart, though they count alike", async () => {
+    const t = { sessions: [{ cardId: "a", sessionId: "", agent: "opencode", startedAt: 1 } as TaskSession], working: true };
+    const a = createActivity({ subject: () => t, changed: () => undefined, files: () => [] });
+    a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "old", state: "ok", out: "old output" });
+    a.noteStep("T1", { id: "2", kind: "tool", tool: "bash", text: "left open", state: "run" });
+    a.notePlan("T1", [{ text: "old plan", state: "doing" }]);
+    t.sessions.push({ cardId: "b", sessionId: "", agent: "opencode", startedAt: 2 } as TaskSession);
+    expect(await a.log("T1")).toMatchObject({ plan: [] });
+    a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "new", state: "run" });
+    const log = await a.log("T1");
+    expect(log.steps.map((s) => [s.text, s.state, s.out])).toEqual([["old", "ok", "old output"], ["left open", undefined, undefined], ["new", "run", undefined]]);
+    a.dispose();
+  });
   it("says where the information comes from when a CLI keeps no readable record", async () => {
     const { a, heard } = setup("gemini");
     expect((await a.log("T1")).source).toBe("none");

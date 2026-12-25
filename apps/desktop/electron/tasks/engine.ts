@@ -74,10 +74,11 @@ import {
   homeOf,
   placeOf,
   settingsFor,
+  placeWorks,
 } from "../../src/shared/task-core";
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
-import { startsOf, type StartHow } from "../../src/shared/task-waits";
+import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
@@ -1182,6 +1183,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.status !== "queued") return;
     // Each of these was said for this one start.
     for (const k of ["force", "overSlots", "first", "heldBy", "canSplit"] as const) delete t[k];
+    if (!placeWorks(profileOf(t))) return fail(t, "place:unsupported");
     if (away(profileOf(t)) && !t.worktree) {
       // A worktree holds the whole repository: more than the folder the user chose would go to the other computer.
       if (deps.canSplit && !(await deps.canSplit(t.projectDir).catch(() => false))) {
@@ -2184,7 +2186,9 @@ export function createTaskEngine(deps: EngineDeps) {
     else if (how === "over") t.overSlots = true;
     else if (how === "first") t.first = now();
     else t.workspace = "worktree";
-    log(t, `start:${how}`, (t.heldBy ?? []).join(", "));
+    // Going past a shortage is not going past the number of AIs.
+    if (how === "over" && isShort(t.statusReason)) log(t, "start:short", t.statusReason!);
+    else log(t, `start:${how}`, (t.heldBy ?? []).join(", "));
     void tick();
     return { ok: true };
   }

@@ -23,6 +23,14 @@ export const speaksAcp = (a: TaskAgent): boolean => a === "opencode" || a === "a
 /** An `acp` profile names its own program; the others bring theirs. */
 export const commandKnown = (p: Pick<AgentProfile, "agent" | "command">): boolean => p.agent !== "acp" || Boolean(p.command);
 
+export const IMAGE_RE = /^[\w][\w./:@-]{0,199}$/;
+/** On another computer or in a container only programs run that speak ACP. Older settings may say otherwise. */
+export const placeWorks = (p: Pick<AgentProfile, "agent" | "connection" | "runtime">): boolean =>
+  p.runtime.kind === "local" || (speaksAcp(p.agent) && !p.connection && (p.runtime.kind !== "docker" || IMAGE_RE.test(p.runtime.image)));
+/** One answer for every list to choose from. `agents`: programs found here; `missing`: profiles whose own program or place was not. */
+export const canRunProfile = (p: AgentProfile, x: { agents: Record<TaskAgent, boolean>; missing: readonly string[] }): boolean =>
+  placeWorks(p) && commandKnown(p) && !x.missing.includes(p.id) && (speaksAcp(p.agent) || x.agents[p.agent]);
+
 /** What the AI is responsible for — independent of which AI it is. */
 export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui" | "qa-doc";
 export const TASK_ROLES: readonly TaskRole[] = [
@@ -963,10 +971,11 @@ export function normalizeSettings(raw: unknown): TaskSettings {
       ...(STRENGTHS.some((s) => s === x.strength) ? { strength: x.strength as Strength } : {}),
       ...(typeof x.auto === "boolean" ? { auto: x.auto } : {}),
       runtime:
-        away && rt.kind === "ssh" && hostId
+        // What cannot run there is kept and refused (placeWorks): on this computer it would be another thing.
+        rt.kind === "ssh" && hostId
           ? { kind: "ssh", hostId, ...(remoteCwd ? { cwd: remoteCwd } : {}) }
-          : away && rt.kind === "docker" && /^[\w][\w./:@-]*$/.test(image)
-            ? { kind: "docker", image }
+          : away && rt.kind === "docker"
+            ? { kind: "docker", image: IMAGE_RE.test(image) ? image : "" }
             : { kind: "local" },
     });
   }

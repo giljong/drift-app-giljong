@@ -96,14 +96,29 @@ export function verdictTone(v: string): Tone {
   return v === "skipped" ? "rest" : "need";
 }
 
+const FOLDER_OR_HOST = /(?:\b[\w.-]+@[\w.-]+(?::[^\s"']*)?)|(?:(?<![\w:/])(?:~|[A-Za-z]:)?[\\/][^\s"'`|,;]{2,})/g;
+/**
+ * The reason without what was added to it for this computer's own screen: that can name folders and other computers.
+ * What is not one of our codes loses those names.
+ */
+export function bareReason(r: string): string {
+  if (r.startsWith("worktree: ")) return "worktree_failed";
+  if (/^(env|place):/.test(r)) return r.split("|")[0]!.replace(/^(\w+:\s*\w+)[\s\S]*$/, "$1");
+  if (/^\w+\|/.test(r)) return r.slice(0, r.indexOf("|"));
+  return r.replace(FOLDER_OR_HOST, "…");
+}
+
 /** An error code of a button in words; anything else as it came. */
 export function errorLine(error: string): string {
   const m = /^dirty:(\d+)$/.exec(error);
   if (m) return t("task.err.dirty", { n: m[1]! });
-  if (error.startsWith("place:")) return `${t("task.err.kept")} ${reasonText({ status: "queued", statusReason: error, role: "lead" })}`;
+  if (error.startsWith("place:")) return `${t("task.err.kept")} ${whyText(error)}`;
   const [code = "", ...text] = error.split("|");
-  return known(`task.err.${code}`, { text: text.join("|") }) || error;
+  return known(`task.err.${code}`, { text: text.join("|") }).trim() || known(`task.reason.${code}`) || error;
 }
+
+/** A recorded reason in words, wherever it is shown. */
+export const whyText = (reason: string, role: Task["role"] = "lead"): string => reasonText({ status: "queued", statusReason: reason, role });
 
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
 export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold">): string {
@@ -169,7 +184,7 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 export function eventText(e: { type: string; text: string }): string {
   if (e.type.startsWith("status:")) {
     // A state alone does not say why it changed.
-    const why = e.text ? plain(reasonText({ status: "queued", statusReason: e.text, role: "lead" })).split("\n")[0]! : "";
+    const why = e.text ? plain(whyText(e.text)).split("\n")[0]! : "";
     return `${t(`task.status.${e.type.slice(7)}`)}${why ? `: ${why}` : ""}`;
   }
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
@@ -218,12 +233,15 @@ export function decisionLine(d: Decision): string {
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
   if (d.kind === "result") return t("task.dec.resultLine");
-  return known(`task.reason.${d.reason}`) || known(`task.reason.${d.text}`) || d.text.split("\n")[0] || t(`task.status.${d.reason}`);
+  return known(`task.reason.${d.reason}`) || whyText(d.text).split("\n")[0] || t(`task.status.${d.reason}`);
 }
 
 /** The longer text below the line; "" when the line says it all. */
 export function decisionBody(d: Decision): string {
-  if (d.kind === "stuck") return known(`task.reason.${d.text}`) ? "" : d.text;
+  if (d.kind === "stuck") {
+    const [first = "", ...rest] = whyText(d.text).split("\n");
+    return first === d.text.split("\n")[0] ? d.text : rest.join("\n");
+  }
   return d.kind === "question" || d.kind === "origin" || d.kind === "qa" || (d.kind === "approval" && d.tool) ? d.text : "";
 }
 

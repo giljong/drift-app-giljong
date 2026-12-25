@@ -299,13 +299,18 @@ export function createLink(deps: LinkDeps) {
     save();
     const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => ({ error: err instanceof Error ? err.message.slice(0, 200) : "failed" }));
     running.set(key, work);
-    const result = await work;
+    const { later, ...result } = (await work) as Reply & { later?: Promise<Reply> };
     saved.done[key] = { at: now(), result };
+    // Still under way when it was answered: what came of it replaces the answer and is noted then.
+    void later?.catch((): Reply => ({ error: "failed" })).then((r) => {
+      if (saved.done[key]) saved.done[key] = { at: now(), result: r };
+      note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id, 80), !("error" in r));
+    });
     running.delete(key);
     const old = Object.entries(saved.done).filter(([k]) => !running.has(k)).sort((a, z) => a[1].at - z[1].at);
     for (const [k] of old.slice(0, Math.max(0, old.length - REMEMBER))) delete saved.done[k];
     save();
-    note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id ?? ("id" in result ? result.id : ""), 80), !("error" in result));
+    if (!later) note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id ?? ("id" in result ? result.id : ""), 80), !("error" in result));
     send(res, 200, result);
   }
 

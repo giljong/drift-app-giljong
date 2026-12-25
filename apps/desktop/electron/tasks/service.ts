@@ -24,6 +24,7 @@ import {
   envOwner,
   homeOf,
   speaksAcp,
+  placeWorks,
 } from "../../src/shared/task-core";
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
@@ -421,6 +422,7 @@ export function createTaskService(deps: Deps) {
   void runner.recover(engine.list().filter((t) => t.env).map((t) => t.id));
 
   function isMissing(p: AgentProfile): boolean {
+    if (!placeWorks(p)) return true;
     if (p.runtime.kind === "ssh") {
       const { hostId } = p.runtime;
       return !deps.hosts().some((h) => h.id === hostId);
@@ -807,7 +809,7 @@ export function createTaskService(deps: Deps) {
   let gone: { at: number; ids: string[] } = { at: 0, ids: [] };
   /** Looking for programs costs time, and this is asked at every change. */
   function missing(): string[] {
-    if (Date.now() - gone.at > 60_000) gone = { at: Date.now(), ids: settings.profiles.filter((p) => speaksAcp(p.agent) && isMissing(p)).map((p) => p.id) };
+    if (Date.now() - gone.at > 60_000) gone = { at: Date.now(), ids: settings.profiles.filter((p) => (speaksAcp(p.agent) || p.runtime.kind !== "local") && isMissing(p)).map((p) => p.id) };
     return gone.ids;
   }
 

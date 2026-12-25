@@ -565,7 +565,7 @@ export const tasksEn: Record<string, string> = {
   "task.use.billed": "Billed cost",
   "task.use.billedNone": "Not available: the AI tools don't report bills",
   "task.use.missing": "No token records for: {list}",
-  "task.use.missing.unsupported": "{agent} (not recorded by the tool)",
+  "task.use.missing.unsupported": "{agent} (Drift cannot collect it)",
   "task.use.missing.remote": "{agent} on another computer",
   "task.use.missing.no_file": "{agent} (no session record found)",
 
@@ -1138,7 +1138,7 @@ export const tasksKo: Record<string, string> = {
   "task.use.billed": "실제 청구 비용",
   "task.use.billedNone": "수집 불가: AI 도구가 청구액을 알려 주지 않습니다",
   "task.use.missing": "토큰 기록 없음: {list}",
-  "task.use.missing.unsupported": "{agent} (도구가 기록하지 않음)",
+  "task.use.missing.unsupported": "{agent} (Drift에서 수집할 수 없음)",
   "task.use.missing.remote": "다른 컴퓨터의 {agent}",
   "task.use.missing.no_file": "{agent} (세션 기록을 찾지 못함)",
 

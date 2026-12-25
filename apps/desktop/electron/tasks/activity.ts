@@ -29,7 +29,7 @@ export type ActivityDeps = {
   record?: (taskId: string) => string;
   now?: () => number;
 };
-type Protocol = { steps: Array<Step & { id?: string }>; plan: PlanItem[] };
+type Protocol = { steps: Array<Step & { id?: string }>; plan: PlanItem[]; session?: string };
 
 const readable = (s: TaskSession): boolean => !s.remote && (s.agent === "claude" || s.agent === "codex");
 
@@ -170,11 +170,25 @@ export function createActivity(deps: ActivityDeps) {
     }
   }
 
+  /** Call numbers count within one session, and a plan is that session's: what an earlier one left open is not known any more. */
+  function turnTo(taskId: string, p: Protocol): string {
+    const s = deps.subject(taskId)?.sessions.at(-1);
+    const session = s ? `${s.cardId}|${s.agent}|${s.startedAt}` : "";
+    if (p.session !== undefined && p.session !== session) {
+      for (const x of p.steps) if (x.state === "run") delete x.state;
+      p.plan = [];
+    }
+    p.session = session;
+    return session;
+  }
+
   return {
     poke,
     /** A step or the newest state of one, from an agent that speaks ACP. */
-    noteStep(taskId: string, step: Step & { id?: string }): void {
+    noteStep(taskId: string, given: Step & { id?: string }): void {
       const p = protocolOf(taskId);
+      const session = turnTo(taskId, p);
+      const step = given.id ? { ...given, id: `${session}#${given.id}` } : given;
       const old = step.id ? [...p.steps].reverse().find((s) => s.id === step.id) : undefined;
       const over = (s: Step): boolean => s.kind !== "tool" || s.state === "ok" || s.state === "fail";
       const at = old?.at ?? now();
@@ -188,6 +202,7 @@ export function createActivity(deps: ActivityDeps) {
     },
     notePlan(taskId: string, plan: PlanItem[]): void {
       const p = protocolOf(taskId);
+      turnTo(taskId, p);
       p.plan = plan;
       tell(taskId, liveOf(p.steps, p.plan));
     },
@@ -220,6 +235,7 @@ export function createActivity(deps: ActivityDeps) {
       }
       if (all.some((s) => speaksAcp(s.agent))) {
         const p = protocolOf(taskId);
+        turnTo(taskId, p);
         out.steps = [...out.steps, ...p.steps.map(({ id: _id, ...s }) => s)].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
         if (p.plan.length) out.plan = p.plan;
         out.source = "log";

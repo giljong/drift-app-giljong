@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fingerprint, makeCertificate } from "../electron/mobile/cert";
 import { createLink, type Link, type LinkDeps } from "../electron/mobile/server";
 import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
-import { createView, decisionView } from "../electron/mobile/view";
+import { createView, decisionView, forPhone } from "../electron/mobile/view";
 import { normalizeSettings } from "../src/shared/task-core";
 import { isOwnNetwork, isPrivateNet, mayDo, pairingLink } from "../src/shared/mobile";
+import { pageOf } from "../src/shared/task-env";
 import type { Decision } from "../src/shared/decisions";
 import type { TasksState, TaskView } from "../electron/tasks/service";
 
@@ -294,6 +295,20 @@ describe("commands", () => {
     expect(ran).toHaveLength(1);
   });
 
+  it("answers a slow one as still under way, and keeps what came of it", async () => {
+    let end!: (r: { error: string }) => void;
+    link.dispose();
+    link = make({ run: async () => ({ ok: true, pending: true, later: new Promise((r) => { end = r; }) }) as never });
+    await link.start();
+    const token = await pair("full");
+    const body = { id: ID(77), cmd: "act", args: { id: "T-1", action: "server-start" } };
+    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, pending: true });
+    end({ error: "port_timeout" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "port_timeout" });
+    expect(link.view().log.filter((l) => l.what === "server-start").map((l) => l.ok)).toEqual([false]);
+  });
+
   it("use only files the same phone sent", async () => {
     const token = await pair();
     const other = await pair("full", "Phone B");
@@ -426,6 +441,49 @@ describe("new work and project notes from a phone", () => {
     expect(JSON.stringify(sections()[0])).toMatch(/Failed: typecheck.*1 not verified/);
     x.qaStale = true;
     expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("Run it again") });
+  });
+
+  it("sends reasons as words and codes, never folders or names of other computers", () => {
+    const secret = ["me@box.example", "/Users/me", "/srv/x"];
+    const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/p/a", cwd: "/p/a", profileId: "claude", agent: "claude", status: "failed", session: "none", sessions: [{ agent: "opencode", place: "opencode acp@ssh:h1", startedAt: 1 }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,
+      statusReason: "place:unreachable|ssh me@box.example:/srv/x failed", worktree: { path: "/p/wt", branch: "b" },
+      events: [{ type: "place:error", at: 1, text: "place:unreachable|me@box.example:/srv/x" }, { type: "status:failed", at: 2, text: "Error: cannot open /Users/me/secret here" }, { type: "folder:kept", at: 3, text: "failed|/Users/me/wt is locked" }] } as unknown as TaskView;
+    const d = { id: "d", kind: "stuck", taskId: "T1", rootId: "T1", taskTitle: "One", reason: "failed", at: 1, text: x.statusReason, options: [] } as unknown as Decision;
+    const s = { tasks: [x], settings: normalizeSettings({}), decisions: [d], live: {}, agents: {}, signedOut: [], missing: [], hosts: [{ id: "h1", name: "Box" }], accounts: {}, services: {} } as unknown as TasksState;
+    const v = createView(() => s);
+    const safe = forPhone(s);
+    const all = JSON.stringify([v.detail("T1", () => ""), v.rows(safe), v.projects(safe), safe.decisions.map(decisionView)]);
+    for (const w of secret) expect(all).not.toContain(w);
+    expect(all).toContain("cannot be reached");
+    // The place its session ran at, whatever the profile says now.
+    expect(all).toContain("SSH · Box");
+    // The folder of the failed task can be put away from the phone as well.
+    expect(v.detail("T1", () => "")!.actions.map((a) => a.id)).toContain("tidy");
+    const f = v.activity(x, { steps: [{ kind: "tool", tool: "Bash", text: "cat /p/a/x.txt", at: 5, state: "ok" }], plan: [], source: "log" });
+    expect(JSON.stringify(f)).not.toContain("/p/a");
+  });
+
+  it("shows the page of a task's own server only while that server runs", () => {
+    const t = (phase: string, url = "http://t7.localhost:4231/"): Parameters<typeof pageOf>[0] => ({ id: "T7", preview: "http://t7.localhost:4231/a", env: { port: 4231, server: { phase: phase as "on", url } } });
+    expect(pageOf(t("on"))).toBe("http://t7.localhost:4231/a");
+    expect(pageOf(t("on", "http://t7.localhost:5000/"))).toBeUndefined();
+    for (const p of ["stopped", "failed", "starting"]) expect(pageOf(t(p))).toBeUndefined();
+    expect(pageOf({ id: "T7", preview: "http://t7.localhost:4231/" })).toBeUndefined();
+    expect(pageOf({ id: "T7", preview: "http://localhost:3000/" })).toBe("http://localhost:3000/");
+  });
+
+  it("offers an AI by its own place and program, not by what this computer has", () => {
+    const profiles = [
+      { id: "far", agent: "opencode", runtime: { kind: "ssh", hostId: "h" } },
+      { id: "none", agent: "acp", runtime: { kind: "ssh", hostId: "h" } },
+      { id: "old", agent: "claude", runtime: { kind: "ssh", hostId: "h" } },
+      { id: "box", agent: "opencode", runtime: { kind: "docker", image: "bad image" } },
+    ];
+    const s = { tasks: [], settings: normalizeSettings({ profiles }), decisions: [], live: {}, agents: { claude: true, opencode: false }, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
+    const ready = Object.fromEntries(createView(() => s).profiles(s).map((p) => [p.id, p.ready]));
+    expect(ready).toMatchObject({ far: true, none: false, old: false, box: false, claude: true });
+    // Not turned into work on this computer.
+    expect(s.settings.profiles.find((p) => p.id === "old")!.runtime).toEqual({ kind: "ssh", hostId: "h" });
   });
 
   it("tells a phone the projects, what an AI does, and how a waiting task can start", () => {

@@ -29,6 +29,7 @@ import { AUTO_PROFILE,
   type TaskSettings,
   homeOf,
   settingsFor,
+  canRunProfile,
 } from "../shared/task-core.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
@@ -46,7 +47,7 @@ import { mountTaskViews } from "./tasks-views.js";
 import { mountProjectSide, type SessionRow } from "./tasks-home.js";
 import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
-import { envFacts, envHtml } from "./tasks-env.js";
+import { envFacts, envHtml, placeLabel, projectEnvProblems } from "./tasks-env.js";
 import { folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
@@ -139,7 +140,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** What the tasks use, and output of their servers: asked for while it is on screen. */
   let resources: ResourceView | null = null;
   const envLogs = new Map<string, string>();
-  const canRun = (p: AgentProfile): boolean => agents[p.agent] && !missing.includes(p.id);
+  const canRun = (p: AgentProfile): boolean => canRunProfile(p, { agents, missing });
   let accounts: TasksState["accounts"] = {};
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
@@ -814,10 +815,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   /** Where the AI of a task runs, when that is not simply here. */
-  const placeText = (x: TaskView): string => {
-    const rt = settings?.profiles.find((p) => p.id === x.profileId)?.runtime;
-    return rt?.kind === "docker" ? `Docker · ${rt.image}` : rt?.kind === "ssh" ? `SSH · ${hosts.find((h) => h.id === rt.hostId)?.name ?? rt.hostId}` : "";
-  };
+  const placeText = (x: TaskView): string => placeLabel(x, settings?.profiles ?? [], hosts);
   const envSection = (x: TaskView): string => {
     const root = tasks.get(x.rootId) ?? x;
     return envHtml(envFacts(x, family(x.rootId), settings?.projects[homeOf(root)]?.env, placeText(x)), btn, x.id === x.rootId ? resources?.use[x.id] : undefined, envLogs.get(x.id), x.id);
@@ -828,7 +826,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     measuring = true;
     try {
       resources = await api.resources();
-      for (const id of envLogs.keys()) envLogs.set(id, await api.serverLog(id));
+      const text = envLogs.has(x.id) ? await api.serverLog(x.id) : "";
+      // Folded, or another task opened, while the answer was on its way.
+      if (envLogs.has(x.id)) envLogs.set(x.id, text);
     } finally {
       measuring = false;
     }
@@ -1055,11 +1055,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = e.target as HTMLSelectElement;
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
     else if (view === "project" && el.closest("[data-body]")) {
-      void saveProject(api, setupOf, readProjectForm(bodyEl)).then((s) => {
+      const dir = setupOf;
+      void saveProject(api, dir, readProjectForm(bodyEl), projectEnvProblems(bodyEl)).then((s) => {
         settings = s;
         renderComposer();
         renderList();
-        d("[data-head] h2").textContent = t("project.settingsOf", { name: projectName(setupOf) });
+        if (view === "project" && setupOf === dir) d("[data-head] h2").textContent = t("project.settingsOf", { name: projectName(setupOf) });
         deps.onChange();
       });
     }
@@ -1170,6 +1171,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (!el.open) return void envLogs.delete(id);
       envLogs.set(id, "");
       void api.serverLog(id).then((text) => {
+        if (!envLogs.has(id)) return;
         envLogs.set(id, text);
         if (sel === id) renderDrawer();
       });
@@ -1403,6 +1405,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function open(taskId: string): void {
     if (!tasks.has(taskId)) return;
     if (sel && sayEl.value) drafts.set(sel, sayEl.value);
+    if (sel !== taskId) envLogs.clear();
     sel = taskId;
     view = "task";
     drawerOpen = true;
@@ -1415,6 +1418,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
   function close(): void {
     drawerOpen = false;
+    envLogs.clear();
     sel = null;
     deps.stageHost.classList.remove("open");
     renderList();

@@ -24,13 +24,14 @@ export type TaskEnv = {
   port: number;
   setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string };
   copied?: string[];
-  server?: { phase: ServerPhase; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string };
+  /** `error`: why it did not start, as a code. */
+  server?: { phase: ServerPhase; error?: string; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string };
 };
 
 const MAX_COMMAND = 4000;
 const MAX_VALUE = 4000;
-const MAX_VARS = 100;
-const MAX_COPY = 50;
+export const MAX_VARS = 100;
+export const MAX_COPY = 50;
 const MAX_PATH = 500;
 
 const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -86,6 +87,13 @@ export const agentVars = (vars: Record<string, string>): Record<string, string> 
 export function taskUrl(id: string, port: number): string {
   const host = id.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 63).replace(/^-+|-+$/g, "") || "task";
   return `http://${host}.localhost:${port}/`;
+}
+
+/** The page of a task, while it is there: at the address of its own server only as long as that runs. */
+export function pageOf(t: { id: string; preview?: string; env?: TaskEnv }): string | undefined {
+  if (!t.preview || new URL(t.preview).hostname !== new URL(taskUrl(t.id, 1)).hostname) return t.preview;
+  const s = t.env?.server;
+  return s?.phase === "on" && s.url && new URL(s.url).origin === new URL(t.preview).origin ? t.preview : undefined;
 }
 
 /** Puts values in for $NAME and ${NAME} of the given variables; everything else stays as written. */

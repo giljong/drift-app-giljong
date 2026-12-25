@@ -8,6 +8,7 @@ import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
   type AgentProfile, type QaKind, type QaRound, type Task,
   homeOf,
+  canRunProfile,
 } from "../../src/shared/task-core";
 import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
@@ -15,14 +16,16 @@ import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
   agentName, clockTime, decisionBody, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+  bareReason,
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
 import { liveOf, oneLine, type ActivityLog } from "../../src/shared/activity";
+import { pageOf } from "../../src/shared/task-env";
 import { projectsOf } from "../../src/shared/task-waits";
-import { envFacts, type EnvFacts } from "../../src/renderer/tasks-env.js";
-import { busyLine, familyLive, flowOf, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
+import { envFacts, placeLabel, type EnvFacts } from "../../src/renderer/tasks-env.js";
+import { busyLine, familyLive, flowOf, nearPath, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
 export type Pill = { text: string; tone: Tone };
 export type Block =
@@ -101,17 +104,29 @@ export function decisionView(d: Decision): DecisionView {
 const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; };
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
 
-export function createView(state: () => TasksState) {
+/** Reasons and records as they may leave this computer: codes, without folders and names of other computers. */
+export function forPhone(s: TasksState): TasksState {
+  return {
+    ...s,
+    tasks: s.tasks.map((x) => ({
+      ...x,
+      ...(x.statusReason ? { statusReason: bareReason(x.statusReason) } : {}),
+      ...(x.env?.server?.error ? { env: { ...x.env, server: { ...x.env.server, error: bareReason(x.env.server.error) } } } : {}),
+      events: x.events.map((e) => (/^(status:|error:|place:|env:|session:error|snapshot:|folder:kept)/.test(e.type) ? { ...e, text: bareReason(e.text) } : e)),
+    })),
+    decisions: s.decisions.map((d) => (d.kind === "stuck" && !s.tasks.find((x) => x.id === d.taskId)?.report ? { ...d, text: bareReason(d.text) } : d)),
+  };
+}
+
+export function createView(raw: () => TasksState) {
+  const state = (): TasksState => forPhone(raw());
   const family = (s: TasksState, rootId: string): TaskView[] => s.tasks.filter((x) => x.rootId === rootId);
   const profile = (s: TasksState, x: Pick<TaskView, "profileId" | "agent">): string => s.settings.profiles.find((p) => p.id === x.profileId)?.label ?? agentName(x.agent);
   const nameOfProject = (s: TasksState, dir: string): string => s.settings.projects[dir]?.name || base(dir);
   const live = (s: TasksState, x: TaskView): string => liveLine(asTask(x), s.live[x.id]).slice(0, 200);
   const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = statusOf(asTask(x), root); return { text, tone }; };
 
-  const placeOf = (s: TasksState, x: TaskView): string => {
-    const rt = s.settings.profiles.find((p) => p.id === x.profileId)?.runtime;
-    return rt?.kind === "docker" ? `Docker · ${rt.image}` : rt?.kind === "ssh" ? `SSH · ${s.hosts.find((h) => h.id === rt.hostId)?.name ?? rt.hostId}` : "";
-  };
+  const placeOf = (s: TasksState, x: TaskView): string => placeLabel(x, s.settings.profiles, s.hosts);
   const envOf = (s: TasksState, x: TaskView): EnvFacts => {
     const all = family(s, x.rootId);
     return isQaRole(x.role) ? { rows: [], server: null, tidy: false } : envFacts(x, all, s.settings.projects[homeOf(all.find((k) => k.id === x.rootId) ?? x)]?.env, placeOf(s, x));
@@ -200,7 +215,7 @@ export function createView(state: () => TasksState) {
       return u.state === "out" ? (u.resetsAt ? t("task.use.out", { time: clockTime(u.resetsAt) }) : t("task.use.broken")) : u.left === undefined ? "" : t("task.use.left", { n: String(Math.round(u.left)) });
     };
     return s.settings.profiles
-      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && !s.missing.includes(p.id) && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
+      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: canRunProfile(p, s) && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
   }
 
   return {
@@ -229,10 +244,10 @@ export function createView(state: () => TasksState) {
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
       return {
-        items: items.map((i) => ({ key: i.key, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
+        items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
         note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
-        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(k.text).slice(0, 300)}` : k.text })),
+        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(nearPath(k.text, x.cwd)).slice(0, 300)}` : k.text })),
       };
     },
     changes: (c: TaskChanges | { error: string }): Record<string, unknown> =>
@@ -348,7 +363,7 @@ export function createView(state: () => TasksState) {
         actions: actions(s, x, root), decisions: mine,
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
         handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId).map(({ id: pid, label }) => ({ id: pid, label })),
-        git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(root.preview)), sections,
+        git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(pageOf(root))), sections,
       };
     },
 

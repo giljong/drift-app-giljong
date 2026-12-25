@@ -174,14 +174,25 @@ export function readProjectForm(host: HTMLElement): ProjectSettings {
   return out;
 }
 
+let queue: Promise<unknown> = Promise.resolve();
+/** Settings are read, changed and written as a whole: one after the other, or the later one undoes the earlier. */
+export function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const p = queue.then(work, work);
+  queue = p.catch(() => undefined);
+  return p;
+}
+
 /** Saves on top of what is stored now: the settings window may have changed other things. */
-export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null): Promise<TaskSettings> {
+export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = []): Promise<TaskSettings> {
+  const saved = await inTurn(async () => {
   const { settings } = await api.state();
   const projects = { ...settings.projects };
   if (next) projects[dir] = next;
   else delete projects[dir];
-  const saved = await api.saveSettings({ ...settings, projects });
-  showToast(t("task.set.saved"), "ok", { ms: 1500 });
+  return api.saveSettings({ ...settings, projects });
+  });
+  if (problems.length) showToast(t("project.env.bad"), "error", { detail: problems.slice(0, 6).join("\n"), ms: 9000 });
+  else showToast(t("task.set.saved"), "ok", { ms: 1500 });
   return saved;
 }
 export { settingsFor };

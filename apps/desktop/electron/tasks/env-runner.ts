@@ -440,9 +440,9 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       patch(id, { setup: { state: "running", at } });
       const r = await run(id, "command", p.cfg.setup, p.cwd, p.cfg, cancelled);
       // After a crash of the app this tells whose process it is.
-      const mark = (await identify(r.pid))?.mark;
-      if (mark) patch(id, { setup: { state: "running", at, pid: r.pid, startMark: mark } });
-      const error = await finish(r, cancelled);
+      let over = false;
+      void identify(r.pid).then((who) => { if (who && !over) patch(id, { setup: { state: "running", at, pid: r.pid, startMark: who.mark } }); });
+      const error = await finish(r, cancelled).finally(() => { over = true; });
       if (error) return fail(error === "stopped" ? error : `setup_${error}`, r.from, r.code);
       patch(id, { setup: { state: "done", at, ms: now() - at, code: r.code, tail: slot.log.tail(r.from) } });
       return { ok: true };
@@ -544,6 +544,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
           pid: undefined, startMark: undefined, url: undefined,
           code: byItself ? r.code : null,
           tail: log.tail(r.from),
+          error: s.stop || ("port" in opened && r.code === 0) ? undefined : "error" in opened ? opened.error : "server_exited",
         },
       });
       return { error: s.stop || !("error" in opened) ? "stopped" : opened.error };
@@ -551,7 +552,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       if (r) await end(r);
       if (!s.stop) log.note(errorText(err));
       leave();
-      patchServer(id, { phase: s.stop ? "stopped" : "failed", pid: undefined, startMark: undefined, tail: log.tail(start) });
+      patchServer(id, { phase: s.stop ? "stopped" : "failed", error: s.stop ? undefined : errorText(err).slice(0, 200), pid: undefined, startMark: undefined, tail: log.tail(start) });
       return { error: s.stop ? "stopped" : errorText(err) };
     }
   }

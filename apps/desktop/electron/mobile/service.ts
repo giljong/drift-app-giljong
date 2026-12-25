@@ -4,16 +4,17 @@ import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import type { Decision } from "../../src/shared/decisions";
+import { pageOf } from "../../src/shared/task-env";
 import { AUTO_PROFILE, homeOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
-import { decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
+import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
 import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
 import { createLink, type Reply, type Upload } from "./server";
-import { createView } from "./view";
+import { createView, forPhone } from "./view";
 
 /**
  * The phone's side of the task service. Every command ends in the same function as a click in the
@@ -96,11 +97,13 @@ export function createMobileService(deps: MobileDeps) {
   /** The reason in words, where there are any: the app knows only the codes it was built with. */
   function said(r: Reply): Reply {
     if (!("error" in r)) return r;
-    const say = errorLine(String(r.error));
-    return say === r.error ? r : { ...r, say };
+    const error = bareReason(String(r.error));
+    const say = errorLine(error);
+    return { ...r, error, ...(say === error ? {} : { say }) };
   }
 
-  async function run(cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
+  const run = async (...a: Parameters<typeof work>): Promise<Reply> => said(await work(...a));
+  async function work(cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
     setLocale(deps.locale());
     const id = str(args.id, 80);
     const files = from.uploads(args.files);
@@ -115,10 +118,10 @@ export function createMobileService(deps: MobileDeps) {
         if (!PHONE_ACTIONS.includes(action)) return { error: "unknown_action" };
         const did = Promise.resolve(deps.tasks.act(action, id)).then((r) => (r ?? { ok: true }) as Reply);
         // A server takes its time; the phone sees in the task how that went.
-        return said(await (action === "server-start" ? Promise.race([did, new Promise<Reply>((r) => setTimeout(r, 10_000, { ok: true }))]) : did));
+        return action === "server-start" ? Promise.race([did, new Promise<Reply>((r) => setTimeout(r, 10_000, { ok: true, pending: true, later: did.then(said) }))]) : did;
       }
       case "instruct": return deps.tasks.instruct(id, str(args.text), files!) as Reply;
-      case "handoff": return said((await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply);
+      case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply;
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
       case "memory": {
         const folder = str(args.folder, 1000);
@@ -166,7 +169,7 @@ export function createMobileService(deps: MobileDeps) {
     changed: () => deps.changed(link.view()),
     snapshot: () => {
       setLocale(deps.locale());
-      const s = deps.tasks.state();
+      const s = forPhone(deps.tasks.state());
       return {
         rows: view.rows(s),
         rest: {
@@ -185,7 +188,10 @@ export function createMobileService(deps: MobileDeps) {
         },
       };
     },
-    preview: (id) => deps.tasks.state().tasks.find((x) => x.id === id && x.id === x.rootId)?.preview,
+    preview: (id) => {
+      const x = deps.tasks.state().tasks.find((k) => k.id === id && k.id === k.rootId);
+      return x && pageOf(x);
+    },
     file: (q) => {
       const id = q.get("id") ?? "";
       const ref = q.get("ref") ?? "";

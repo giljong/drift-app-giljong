@@ -83,10 +83,12 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     el.className = "sp-signin";
     el.setAttribute("role", "status");
     const paint = (text: string): void => {
-      el.innerHTML = `<b>${esc(t("ai.login.of", { name: agentName(agent) }))}</b><p>${esc(t(text))}</p><button type="button" class="ghost tk-btn">${esc(t("ai.login.back"))}</button>`;
+      el.innerHTML = `<b>${esc(t("ai.login.of", { name: agentName(agent) }))}</b><p>${esc(t(text))}</p><button type="button" class="ghost tk-btn">${esc(t(agent === "opencode" ? "ai.login.done.back" : "ai.login.back"))}</button>`;
     };
     const end = (): void => { el.remove(); if (waiting === el) waiting = null; back(); };
-    paint("ai.login.opened");
+    // Its state cannot be asked for: no waiting for an answer that never comes, and no claim about it.
+    const asks = agent !== "opencode";
+    paint(asks ? "ai.login.opened" : "ai.login.unknown");
     el.addEventListener("click", (e) => { if ((e.target as HTMLElement).closest("button")) end(); });
     document.body.append(el);
     const until = Date.now() + 10 * 60_000;
@@ -100,7 +102,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       if (Date.now() < until) window.setTimeout(() => void look(), 4000);
       else paint("ai.login.late");
     };
-    window.setTimeout(() => void look(), 4000);
+    if (asks) window.setTimeout(() => void look(), 4000);
   }
 
   // ── guide ─────────────────────────────────────────────────────────────

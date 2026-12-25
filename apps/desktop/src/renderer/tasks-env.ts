@@ -1,10 +1,10 @@
 /** Where agents run and what a task's folder needs: the parts of settings, project and task that show it. */
 import type { ResourceView } from "../../electron/tasks/service";
 import type { TaskView } from "../../electron/tasks/service";
-import type { EnvConfig, TaskEnv } from "../shared/task-env.js";
-import { commandKnown, speaksAcp, type AgentProfile, type TaskRuntime } from "../shared/task-core.js";
+import { MAX_COPY, MAX_VARS, normalizeEnvConfig, type EnvConfig, type TaskEnv } from "../shared/task-env.js";
+import { commandKnown, IMAGE_RE, isFinished, placeWorks, speaksAcp, type AgentProfile, type TaskRuntime } from "../shared/task-core.js";
 import { t } from "./i18n.js";
-import { esc } from "./tasks-format.js";
+import { errorLine, esc } from "./tasks-format.js";
 
 const options = (rows: Array<[string, string]>, now: string): string => rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
 
@@ -14,18 +14,24 @@ const options = (rows: Array<[string, string]>, now: string): string => rows.map
 export const ACP_COMMANDS = ["gemini --acp", "cursor-agent acp", "copilot --acp", "qwen --acp", "kimi acp", "goose acp", "claude-agent-acp", "codex-acp"];
 
 /** A choice that is saved only once its field is filled. */
-export function profilePlaceHtml(p: AgentProfile, hosts: Array<{ id: string; name: string }>, picked: string | undefined, checked: string): string {
-  if (!speaksAcp(p.agent) || p.connection) return "";
+export function profilePlaceHtml(p: AgentProfile, hosts: Array<{ id: string; name: string }>, picked: string | undefined, checked: string, image?: string): string {
   const rt = p.runtime;
+  if (!speaksAcp(p.agent) || p.connection) {
+    // Kept from older settings: it runs nowhere until the user says where.
+    if (rt.kind === "local") return "";
+    return `<label class="tk-field"><span>${esc(t("task.set.place"))}</span><select data-place>${options([["", t("task.set.place.unsupported")], ["local", t("task.set.place.local")]], "")}</select></label><small class="tk-warn">${esc(t("task.set.place.onlyAcp"))}</small>`;
+  }
   const now = picked ?? (rt.kind === "ssh" ? `ssh:${rt.hostId}` : rt.kind);
   const list: Array<[string, string]> = [["local", t("task.set.place.local")], ...hosts.map((h): [string, string] => [`ssh:${h.id}`, `SSH · ${h.name}`]), ["docker", t("task.set.place.docker")]];
+  // On screen, but not stored yet: a check would try the old place.
+  const open = picked !== undefined || !placeWorks(p);
   if (!list.some(([v]) => v === now)) list.push([now, `SSH · ${t("task.reason.no_host").split(".")[0]}`]);
   return `
     <label class="tk-field tk-grow"><span>${esc(t("task.set.command"))}</span><input data-f="command" list="tk-acp-commands" spellcheck="false" placeholder="${esc(p.agent === "opencode" ? "opencode acp" : t("task.set.commandHint"))}" value="${esc(p.command ?? "")}" /></label>
     <label class="tk-field"><span>${esc(t("task.set.place"))}</span><select data-place>${options(list, now)}</select></label>
-    ${now === "docker" ? `<label class="tk-field tk-grow"><span>${esc(t("task.set.image"))}</span><input data-place-image spellcheck="false" placeholder="${esc(t("task.set.imageHint"))}" value="${esc(rt.kind === "docker" ? rt.image : "")}" /></label>` : ""}
+    ${now === "docker" ? `<label class="tk-field tk-grow"><span>${esc(t("task.set.image"))}</span><input data-place-image spellcheck="false" placeholder="${esc(t("task.set.imageHint"))}" value="${esc(image ?? (rt.kind === "docker" ? rt.image : ""))}" /></label>${open ? `<small class="tk-warn">${esc(t(image?.trim() ? "task.set.imageBad" : "task.set.imageNone"))}</small>` : ""}` : ""}
     ${now.startsWith("ssh:") ? `<label class="tk-field tk-grow"><span>${esc(t("task.set.remoteCwd"))}</span><input data-place-cwd spellcheck="false" placeholder="~/.drift/work" value="${esc(rt.kind === "ssh" ? (rt.cwd ?? "") : "")}" /></label>` : ""}
-    <button type="button" class="ghost tk-btn" data-check${commandKnown(p) ? "" : " disabled"}>${esc(t("task.set.check"))}</button>
+    <button type="button" class="ghost tk-btn" data-check${commandKnown(p) && !open ? "" : " disabled"}>${esc(t("task.set.check"))}</button>
     ${commandKnown(p) ? "" : `<small class="tk-warn">${esc(t("task.set.commandNone"))}</small>`}
     ${checked ? `<small class="tk-hint" role="status">${esc(checked)}</small>` : ""}
     <small class="tk-hint">${esc(t(now === "docker" ? "task.set.dockerHint" : now.startsWith("ssh:") ? "task.set.sshHint" : "task.set.acpHint"))}</small>`;
@@ -34,7 +40,7 @@ export function profilePlaceHtml(p: AgentProfile, hosts: Array<{ id: string; nam
 /** null: something is still missing. */
 export function placeFrom(value: string, image: string, cwd: string): TaskRuntime | null {
   if (value.startsWith("ssh:")) return { kind: "ssh", hostId: value.slice(4), ...(cwd.trim() ? { cwd: cwd.trim() } : {}) };
-  if (value === "docker") return image.trim() ? { kind: "docker", image: image.trim() } : null;
+  if (value === "docker") return IMAGE_RE.test(image.trim()) ? { kind: "docker", image: image.trim() } : null;
   return { kind: "local" };
 }
 
@@ -42,7 +48,7 @@ export function placeFrom(value: string, image: string, cwd: string): TaskRuntim
 
 export function projectEnvHtml(e: EnvConfig | undefined): string {
   const line = (key: "setup" | "dev" | "cleanup", hint: string): string =>
-    `<label class="tk-field"><span>${esc(t(`project.env.${key}`))}</span><input data-pj-env="${key}" spellcheck="false" maxlength="4000" placeholder="${esc(hint)}" value="${esc(e?.[key] ?? "")}"/></label>`;
+    `<label class="tk-field"><span>${esc(t(`project.env.${key}`))}</span><input data-pj-env="${key}" spellcheck="false" placeholder="${esc(hint)}" value="${esc(e?.[key] ?? "")}"/></label>`;
   const area = (key: "copy" | "vars", hint: string, value: string): string =>
     `<label class="tk-field"><span>${esc(t(`project.env.${key}`))}</span><textarea data-pj-env="${key}" rows="3" spellcheck="false" placeholder="${esc(hint)}">${esc(value)}</textarea></label>`;
   return `<section class="tk-sec"><h3>${esc(t("project.env"))}</h3><p class="tk-hint">${esc(t("project.envHint"))}</p>
@@ -75,6 +81,36 @@ export function readProjectEnv(host: ParentNode): EnvConfig | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/** What was typed but would not be kept, line by line, with the reason. */
+export function projectEnvProblems(host: ParentNode): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const say = (line: string, why: string): void => { out.push(`${line.length > 60 ? `${line.slice(0, 60)}…` : line}: ${t(`project.env.bad.${why}`)}`); };
+  host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-pj-env]").forEach((el) => {
+    const key = el.dataset.pjEnv!;
+    const v = el.value.trim();
+    if (!v || key === "keepServer") return;
+    if (key !== "copy" && key !== "vars") {
+      if (!normalizeEnvConfig({ [key]: v })) say(v, "long");
+      return;
+    }
+    const rows = v.split("\n").map((r) => r.trim()).filter(Boolean);
+    if (rows.length > (key === "copy" ? MAX_COPY : MAX_VARS)) say(t(`project.env.${key}`), "many");
+    for (const row of rows) {
+      if (key === "copy") {
+        if (!normalizeEnvConfig({ copy: [row] })) say(row, "path");
+        continue;
+      }
+      const name = row.slice(0, Math.max(0, row.indexOf("="))).trim();
+      if (!name) say(row, "noValue");
+      else if (seen.has(name)) say(name, "twice");
+      else if (!normalizeEnvConfig({ vars: { [name]: row.slice(row.indexOf("=") + 1).trim() } })) say(name, "name");
+      seen.add(name);
+    }
+  });
+  return out;
+}
+
 // ── one task ──────────────────────────────────────────────────────────────
 
 const PHASE_TONE = { off: "rest", starting: "work", on: "ok", failed: "bad", stopped: "rest" } as const;
@@ -85,6 +121,15 @@ export type EnvFacts = {
   server: { text: string; tone: string; url: string; canStart: boolean; canStop: boolean } | null;
   tidy: boolean;
 };
+
+/** Where the AI of a task runs, when that is not simply here: the place its session was opened in, not what the profile says by now. */
+export function placeLabel(x: Pick<TaskView, "sessions" | "profileId">, profiles: readonly AgentProfile[], hosts: ReadonlyArray<{ id: string; name: string }>): string {
+  const s = x.sessions.at(-1);
+  const rt = profiles.find((p) => p.id === x.profileId)?.runtime;
+  const at = s ? (/(?:^|@)((?:ssh|docker):.+)$/.exec(s.place ?? "")?.[1] ?? "") : rt?.kind === "ssh" ? `ssh:${rt.hostId}` : rt?.kind === "docker" ? `docker:${rt.image}` : "";
+  const what = at.slice(at.indexOf(":") + 1);
+  return !at ? "" : at.startsWith("docker:") ? `Docker · ${what}` : `SSH · ${hosts.find((h) => h.id === what)?.name ?? t("task.env.place.gone")}`;
+}
 
 /** The same facts for the window and the phone. */
 export function envFacts(x: TaskView, family: readonly TaskView[], cfg: EnvConfig | undefined, place: string): EnvFacts {
@@ -98,16 +143,17 @@ export function envFacts(x: TaskView, family: readonly TaskView[], cfg: EnvConfi
   if (env?.port && (env.server || cfg?.dev)) rows.push([t("task.env.port"), String(env.server?.phase === "on" && env.server.url ? new URL(env.server.url).port : env.port)]);
   const phase = env?.server?.phase ?? "off";
   const busy = phase === "on" || phase === "starting";
-  const gone = Boolean(x.worktree?.removed);
+  if (phase === "failed" && env?.server?.error) rows.push([t("task.env.why"), errorLine(env.server.error)]);
+  const gone = Boolean((x.worktree ? x : root).worktree?.removed);
   return {
     rows,
     server: cfg?.dev || env?.server ? { text: t(`task.env.phase.${phase}`), tone: PHASE_TONE[phase], url: phase === "on" ? (env?.server?.url ?? "") : "", canStart: Boolean(cfg?.dev) && !busy && !gone, canStop: busy } : null,
-    tidy: x.id === x.rootId && /^(done|cancelled)$/.test(x.status) && family.some((k) => k.worktree && !k.worktree.removed),
+    tidy: x.id === x.rootId && isFinished(x.status) && family.some((k) => k.worktree && !k.worktree.removed),
   };
 }
 
 export function envHtml(f: EnvFacts, btn: (action: string, cls?: string) => string, use: ResourceView["use"][string] | undefined, log: string | undefined, id: string): string {
-  if (!f.rows.length && !f.server) return "";
+  if (!f.rows.length && !f.server && !f.tidy && !use) return "";
   const rows = use ? [...f.rows, [t("task.env.use"), t("task.env.useText", { cpu: String(use.cpu), mem: use.memMb.toLocaleString(), n: String(use.processes) })] as [string, string]] : f.rows;
   const s = f.server;
   return `<dl class="tk-meta">${s ? `<dt>${esc(t("task.env.server"))}</dt><dd><span class="tk-pill tk-${s.tone}">${esc(s.text)}</span> ${s.url ? esc(s.url) : ""}</dd>` : ""}${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>

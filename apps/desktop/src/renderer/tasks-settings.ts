@@ -4,11 +4,12 @@ import type { ServiceInfo } from "../../electron/tasks/service";
 import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
 import { mountConnections } from "./tasks-connections.js";
-import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, placeWorks, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { inTurn } from "./tasks-projects.js";
 import { ACP_COMMANDS, placeFrom, profilePlaceHtml } from "./tasks-env.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { agentName, clockTime, esc, reasonText } from "./tasks-format.js";
+import { agentName, clockTime, esc, whyText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
@@ -18,6 +19,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   let hosts: Array<{ id: string; name: string }> = [];
   /** A place that still needs a field, and what a check said. */
   const picked = new Map<string, string>();
+  /** What stands in the image field while it cannot be saved. */
+  const images = new Map<string, string>();
   const checked = new Map<string, string>();
   let accounts: Record<string, AccountState> = {};
   let services: Record<string, ServiceInfo> = {};
@@ -43,14 +46,33 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   const options = (values: Array<[string, string]>, now: string): string =>
     values.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
 
+  let saves = 0;
   async function save(): Promise<void> {
     if (!s) return;
-    s = await api.saveSettings(s);
+    const mine = ++saves;
+    const sent = s;
+    const got = await inTurn(async () => api.saveSettings({ ...sent, projects: (await api.state()).settings.projects }));
+    // A later save carries this one's changes too; its answer is the one to show.
+    if (mine !== saves) return;
+    s = got;
     missing = (await api.state()).missing;
     render();
     onSaved();
-    showToast(t("task.set.saved"), "ok", { ms: 1500 });
+    const what = (p: AgentProfile | undefined): string => JSON.stringify([p?.command ?? "", p?.model ?? "", p?.configDir ?? "", p?.runtime]);
+    const lost = sent.profiles.filter((p) => what(p) !== what(got.profiles.find((q) => q.id === p.id)));
+    if (lost.length) showToast(t("task.set.notKept"), "error", { detail: t("task.set.notKept.detail", { name: lost.map((p) => p.label).join(", ") }) });
+    else showToast(t("task.set.saved"), "ok", { ms: 1500 });
   }
+
+  /** A field with words in it that are not taken over yet: drawing anew would throw them away. */
+  let typing: HTMLElement | null = null;
+  let late = false;
+  host.addEventListener("input", (e) => { if ((e.target as HTMLElement).matches("input:not([type=checkbox]), textarea")) typing = e.target as HTMLElement; }, true);
+  host.addEventListener("change", () => { typing = null; }, true);
+  host.addEventListener("focusout", () => {
+    typing = null;
+    if (late) render();
+  });
 
   function profileHtml(p: AgentProfile): string {
     const conn = s!.connections.find((c) => c.id === p.connection);
@@ -62,17 +84,19 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
         <label class="tk-field"><span>${esc(t("task.set.strength"))}</span><select data-f="strength">${options([["", t(`task.set.strength.auto`)], ...STRENGTHS.map((x): [string, string] => [x, t(`task.set.strength.${x}`)])], p.strength ?? "")}</select></label>
         ${p.connection || !hasAccounts(p.agent) ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
-        ${profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "")}
+        ${profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "", images.get(p.id))}
         <label class="tk-check"><input type="checkbox" data-auto ${mayAutoUse(p, Boolean(conn && paysPerCall(conn))) ? "checked" : ""}/>${esc(t("task.set.auto"))}</label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
         ${useHtml(p)}
-        ${(speaksAcp(p.agent) ? !missing.includes(p.id) || !commandKnown(p) || p.runtime.kind === "ssh" : installed[p.agent]) ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
+        ${(speaksAcp(p.agent) ? !missing.includes(p.id) || !commandKnown(p) || p.runtime.kind === "ssh" || !placeWorks(p) : installed[p.agent] || !placeWorks(p)) ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
         ${conn && services[conn.id]?.state !== "ready" ? `<small class="tk-warn">${esc(t(`task.ai.state.${services[conn.id]?.state ?? "unchecked"}`))}</small>` : ""}
       </div>`;
   }
 
   function render(): void {
     if (!s) return;
+    if (typing && host.contains(typing)) return void (late = true);
+    late = false;
     const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
     const auto: [string, string] = [AUTO_PROFILE, t("task.set.autoPick")];
     const p = s.policy;
@@ -128,8 +152,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         ...s,
         profiles: s.profiles.map((p) => {
           if (p.id !== id) return p;
-          // Account and model belong to what it ran on before.
-          const { connection: _c, configDir: _d, model: _m, command: _k, ...old } = p;
+          // Account and model belong to what it ran on before, and so does the leave to choose it automatically.
+          const { connection: _c, configDir: _d, model: _m, command: _k, auto: _a, ...old } = p;
           const rest = { ...old, runtime: { kind: "local" as const } };
           return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
         }),
@@ -143,9 +167,11 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       checked.delete(id);
       if (!runtime) {
         picked.set(id, place);
+        images.set(id, field("[data-place-image]"));
         return render();
       }
       picked.delete(id);
+      images.delete(id);
       s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, runtime } : p)) };
     } else if (id && el.dataset.f) {
       checked.delete(id);
@@ -179,12 +205,16 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       void save();
     } else if (el.matches("[data-check]")) {
       const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile!;
+      const what = (): string => { const p = s?.profiles.find((x) => x.id === id); return JSON.stringify([p?.agent, p?.command, p?.runtime, picked.get(id)]); };
+      const asked = what();
       checked.set(id, t("task.set.checking"));
       render();
-      void api.checkAgent(id).then((r) => {
+      void inTurn(async () => undefined).then(() => api.checkAgent(id)).then((r) => {
+        // Changed meanwhile: this says nothing about what is on screen now.
+        if (what() !== asked) return;
         checked.set(id, r.ok
           ? [t("task.set.checkOk", { name: [r.name, r.version].filter(Boolean).join(" ") }), r.tools ? "" : t("task.set.check.noTools"), r.resume ? "" : t("task.set.check.noResume"), r.login ? t("task.set.check.login") : ""].filter(Boolean).join(" ")
-          : t("task.set.checkBad", { error: reasonText({ status: "queued", statusReason: r.error, role: "lead" }) }));
+          : t("task.set.checkBad", { error: whyText(r.error) }));
         render();
       });
     } else if (el.matches("[data-remove]")) {
