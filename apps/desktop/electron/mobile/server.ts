@@ -74,6 +74,17 @@ export function createLink(deps: LinkDeps) {
   try {
     Object.assign(saved, JSON.parse(readFileSync(file(), "utf8")));
   } catch { /* first use */ }
+  // Of earlier versions: answers that were never finished, and errors with whole messages in them.
+  let old = false;
+  for (const d of Object.values(saved.done)) {
+    const r = d.result as (Reply & { pending?: unknown; say?: unknown }) | null;
+    if (!r) continue;
+    const { say: _say, ...rest } = r;
+    const next = "pending" in r ? null : "error" in r ? plainReply(rest as Reply) : r;
+    if (JSON.stringify(next) === JSON.stringify(r)) continue;
+    d.result = next;
+    old = true;
+  }
 
   let server: Server | null = null;
   let problem: MobileView["problem"] = "";
@@ -101,6 +112,7 @@ export function createLink(deps: LinkDeps) {
       writeFileSync(file(), text, { mode: 0o600 });
     }
   }
+  if (old) save();
   const saveSoon = (): void => { saveTimer ??= setTimeout(save, 2000); };
 
   const preview = createPreview({
@@ -306,7 +318,7 @@ export function createLink(deps: LinkDeps) {
     save();
     const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => {
       // Its words may name folders of this computer.
-      console.error("[mobile] command failed", cmd, err);
+      console.error("[mobile] command failed", cmd, err instanceof Error ? err.name : typeof err);
       return { error: "failed" };
     });
     const answer = work.then((r) => plainReply(r));

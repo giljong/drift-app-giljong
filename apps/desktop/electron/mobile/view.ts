@@ -2,7 +2,6 @@
  * What a phone shows of this computer's tasks. The words, colours and order come from the same
  * functions as in the window (src/renderer/tasks-format.ts), so the app on the phone only draws.
  */
-import os from "node:os";
 import path from "node:path";
 import type { Decision } from "../../src/shared/decisions";
 import {
@@ -23,7 +22,7 @@ import {
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
-import { liveOf, oneLine, type ActivityLog } from "../../src/shared/activity";
+import { liveOf, oneLine, type ActivityLog, type Step } from "../../src/shared/activity";
 import { pageOf } from "../../src/shared/task-env";
 import { projectsOf } from "../../src/shared/task-waits";
 import { envFacts, placeLabel, type EnvFacts } from "../../src/renderer/tasks-env.js";
@@ -106,17 +105,18 @@ export function decisionView(d: Decision): DecisionView {
 const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; };
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
 
+/** Of a call that failed only what it was: its words and its output may hold addresses, folders and more. */
+const programOf = (line: string): string => /^[\w.-]+$/.exec(line.trim().split(/\s+/)[0]!.split(/[\\/]/).at(-1)!)?.[0] ?? "";
+const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
+
 /**
  * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
  * What the user and the AIs wrote themselves (questions, reports) stays as it is.
  */
 export function forPhone(s: TasksState): TasksState {
-  const home = os.homedir();
   const tasks = s.tasks.map((x): TaskView => {
     const own = new Set([...x.questions.map((q) => q.text), ...x.addenda.map((a) => a.text), x.report?.summary ?? ""]);
     const why = (r: string): string => (own.has(r) ? r : bareReason(r));
-    // Output of the project's own checks, read here in full: its folders by their short names.
-    const near = (out: string): string => [x.cwd, x.projectDir, homeOf(asTask(x))].reduce((v, dir) => (dir ? v.split(dir).join(".") : v), out).split(home).join("~");
     return {
       ...x,
       ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
@@ -129,7 +129,8 @@ export function forPhone(s: TasksState): TasksState {
       events: x.events.map((e) => (/^(status:|error:|place:|env:|session:(error|attention)|snapshot:|folder:kept)/.test(e.type) ? { ...e, text: why(e.text) } : e)),
       qa: x.qa.map((r) => ({
         ...r,
-        ...(r.verify ? { verify: r.verify.status === "error" ? { status: r.verify.status, summary: t(`task.reason.${ON_PC}`) } : { ...r.verify, summary: near(r.verify.summary), ...(r.verify.detail ? { detail: near(r.verify.detail) } : {}) } } : {}),
+        ...(r.verify ? { // What a check printed can name anything of this computer.
+          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: r.verify.summary } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
         results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
       })),
     };
@@ -137,6 +138,8 @@ export function forPhone(s: TasksState): TasksState {
   return {
     ...s,
     tasks,
+    hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
+    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, what: programOf(l.what ?? "") } : l])),
     decisions: s.decisions.map((d) => {
       const x = tasks.find((k) => k.id === d.taskId);
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
@@ -269,10 +272,11 @@ export function createView(raw: () => TasksState) {
         };
       }),
     /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */
-    activity(id: string, log: ActivityLog): (FlowView & { steps: Array<{ kind: string; text: string }> }) | null {
+    activity(id: string, all: ActivityLog): (FlowView & { steps: Array<{ kind: string; text: string }> }) | null {
       const s = state();
       const x = s.tasks.find((k) => k.id === id);
       if (!x) return null;
+      const log = { ...all, steps: all.steps.map(stepForPhone) };
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
       return {

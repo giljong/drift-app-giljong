@@ -75,11 +75,14 @@ export function readProjectEnv(host: ParentNode, stored?: EnvConfig): EnvConfig 
       const rows = v.split("\n").map((r) => r.trim()).filter(Boolean);
       if (!rows.length) return;
       if (key === "copy") {
+        // Which of them is one too many is not for Drift to choose.
+        if (rows.length > MAX_COPY && stored?.copy) return void (out.copy = stored.copy);
         const good = rows.filter((r) => normalizeEnvConfig({ copy: [r] }));
         const all = good.length < rows.length ? [...new Set([...good, ...(stored?.copy ?? [])])] : good;
         if (all.length) out.copy = all.slice(0, MAX_COPY);
         return;
       }
+      if (rows.length > MAX_VARS && stored?.vars) return void (out.vars = stored.vars);
       const vars: Record<string, string> = {};
       let bad = false;
       for (const r of rows) {
@@ -142,8 +145,10 @@ export type EnvFacts = {
 /** Where the AI of a task runs, when that is not simply here: the place its session was opened in, not what the profile says by now. */
 export function placeLabel(x: Pick<TaskView, "sessions" | "profileId">, profiles: readonly AgentProfile[], hosts: ReadonlyArray<{ id: string; name: string }>): string {
   const s = x.sessions.at(-1);
+  // Earlier versions only noted that it was another computer, and which copy it worked in.
+  if (s && !s.runtime && s.remote) return ["SSH", hosts.find((h) => h.id === s.copy?.hostId)?.name].filter(Boolean).join(" · ");
   const rt = s ? s.runtime : profiles.find((p) => p.id === x.profileId)?.runtime;
-  if (rt?.kind === "ssh") return `SSH · ${hosts.find((h) => h.id === rt.hostId)?.name ?? t("task.env.place.gone")}`;
+  if (rt?.kind === "ssh") return ["SSH", hosts.find((h) => h.id === rt.hostId)?.name ?? t("task.env.place.gone")].filter(Boolean).join(" · ");
   // The image's own name: before it can stand the address of a registry.
   return rt?.kind === "docker" ? `Docker · ${rt.image.split("/").at(-1)}` : "";
 }

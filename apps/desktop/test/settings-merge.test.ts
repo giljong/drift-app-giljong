@@ -36,3 +36,28 @@ describe("settings changed in two places", () => {
     expect([cmd("other acp"), cmd("x".repeat(1001)), cmd(undefined)]).toEqual(["other acp", "my-agent acp", undefined]);
   });
 });
+
+describe("projects and leave to choose an AI", () => {
+  const project = (s: TaskSettings, dir: string, part: object | null): TaskSettings => { const projects = { ...s.projects }; if (part) projects[dir] = part; else delete projects[dir]; return { ...s, projects }; };
+  it("joins two changes to one project, also inside its server settings", () => {
+    const old = project(base(), "/x", { name: "X", env: { dev: "a", copy: ["one"] } });
+    const now = project(old, "/x", { name: "New", env: { dev: "a", copy: ["one", "two"] } });
+    const mine = project(old, "/x", { name: "X", env: { dev: "b", copy: ["one"] } });
+    expect(mergeSettings(now, old, mine).projects["/x"]).toEqual({ name: "New", env: { dev: "b", copy: ["one", "two"] } });
+  });
+  it("keeps a project removed that another form still had open", () => {
+    const old = base();
+    expect(mergeSettings(project(old, "/x", null), old, project(old, "/x", { name: "Z" })).projects).not.toHaveProperty("/x");
+    expect(mergeSettings(old, old, project(old, "/x", null)).projects).not.toHaveProperty("/x");
+    expect(mergeSettings(old, old, project(old, "/new", { name: "N" })).projects["/new"]).toEqual({ name: "N" });
+  });
+  it("lets no other program run by itself on the leave that was given to the one before", () => {
+    const old = with_(base(), "a", { auto: true });
+    const a = (s: TaskSettings) => s.profiles.find((p) => p.id === "a")!;
+    expect(a(mergeSettings(old, old, with_(old, "a", { command: "other acp" }))).auto).toBeUndefined();
+    expect(a(mergeSettings(old, old, with_(old, "a", { label: "B" }))).auto).toBe(true);
+    // Leave given on an older picture, while the command changed elsewhere.
+    const plainOld = with_(base(), "a", { auto: undefined });
+    expect(a(mergeSettings(with_(plainOld, "a", { command: "other acp" }), plainOld, with_(plainOld, "a", { auto: true }))).auto).toBeUndefined();
+  });
+});

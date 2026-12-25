@@ -450,11 +450,13 @@ describe("new work and project notes from a phone", () => {
   it("says on a phone what a passed review leaves open, and that later changes need a new one", () => {
     const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "done", session: "idle", sessions: [], dependsOn: [], scope: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], activeMs: 0, updatedAt: 1,
       report: { summary: "Done", changedFiles: [], artifacts: [], checks: [], unverified: [] },
-      qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", verdict: "pass", startedAt: 1, verify: { status: "failed", summary: "typecheck" }, results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: ["Node 22"], evidence: [], at: 1 } } }] } as unknown as TaskView;
+      qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", verdict: "pass", startedAt: 1, verify: { status: "failed", summary: "typecheck: /Users/me/a.ts TOKEN=abc", detail: "ssh me@qa.internal" }, results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: ["Node 22"], evidence: [], at: 1 } } }] } as unknown as TaskView;
     const s = { tasks: [x], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
     const sections = () => createView(() => s).detail("T1", () => "")!.sections;
     expect(sections().map((k) => k.id).slice(0, 2)).toEqual(["checks", "result"]);
     expect(JSON.stringify(sections()[0])).toMatch(/Failed: typecheck.*1 not verified/);
+    // What the check printed stays on the computer.
+    expect(JSON.stringify(createView(() => s).detail("T1", () => ""))).not.toMatch(/Users|abc|qa\.internal/);
     x.qaStale = true;
     expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("Run it again") });
   });
@@ -502,6 +504,17 @@ describe("new work and project notes from a phone", () => {
     expect(createView(() => s([q])).rows(forPhone(s([q])))[0]!.note).toContain("env: which one, prod or dev?");
     expect(reasonText({ ...q, role: "lead" } as never)).toBe("env: which one, prod or dev?");
     expect(["env:windows_value|API_URL", "place:failed Error: x", "place:both_changed|a.js", "worktree: /x", "dependency:T1.2", "verify_failed"].map(bareReason)).toEqual(["env:windows_value|API_URL", "place:failed", "place:both_changed", "worktree_failed", "dependency:T1.2", "verify_failed"]);
+  });
+
+  it("takes one word for no code unless it is one, and names no computer", () => {
+    expect(["buildhost", "env:production", "place:mybox", "attention:https://x", "qa_fail", "no_docker", "unknown_result"].map(bareReason)).toEqual(["on_pc", "env:on_pc", "place:on_pc", "attention:prompt", "qa_fail", "no_docker", "unknown_result"]);
+    const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "far", agent: "acp", status: "blocked", session: "idle", sessions: [{ cardId: "c", agent: "acp", profileId: "far", startedAt: 1, remote: true, runtime: { kind: "ssh", hostId: "h" } }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,
+      events: [{ type: "status:blocked", at: 1, text: "env:production 값이 필요합니다" }], report: { summary: "env:production 값이 필요합니다", changedFiles: [], artifacts: [], checks: [], unverified: [] }, statusReason: "env:production 값이 필요합니다", outbox: [] } as unknown as TaskView;
+    const raw = { tasks: [x], settings: normalizeSettings({ profiles: [{ id: "far", label: "F", agent: "acp", command: "a", runtime: { kind: "ssh", hostId: "h" } }] }), decisions: decisionsOf({ tasks: [x] as never, approvals: [], handoverTo: () => [] }), live: { T1: { at: 1, tool: "Bash", what: "/opt/x/curl https://qa.internal", state: "fail" } }, agents: {}, signedOut: [], missing: [], hosts: [{ id: "h", name: "10.0.0.7", bare: true }], accounts: {}, services: {} } as unknown as TasksState;
+    const all = JSON.stringify([createView(() => raw).detail("T1", () => ""), createView(() => raw).rows(forPhone(raw)), forPhone(raw).decisions.map(decisionView)]);
+    // What an AI reported is said as it wrote it.
+    expect(all).toContain("env:production 값이 필요합니다");
+    for (const w of ["10.0.0.7", "qa.internal", "/opt/x"]) expect(all).not.toContain(w);
   });
 
   it("takes a folder off a path only where the path begins", () => {
@@ -552,9 +565,11 @@ describe("new work and project notes from a phone", () => {
     expect(d.actions.filter((a) => a.hint).map((a) => a.id)).toEqual(expect.arrayContaining(["worktree", "start"]));
     expect(d.actions.find((a) => a.id === "start")!.confirm).toContain("T1");
     expect(d.actions.find((a) => a.id === "worktree")!.confirm).toBe("");
-    const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test", at: 5, state: "fail", out: "1 failed" }], plan: [], source: "log" });
-    expect(f!.items[0]).toMatchObject({ kind: "do", state: "fail", body: "1 failed" });
-    expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm test" }]);
+    const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test --host qa.internal", at: 5, state: "fail", out: "1 failed at /Users/me" }], plan: [], source: "log" });
+    expect(f!.items[0]).toMatchObject({ kind: "do", state: "fail", body: expect.stringContaining("computer") });
+    // Why it failed is read on the computer: the words of a call may name others.
+    expect(JSON.stringify(f)).not.toMatch(/qa\.internal|Users/);
+    expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm" }]);
   });
 });
 

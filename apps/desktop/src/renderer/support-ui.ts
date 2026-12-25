@@ -119,7 +119,8 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   async function preferReady(): Promise<void> {
     const s = g.settings;
     const now = s?.profiles.find((p) => p.id === s.defaultProfileId);
-    const tool = now && !now.connection && !now.configDir ? tools?.find((x) => x.agent === now.agent) : undefined;
+    // What the tools here say is only about one that runs here, as the tool itself.
+    const tool = now && !now.connection && !now.configDir && !now.command && now.runtime.kind === "local" ? tools?.find((x) => x.agent === now.agent) : undefined;
     if (!tool || (tool.installed && tool.login !== "out")) return;
     const ready = s!.profiles.find((p) => canRun(p) && !p.connection && !p.configDir && tools!.some((x) => x.agent === p.agent && x.installed && x.login === "in"));
     if (ready) await saveSettings((k) => ({ ...k, defaultProfileId: ready.id }));

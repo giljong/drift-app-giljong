@@ -53,14 +53,25 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     values.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
 
   let saves = 0;
-  let writing: Promise<unknown> = Promise.resolve();
+  /** The save under way: true when it was kept. */
+  let writing: Promise<boolean> = Promise.resolve(true);
   async function save(): Promise<void> {
     if (!s) return;
     const mine = ++saves;
     const sent = s;
     const asked = api.saveSettings(sent, stored ?? undefined);
-    writing = asked.catch(() => undefined);
-    const got = await asked;
+    // The next change is one to this, whether or not the answer is here by then.
+    stored = sent;
+    writing = asked.then(() => true, () => false);
+    let got: TaskSettings;
+    try {
+      got = await asked;
+    } catch (err) {
+      showToast(t("task.set.notKept"), "error", { detail: String(err instanceof Error ? err.message : err).slice(0, 300) });
+      // Later ones built on this one: what is really stored is shown again.
+      s = stored = (await api.state()).settings;
+      return render();
+    }
     // A later save carries this one's changes too; its answer is the one to show.
     if (mine !== saves) return;
     s = stored = got;
@@ -237,7 +248,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       const mine = Symbol();
       checking.set(id, mine);
       sayCheck(id, t("task.set.checking"));
-      void writing.then(() => (what() === asked ? api.checkAgent(id) : null)).catch((err) => ({ ok: false as const, error: String(err) })).then((r) => {
+      void writing.then((kept) => (kept && what() === asked ? api.checkAgent(id) : null)).catch((err) => ({ ok: false as const, error: String(err) })).then((r) => {
         // A newer check speaks for itself.
         if (checking.get(id) !== mine) return;
         checking.delete(id);

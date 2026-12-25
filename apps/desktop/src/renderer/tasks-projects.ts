@@ -174,13 +174,16 @@ export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): Pr
   return out;
 }
 
-/** Saves on top of what is stored now: the settings window may have changed other things. */
-export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = []): Promise<TaskSettings> {
+/** Saves on top of what is stored now: other places may have changed other things. `was`: what the form was filled with. */
+export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = [], was?: ProjectSettings): Promise<TaskSettings> {
   const { settings } = await api.state();
   const projects = { ...settings.projects };
   if (next) projects[dir] = next;
   else delete projects[dir];
-  const saved = await api.saveSettings({ ...settings, projects }, settings);
+  const base = next && was ? { ...settings, projects: { ...settings.projects, [dir]: was } } : settings;
+  const saved = await api.saveSettings({ ...settings, projects }, base);
+  // Removed meanwhile: the removal is the later word, and nothing to complain about.
+  if (next && was && !saved.projects[dir]) return saved;
   if (next && !saved.projects[dir]) showToast(t("project.notKept"), "error", { detail: t("project.notKept.detail"), ms: 9000 });
   else if (problems.length) showToast(t("project.env.bad"), "error", { detail: problems.slice(0, 6).join("\n"), ms: 9000 });
   else showToast(t("task.set.saved"), "ok", { ms: 1500 });

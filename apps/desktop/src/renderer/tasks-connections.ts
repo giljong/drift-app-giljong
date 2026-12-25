@@ -149,6 +149,7 @@ export function mountConnections(host: HTMLElement, api: TasksBridge, onSaved: (
     e.preventDefault();
     edit = read(form);
     const key = form.querySelector<HTMLInputElement>("[data-key]")?.value.trim();
+    const { id } = edit;
     busy = true;
     note = "";
     draw();
@@ -157,9 +158,12 @@ export function mountConnections(host: HTMLElement, api: TasksBridge, onSaved: (
       if ("error" in r) note = t(`task.ai.error.${r.error}`);
       else {
         state = r;
-        const st = r.services[edit!.id]?.state;
-        edit = st === "ready" ? null : (r.settings.connections.find((c) => c.id === edit!.id) ?? null);
-        if (edit) note = [t(`task.ai.state.${st}`), edit.check?.error].filter(Boolean).join(" · ");
+        const st = r.services[id]?.state;
+        // Closed, removed, or another one opened meanwhile.
+        const open = edit?.id === id;
+        if (open) edit = st === "ready" ? null : (r.settings.connections.find((c) => c.id === id) ?? null);
+        if (!open || !st) note = "";
+        else if (edit) note = [t(`task.ai.state.${st}`), edit.check?.error].filter(Boolean).join(" · ");
         else showToast(t("task.ai.ready"), "ok", { ms: 2500 });
       }
       draw();

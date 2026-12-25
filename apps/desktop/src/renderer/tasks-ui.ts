@@ -26,7 +26,7 @@ import { AUTO_PROFILE,
   type TaskHandoff,
   type TaskOrigin,
   type TaskPolicy,
-  type TaskSettings,
+  type ProjectSettings, type TaskSettings,
   homeOf,
   settingsFor,
   canRunProfile,
@@ -158,6 +158,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let other: string | null = null;
   let leadPicked = false;
   let setupOf = "";
+  /** What the project form says, as far as it was saved or read: only a difference to this is a change. */
+  let formWas: ProjectSettings | undefined;
   let drawerOpen = false;
   let active = false;
   let showArchived = false;
@@ -909,7 +911,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         bodyEl.scrollTop = top;
       } else if (reset || drawnFor !== view) {
         if (view === "usage") usageView.render(bodyEl);
-        else if (view === "project") bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "";
+        else if (view === "project") (formWas = settings?.projects[setupOf], bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "");
         else memoryView.render(bodyEl, cwdNow() || undefined);
       }
       drawnFor = view;
@@ -1060,7 +1062,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
     else if (view === "project" && el.closest("[data-body]")) {
       const dir = setupOf;
-      void saveProject(api, dir, readProjectForm(bodyEl, settings?.projects[dir]), projectEnvProblems(bodyEl)).then((s) => {
+      const [was, now] = [formWas, readProjectForm(bodyEl, formWas)];
+      formWas = now;
+      void saveProject(api, dir, now, projectEnvProblems(bodyEl), was).then((s) => {
         settings = s;
         renderComposer();
         renderList();

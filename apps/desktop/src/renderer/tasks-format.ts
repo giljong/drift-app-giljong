@@ -100,16 +100,25 @@ export function verdictTone(v: string): Tone {
 export const ON_PC = "on_pc";
 /**
  * The reason without anything that was added to it for this computer's own screen: that can name folders and
- * other computers. Only what has the form of our codes goes through; nobody can tell a path in free words for sure.
+ * other computers. Only our own codes go through: one word may be the name of a computer just as well.
  */
+const CODES: ReadonlySet<string> = new Set(
+  // Without words of their own here: states of the engine, and answers that the phone's app has words for.
+  ("parent cancelled refused gone level code expired version file binary empty empty_goal ai_signed_out attachment_missing attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
+    "no_key_store no_preview no_reset_time no_session not_failed not_found not_paused not_queued not_usable nothing_to_accept nothing_to_fix other_reason parent_finished review_closed terminal_only " +
+    "too_big too_many_tries unknown_action unknown_device unknown_option unknown_result unknown_state submodule").split(" ")
+);
 export function bareReason(r: string): string {
   if (!r || /^dependency:[\w.]+$|^attention:(start|submit|prompt)$|^dirty:\d+$|^windows_value\|[A-Za-z_]\w*$/.test(r)) return r;
+  const ours = (c: string): boolean => CODES.has(c) || ["reason", "err", "reason.place"].some((k) => known(`task.${k}.${c}`) !== "");
   if (r.startsWith("attention:")) return "attention:prompt";
   if (r.startsWith("worktree: ")) return "worktree_failed";
   const at = /^(env|place):([a-z]+(?:_[a-z]+)*)(?=[|\s]|$)/.exec(r);
-  if (at) return r.startsWith("env:windows_value|") ? `env:${bareReason(r.slice(4))}` : at[0];
+  if (at && r.startsWith("env:windows_value|")) return `env:${bareReason(r.slice(4))}`;
+  if (at && ours(at[2]!)) return at[0];
   if (/^(env|place):\S/.test(r)) return `${r.slice(0, r.indexOf(":"))}:${ON_PC}`;
-  return /^([a-z]+(?:_[a-z]+)*)(\||$)/.exec(r)?.[1] ?? ON_PC;
+  const code = /^([a-z]+(?:_[a-z]+)*)(\||$)/.exec(r)?.[1];
+  return code && ours(code) ? code : ON_PC;
 }
 
 /** An error code of a button in words; anything else as it came. */
@@ -128,7 +137,7 @@ export const whyText = (reason: string, role: Task["role"] = "lead"): string => 
 export const foundText = (r: { verdict: string; summary: string }): string => (r.verdict === "error" ? whyText(r.summary) : r.summary);
 
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
-export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold">): string {
+export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold"> & Partial<Pick<Task, "report">>): string {
   if (x.status === "waiting" && x.waitingFor === "limit") {
     const at = x.hold?.resetsAt;
     return at ? t(x.hold?.auto ? "task.hold.auto" : "task.hold.reset", { time: clockTime(at) }) : t("task.hold.unknown");
@@ -137,7 +146,7 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   const r = x.statusReason;
   if (!r) return "";
   // Somebody's own words, whatever they look like.
-  if (x.status === "waiting" && (x.waitingFor === "question" || x.waitingFor === "peer")) return r;
+  if ((x.status === "waiting" && (x.waitingFor === "question" || x.waitingFor === "peer")) || r === x.report?.summary) return r;
   if (/^(env|place):\S|^worktree: /.test(r)) {
     const [code = "", ...text] = r.slice(r.indexOf(":") + 1).trim().split("|");
     if (r.startsWith("env:")) return t("task.reason.env", { text: errorLine(r.slice(4)) });
@@ -215,7 +224,8 @@ export function eventText(e: { type: string; text: string }): string {
     return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
   }
   const key = `task.event.${e.type}`;
-  const s = t(key, { text: e.text });
+  // These carry a reason; in the others the words are somebody's own.
+  const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(errorLine(e.text)).split("\n")[0]! : e.text });
   return s === key ? "" : s;
 }
 
@@ -242,12 +252,13 @@ export function decisionLine(d: Decision): string {
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
   if (d.kind === "result") return t("task.dec.resultLine");
-  return known(`task.reason.${d.reason}`) || whyText(d.text).split("\n")[0] || t(`task.status.${d.reason}`);
+  return known(`task.reason.${d.reason}`) || (d.said ? d.text : whyText(d.text)).split("\n")[0] || t(`task.status.${d.reason}`);
 }
 
 /** The longer text below the line; "" when the line says it all. */
 export function decisionBody(d: Decision): string {
   if (d.kind === "stuck") {
+    if (d.said) return d.text;
     const [first = "", ...rest] = whyText(d.text).split("\n");
     return first === d.text.split("\n")[0] ? d.text : rest.join("\n");
   }
