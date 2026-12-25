@@ -149,7 +149,7 @@ const COLLECT = [
   "export GIT_INDEX_FILE=$i",
   "git ls-files -v | sed -n 's/^[a-zS] //p' > .git/drift-list",
   "if [ -s .git/drift-list ]; then git update-index --no-assume-unchanged --stdin < .git/drift-list && git update-index --no-skip-worktree --stdin < .git/drift-list || exit 8; fi",
-  `if [ "$(git config --bool core.ignorecase)" = true ]; then git -c core.quotepath=off ls-files | LC_ALL=C sort > .git/drift-list; find . -name .git -prune -o -name node_modules -prune -o ! -type d -print | sed 's|^\\./||' | LC_ALL=C sort | LC_ALL=C comm -23 .git/drift-list - | grep -v node_modules/ | while IFS= read -r f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\\n' "$f"; fi; done | git update-index --force-remove --stdin || exit 8; fi`,
+  `if [ "$(git config --bool core.ignorecase)" = true ]; then git -c core.quotepath=off ls-files -s | grep -v '^160000' | cut -f2- | LC_ALL=C sort > .git/drift-list; find . -name .git -prune -o -name node_modules -prune -o ! -type d -print | sed 's|^\\./||' | LC_ALL=C sort | LC_ALL=C comm -23 .git/drift-list - | grep -v node_modules/ | while IFS= read -r f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\\n' "$f"; fi; done | git update-index --force-remove --stdin || exit 8; fi`,
   "git -c core.ignorecase=false add -A || exit 8",
   `t=$(git write-tree) && p=$(${REF} ${DONE} || :) && c=$(${WHO_SH} git commit-tree $t \${p:+-p $p} -m drift) && git update-ref ${OUT} $c || exit 8`,
   "unset GIT_INDEX_FILE",
@@ -228,7 +228,8 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       for (let f = file; f !== "."; f = path.posix.dirname(f)) if (!inDir(path.posix.dirname(f)).has(path.posix.basename(f).normalize("NFC"))) return false;
       return true;
     };
-    const renamed = list((await git(["ls-files", "-z"], index)).out).filter((f) => !asWritten(f) && lstatSync(path.join(p.local, f), { throwIfNoEntry: false }));
+    // A submodule is a folder, and may be an empty one: it is not a file under another name.
+    const renamed = list((await git(["ls-files", "-s", "-z"], index)).out).filter((l) => !l.startsWith("160000")).map((l) => l.slice(l.indexOf("\t") + 1)).filter((f) => !asWritten(f) && lstatSync(path.join(p.local, f), { throwIfNoEntry: false }));
     if (renamed.length) await git(["update-index", "--force-remove", "-z", "--stdin"], index, renamed.join("\0") + "\0");
   }
 

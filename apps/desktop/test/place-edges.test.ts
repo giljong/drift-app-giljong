@@ -115,4 +115,20 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     expect(await p.push()).toMatchObject({ ok: true });
     expect(readdirSync(there()).filter((f) => /^a\.txt$/i.test(f))).toEqual(["a.TXT"]);
   });
+
+  it("does not take a submodule that is not filled for one that was removed", async () => {
+    const c = git("rev-parse", "HEAD");
+    git("update-index", "--add", "--cacheinfo", `160000,${c},module`);
+    writeFileSync(`${local}/.gitmodules`, '[submodule "module"]\n\tpath = module\n\turl = ./x\n');
+    git("add", ".gitmodules");
+    git("commit", "-qm", "module");
+    git("checkout", "-q", "--", ".");
+    execFileSync("mkdir", ["-p", `${local}/module`]);
+    const p = place();
+    expect(await p.push()).toMatchObject({ ok: true });
+    execFileSync("git", ["-C", there(), "config", "core.ignorecase", "true"]);
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(git("ls-files", "module")).toBe("module");
+    expect(git("status", "--porcelain")).toBe("");
+  });
 });
