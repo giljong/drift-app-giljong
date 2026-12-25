@@ -21,7 +21,7 @@ import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
 import { liveOf, type ActivityLog } from "../../src/shared/activity";
 import { projectsOf } from "../../src/shared/task-waits";
-import { flowOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
+import { flowOf, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
 export type Pill = { text: string; tone: Tone };
 export type Block =
@@ -310,7 +310,7 @@ export function createView(state: () => TasksState) {
       const w = waitView(asTask(x), all);
       return {
         wait: w && { line: w.by.length ? w.short : w.line, hint: w.hint, by: w.by.slice(0, 6).map((o) => ({ id: o.id, title: taskName(o), sub: live(s, o as TaskView) || profile(s, o as TaskView), pill: pillOf(o as TaskView, s.tasks.find((k) => k.id === o.rootId)) })) },
-        live: live(s, x), plan: planLine(s.live[x.id]),
+        live: live(s, x) || helpersOf(x, family(s, x.rootId)).map((h) => `${taskName(h)} · ${live(s, h) || profile(s, h)}`).join("\n"), plan: planLine(s.live[x.id]),
         id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
         who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: t(`task.session.${x.session}`),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,

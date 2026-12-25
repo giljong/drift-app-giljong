@@ -310,7 +310,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           const s = deps.status(v);
           const asked = x.questions?.filter((k) => k.to !== "user").length ?? 0;
           const before = [...new Set(x.handoffs.map((h) => h.from.profileId))].filter((p) => p !== x.profileId);
-          return `<button type="button" class="tv-node${on(v)}" data-open="${esc(x.id)}" data-node="${esc(x.id)}"><span class="tv-node-who"><i class="tk-dot tk-${s.tone}"></i><b>${esc(deps.who(v))}</b><small>${esc(t(`task.role.${x.role}`))}</small></span>${x.id === r.id ? "" : `<span class="tv-node-what">${esc(isQaRole(x.role) ? "" : x.title)}</span>`}<small><span class="tk-tone-${s.tone}">${esc(s.text)}</span>${[taskClock(x), asked ? t("task.view.asked", { n: String(asked) }) : "", before.length ? t("task.view.tookOver") : ""].filter(Boolean).map((k) => ` · ${esc(k)}`).join("")}</small></button>`;
+          return `<button type="button" class="tv-node${on(v)}" data-open="${esc(x.id)}" data-node="${esc(x.id)}"><span class="tv-node-who"><i class="tk-dot tk-${s.tone}"></i><b>${esc(deps.who(v))}</b><small>${esc(t(`task.role.${x.role}`))}</small></span>${x.id === r.id ? "" : `<span class="tv-node-what">${esc(isQaRole(x.role) ? "" : x.title)}</span>`}<small><span class="tk-tone-${s.tone}">${esc(s.text)}</span>${[taskClock(x), asked ? t("task.view.asked", { n: String(asked) }) : "", before.length ? t("task.view.tookOver") : ""].filter(Boolean).map((k) => ` · ${esc(k)}`).join("")}</small>${v.session === "working" && deps.live(v) ? `<small class="tv-live">${esc(deps.live(v))}</small>` : ""}</button>`;
         };
         const links = fam.filter((x) => x.id !== r.id).flatMap((x) => (x.dependsOn.length ? x.dependsOn.map((d) => `${d}>${x.id}>dep`) : [`${r.id}>${x.id}>${isQaRole(x.role) ? "check" : "give"}`]));
         return `<section class="tv-chain" data-links="${esc(links.join(" "))}"><h2><button type="button" class="tv-name" data-open="${esc(r.id)}"><b>${esc(r.title)}</b></button></h2><div class="tv-flow"><svg aria-hidden="true"></svg>${levels.map((l) => `<div class="tv-level">${l.map(node).join("")}</div>`).join("")}</div></section>`;
@@ -331,6 +331,11 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           const q = at(to!);
           if (!p || !q) return "";
           const [x1, y1, x2, y2] = [p.right - o.left, p.top + p.height / 2 - o.top, q.left - o.left, q.top + q.height / 2 - o.top];
+          // Past the cards between them, not behind: it would look like their work.
+          if (x2 - x1 > 60) {
+            const low = o.height - 7;
+            return `<path class="is-${kind}" d="M${x1 - 24} ${p.bottom - o.top}V${low}H${x2 + 24}V${q.bottom - o.top + 1}"/>`;
+          }
           const mid = x2 - 18;
           return `<path class="is-${kind}" d="M${x1} ${y1}H${mid}V${y2}H${x2 - 2}"/>`;
         })

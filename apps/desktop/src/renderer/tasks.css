@@ -719,7 +719,7 @@ li:hover > .tv-quick.is-quiet, li:hover .tv-quick.is-quiet, .tv-quick.is-quiet:f
 .tv-chains { padding: 16px 20px 4px; }
 .tv-stage > .tv-key { padding: 0 20px 24px; }
 .tv-chain { margin-bottom: 26px; }
-.tv-flow { position: relative; display: flex; gap: 44px; overflow-x: auto; padding: 2px; }
+.tv-flow { position: relative; display: flex; gap: 44px; overflow-x: auto; padding: 2px 2px 20px; }
 .tv-flow svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 .tv-flow path { fill: none; stroke: #5b6675; stroke-width: 1.5; }
 .tv-flow path.is-dep { stroke-dasharray: 4 4; }
@@ -732,6 +732,7 @@ li:hover > .tv-quick.is-quiet, li:hover .tv-quick.is-quiet, .tv-quick.is-quiet:f
 .tv-node-who small { margin-left: auto; }
 .tv-node-what { font-size: 0.76rem; line-height: 1.4; }
 .tv-node-what:empty { display: none; }
+.tv-node .tv-live { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .tv-wire { width: 20px; border-top: 1.5px solid #5b6675; }
 .tv-wire.is-dep { border-top-style: dashed; }
 .tv-wire.is-check { border-color: #8c76d6; }

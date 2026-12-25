@@ -4,7 +4,7 @@
  * decisions, checks). Used by the drawer and, through electron/mobile/view.ts, the phone.
  */
 import { toolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
-import { isQaRole, type Task } from "../shared/task-core.js";
+import { isFinished, isQaRole, type Task } from "../shared/task-core.js";
 import { waitOf, type Wait } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { eventText, plain } from "./tasks-format.js";
@@ -83,12 +83,20 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
   return out;
 }
 
+/** Who works for a task while its own session rests: a reviewer, or an AI it gave a part to. */
+export function helpersOf<T extends Task>(x: T, family: readonly T[]): T[] {
+  if (x.id !== x.rootId || isFinished(x.status)) return [];
+  return family.filter((o) => o.id !== x.id && o.session === "working" && !isFinished(o.status));
+}
+
 export function flowOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, "steps">, nameOf: (x: Task) => string): FlowItem[] {
   const out = stepItems(log.steps, x.cwd);
   const events = (of: Task, take: (type: string, text: string) => boolean, who?: string): void => {
     for (const e of of.events) {
       if (!take(e.type, e.text)) continue;
-      const text = eventText(e);
+      // "Delegated: T3.1" says nothing to somebody who does not know the numbers.
+      const names = e.type === "delegated" ? e.text.split(", ").map((id) => family.find((o) => o.id === id)).map((o) => o && nameOf(o)) : [];
+      const text = eventText(names.length && names.every(Boolean) ? { ...e, text: names.join(", ") } : e);
       if (!text) continue;
       out.push({ key: `e${of.id}:${e.at}:${e.type}`, at: e.at, kind: "team", ...(who ? { who } : {}), title: cut(lineOf(text)), ...(text.length > 180 || text.includes("\n") ? { body: text } : {}) });
     }

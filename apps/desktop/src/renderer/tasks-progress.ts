@@ -12,7 +12,7 @@ import { diffLines } from "./git-detail.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { flowOf, liveLine, type FlowKind } from "./tasks-flow.js";
+import { flowOf, helpersOf, liveLine, type FlowKind } from "./tasks-flow.js";
 import { clockTime, elapsed, esc } from "./tasks-format.js";
 
 const STEP = 80;
@@ -65,6 +65,11 @@ export function mountProgress(deps: {
   function nowHtml(x: TaskView): string {
     const l = deps.live(x.id);
     const works = x.session === "working";
+    // The AI team stands right below while parts are given away; a review would hide under the result.
+    const helpers = works || x.status !== "checking" ? [] : helpersOf(x, deps.family(x.rootId));
+    if (helpers.length) {
+      return `<section class="tk-sec tp-now"><h3>${esc(t("task.flow.now"))}</h3>${helpers.map((h) => `<p class="tp-run"><i class="tk-dot tk-work"></i><span><b>${esc(deps.nameOf(h as Task))}</b><br />${esc(liveLine(h as Task, deps.live(h.id)) || t("task.session.working"))}</span></p>`).join("")}</section>`;
+    }
     if (!l || (!works && x.status !== "running" && x.status !== "checking")) return "";
     const log = logs.get(x.id);
     const running = works && l.state === "run" ? liveLine(x, l) : "";

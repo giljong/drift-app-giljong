@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { eventText } from "../src/renderer/tasks-format";
-import { flowOf, liveLine } from "../src/renderer/tasks-flow";
+import { flowOf, helpersOf, liveLine } from "../src/renderer/tasks-flow";
 import { normalizeSettings, settingsFor, type Task } from "../src/shared/task-core";
 import { projectsOf } from "../src/shared/task-waits";
 
@@ -23,6 +23,15 @@ describe("projects", () => {
 
 describe("history", () => {
   const ev = (at: number, type: string, text = "") => ({ at, type, text });
+  it("names the AIs a task gave parts to, and who works while it rests", () => {
+    const x = task({ status: "checking", session: "idle", events: [ev(5, "delegated", "T1.1, T1.2")] });
+    const kids = [task({ id: "T1.1", title: "Tests", status: "done" }), task({ id: "T1.2", title: "Docs" }), task({ id: "T1.Q1", role: "qa-func", title: "QA" })];
+    const titles = (family: Task[]) => flowOf(x, family, { steps: [] }, (k) => k.title).filter((f) => f.kind === "team").map((f) => f.title);
+    expect(titles([x, ...kids])[0]).toContain("Tests, Docs");
+    expect(titles([x])[0]).toContain("T1.1, T1.2");
+    expect(helpersOf(x, [x, ...kids]).map((k) => k.id)).toEqual(["T1.2", "T1.Q1"]);
+    expect(helpersOf({ ...x, status: "done" }, [x, ...kids])).toEqual([]);
+  });
   it("puts records of the CLI and the engine in one order and folds looking around", () => {
     const x = task({ events: [ev(1, "created"), ev(50, "reported", "Done")] });
     const kid = task({ id: "T2", events: [ev(30, "status:running"), ev(31, "asked", "T1: Which API?")] });

@@ -662,7 +662,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const res = r.results[k];
       const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
       const reviewer = children(root.id).find((x) => x.role === qaRole(k));
-      if (!res) return `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div></div>`;
+      if (!res) return `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div>${v === "running" && latest && reviewer && liveOf(reviewer) ? `<p class="tv-live">${esc(liveOf(reviewer))}</p>` : ""}</div>`;
       return `
         <div class="tk-qa">
           <div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div>
@@ -833,7 +833,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ${isRoot && x.report && (x.status === "done" || x.status === "waiting") && x.waitingFor !== "decision" ? btn("recheck") : ""}
         ${x.status === "cancelled" ? btn("retry") : ""}
         ${btn("board")}
-        ${(root?.kind ?? "dev") === "dev" ? btn("git") : ""}
+        ${(root?.kind ?? "dev") === "dev" && root?.git !== false ? btn("git") : ""}
         ${isRoot && isFinished(x.status) ? btn(x.archived ? "unarchive" : "archive") : ""}
         ${!isFinished(x.status) ? btn("cancel", "danger") : ""}
       </div>

@@ -44,7 +44,8 @@ import { toolCall, toolCallRef } from "./tool-call";
 import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
-export type TaskView = Omit<Task, "baseline" | "reviewed">;
+/** `git`: the folder was a Git repository when the task began; not known before that. */
+export type TaskView = Omit<Task, "baseline" | "reviewed"> & { git?: boolean };
 
 export type TaskAction =
   | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | StartHow;
@@ -229,8 +230,8 @@ export function createTaskService(deps: Deps) {
   }
 
   const view = (t: Task): TaskView => {
-    const { baseline: _omit, reviewed: _omit2, ...rest } = t;
-    return rest;
+    const { baseline, reviewed: _omit2, ...rest } = t;
+    return baseline ? { ...rest, git: baseline.git } : rest;
   };
 
   const files = createTaskFiles({ filesDir: () => path.join(dir(), "files"), docs: deps.docs });
