@@ -214,6 +214,8 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       if (!put.ok) return bad("both_changed", put);
       // The files are here. Without the note the next time merges the same changes once more, which changes nothing.
       const noted = await setRef(mine, `${mine}-out`);
+      // Said over there too: with other connection settings, or on another day, the note here may not be found again.
+      if (noted.ok) await say(`cd ${quote(at)} && git update-ref ${DONE} ${await id(mine)} ${last}`);
       return noted.ok ? { ok: true, cwd, tree: theirs } : bad("failed", noted);
     });
   }

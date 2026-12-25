@@ -216,6 +216,23 @@ describe.skipIf(process.platform === "win32")("files between two computers", () 
     expect(read(local, "a.txt")).toBe("there\n");
   });
 
+  it("knows what already came back, also when its own notes are gone", async () => {
+    const p = place();
+    await p.push();
+    put(there(), "made.txt", "one\n");
+    await p.pull();
+    for (const r of git("for-each-ref", "--format=%(refname)", "refs/drift").split("\n")) git("update-ref", "-d", r);
+    put(there(), "made.txt", "one\ntwo\n");
+    expect(await place().pull()).toMatchObject({ ok: true });
+    expect(read(local, "made.txt")).toBe("one\ntwo\n");
+    // And not over there either: the note here stands on what was given.
+    execFileSync("git", ["-C", there(), "update-ref", "refs/drift/done", "refs/drift/in"]);
+    put(there(), "made.txt", "one\ntwo\nthree\n");
+    expect(await place().push()).toHaveProperty("error");
+    expect(read(local, "made.txt")).toBe("one\ntwo\n");
+    expect(read(there(), "made.txt")).toBe("one\ntwo\nthree\n");
+  });
+
   it("goes on with a copy that an earlier version made", async () => {
     const p = place();
     await p.push();
