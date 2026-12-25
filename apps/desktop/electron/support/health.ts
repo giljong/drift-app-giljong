@@ -2,8 +2,8 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { readLogin, type AiTool, type LoginState } from "../../src/shared/support";
-import { TASK_AGENTS, type TaskAgent } from "../../src/shared/task-core";
+import { readLogin, type AiTool, type KnownAgent, type LoginState } from "../../src/shared/support";
+import { CLI_AGENTS, type TaskAgent } from "../../src/shared/task-core";
 import { cliSpawnArgs } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 
@@ -31,15 +31,17 @@ export async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.Process
     const r = await answerOf(cli, args, env);
     return readLogin(agent, r.code, r.text);
   }
+  // Works without a sign-in too, with keys or free models: it says itself when one is missing.
+  if (agent !== "gemini") return "unknown";
   // Gemini has no status command; its sign-in leaves this file. A key may also come from elsewhere.
   return existsSync(path.join(os.homedir(), ".gemini", "oauth_creds.json")) || env.GEMINI_API_KEY ? "in" : "unknown";
 }
 
 export const versionOf = (text: string): string => /\d+(\.\d+)+[\w.-]*/.exec(text)?.[0] ?? "";
 
-export function aiTools(find: (agent: TaskAgent) => string | null, env: () => NodeJS.ProcessEnv): Promise<AiTool[]> {
+export function aiTools(find: (agent: KnownAgent) => string | null, env: () => NodeJS.ProcessEnv): Promise<AiTool[]> {
   return Promise.all(
-    TASK_AGENTS.map(async (agent): Promise<AiTool> => {
+    CLI_AGENTS.map(async (agent): Promise<AiTool> => {
       const cli = find(agent);
       if (!cli) return { agent, installed: false, version: "", login: "unknown" };
       const [v, login] = await Promise.all([answerOf(cli, ["--version"], env()), loginOf(agent, cli, env())]);

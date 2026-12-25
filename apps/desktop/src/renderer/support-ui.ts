@@ -2,7 +2,7 @@
 import type { SupportBridge, TasksBridge, TeamBridge } from "../../electron/preload";
 import type { FeedbackView, SupportState } from "../../electron/support/service";
 import type { TeamView } from "../../electron/team/service";
-import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health } from "../shared/support.js";
+import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health, type KnownAgent } from "../shared/support.js";
 import { AUTO_PROFILE, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
@@ -66,10 +66,10 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       paintGuide();
       paintHelp();
     });
-    else if (b.dataset.install) deps.openExternal(INSTALL_PAGE[b.dataset.install as TaskAgent]);
+    else if (b.dataset.install) deps.openExternal(INSTALL_PAGE[b.dataset.install as KnownAgent]);
     else {
       close();
-      const agent = b.dataset.login as TaskAgent;
+      const agent = b.dataset.login as KnownAgent;
       void deps.runInTerminal(LOGIN_COMMAND[agent]).then(() => waitForLogin(agent, back));
     }
     return true;

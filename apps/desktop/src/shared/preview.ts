@@ -1,12 +1,13 @@
 /** The web page a task works on: which addresses may be shown, and where. */
 
-const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
+/** Names below `localhost` belong to this computer too: every task's server has one of its own (task-env.ts). */
+const isLoopback = (host: string): boolean => host === "localhost" || host === "127.0.0.1" || host === "[::1]" || /^[a-z0-9-]+(\.[a-z0-9-]+)*\.localhost$/.test(host);
 
 /** What the user typed, as an address: `5173` and `localhost:5173/shop` will do. null: not a web page. */
 export function cleanPreview(raw: unknown): string | null {
   const s = typeof raw === "string" ? raw.trim().slice(0, 2000) : "";
   if (!s) return null;
-  const full = /^\d{2,5}(\/|$)/.test(s) ? `http://localhost:${s}` : /^https?:\/\//i.test(s) ? s : /^[\w.-]+(:\d+)?(\/|$)/.test(s) || s.startsWith("[::1]") ? `${/^(localhost|127\.0\.0\.1|\[::1\])/.test(s) ? "http" : "https"}://${s}` : "";
+  const full = /^\d{2,5}(\/|$)/.test(s) ? `http://localhost:${s}` : /^https?:\/\//i.test(s) ? s : /^[\w.-]+(:\d+)?(\/|$)/.test(s) || s.startsWith("[::1]") ? `${/^([\w-]+\.)*localhost(?=[:/]|$)|^(127\.0\.0\.1|\[::1\])/i.test(s) ? "http" : "https"}://${s}` : "";
   try {
     const u = new URL(full);
     if (u.username || u.password) return null;
@@ -23,7 +24,7 @@ export function localServer(url: string | undefined): { host: string; port: numb
   if (!url) return null;
   try {
     const u = new URL(url);
-    if (u.protocol !== "http:" || !LOOPBACK.has(u.hostname)) return null;
+    if (u.protocol !== "http:" || !isLoopback(u.hostname)) return null;
     return { host: u.hostname.replace(/^\[|\]$/g, ""), port: Number(u.port || 80), path: `${u.pathname}${u.search}${u.hash}` };
   } catch {
     return null;

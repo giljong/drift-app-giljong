@@ -1,6 +1,7 @@
 import { savePdfMarks, loadPdfMarks } from "./pdf-marks-store";
 import { mascotSvg, type MascotAgent } from "./agent-mascot";
 import type { BoardSizeId } from "@drift/core";
+import { AGENT_NAMES } from "../shared/task-core.js";
 import { icons } from "./icons.js";
 import { escapeHtml } from "./html.js";
 import { t } from "./i18n.js";
@@ -4925,7 +4926,7 @@ export function createBoardPane(
           card.agent === "codex" ? icons.terminal(13) : card.agent === "gemini" ? icons.sparkles(13) : icons.bot(13)
         }</span>
         <span class="board-card-title"></span>
-        ${card.agent ? `<span class="claude-agent-tag">${card.agent === "codex" ? "Codex" : "Gemini"}</span>` : ""}
+        ${card.agent ? `<span class="claude-agent-tag">${AGENT_NAMES[card.agent]}</span>` : ""}
         <span class="claude-sub-role is-hidden" data-claude-sub-role></span>
         <span class="board-card-git" data-claude-git></span>
         <button type="button" class="claude-conflict-chip is-hidden" data-claude-conflict aria-haspopup="menu">${icons.alert(11)}<span data-claude-conflict-count></span></button>

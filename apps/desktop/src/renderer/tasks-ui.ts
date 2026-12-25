@@ -6,7 +6,7 @@
 import { localServer } from "../shared/preview.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
-import type { TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
+import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
 import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
 import { AUTO_PROFILE,
@@ -19,6 +19,7 @@ import { AUTO_PROFILE,
   qaKindOf,
   qaRole,
   progressOf,
+  type AgentProfile,
   type QaKind,
   type QaRound,
   type Task,
@@ -35,7 +36,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, checksOf, clockTime, decisionLine, elapsed, esc, eventText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, eventText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -45,6 +46,7 @@ import { mountTaskViews } from "./tasks-views.js";
 import { mountProjectSide, type SessionRow } from "./tasks-home.js";
 import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
+import { envFacts, envHtml } from "./tasks-env.js";
 import { folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
@@ -131,7 +133,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const api = window.cursorTerm.tasks;
   const tasks = new Map<string, TaskView>();
   let settings: TaskSettings | null = null;
-  let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true, cursor: true };
+  let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true, cursor: true, opencode: true, acp: true };
+  let missing: string[] = [];
+  let hosts: TasksState["hosts"] = [];
+  /** What the tasks use, and output of their servers: asked for while it is on screen. */
+  let resources: ResourceView | null = null;
+  const envLogs = new Map<string, string>();
+  const canRun = (p: AgentProfile): boolean => agents[p.agent] && !missing.includes(p.id);
   let accounts: TasksState["accounts"] = {};
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
@@ -205,7 +213,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function handoffSelect(x: TaskView, primary = false): string {
     const root = tasks.get(x.rootId);
     const closed = x.status === "cancelled" || root?.archived || (x.id !== x.rootId && (!root || isFinished(root.status))) || (isQaRole(x.role) && root?.status !== "checking");
-    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && p.runtime.kind === "local" && agents[p.agent] && !signedOut.includes(p.id));
+    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && canRun(p) && !signedOut.includes(p.id));
     if (closed || !others.length) return "";
     return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
       <option value="">${esc(t("task.act.handoff"))}</option>
@@ -281,7 +289,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     leadEl.innerHTML =
       `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
       settings.profiles
-        .filter((p) => agents[p.agent])
+        .filter(canRun)
         .map((p) => `<option value="${esc(p.id)}"${signedOut.includes(p.id) ? " disabled" : ""}>${esc([p.label, p.model, signedOut.includes(p.id) ? t("ai.state.out") : ""].filter(Boolean).join(" · "))}</option>`)
         .join("");
     const open = (id: string): boolean => [...leadEl.options].some((x) => x.value === id && !x.disabled);
@@ -781,6 +789,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${section(t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
+      ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
       ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
@@ -803,6 +812,33 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         false
       )}`;
   }
+
+  /** Where the AI of a task runs, when that is not simply here. */
+  const placeText = (x: TaskView): string => {
+    const rt = settings?.profiles.find((p) => p.id === x.profileId)?.runtime;
+    return rt?.kind === "docker" ? `Docker · ${rt.image}` : rt?.kind === "ssh" ? `SSH · ${hosts.find((h) => h.id === rt.hostId)?.name ?? rt.hostId}` : "";
+  };
+  const envSection = (x: TaskView): string => {
+    const root = tasks.get(x.rootId) ?? x;
+    return envHtml(envFacts(x, family(x.rootId), settings?.projects[homeOf(root)]?.env, placeText(x)), btn, x.id === x.rootId ? resources?.use[x.id] : undefined, envLogs.get(x.id), x.id);
+  };
+  let measuring = false;
+  async function measure(x: TaskView): Promise<void> {
+    if (measuring || document.hidden || x.id !== x.rootId) return;
+    measuring = true;
+    try {
+      resources = await api.resources();
+      for (const id of envLogs.keys()) envLogs.set(id, await api.serverLog(id));
+    } finally {
+      measuring = false;
+    }
+  }
+  // Only while the details of a task are open in front of somebody.
+  window.setInterval(() => {
+    const x = active && drawerOpen && view === "task" && sel ? tasks.get(sel) : undefined;
+    if (!x || tabOf(x) !== "info") return;
+    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
+  }, 5000);
 
   const seeQa = (): string => `<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
   function checksHtml(x: TaskView): string {
@@ -980,13 +1016,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const how = waitView(asTask(x), list_())?.how.find((h) => h.id === action);
       if (how?.confirm && !(await askFsConfirm({ title: how.label, body: how.confirm, okLabel: how.label, cancelLabel: t("files.dialogCancel") }))) return;
     }
+    if (action === "tidy" && !(await askFsConfirm({ title: t("task.act.tidy"), body: t("task.env.tidyConfirm"), okLabel: t("task.act.tidy"), cancelLabel: t("files.dialogCancel"), danger: true }))) return;
     if (action === "cancel") {
       const ok = await askFsConfirm({ title: t("task.cancelTitle"), body: t("task.cancelConfirm"), okLabel: t("task.cancelTitle"), cancelLabel: t("files.dialogCancel"), danger: true });
       if (!ok) return;
     }
     const r = await api.act(action as TaskAction, id);
     if ("error" in r) {
-      showToast(t("task.act.failed"), "error", { detail: r.error === "other_reason" ? t("task.how.changed") : r.error });
+      showToast(t("task.act.failed"), "error", { detail: r.error === "other_reason" ? t("task.how.changed") : errorLine(r.error) });
       return;
     }
     if (action === "session") {
@@ -1011,7 +1048,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       !x.sessions.length ||
       (await askFsConfirm({ title: t("task.act.handoff"), body: t("task.handoff.confirm", { name: p.label }), okLabel: t("task.handoff.ok"), cancelLabel: t("files.dialogCancel") }));
     const r = ok ? await api.handoff(id, profileId) : null;
-    if (r && "error" in r) showToast(t("task.act.failed"), "error", { detail: r.error });
+    if (r && "error" in r) showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
     renderDrawer();
   }
   deps.stageHost.addEventListener("change", (e) => {
@@ -1128,6 +1165,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     (e) => {
       const el = e.target as HTMLDetailsElement;
       if (el.dataset?.key) toggled.set(el.dataset.key, el.open);
+      const id = el.dataset?.envLog;
+      if (!id || el.open === envLogs.has(id)) return;
+      if (!el.open) return void envLogs.delete(id);
+      envLogs.set(id, "");
+      void api.serverLog(id).then((text) => {
+        envLogs.set(id, text);
+        if (sel === id) renderDrawer();
+      });
     },
     true
   );
@@ -1182,7 +1227,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     decision: (d) => decisionHtml(d, { showTask: true, draft: viewAnswers.draftOf(d.id) }),
     ais: () =>
       (settings?.profiles ?? [])
-        .filter((p) => p.runtime.kind === "local" && agents[p.agent])
+        .filter(canRun)
         .map((p) => ({ id: p.id, label: [p.label, p.model].filter(Boolean).join(" · "), use: useText(p), out: signedOut.includes(p.id) })),
     tokens: (ids) => usageView.tokensOf(ids),
     project: () => project,
@@ -1312,8 +1357,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function apply(p: TasksChange): void {
     accounts = p.accounts;
     decisions = p.decisions;
-    if (signedOut.join() !== p.signedOut.join()) {
+    if (signedOut.join() !== p.signedOut.join() || missing.join() !== p.missing.join()) {
       signedOut = p.signedOut;
+      missing = p.missing;
       renderComposer();
     }
     for (const r of p.roots) {
@@ -1415,6 +1461,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     settings = s.settings;
     agents = s.agents;
     signedOut = s.signedOut;
+    missing = s.missing;
+    hosts = s.hosts;
     accounts = s.accounts;
     decisions = s.decisions;
     for (const [id, l] of Object.entries(s.live)) live.set(id, l);
@@ -1461,6 +1509,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       void api.state().then((s) => {
         agents = s.agents;
         signedOut = s.signedOut;
+        missing = s.missing;
+        hosts = s.hosts;
         settings = s.settings;
         accounts = s.accounts;
         owners = null;

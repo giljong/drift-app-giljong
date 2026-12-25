@@ -10,10 +10,18 @@ import { classify, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
 import { agentOf, normalizeConnections, type Connection } from "./connections";
 import { STRENGTHS, type Strength } from "./routing";
+import { normalizeEnvConfig, type EnvConfig, type TaskEnv } from "./task-env";
 import { DOC_RULES, isDocumentFile, KIND_METHOD, KIND_REVIEW, type WorkKind } from "./work-kind";
 
-export type TaskAgent = "claude" | "codex" | "gemini" | "cursor";
-export const TASK_AGENTS: readonly TaskAgent[] = ["claude", "codex", "gemini", "cursor"];
+/** `acp`: any other program that speaks the Agent Client Protocol; its profile says which. */
+export type TaskAgent = "claude" | "codex" | "gemini" | "cursor" | "opencode" | "acp";
+/** Programs Drift knows by name. */
+export const CLI_AGENTS = ["claude", "codex", "gemini", "cursor", "opencode"] as const satisfies readonly TaskAgent[];
+export const TASK_AGENTS: readonly TaskAgent[] = [...CLI_AGENTS, "acp"];
+/** Talks over ACP (electron/tasks/acp.ts) instead of its own terminal screen and hooks. */
+export const speaksAcp = (a: TaskAgent): boolean => a === "opencode" || a === "acp";
+/** An `acp` profile names its own program; the others bring theirs. */
+export const commandKnown = (p: Pick<AgentProfile, "agent" | "command">): boolean => p.agent !== "acp" || Boolean(p.command);
 
 /** What the AI is responsible for — independent of which AI it is. */
 export type TaskRole = "lead" | "implement" | "research" | "review" | "qa-func" | "qa-ui" | "qa-doc";
@@ -36,8 +44,12 @@ export const qaRole = (k: QaKind): TaskRole => `qa-${k}`;
 export const isQaRole = (r: TaskRole): boolean => r.startsWith("qa-");
 export const qaKindOf = (r: TaskRole): QaKind => (r === "qa-ui" ? "ui" : r === "qa-doc" ? "doc" : "func");
 
-/** Where the CLI runs — independent of the AI and the role. */
-export type TaskRuntime = { kind: "local" } | { kind: "ssh"; hostId: string; cwd?: string };
+/**
+ * Where the agent runs — independent of the AI and the role. `ssh`: on a saved connection, in a copy
+ * of the task's work folder below `cwd`. `docker`: in a container that sees only the work folder.
+ * Both need an agent that speaks ACP: only its input and output have to be carried over.
+ */
+export type TaskRuntime = { kind: "local" } | { kind: "ssh"; hostId: string; cwd?: string } | { kind: "docker"; image: string };
 
 /** One way to run an AI: which CLI, which login, which model, where. */
 export type AgentProfile = {
@@ -47,6 +59,8 @@ export type AgentProfile = {
   model?: string;
   /** Separate login: CLAUDE_CONFIG_DIR / CODEX_HOME. Empty = the CLI's default. */
   configDir?: string;
+  /** ACP agents: the program with its arguments. Empty = `opencode acp`. */
+  command?: string;
   /** Runs on a service the user connected (connections.ts) instead of the CLI's own login. */
   connection?: string;
   /** For automatic choice; empty = judged by the model's name. */
@@ -116,6 +130,8 @@ export type TaskSettings = {
   maxParallel: number;
   /** Give the AI what earlier tasks noted about the project. */
   memory: boolean;
+  /** Start no further AI while this computer is short of memory, disk or processor time. */
+  guard: boolean;
   /** Folder → what is different there. A project the user added has an entry, even an empty one. */
   projects: Record<string, ProjectSettings>;
 };
@@ -129,6 +145,8 @@ export type ProjectSettings = {
   /** New tasks work in a git worktree of their own. */
   worktree?: boolean;
   memory?: boolean;
+  /** Commands, files and variables a task needs to run the project. */
+  env?: EnvConfig;
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
@@ -200,6 +218,10 @@ export type TaskSession = {
   /** Missing on sessions from before handovers existed: the task's own profile. */
   profileId?: string;
   configDir?: string;
+  /** Which program and place, when agent and configDir do not say it (placeOf). */
+  place?: string;
+  /** Its folder on another computer. */
+  placeCwd?: string;
   model?: string;
   remote?: boolean;
   /** Given up on (kept for usage): the next start opens a new conversation. */
@@ -338,7 +360,7 @@ export type TaskProposal = { id: string; title: string; reason: string; at: numb
 
 /** Where a team task came from (inbox entry) and what was shared back. */
 /** What people call the AI behind a session. */
-export const AGENT_NAMES: Record<TaskAgent, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", cursor: "Cursor" };
+export const AGENT_NAMES: Record<TaskAgent, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", cursor: "Cursor", opencode: "OpenCode", acp: "ACP" };
 
 export type TaskOrigin = {
   kind: "inbox" | "team";
@@ -393,7 +415,10 @@ export type Task = {
   /** The web page this task works on (shared/preview.ts); set by the user. */
   preview?: string;
   workspace: "shared" | "worktree";
-  worktree?: { path: string; branch: string };
+  /** `removed`: the folder was tidied away; the branch is still there. */
+  worktree?: { path: string; branch: string; removed?: boolean };
+  /** Port, preparation and server of this task's own folder (envOwner). */
+  env?: TaskEnv;
   dependsOn: string[];
   relatedIds: string[];
   profileId: string;
@@ -461,9 +486,11 @@ export type TreeSnapshot = {
 export const isFinished = (s: TaskStatus): boolean =>
   s === "done" || s === "failed" || s === "cancelled";
 
-/** Nothing more will happen on its own. */
 /** The project a task belongs to for the user: a worktree is not a project of its own. */
 export const homeOf = (t: Pick<Task, "projectDir" | "home">): string => t.home ?? t.projectDir;
+/** The task whose port, variables and server count for `t`: its own when it has a folder of its own. */
+export const envOwner = <T extends Pick<Task, "id" | "rootId" | "worktree">>(t: T, root: T | undefined): T => (t.worktree || !root ? t : root);
+/** Nothing more will happen on its own. */
 export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blocked";
 
 /** Occupies one of the parallel session slots. */
@@ -854,9 +881,17 @@ export type AccountState = {
   at: number;
 };
 
+/** What tells two ACP programs or places apart. Empty for a CLI on this computer. */
+export function placeOf(p: Pick<AgentProfile, "command"> & { runtime?: TaskRuntime }): string {
+  const rt = p.runtime;
+  const at = rt?.kind === "ssh" ? `ssh:${rt.hostId}` : rt?.kind === "docker" ? `docker:${rt.image}` : "";
+  return [p.command ?? "", at].filter(Boolean).join("@");
+}
 /** Profiles with the same CLI and login share one plan, whatever their model. */
-export const accountKey = (p: Pick<AgentProfile, "agent" | "configDir">): string =>
-  `${p.agent}|${slash(p.configDir ?? "").replace(/\/+$/, "").toLowerCase()}`;
+export const accountKey = (p: Pick<AgentProfile, "agent" | "configDir" | "command"> & { runtime?: TaskRuntime; place?: string }): string => {
+  const place = p.place ?? placeOf(p);
+  return `${p.agent}|${slash(p.configDir ?? "").replace(/\/+$/, "").toLowerCase()}${place ? `|${place}` : ""}`;
+};
 
 export function accountUse(a: AccountState | undefined, now: number): { state: "free" | "low" | "out" | "unknown"; left?: number; resetsAt?: number } {
   if (!a) return { state: "unknown" };
@@ -872,7 +907,7 @@ export function accountUse(a: AccountState | undefined, now: number): { state: "
 /** Next profile for `auto`: only what the user listed, in that order, on a login that can work. */
 export function pickSuccessor(
   settings: TaskSettings,
-  from: Pick<AgentProfile, "agent" | "configDir">,
+  from: Parameters<typeof accountKey>[0],
   accounts: Record<string, AccountState>,
   now: number,
   usable: (p: AgentProfile) => boolean
@@ -891,6 +926,7 @@ export function builtinProfiles(): AgentProfile[] {
     { id: "codex", label: "Codex", agent: "codex", runtime: { kind: "local" } },
     { id: "gemini", label: "Gemini", agent: "gemini", runtime: { kind: "local" } },
     { id: "cursor", label: "Cursor", agent: "cursor", runtime: { kind: "local" } },
+    { id: "opencode", label: "OpenCode", agent: "opencode", runtime: { kind: "local" } },
   ];
 }
 
@@ -911,18 +947,25 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     const remoteCwd = cleanText(rt.cwd, 500);
     const model = cleanText(x.model, 80);
     const configDir = cleanText(x.configDir, 500);
+    const image = cleanText(rt.image, 200);
+    // Cut off, a command would be another one.
+    const command = speaksAcp(agent) && typeof x.command === "string" && x.command.length <= 1000 ? cleanText(x.command, 1000).replace(/\n/g, " ") : "";
+    const away = !connection && speaksAcp(agent);
     profiles.push({
       id,
       label: cleanText(x.label, 60) || id,
       agent: connection ? agentOf(connection.api) : agent,
       ...(model && /^[\w.:\-\[\]/]+$/.test(model) ? { model } : {}),
       ...(connection ? { connection: connection.id } : configDir ? { configDir } : {}),
+      ...(command ? { command } : {}),
       ...(STRENGTHS.some((s) => s === x.strength) ? { strength: x.strength as Strength } : {}),
       ...(typeof x.auto === "boolean" ? { auto: x.auto } : {}),
       runtime:
-        rt.kind === "ssh" && hostId
+        away && rt.kind === "ssh" && hostId
           ? { kind: "ssh", hostId, ...(remoteCwd ? { cwd: remoteCwd } : {}) }
-          : { kind: "local" },
+          : away && rt.kind === "docker" && /^[\w][\w./:@-]*$/.test(image)
+            ? { kind: "docker", image }
+            : { kind: "local" },
     });
   }
   for (const b of builtinProfiles()) if (!profiles.some((p) => p.id === b.id)) profiles.push(b);
@@ -942,6 +985,7 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),
     memory: o.memory !== false,
+    guard: o.guard !== false,
     projects: normalizeProjects(o.projects, has),
   };
 }
@@ -963,6 +1007,8 @@ function normalizeProjects(raw: unknown, has: (id: unknown) => id is string): Ta
     if (Object.keys(own).length) p.policy = own as Partial<TaskPolicy>;
     if (typeof x.worktree === "boolean") p.worktree = x.worktree;
     if (typeof x.memory === "boolean") p.memory = x.memory;
+    const env = normalizeEnvConfig(x.env);
+    if (env) p.env = env;
     out[dir] = p;
   }
   return out;
@@ -1118,6 +1164,8 @@ const COMMON_RULES = [
 ];
 
 export type BriefContext = {
+  /** Works on another computer. */
+  remote?: boolean;
   /** Profiles the lead may pick from: id → "agent, model". */
   team?: Array<{ id: string; desc: string }>;
   /** What the user wrote; a subtask's goal is the lead's wording. */
@@ -1144,6 +1192,12 @@ const DECIDE: Record<DecisionMode, string> = {
 const CONSENT_RULE =
   "Wider permission, sending anything outside, cost, deleting or anything that cannot be undone: always task_ask with consent: true first. Never work around a refused permission.";
 
+/** For an AI that works in a copy of the folder on another computer. */
+const REMOTE_RULES = [
+  "You work on another computer than the user, in a copy of the project without its git history. Drift copies your files back when your turn ends; do not commit, push or merge.",
+  "Installed packages and other ignored files are not in the copy: install what you need there. Paths of attached files exist only on the user's computer.",
+];
+
 export function leadBrief(t: Task, ctx: BriefContext = {}): string {
   const team = (ctx.team ?? []).map((p) => `${p.id} (${p.desc})`).join(", ");
   const delegation =
@@ -1164,6 +1218,7 @@ ${t.goal}${section("Done when", t.doneCriteria)}${attached(ctx.attachments)}${re
 ## How this works
 ${bullets([
   ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
+  ...(ctx.remote ? REMOTE_RULES : []),
   ...delegation,
   `Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it.${work === "dev" ? " Do run the project's own quick checks." : " Do read your result once through as its reader."}`,
   `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
@@ -1198,7 +1253,7 @@ ${t.goal}${section("Done when", t.doneCriteria)}${section(
 
 ## Rules
 ${bullets([
-  ...(t.worktree
+  ...(ctx.remote ? REMOTE_RULES : t.worktree
     ? [`You work in your own git worktree on branch ${t.worktree.branch}. Commit your result there; do not merge.`]
     : []),
   ...(ctx.kind && ctx.kind !== "dev" ? DOC_RULES : []),

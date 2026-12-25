@@ -93,6 +93,7 @@ import type {
   ClaudeCard,
   ClaudeEffortLevel,
   ClaudePermissionMode,
+  CardAgent,
   CliAgent,
   FlowCard,
   FlowCardStepState,
@@ -6474,7 +6475,7 @@ function mountClaudeTabView(
 async function openClaudeSession(input: {
   cwd: string;
   /** Run Codex / Gemini CLI instead of Claude Code. */
-  agent?: CliAgent;
+  agent?: CardAgent;
   sessionId?: string;
   cardId?: string;
   title?: string;
@@ -6554,7 +6555,7 @@ async function openClaudeSession(input: {
       agentCardByTab.set(opened.tabId, card.id);
       if (input.agent === "codex") void loadCodexUsage();
       // Not on restore at launch: only when the user opens one.
-      if (input.activate !== false) showAgentIntroOnce(input.agent);
+      if (input.activate !== false && input.agent !== "opencode" && input.agent !== "acp") showAgentIntroOnce(input.agent);
     }
     view.lastCols = cols;
     view.lastRows = rows;

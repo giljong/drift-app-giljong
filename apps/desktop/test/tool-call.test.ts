@@ -139,7 +139,7 @@ describe("심볼릭 링크가 있는 업무 폴더", () => {
     mkdirSync(path.join(data, "tasks"));
     writeFileSync(path.join(data, "tasks", "state.json"), JSON.stringify({ seq: 1, tasks: [task] }));
     const service = createTaskService({
-      dataDir: () => data, agentInstalled: () => false, send: () => true, notify: () => {}, team: { noteTasks: () => {} },
+      dataDir: () => data, agentInstalled: () => false, hosts: () => [], shellEnv: () => ({}), send: () => true, notify: () => {}, team: { noteTasks: () => {} },
     } as unknown as Parameters<typeof createTaskService>[0]);
     try {
       const request = (name: string, tool_use_id?: string) => ({

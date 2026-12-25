@@ -614,6 +614,16 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     startServer,
     stopServer,
 
+    /** The task ended: neither its server nor its setup command goes on. */
+    async stop(id: string): Promise<void> {
+      const slot = slots.get(id);
+      if (!slot || slot.closing) return stopServer(id);
+      const { prep } = slot;
+      if (prep) slot.cancel = true;
+      await Promise.all([stopServer(id), prep]);
+      if (prep && !slot.closing) slot.cancel = false;
+    },
+
     log: (id: string): string => slots.get(id)?.log.read() ?? "",
 
     /** Server off, the user's command, then the task's data folder. The work folder is the caller's. */

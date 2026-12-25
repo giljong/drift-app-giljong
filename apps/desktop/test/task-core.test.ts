@@ -139,7 +139,7 @@ describe("settings", () => {
       maxParallel: 99,
       policy: { qa: "always", maxFixRounds: -3 },
     });
-    expect(s.profiles.map((p) => p.id)).toEqual(["work", "inj", "srv", "claude", "codex", "gemini", "cursor"]);
+    expect(s.profiles.map((p) => p.id)).toEqual(["work", "inj", "srv", "claude", "codex", "gemini", "cursor", "opencode"]);
     expect(s.profiles[1]).not.toHaveProperty("model");
     expect(s.roles).toEqual({ implement: "work" });
     expect(s.maxParallel).toBe(8);
@@ -151,7 +151,7 @@ describe("settings", () => {
     expect(profileFor(s, "lead").id).toBe("claude");
     expect(profileFor(s, "implement", { agent: "claude" }).id).toBe("claude");
     expect(profileFor(s, "review", { profileId: "gemini" }).id).toBe("gemini");
-    expect(builtinProfiles().map((p) => p.agent)).toEqual([...TASK_AGENTS]);
+    expect(builtinProfiles().map((p) => p.agent)).toEqual(TASK_AGENTS.filter((a) => a !== "acp"));
   });
 });
 

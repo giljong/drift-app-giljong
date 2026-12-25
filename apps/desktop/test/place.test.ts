@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { SavedSession } from "@drift/core";
+import { commandOf, createSshPlace, dockerArgs, dockerHost, remoteDir, splitCommand, sshProgram } from "../electron/tasks/place";
+
+const session = { id: "h", name: "Box", host: "box.example", user: "me", port: 22 } as unknown as SavedSession;
+
+describe("commands", () => {
+  it("splits as a shell would, quotes included", () => {
+    expect(splitCommand(`"/a b/agent" --x='1 2' acp`)).toEqual(["/a b/agent", "--x=1 2", "acp"]);
+    expect(commandOf({ agent: "opencode" })).toEqual(["opencode", "acp"]);
+    expect(commandOf({ agent: "acp" })).toEqual([]);
+  });
+  it("shows a container the task's folders only", () => {
+    const p = { image: "img", command: ["opencode", "acp"], name: "n", cwd: "/w", write: ["/r/.git"], read: ["/files"], home: "/h", vars: { A: "1" } };
+    const a = dockerArgs({ ...p, platform: "darwin" });
+    const mounts = a.filter((x) => x.startsWith("type=bind"));
+    expect(mounts).toEqual(['type=bind,"source=/w","target=/w"', 'type=bind,"source=/r/.git","target=/r/.git"', 'type=bind,"source=/files","target=/files",readonly', 'type=bind,"source=/h","target=/drift-home"']);
+    expect(a.slice(-3)).toEqual(["img", "opencode", "acp"]);
+    expect(a).not.toContain("--network");
+    expect(dockerArgs({ ...p, readOnly: true, platform: "linux" })).toEqual(expect.arrayContaining(["--network", "host", 'type=bind,"source=/w","target=/w",readonly']));
+    expect(dockerHost("darwin")).toBe("host.docker.internal");
+  });
+  it("asks nothing over SSH, and quotes what goes to the other shell", () => {
+    const r = sshProgram(session, { cwd: "a dir", command: ["x", "it's"], vars: { K: "v w" }, port: 5, remotePort: 6 }, {});
+    expect(r.args).toEqual(expect.arrayContaining(["BatchMode=yes", "ExitOnForwardFailure=yes", "127.0.0.1:6:127.0.0.1:5"]));
+    expect(r.args.at(-1)).toContain("cd 'a dir' && exec");
+    expect(remoteDir("~/work", "drift/t1-ab")).toBe("work/drift-t1-ab");
+    expect(remoteDir(undefined, "x")).toBe(".drift/work/x");
+  });
+});
+
+/** The other computer is another home folder: `ssh` runs its last word there. */
+describe.skipIf(process.platform === "win32")("files between two computers", () => {
+  let dir = "", local = "", far = "", ssh = "";
+  const git = (...a: string[]): string => execFileSync("git", ["-C", local, ...a], { encoding: "utf8" }).trim();
+  const put = (root: string, name: string, text: string): void => { mkdirSync(path.dirname(path.join(root, name)), { recursive: true }); writeFileSync(path.join(root, name), text); };
+  const read = (root: string, name: string): string => readFileSync(path.join(root, name), "utf8");
+  const there = (): string => path.join(far, ".drift/work/t1");
+  const place = () => createSshPlace({ session, dir: remoteDir(undefined, "t1"), local, ssh });
+
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-place-test-")));
+    local = path.join(dir, "local");
+    far = path.join(dir, "far");
+    mkdirSync(local);
+    mkdirSync(far);
+    ssh = path.join(dir, "ssh");
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && HOME='${far}' exec sh -c "$last"\n`);
+    chmodSync(ssh, 0o755);
+    execFileSync("git", ["init", "-q", local]);
+    put(local, "a.txt", "one\ntwo\nthree\nfour\nfive\n");
+    put(local, ".gitignore", "secret\n");
+    git("add", "-A");
+    git("commit", "-qm", "first");
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("carries uncommitted work over and the result back, without a commit or a touched index", async () => {
+    put(local, "a.txt", "ONE\ntwo\nthree\nfour\nfive\n");
+    put(local, "new.txt", "n");
+    put(local, "secret", "key");
+    const head = git("rev-parse", "HEAD");
+    const p = place();
+    expect(await p.push()).toEqual({ ok: true, cwd: there() });
+    expect(read(there(), "a.txt")).toContain("ONE");
+    expect(read(there(), "new.txt")).toBe("n");
+    expect(existsSync(path.join(there(), "secret"))).toBe(false);
+    put(there(), "a.txt", "ONE\ntwo\nthree\nfour\nFIVE\n");
+    put(there(), "sub/made.txt", "m");
+    rmSync(path.join(there(), "new.txt"));
+    // Meanwhile somebody works here, in another place of the same file.
+    put(local, "b.txt", "mine");
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(read(local, "a.txt")).toBe("ONE\ntwo\nthree\nfour\nFIVE\n");
+    expect(read(local, "sub/made.txt")).toBe("m");
+    expect(read(local, "b.txt")).toBe("mine");
+    expect(read(local, "secret")).toBe("key");
+    expect(existsSync(path.join(local, "new.txt"))).toBe(false);
+    expect(git("rev-parse", "HEAD")).toBe(head);
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+  });
+
+  it("overwrites nothing when both sides changed the same line", async () => {
+    const p = place();
+    await p.push();
+    put(there(), "a.txt", "theirs\ntwo\nthree\nfour\nfive\n");
+    put(local, "a.txt", "mine\ntwo\nthree\nfour\nfive\n");
+    expect(await p.pull()).toMatchObject({ error: "both_changed" });
+    expect(read(local, "a.txt")).toContain("mine");
+    expect(read(there(), "a.txt")).toContain("theirs");
+    expect(await p.push()).toMatchObject({ error: "both_changed" });
+    expect(read(there(), "a.txt")).toContain("theirs");
+  });
+
+  it("neither uses nor removes a folder it did not make", async () => {
+    put(there(), "own.txt", "x");
+    const p = place();
+    expect(await p.push()).toHaveProperty("error");
+    await p.remove();
+    expect(read(there(), "own.txt")).toBe("x");
+  });
+
+  it("removes its own copy, and starts over from what is here when the copy is gone", async () => {
+    const p = place();
+    await p.push();
+    rmSync(there(), { recursive: true });
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(read(there(), "a.txt")).toContain("one");
+    expect(await p.remove()).toBe(true);
+    expect(existsSync(there())).toBe(false);
+    expect(git("for-each-ref", "refs/drift")).toBe("");
+  });
+
+  it("says when the other computer does not answer", async () => {
+    writeFileSync(ssh, "#!/bin/sh\necho 'Permission denied (publickey).' >&2\nexit 255\n");
+    expect(await place().push()).toMatchObject({ error: "unreachable", text: expect.stringContaining("Permission denied") });
+  });
+});

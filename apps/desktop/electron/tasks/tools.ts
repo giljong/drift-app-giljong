@@ -110,6 +110,11 @@ const TASK_PROPOSE: ToolDef = {
   description: "Suggest separate work for later. The user decides; do not start it.",
   inputSchema: obj({ title: str(), reason: str() }, ["title"]),
 };
+const DEV_SERVER: ToolDef = {
+  name: "dev_server",
+  description: "The project's development server on this task's own port, run by Drift with the user's command. Use it instead of starting one yourself. start answers with the address once it is up.",
+  inputSchema: obj({ action: { type: "string", enum: ["start", "stop", "status", "log"] } }, ["action"]),
+};
 const QA_REPORT: ToolDef = {
   name: "qa_report",
   description: "Finish the review with a verdict and its evidence.",
@@ -155,12 +160,13 @@ const WEB_TOOLS: ToolDef[] = [
   { name: "web_scroll", description: "Scroll by dy pixels, or to top / bottom.", inputSchema: obj({ dy: { type: "number" }, to: { type: "string", enum: ["top", "bottom"] } }) },
 ];
 
-export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean }): ToolDef[] {
+export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean; server?: boolean }): ToolDef[] {
   const { delegation } = o;
-  if (role === "qa-ui") return [QA_REPORT, TASK_ASK, TASK_GET, ...WEB_TOOLS];
+  const server = o.server ? [DEV_SERVER] : [];
+  if (role === "qa-ui") return [QA_REPORT, TASK_ASK, TASK_GET, ...server, ...WEB_TOOLS];
   if (role === "qa-doc") return [QA_REPORT, TASK_ASK, TASK_GET, DOC_READ, DOC_VIEW];
-  if (isQaRole(role)) return [QA_REPORT, TASK_ASK, TASK_GET];
-  const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET, ...(o.memory ? [MEMORY_SAVE] : []), ...(o.docs ? [DOC_READ, DOC_MAKE, DOC_VIEW] : [])];
+  if (isQaRole(role)) return [QA_REPORT, TASK_ASK, TASK_GET, ...server];
+  const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET, ...(o.memory ? [MEMORY_SAVE] : []), ...(o.docs ? [DOC_READ, DOC_MAKE, DOC_VIEW] : []), ...server];
   if (role !== "lead") return [...base, TASK_MESSAGE];
   return delegation ? [TASK_DELEGATE, ...base, TASK_MESSAGE] : base;
 }

@@ -84,6 +84,8 @@ export function createPreview(deps: PreviewDeps) {
     return out;
   }
 
+  /** A task has a name of its own below `localhost`; not every system finds this computer by it. */
+  const reach = (host: string): string => (host.endsWith(".localhost") ? "localhost" : host);
   const hostOf = (t: { host: string; port: number }): string => `${t.host.includes(":") ? `[${t.host}]` : t.host}:${t.port}`;
   function say(res: ServerResponse, status: number, code: string): void {
     if (res.headersSent) return void res.destroy();
@@ -113,7 +115,7 @@ export function createPreview(deps: PreviewDeps) {
     if (!s || !to) return say(res, 403, "expired");
     s.sockets.add(req.socket);
     req.socket.once("close", () => s.sockets.delete(req.socket));
-    const out = request({ host: to.host, port: to.port, method: req.method, path: req.url, headers: forward(req, hostOf(to)) }, (r) => {
+    const out = request({ host: reach(to.host), port: to.port, method: req.method, path: req.url, headers: forward(req, hostOf(to)) }, (r) => {
       res.writeHead(r.statusCode ?? 502, back(r.headers, hostOf(to)));
       r.pipe(res);
       r.on("error", () => res.destroy());
@@ -129,7 +131,7 @@ export function createPreview(deps: PreviewDeps) {
     const s = isOwnNetwork(req.socket.remoteAddress ?? "") ? sessionOf(req) : null;
     const to = s && localServer(s.url);
     if (!s || !to) return void socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
-    const out = connect({ host: to.host, port: to.port, autoSelectFamily: true }, () => {
+    const out = connect({ host: reach(to.host), port: to.port, autoSelectFamily: true }, () => {
       const lines = Object.entries(forward(req, hostOf(to))).flatMap(([k, v]) => (v === undefined ? [] : [v].flat().map((x) => `${k}: ${String(x)}`)));
       out.write(`${req.method} ${req.url} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`);
       if (head.length) out.write(head);

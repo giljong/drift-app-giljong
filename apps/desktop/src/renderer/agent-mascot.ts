@@ -9,7 +9,7 @@
  * Original art: inspired by each product's colour and shape, not its logo.
  */
 
-export type MascotAgent = "claude" | "codex" | "gemini" | "cursor";
+export type MascotAgent = "claude" | "codex" | "gemini" | "cursor" | "opencode" | "acp";
 
 export type MascotAccessory =
   | ""
@@ -27,6 +27,8 @@ export const MASCOT_VARIANTS: Record<MascotAgent, MascotAccessory[]> = {
   codex: ["", "headphones", "beanie", "party", "bow", "crown", "sprout"],
   gemini: ["", "bow", "crown", "glasses", "beanie", "party", "sprout"],
   cursor: ["", "glasses", "party", "beanie", "bow", "crown", "sprout"],
+  opencode: ["", "beanie", "glasses", "party", "bow", "crown", "sprout"],
+  acp: ["", "bow", "glasses", "party", "beanie", "crown", "sprout"],
 };
 
 type Geo = {
@@ -71,6 +73,16 @@ const GEO: Record<MascotAgent, Geo> = {
     base: "#8d99a8", light: "#eef3f8", dark: "#4a5563", acc: "#5fd0a0",
     eye: "#161b22", glowEyes: false, ex: 50, ey: 58, gap: 9, hx: 50, hy: 30, hs: 0.95, hw: 33,
     blush: { y: 67, gap: 16, op: 0.25 }, label: "Cursor",
+  },
+  opencode: {
+    base: "#e0b04a", light: "#fff0c4", dark: "#8f6512", acc: "#4a86d8",
+    eye: "#2b1d05", glowEyes: false, ex: 50, ey: 58, gap: 9, hx: 50, hy: 30, hs: 0.95, hw: 33,
+    blush: { y: 67, gap: 16, op: 0.25 }, label: "OpenCode",
+  },
+  acp: {
+    base: "#6fae8c", light: "#d5f3e2", dark: "#2f6b4c", acc: "#ff8a4c",
+    eye: "#0d2418", glowEyes: false, ex: 50, ey: 58, gap: 9, hx: 50, hy: 30, hs: 0.95, hw: 33,
+    blush: { y: 67, gap: 16, op: 0.25 }, label: "ACP",
   },
 };
 
@@ -256,7 +268,7 @@ function accessoryParts(a: MascotAccessory, g: Geo): { back: string; front: stri
 export function mascotSvg(agent: MascotAgent, accessory: MascotAccessory = ""): string {
   const g = GEO[agent];
   const u = `am${++uidSeq}`;
-  const body = agent === "claude" ? claudeBody(u) : agent === "codex" ? codexBody(u, g, HATS.has(accessory)) : agent === "cursor" ? cursorBody(u, g) : geminiBody(u, g);
+  const body = agent === "claude" ? claudeBody(u) : agent === "codex" ? codexBody(u, g, HATS.has(accessory)) : agent === "gemini" ? geminiBody(u, g) : cursorBody(u, g);
   const acc = accessoryParts(accessory, g);
   return `<svg viewBox="0 0 100 100" aria-hidden="true">${defs(u, g)}
 <ellipse cx="50" cy="93" rx="30" ry="4.5" fill="url(#${u}a)"/>

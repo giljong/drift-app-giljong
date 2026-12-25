@@ -9,7 +9,7 @@ import type { DecisionInputs } from "./tasks/engine";
 import type { Connection } from "../src/shared/connections";
 import type { Failure, SignIn, TeamChange, TeamView } from "./team/service";
 import type { ServerInfo } from "../src/shared/team-sync";
-import type { ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
+import type { AgentCheck, ResourceView, ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
 import type { TaskChanges } from "./tasks/git-tree";
 import type { ActivityLog, Live } from "../src/shared/activity";
@@ -80,7 +80,7 @@ export type DesktopApi = {
     /** Extra folders Claude may read/write (--add-dir). */
     addDirs?: string[];
     /** Run Codex / Gemini CLI in the card instead of Claude Code. */
-    agent?: "codex" | "gemini" | "cursor";
+    agent?: "codex" | "gemini" | "cursor" | "opencode" | "acp";
   }) => Promise<
     | {
         tabId: string;
@@ -294,7 +294,7 @@ export type DesktopApi = {
       status: "idle" | "running" | "waiting" | "done" | "error";
       raw?: unknown;
       editedFile?: string;
-      agent?: "codex" | "gemini" | "cursor";
+      agent?: "codex" | "gemini" | "cursor" | "opencode" | "acp";
       /** Codex / Gemini session id to save on the card for resume. */
       agentSessionId?: string;
     }) => void
@@ -1060,6 +1060,12 @@ export type TasksBridge = {
   setPreview: (id: string, url: string) => Promise<{ ok: true } | { error: string }>;
   /** Ports of servers started in the task's folder. */
   devServers: (id: string) => Promise<number[]>;
+  /** Output of the task's preparation and server. */
+  serverLog: (id: string) => Promise<string>;
+  /** Load of this computer and what each task uses; measured when asked. */
+  resources: () => Promise<ResourceView>;
+  /** Starts an agent once to see whether it answers. No AI is asked. */
+  checkAgent: (profileId: string) => Promise<AgentCheck>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
   saveSettings: (settings: TaskSettings) => Promise<TaskSettings>;
   /** `key` goes one way: it is stored encrypted and never comes back. */
@@ -1755,6 +1761,9 @@ const api: DesktopApi = {
     handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
     setPreview: (id, url) => ipcRenderer.invoke("tasks:preview", { id, url }),
     devServers: (id) => ipcRenderer.invoke("tasks:servers", id),
+    serverLog: (id) => ipcRenderer.invoke("tasks:server-log", id),
+    resources: () => ipcRenderer.invoke("tasks:resources"),
+    checkAgent: (id) => ipcRenderer.invoke("tasks:check-agent", id),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
     saveSettings: (settings) => ipcRenderer.invoke("tasks:settings", settings),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),

@@ -10,7 +10,6 @@ import path from "node:path";
 import {
   normalizeSettings,
   AGENT_NAMES,
-  TASK_AGENTS,
   shareText,
   type AccountState,
   type AgentProfile,
@@ -20,10 +19,25 @@ import {
   type TaskSettings,
   isQaRole,
   titleFromGoal,
+  CLI_AGENTS,
+  envOwner,
+  homeOf,
+  speaksAcp,
 } from "../../src/shared/task-core";
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
-import { addWorktree } from "../claude-projects";
+import { addWorktree, removeWorktree } from "../claude-projects";
+import { gitOut } from "../git-worker";
+import { findProgram, lookAgain } from "../agent-cli";
+import { ownCliPath } from "../cli-paths";
+import { probeAcp } from "./acp";
+import { openAcpSession, programFor, type AcpDeps } from "./acp-session";
+import { createEnvRunner } from "./env-runner";
+import { createSshPlace, localProgram, remoteDir, type SshPlace } from "./place";
+import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
+import { envVars, taskUrl, type EnvConfig } from "../../src/shared/task-env";
+import type { LocalPtyBackend } from "@drift/host-local";
+import type { SavedSession } from "@drift/core";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
 import type { TeamService } from "../team/service";
 import type { DocWindow } from "../doc-window";
@@ -48,7 +62,7 @@ import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 export type TaskView = Omit<Task, "baseline" | "reviewed"> & { git?: boolean };
 
 export type TaskAction =
-  | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | StartHow;
+  | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | "server-start" | "server-stop" | "tidy" | StartHow;
 
 export type TaskOpenRequest = OpenRequest & { reqId: string };
 
@@ -60,6 +74,10 @@ export type TasksState = {
   agents: Record<TaskAgent, boolean>;
   /** Profiles whose CLI says nobody is signed in. Not chosen by themselves, and not started. */
   signedOut: string[];
+  /** Profiles whose program or container tool is not on this computer. */
+  missing: string[];
+  /** Saved SSH connections an agent can run on. */
+  hosts: Array<{ id: string; name: string }>;
   /** What the CLIs reported about each login (accountKey). */
   accounts: Record<string, AccountState>;
   /** Everything that waits for the user, most urgent first. */
@@ -68,7 +86,7 @@ export type TasksState = {
   live: Record<string, Live>;
 };
 
-export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[] };
+export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[]; missing: string[] };
 
 /** `cwd` may be left out: the task then gets a folder of its own in the user's documents. */
 export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[]; /** Take a team task over from another person's AI. */ takeOver?: boolean };
@@ -77,6 +95,10 @@ export type TaskEvidence =
   | { kind: "image"; dataUrl: string; path: string }
   | { kind: "text"; text: string; path: string }
   | { error: string };
+
+/** What a task and this computer use at the moment. */
+export type ResourceView = { machine: Machine; short: string | null; use: Record<string, Use> };
+export type AgentCheck = { ok: true; name: string; version: string; resume: boolean; tools: boolean; login: boolean } | { ok: false; error: string };
 
 type Deps = {
   dataDir: () => string;
@@ -87,6 +109,14 @@ type Deps = {
   verify: (cwd: string) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
   agentInstalled: (agent: TaskAgent) => boolean;
+  /** Environment of the user's terminal, without what a surrounding AI session left in it. */
+  shellEnv: () => Record<string, string>;
+  hosts: () => SavedSession[];
+  locale: () => "ko" | "en";
+  /** Process of a card's session on this computer. */
+  cardPid: (cardId: string) => number;
+  /** An ACP agent has no hooks: this shows its state on the card. */
+  cardState: (cardId: string, agent: TaskAgent, state: "working" | "attention" | "idle") => void;
   /** The CLI's own status command says that nobody is signed in. Uses no AI. */
   signedOut: (agent: TaskAgent) => Promise<boolean>;
   notify: (task: Task, kind: TaskNotice) => void;
@@ -185,6 +215,7 @@ export function createTaskService(deps: Deps) {
 
   function saveSettings(raw: unknown): TaskSettings {
     settings = withHomes(normalizeSettings(raw));
+    gone.at = 0;
     writeJson(settingsFile(), settings);
     void engine.tick();
     return settings;
@@ -269,7 +300,7 @@ export function createTaskService(deps: Deps) {
           clearTimeout(timer);
           opening.delete(reqId);
           // The two causes the user can put right are named instead of "could not open".
-          const cause = !existsSync(req.cwd) ? "folder_gone" : !deps.agentInstalled(req.agent) ? "no_cli" : "";
+          const cause = !existsSync(req.cwd) ? "folder_gone" : !speaksAcp(req.agent) && !deps.agentInstalled(req.agent) ? "no_cli" : "";
           resolve("error" in r && cause ? { error: cause } : r);
         });
         const payload: TaskOpenRequest = { ...req, reqId };
@@ -307,6 +338,39 @@ export function createTaskService(deps: Deps) {
     },
     addWorktree: (repo, branch) => addWorktree(repo, branch),
     taskDir,
+    prepare: (t) => {
+      const cfg = envOf(t);
+      if (!t.worktree || !(cfg?.setup || cfg?.copy) || t.env?.setup?.state === "done") return null;
+      return runner.prepare(t.id, { cwd: t.worktree.path, source: homeOf(rootOf(t)), cfg });
+    },
+    ensureEnv: async (owner) => {
+      if (!owner.worktree && !envOf(owner)) return;
+      await runner.ensurePort(owner.id);
+      mkdirSync(envDir(owner.id), { recursive: true });
+    },
+    envVars: (owner) => (owner.env?.port ? envVars(owner.id, owner.env, envOf(owner), { data: envDir(owner.id) }) : {}),
+    ended: (t) => {
+      if (!t.env) return;
+      if (t.status !== "cancelled" && envOf(t)?.keepServer) return;
+      void runner.stop(t.id);
+    },
+    tidy: tidyFolder,
+    shortOf: async (running) => shouldHold(await machineNow(), running),
+    push: async (t, p) => {
+      const place = placeFor(t, p);
+      if (!place) return { error: "place:no_host" };
+      const r = await place.push();
+      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd };
+    },
+    pull: async (t, p) => {
+      const place = placeFor(t, p);
+      if (!place) return { error: "place:no_host" };
+      const r = await place.pull();
+      if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
+      // Its lead merges the branch, and over there it has none to commit to.
+      if (t.id !== t.rootId) await gitOut(t.cwd, ["add", "-A"]).then(() => gitOut(t.cwd, ["commit", "--no-verify", "-m", `${t.id} ${t.title}`]));
+      return { ok: true };
+    },
     freePort: () =>
       new Promise((resolve, reject) => {
         const s = createServer();
@@ -316,10 +380,9 @@ export function createTaskService(deps: Deps) {
           s.close(() => resolve(a && typeof a === "object" ? a.port : 0));
         });
       }),
-    // Remote profiles exist in the model only; never run one on this computer instead.
     usable: (p: AgentProfile) => {
       const c = connectionOf(p);
-      return p.runtime.kind === "local" && deps.agentInstalled(p.agent) && !isOut(p) && (!p.connection || Boolean(c && stateOf(c) === "ready" && !relay.overLimit(c)));
+      return !isMissing(p) && !isOut(p) && (!p.connection || Boolean(c && stateOf(c) === "ready" && !relay.overLimit(c)));
     },
     traits: (p: AgentProfile) => {
       const c = connectionOf(p);
@@ -333,7 +396,161 @@ export function createTaskService(deps: Deps) {
     newId: randomUUID,
   });
 
+  // ── folders, servers and places of tasks ──────────────────────────────
+
+  const envDir = (id: string): string => path.join(dir(), "env", id.replace(/[^\w.-]/g, "_"));
+  const envOf = (t: Task): EnvConfig | undefined => settings.projects[homeOf(rootOf(t))]?.env;
+  const runner = createEnvRunner({
+    shellEnv: deps.shellEnv,
+    get: (id) => engine.get(id)?.env,
+    set: engine.setEnv,
+    dataDir: envDir,
+    takenPorts: () => engine.list().flatMap((t) => t.env?.port ?? []),
+  });
+  void runner.recover(engine.list().filter((t) => t.env).map((t) => t.id));
+
+  function isMissing(p: AgentProfile): boolean {
+    if (p.runtime.kind === "ssh") {
+      const { hostId } = p.runtime;
+      return !deps.hosts().some((h) => h.id === hostId);
+    }
+    if (p.runtime.kind === "docker") return !findProgram("docker", deps.shellEnv());
+    if (p.agent === "acp" || p.command) return !localProgram(p, ownCliPath("opencode"), "", deps.shellEnv());
+    return !deps.agentInstalled(p.agent);
+  }
+
+  const places = new Map<string, SshPlace>();
+  function placeFor(t: Task, p: AgentProfile): SshPlace | null {
+    const rt = p.runtime;
+    const session = rt.kind === "ssh" ? deps.hosts().find((h) => h.id === rt.hostId) : undefined;
+    if (rt.kind !== "ssh" || !session || !t.worktree) return null;
+    const key = [t.id, JSON.stringify(session), rt.cwd, t.worktree.path].join("|");
+    let place = places.get(key);
+    if (!place) places.set(key, (place = createSshPlace({ session, dir: remoteDir(rt.cwd, t.worktree.branch), local: t.worktree.path })));
+    return place;
+  }
+
+  let looked: { at: number; machine: Promise<Machine> } | null = null;
+  function machineNow(): Promise<Machine> {
+    if (!looked || Date.now() - looked.at > 3000) looked = { at: Date.now(), machine: readMachine(dir()) };
+    return looked.machine;
+  }
+  /** Asked while somebody looks at it, never in the background. */
+  async function resources(): Promise<ResourceView> {
+    const groups: Record<string, number[]> = {};
+    for (const t of engine.list()) {
+      const card = t.sessions.at(-1)?.cardId;
+      const pids = [...(card && t.session !== "none" && t.session !== "closed" ? [deps.cardPid(card)] : []), ...runner.pids(t.id)].filter((n) => n > 0);
+      if (pids.length) groups[t.rootId] = [...(groups[t.rootId] ?? []), ...pids];
+    }
+    const [machine, use] = await Promise.all([machineNow(), readTreeUse(groups)]);
+    return { machine, short: shouldHold(machine, 1), use };
+  }
+
+  const serverUrls = (id: string): RegExp => new RegExp(`^http://${new URL(taskUrl(id, 1)).hostname.replace(/\./g, "\\.")}:\\d+/`);
+  async function startServer(id: string): Promise<{ ok: true; url: string } | { error: string }> {
+    const t = engine.get(id);
+    if (!t) return { error: "not_found" };
+    const owner = envOwner(t, rootOf(t));
+    const cfg = envOf(owner);
+    if (!cfg?.dev) return { error: "no_command" };
+    const cwd = owner.worktree?.path ?? owner.projectDir;
+    if (owner.worktree?.removed || !existsSync(cwd)) return { error: "folder_missing" };
+    if (owner.worktree && (cfg.setup || cfg.copy) && owner.env?.setup?.state !== "done") {
+      const made = await runner.prepare(owner.id, { cwd, source: homeOf(rootOf(owner)), cfg });
+      if ("error" in made) return made;
+    }
+    const r = await runner.startServer(owner.id, { cwd, cfg });
+    if ("error" in r) return r;
+    // The page of a task is its server's, unless the user chose another one.
+    const now = engine.get(owner.id)?.preview;
+    if (owner.id === owner.rootId && (!now || serverUrls(owner.id).test(now))) engine.setPreview(owner.id, now ? new URL(new URL(now).pathname, r.url).href : r.url);
+    return r;
+  }
+  async function stopServer(id: string): Promise<{ ok: true } | { error: string }> {
+    const t = engine.get(id);
+    if (!t) return { error: "not_found" };
+    await runner.stopServer(envOwner(t, rootOf(t)).id);
+    return { ok: true };
+  }
+  const serverLog = (id: string): string => {
+    const t = engine.get(id);
+    const owner = t && envOwner(t, rootOf(t));
+    return owner ? runner.log(owner.id) || owner.env?.server?.tail || owner.env?.setup?.tail || "" : "";
+  };
+  /** dev_server, called by an AI. */
+  async function serverTool(t: Task, args: unknown): Promise<ToolResult> {
+    const action = String((args as { action?: unknown })?.action ?? "status");
+    const env = (): Task["env"] => engine.get(envOwner(t, rootOf(t)).id)?.env;
+    const tail = (): string => serverLog(t.id).slice(-3000);
+    if (action === "log") return { text: tail() || "No output yet." };
+    if (action === "stop") {
+      await stopServer(t.id);
+      return { text: "Stopped." };
+    }
+    if (action === "start") {
+      const r = await startServer(t.id);
+      return "error" in r ? { error: `The server did not start (${r.error}).\n${tail()}` } : { text: `Running at ${r.url}` };
+    }
+    const s = env()?.server;
+    return { text: s?.phase === "on" ? `Running at ${s.url}` : `Not running (${s?.phase ?? "off"}).` };
+  }
+
+  /** What nobody has committed stays; ignored files such as installed packages go with the folder. */
+  async function tidyFolder(t: Task): Promise<{ ok: true } | { error: string }> {
+    const cwd = t.worktree!.path;
+    if (!existsSync(cwd)) return { ok: true };
+    const status = await gitOut(cwd, ["status", "--porcelain"]);
+    if (status === null) return { error: "unreadable" };
+    if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
+    const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
+    if ("error" in cleaned) return cleaned;
+    const p = settings.profiles.find((x) => x.id === [...t.sessions].reverse().find((s) => s.remote)?.profileId);
+    if (p) await placeFor(t, p)?.remove();
+    const gone = await removeWorktree(cwd);
+    return "error" in gone ? { error: `failed|${gone.error}` } : { ok: true };
+  }
+
+  const acp: AcpDeps = {
+    env: deps.shellEnv,
+    ownPath: () => ownCliPath("opencode"),
+    host: (id) => deps.hosts().find((h) => h.id === id),
+    find: findProgram,
+    homeOf: (id) => path.join(dir(), "agents", id.replace(/[^\w-]/g, "_")),
+    locale: deps.locale,
+    signal: (cardId, s) => {
+      engine.signal(cardId, s);
+      const t = engine.taskByCard(cardId);
+      if (t && (s.type === "working" || s.type === "idle")) deps.cardState(cardId, t.agent, s.type);
+    },
+    ask: (cardId, a) => {
+      const t = engine.taskByCard(cardId);
+      if (t) deps.cardState(cardId, t.agent, "attention");
+      return engine.askApproval(cardId, a);
+    },
+    tell: (id, text) => void engine.instruct(id, text),
+    step: (id, s) => activity.noteStep(id, s),
+    plan: (id, list) => activity.notePlan(id, list),
+    cost: engine.setCost,
+  };
+
+  /** Does the program answer, and can it work with Drift? Starts it, says hello and ends it: no AI is asked. */
+  async function checkAgent(id: string, port: number): Promise<AgentCheck> {
+    lookAgain();
+    const p = settings.profiles.find((x) => x.id === id);
+    if (!p || !speaksAcp(p.agent)) return { ok: false, error: "not_found" };
+    const here = path.join(dir(), "agents");
+    mkdirSync(here, { recursive: true });
+    const run = await programFor(acp, p, { name: `check-${p.id}`, cwd: here, port, vars: {} });
+    if ("error" in run) return { ok: false, error: run.error };
+    const r = await probeAcp(run, p.runtime.kind === "local" ? 20_000 : 60_000);
+    run.after?.();
+    tell([]);
+    return r.ok ? { ok: true, name: r.name, version: r.version, resume: r.resume || r.load, tools: r.httpMcp, login: r.authMethods.length > 0 } : { ok: false, error: r.error.slice(0, 600) };
+  }
+
   const activity = createActivity({
+    record: (id) => path.join(taskDir(id), "activity.jsonl"),
     subject: (id) => {
       const t = engine.get(id);
       return t ? { sessions: t.sessions, working: t.session === "working" } : null;
@@ -351,6 +568,8 @@ export function createTaskService(deps: Deps) {
     prompt: string;
     addDirs: string[];
     build: (port: number) => TaskLaunch;
+    /** An agent without a screen of its own is opened here instead of in a terminal. */
+    acp?: (port: number) => Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }>;
   } | null {
     const spec = engine.launchFor(cardId);
     if (!spec) return null;
@@ -359,6 +578,7 @@ export function createTaskService(deps: Deps) {
       sessionId: spec.sessionId,
       prompt: spec.prompt,
       addDirs: spec.agent === "claude" ? [] : spec.addDirs,
+      ...(speaksAcp(spec.agent) ? { acp: (port: number) => openAcpSession(acp, cardId, spec, port) } : {}),
       build: (port) => {
         const here = `http://127.0.0.1:${port}`;
         const c = settings.connections.find((x) => x.id === spec.profile.connection);
@@ -463,6 +683,7 @@ export function createTaskService(deps: Deps) {
         delegation: t.policy.delegation === "auto",
         docs: (rootOf(t).kind ?? "dev") !== "dev" || Boolean(rootOf(t).attachments?.length),
         memory: settings.memory,
+        server: Boolean(envOf(t)?.dev),
       }) : null,
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.
@@ -483,6 +704,7 @@ export function createTaskService(deps: Deps) {
           if (r.image && isQaRole(t.role)) saveShot(token, t.id, r);
           return r;
         }
+        if (name === "dev_server" && t) return serverTool(t, args);
         if (!name.startsWith("web_")) return engine.callTool(token, name, args);
         const card = t?.sessions.at(-1)?.cardId;
         if (!t || !card) return { error: "No session." };
@@ -525,6 +747,9 @@ export function createTaskService(deps: Deps) {
       case "session": return engine.showSession(id);
       case "wait": return engine.waitForReset(id);
       case "check": return engine.checkCurrent(id).then(() => ({ ok: true }));
+      case "server-start": return startServer(id);
+      case "server-stop": return stopServer(id);
+      case "tidy": return engine.tidy(id);
       case "origin-seen": return engine.originSeen(id, false);
       case "origin-tell": return engine.originSeen(id, true);
       default: return { error: "unknown_action" };
@@ -537,9 +762,16 @@ export function createTaskService(deps: Deps) {
       accounts: engine.accounts(),
       decisions: engine.decisions(),
       signedOut: signedOut(),
+      missing: missing(),
     } satisfies TasksChange);
   }
   const signedOut = (): string[] => settings.profiles.filter(isOut).map((p) => p.id);
+  let gone: { at: number; ids: string[] } = { at: 0, ids: [] };
+  /** Looking for programs costs time, and this is asked at every change. */
+  function missing(): string[] {
+    if (Date.now() - gone.at > 60_000) gone = { at: Date.now(), ids: settings.profiles.filter((p) => speaksAcp(p.agent) && isMissing(p)).map((p) => p.id) };
+    return gone.ids;
+  }
 
   /** A folder in the user's documents, named after the day and the work. */
   /** The first words of the request, whole words only: "분기 매출 보고서", not a name cut mid-word. */
@@ -612,6 +844,8 @@ export function createTaskService(deps: Deps) {
     services: services(),
     agents: agentsInstalled(),
     signedOut: signedOut(),
+    missing: missing(),
+    hosts: deps.hosts().map((h) => ({ id: h.id, name: h.name || h.host })),
     accounts: engine.accounts(),
     decisions: engine.decisions(),
     live: activity.live(),
@@ -680,30 +914,25 @@ export function createTaskService(deps: Deps) {
   // renderer reads the state on every task event.
   let agents: { at: number; value: TasksState["agents"] } | null = null;
   function agentsInstalled(): TasksState["agents"] {
-    if (!agents || Date.now() - agents.at > 60_000) {
-      const value = {
-        claude: deps.agentInstalled("claude"),
-        codex: deps.agentInstalled("codex"),
-        gemini: deps.agentInstalled("gemini"),
-        cursor: deps.agentInstalled("cursor"),
-      };
-      agents = { at: Date.now(), value };
-      void checkSignIns();
-    }
-    return agents.value;
+    if (agents && Date.now() - agents.at <= 60_000) return agents.value;
+    // Each `acp` profile names its own program: see `missing`.
+    const value = { ...Object.fromEntries(CLI_AGENTS.map((a) => [a, deps.agentInstalled(a)])), acp: true } as TasksState["agents"];
+    agents = { at: Date.now(), value };
+    void checkSignIns();
+    return value;
   }
 
   const out = new Set<TaskAgent>();
   let checked = { at: 0, done: Promise.resolve() };
   /** Only the CLI's normal login is known; other accounts and connected services have their own. */
   function isOut(p: AgentProfile): boolean {
-    return !p.connection && !p.configDir && out.has(p.agent);
+    return !p.connection && !p.configDir && !p.command && p.runtime.kind === "local" && out.has(p.agent);
   }
   function checkSignIns(olderThan = 30_000): Promise<void> {
     if (Date.now() - checked.at < olderThan) return checked.done;
     const before = [...out].sort().join();
     const done = Promise.all(
-      TASK_AGENTS.filter((a) => deps.agentInstalled(a)).map(async (a) => ((await deps.signedOut(a).catch(() => false)) ? out.add(a) : out.delete(a)))
+      CLI_AGENTS.filter((a) => deps.agentInstalled(a)).map(async (a) => ((await deps.signedOut(a).catch(() => false)) ? out.add(a) : out.delete(a)))
     ).then(() => {
       // Asked in the background: the window and the phone may already show the old answer.
       if ([...out].sort().join() !== before) tell([]);
@@ -756,6 +985,8 @@ export function createTaskService(deps: Deps) {
       const t = engine.get(String(id));
       return t ? devServers([...new Set([t.cwd, t.projectDir])]) : [];
     });
+    ipc.handle("tasks:server-log", (_e, id: string) => serverLog(String(id)));
+    ipc.handle("tasks:resources", resources);
     ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string }) => engine.handoff(String(p?.id ?? ""), String(p?.profileId ?? "")));
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
@@ -807,10 +1038,13 @@ export function createTaskService(deps: Deps) {
     activity: activity.log,
     changes,
     changeDiff,
+    serverLog,
+    resources,
   };
 
   return {
     client,
+    checkAgent,
     registerIpc,
     launchFor,
     aiRelay: relay.handle,
@@ -830,6 +1064,8 @@ export function createTaskService(deps: Deps) {
     /** The user installed, named or signed in to a tool. */
     toolsChanged(): void {
       agents = null;
+      gone.at = 0;
+      lookAgain();
       void checkSignIns(0);
     },
     /** How many tasks are in which state; for diagnostics. */
@@ -845,6 +1081,7 @@ export function createTaskService(deps: Deps) {
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {
       activity.dispose();
+      runner.dispose();
       engine.dispose();
       relay.flush();
       flushSave();

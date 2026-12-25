@@ -377,7 +377,7 @@ describe("new work and project notes from a phone", () => {
     const notes: Array<{ dir: string; text: string }> = [];
     const began: Array<Record<string, unknown>> = [];
     const ipc = new Map<string, (e: unknown, p?: unknown) => unknown>();
-    const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], accounts: {}, decisions: [] } as unknown as TasksState;
+    const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], missing: [], hosts: [], accounts: {}, decisions: [] } as unknown as TasksState;
     link.dispose();
     const service = createMobileService({
       dataDir: () => dir, secrets: { ready: async () => undefined, has: (n: string) => keys.has(n), get: (n: string) => keys.get(n) ?? "", set: async (n: string, v: string) => { keys.set(n, v); return true; } } as never,
@@ -420,7 +420,7 @@ describe("new work and project notes from a phone", () => {
     const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "done", session: "idle", sessions: [], dependsOn: [], scope: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], activeMs: 0, updatedAt: 1,
       report: { summary: "Done", changedFiles: [], artifacts: [], checks: [], unverified: [] },
       qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", verdict: "pass", startedAt: 1, verify: { status: "failed", summary: "typecheck" }, results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: ["Node 22"], evidence: [], at: 1 } } }] } as unknown as TaskView;
-    const s = { tasks: [x], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], accounts: {}, services: {} } as unknown as TasksState;
+    const s = { tasks: [x], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
     const sections = () => createView(() => s).detail("T1", () => "")!.sections;
     expect(sections().map((k) => k.id).slice(0, 2)).toEqual(["checks", "result"]);
     expect(JSON.stringify(sections()[0])).toMatch(/Failed: typecheck.*1 not verified/);
@@ -432,7 +432,7 @@ describe("new work and project notes from a phone", () => {
     const task = (o: object): TaskView => ({ id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "running", session: "working", sessions: [], dependsOn: [], scope: [], qa: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1, ...o }) as unknown as TaskView;
     const s = {
       tasks: [task({}), task({ id: "T2", rootId: "T2", title: "Two", status: "queued", session: "none", statusReason: "files", heldBy: ["T1"], canSplit: true })],
-      settings: normalizeSettings({ projects: { "/a": { name: "Shop" }, "/b": {} } }), decisions: [], live: { T1: { at: 5, tool: "Bash", what: "npm test", state: "run" } }, agents: { claude: true }, signedOut: [], accounts: {}, services: {},
+      settings: normalizeSettings({ projects: { "/a": { name: "Shop" }, "/b": {} } }), decisions: [], live: { T1: { at: 5, tool: "Bash", what: "npm test", state: "run" } }, agents: { claude: true }, signedOut: [], missing: [], hosts: [], accounts: {}, services: {},
     } as unknown as TasksState;
     const v = createView(() => s);
     expect(v.projects(s)).toMatchObject([{ dir: "/a", name: "Shop", working: 1, waiting: 1 }, { dir: "/b", name: "b", working: 0, live: "", last: "" }]);

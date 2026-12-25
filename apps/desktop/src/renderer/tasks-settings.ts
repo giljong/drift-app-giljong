@@ -4,15 +4,21 @@ import type { ServiceInfo } from "../../electron/tasks/service";
 import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
 import { mountConnections } from "./tasks-connections.js";
-import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
+import { ACP_COMMANDS, placeFrom, profilePlaceHtml } from "./tasks-env.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { agentName, clockTime, esc } from "./tasks-format.js";
+import { agentName, clockTime, esc, reasonText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
   let s: TaskSettings | null = null;
-  let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true, cursor: true };
+  let installed: Record<TaskAgent, boolean> = { claude: true, codex: true, gemini: true, cursor: true, opencode: true, acp: true };
+  let missing: string[] = [];
+  let hosts: Array<{ id: string; name: string }> = [];
+  /** A place that still needs a field, and what a check said. */
+  const picked = new Map<string, string>();
+  const checked = new Map<string, string>();
   let accounts: Record<string, AccountState> = {};
   let services: Record<string, ServiceInfo> = {};
   // Its own part of the page: redrawing the settings must not throw away a half-filled form.
@@ -24,6 +30,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     render();
     onSaved();
   });
+
+  /** Tools whose account is a folder; the others keep one sign-in per computer. */
+  const hasAccounts = (a: TaskAgent): boolean => a === "claude" || a === "codex";
 
   function useHtml(p: AgentProfile): string {
     const u = accountUse(accounts[accountKey(p)], Date.now());
@@ -37,6 +46,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   async function save(): Promise<void> {
     if (!s) return;
     s = await api.saveSettings(s);
+    missing = (await api.state()).missing;
     render();
     onSaved();
     showToast(t("task.set.saved"), "ok", { ms: 1500 });
@@ -51,11 +61,12 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-runs>${options([...TASK_AGENTS.map((a): [string, string] => [a, agentName(a)]), ...s!.connections.map((c): [string, string] => [`c:${c.id}`, c.label])], p.connection ? `c:${p.connection}` : p.agent)}</select>`}</label>
         <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
         <label class="tk-field"><span>${esc(t("task.set.strength"))}</span><select data-f="strength">${options([["", t(`task.set.strength.auto`)], ...STRENGTHS.map((x): [string, string] => [x, t(`task.set.strength.${x}`)])], p.strength ?? "")}</select></label>
-        ${p.connection || p.agent === "gemini" || p.agent === "cursor" ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
+        ${p.connection || !hasAccounts(p.agent) ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
+        ${profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "")}
         <label class="tk-check"><input type="checkbox" data-auto ${mayAutoUse(p, Boolean(conn && paysPerCall(conn))) ? "checked" : ""}/>${esc(t("task.set.auto"))}</label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
         ${useHtml(p)}
-        ${installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
+        ${speaksAcp(p.agent) ? !missing.includes(p.id) || !commandKnown(p) || p.runtime.kind === "ssh" : installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
         ${conn && services[conn.id]?.state !== "ready" ? `<small class="tk-warn">${esc(t(`task.ai.state.${services[conn.id]?.state ?? "unchecked"}`))}</small>` : ""}
       </div>`;
   }
@@ -72,6 +83,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <h3>${esc(t("task.set.profiles"))}</h3>
         <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
         ${s.profiles.map(profileHtml).join("")}
+        <datalist id="tk-acp-commands">${ACP_COMMANDS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
         <button type="button" class="ghost tk-btn" data-add>${icons.plus(12)} ${esc(t("task.set.add"))}</button>
         <h3>${esc(t("task.ai.title"))}</h3>
         <div data-services></div>
@@ -98,6 +110,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         </div>
         <label class="tk-check"><input type="checkbox" data-fix ${p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
         <label class="tk-check"><input type="checkbox" data-confirm ${p.confirmResult ? "checked" : ""}/>${esc(t("task.opt.confirmResult"))}</label>
+        <label class="tk-check"><input type="checkbox" data-guard ${s.guard ? "checked" : ""}/>${esc(t("task.set.guard"))}</label>
         <label class="tk-check"><input type="checkbox" data-mem ${s.memory ? "checked" : ""}/>${esc(t("task.opt.memory"))}</label>
         <p class="tk-hint">${esc(t("task.opt.decisions.hint"))} ${esc(t("task.opt.permission.hint"))}</p>
       </div>`;
@@ -116,12 +129,26 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         profiles: s.profiles.map((p) => {
           if (p.id !== id) return p;
           // Account and model belong to what it ran on before.
-          const { connection: _c, configDir: _d, model: _m, ...rest } = p;
+          const { connection: _c, configDir: _d, model: _m, command: _k, ...old } = p;
+          const rest = { ...old, runtime: { kind: "local" as const } };
           return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
         }),
       };
     } else if (id && el.matches("[data-auto]")) s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, auto: el.checked } : p)) };
-    else if (id && el.dataset.f) {
+    else if (id && el.matches("[data-place], [data-place-image], [data-place-cwd]")) {
+      const box = el.closest<HTMLElement>("[data-profile]")!;
+      const field = (k: string): string => box.querySelector<HTMLInputElement>(k)?.value ?? "";
+      const place = field("[data-place]");
+      const runtime = placeFrom(place, field("[data-place-image]"), field("[data-place-cwd]"));
+      checked.delete(id);
+      if (!runtime) {
+        picked.set(id, place);
+        return render();
+      }
+      picked.delete(id);
+      s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, runtime } : p)) };
+    } else if (id && el.dataset.f) {
+      checked.delete(id);
       const f = el.dataset.f;
       s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) } : p)) };
     } else if (el.matches("[data-default]")) s = { ...s, defaultProfileId: el.value };
@@ -138,6 +165,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     else if (el.matches("[data-parallel]")) s = { ...s, maxParallel: Number(el.value) };
     else if (el.matches("[data-fix]")) s = { ...s, policy: { ...s.policy, autoFix: el.checked } };
     else if (el.matches("[data-confirm]")) s = { ...s, policy: { ...s.policy, confirmResult: el.checked } };
+    else if (el.matches("[data-guard]")) s = { ...s, guard: el.checked };
     else if (el.matches("[data-mem]")) s = { ...s, memory: el.checked };
     else return;
     void save();
@@ -149,6 +177,16 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       const id = `p-${Date.now().toString(36)}`;
       s = { ...s, profiles: [...s.profiles, { id, label: `Claude Code ${s.profiles.filter((p) => p.agent === "claude").length + 1}`, agent: "claude", runtime: { kind: "local" } }] };
       void save();
+    } else if (el.matches("[data-check]")) {
+      const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile!;
+      checked.set(id, t("task.set.checking"));
+      render();
+      void api.checkAgent(id).then((r) => {
+        checked.set(id, r.ok
+          ? [t("task.set.checkOk", { name: [r.name, r.version].filter(Boolean).join(" ") }), r.tools ? "" : t("task.set.check.noTools"), r.resume ? "" : t("task.set.check.noResume"), r.login ? t("task.set.check.login") : ""].filter(Boolean).join(" ")
+          : t("task.set.checkBad", { error: reasonText({ status: "queued", statusReason: r.error, role: "lead" }) }));
+        render();
+      });
     } else if (el.matches("[data-remove]")) {
       const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile;
       s = { ...s, profiles: s.profiles.filter((p) => p.id !== id) };
@@ -163,6 +201,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       installed = st.agents;
       accounts = st.accounts;
       services = st.services;
+      missing = st.missing;
+      hosts = st.hosts;
       render();
     },
   };

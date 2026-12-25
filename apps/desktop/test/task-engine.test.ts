@@ -4,7 +4,7 @@ import { waitOf } from "../src/shared/task-waits";
 import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 /** The engine with a fake board, working tree and AI sessions. */
-function world(o: { split?: boolean; settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[] } = {}) {
+function world(o: { split?: boolean; settings?: unknown; state?: EngineState; verify?: LocalVerify; paid?: string[]; deps?: Partial<Parameters<typeof createTaskEngine>[0]> } = {}) {
   let n = 0;
   const w = {
     opened: [] as OpenRequest[],
@@ -67,6 +67,7 @@ function world(o: { split?: boolean; settings?: unknown; state?: EngineState; ve
     freePort: async () => 5000 + ++n,
     notify: (t, k) => { w.notices.push(`${t.id}:${k}`); },
     newId: () => `id-${++n}-abcdefgh`,
+    ...o.deps,
   });
   const settle = async (ms = 0) => { await vi.advanceTimersByTimeAsync(ms); };
   const h = {
@@ -151,6 +152,125 @@ describe("a task that has to wait", () => {
     await h.e.startNow(b, "over");
     await h.settle();
     expect(h.t(b).status).toBe("running");
+  });
+});
+
+describe("a task with an environment of its own", () => {
+  const tree = { worktree: true };
+  it("prepares the folder without holding up others, and says when that failed", async () => {
+    let done!: (r: { ok: true } | { error: string }) => void;
+    const h = world({ deps: { prepare: (t) => (t.worktree ? new Promise((r) => { done = r; }) : null) } });
+    const a = await h.start("first", tree);
+    expect(h.t(a)).toMatchObject({ status: "running", statusReason: "preparing", session: "none" });
+    const b = await h.start("second", { cwd: "/q" });
+    expect(h.t(b).session).toBe("starting");
+    done({ error: "setup_failed" });
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "failed", statusReason: "env:setup_failed" });
+    h.e.retry(a);
+    await h.settle();
+    done({ ok: true });
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "running", session: "starting" });
+  });
+  it("opens nothing for a task that was cancelled while it was prepared", async () => {
+    let done!: (r: { ok: true }) => void;
+    const ended: string[] = [];
+    const h = world({ deps: { prepare: () => new Promise((r) => { done = r; }), ended: (t) => { ended.push(t.id); } } });
+    const a = await h.start("first", tree);
+    h.e.cancel(a);
+    done({ ok: true });
+    await h.settle();
+    expect(h.t(a).status).toBe("cancelled");
+    expect(h.w.opened).toHaveLength(0);
+    expect(ended).toEqual([a]);
+  });
+  it("waits while the computer is short, starts by itself later, and lets the user insist", async () => {
+    let short: string | null = "memory";
+    const h = world({ deps: { shortOf: async (n) => (n ? short : null) } });
+    await h.start("first");
+    const b = await h.start("second", { cwd: "/q" });
+    const c = await h.start("third", { cwd: "/r" });
+    expect(h.t(b)).toMatchObject({ status: "queued", statusReason: "memory" });
+    expect(waitOf(h.t(b), [h.t(b)])).toMatchObject({ why: "memory", how: ["over"] });
+    h.e.startNow(b, "over");
+    await h.settle();
+    expect(h.t(b).status).toBe("running");
+    expect(h.t(c).status).toBe("queued");
+    short = null;
+    await h.settle(20_000);
+    expect(h.t(c).status).toBe("running");
+    const off = world({ settings: { guard: false }, deps: { shortOf: async () => "cpu" } });
+    expect(off.t(await off.start("x")).status).toBe("running");
+  });
+  it("tidies folders only after the end, keeps unsaved work, and makes the folder again when needed", async () => {
+    let r: { ok: true } | { error: string } = { error: "dirty:2" };
+    const h = world({ deps: { tidy: async () => r } });
+    const a = await h.start("first", tree);
+    expect(await h.e.tidy(a)).toEqual({ error: "not_finished" });
+    await h.work(a);
+    h.e.cancel(a);
+    expect(await h.e.tidy(a)).toEqual({ error: "dirty:2" });
+    expect(h.t(a).worktree!.removed).toBeUndefined();
+    r = { ok: true };
+    expect(await h.e.tidy(a)).toEqual({ ok: true });
+    expect(h.t(a).worktree).toMatchObject({ removed: true });
+    const branch = h.t(a).worktree!.branch;
+    h.e.retry(a);
+    await h.settle();
+    expect(h.t(a).worktree).toEqual({ path: `/wt/${branch}`, branch });
+    expect(h.t(a).events.some((e) => e.type === "folder:back")).toBe(true);
+  });
+});
+
+describe("an AI on another computer", () => {
+  const settings = { profiles: [{ id: "far", agent: "opencode", runtime: { kind: "ssh", hostId: "h" } }], defaultProfileId: "far" };
+  const carry = (o: { push?: string; pull?: string } = {}) => {
+    const log: string[] = [];
+    return {
+      log, o,
+      deps: {
+        push: async () => (log.push("push"), o.push ? { error: o.push } : { ok: true as const, cwd: "/there" }),
+        pull: async () => (log.push("pull"), o.pull ? { error: o.pull } : { ok: true as const }),
+      },
+    };
+  };
+  it("gets the files first and gives them back before its report counts", async () => {
+    const c = carry();
+    const h = world({ settings, deps: c.deps });
+    const a = await h.start("far work");
+    expect(h.t(a).worktree).toBeTruthy();
+    expect(c.log).toEqual(["push"]);
+    expect(h.t(a).sessions[0]!.placeCwd).toBe("/there");
+    expect(h.w.prompts[a]![0]).toContain("another computer");
+    await h.work(a);
+    expect(await h.report(a)).not.toHaveProperty("error");
+    expect(c.log).toEqual(["push", "pull"]);
+  });
+  it("does not accept a report whose files did not arrive", async () => {
+    const c = carry({ pull: "place:both_changed|a.js" });
+    const h = world({ settings, deps: c.deps });
+    const a = await h.start("far work");
+    await h.work(a);
+    expect(await h.report(a)).toHaveProperty("error");
+    expect(h.t(a).report).toBeUndefined();
+  });
+  it("says so when the files cannot be sent, and opens nothing", async () => {
+    const h = world({ settings, deps: carry({ push: "place:unreachable" }).deps });
+    const a = await h.start("far work");
+    expect(h.t(a)).toMatchObject({ status: "failed", statusReason: "place:unreachable" });
+    expect(h.w.opened).toHaveLength(0);
+  });
+  it("takes over only a task with a folder of its own", async () => {
+    const h = world({ settings: { ...settings, defaultProfileId: "claude" }, deps: carry().deps });
+    const a = await h.start("here");
+    await h.work(a);
+    expect(await h.e.handoff(a, "far")).toEqual({ error: "needs_worktree" });
+    const b = await h.start("apart", { worktree: true, cwd: "/q" });
+    await h.work(b);
+    expect(await h.e.handoff(b, "far")).toMatchObject({ ok: true });
+    await h.settle();
+    expect(h.t(b).sessions.at(-1)).toMatchObject({ agent: "opencode", placeCwd: "/there" });
   });
 });
 

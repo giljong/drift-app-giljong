@@ -1,5 +1,8 @@
 /** Help, feedback and outside connections: rules and types shared by the main process and the window. */
-import type { TaskAgent } from "./task-core";
+import type { CLI_AGENTS, TaskAgent } from "./task-core";
+
+/** Tools Drift knows how to find, sign in to and look after. */
+export type KnownAgent = (typeof CLI_AGENTS)[number];
 import { maskSecrets } from "./task-handoff";
 
 // ── outside connections ─────────────────────────────────────────────────
@@ -13,22 +16,24 @@ export const readExternalOff = (v: unknown): ExternalId[] => EXTERNAL.filter((x)
 
 export type LoginState = "in" | "out" | "unknown";
 /** `blocked`: it is there but cannot be started, for example because the organisation does not allow it. */
-export type AiTool = { agent: TaskAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean };
+export type AiTool = { agent: KnownAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean };
 export type HealthItem = { id: "git" | "folder" | "secrets" | "team" | "updates"; ok: boolean; detail: string };
 export type Health = { tools: AiTool[]; items: HealthItem[] };
 
 /** What to type to sign in; the tools have their own sign-in and Drift never sees it. */
-export const LOGIN_COMMAND: Record<TaskAgent, string> = {
+export const LOGIN_COMMAND: Record<KnownAgent, string> = {
   claude: "claude auth login",
   codex: "codex login",
   gemini: "gemini",
   cursor: "cursor-agent login",
+  opencode: "opencode auth login",
 };
-export const INSTALL_PAGE: Record<TaskAgent, string> = {
+export const INSTALL_PAGE: Record<KnownAgent, string> = {
   claude: "https://code.claude.com/docs/en/setup",
   codex: "https://developers.openai.com/codex/cli",
   gemini: "https://geminicli.com/docs/get-started/installation",
   cursor: "https://cursor.com/cli",
+  opencode: "https://opencode.ai/docs/",
 };
 
 /** Reads what a tool's own status command answered. Anything not understood stays unknown. */

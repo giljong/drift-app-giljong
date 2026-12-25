@@ -96,6 +96,14 @@ export function verdictTone(v: string): Tone {
   return v === "skipped" ? "rest" : "need";
 }
 
+/** An error code of a button in words; anything else as it came. */
+export function errorLine(error: string): string {
+  const m = /^dirty:(\d+)$/.exec(error);
+  if (m) return t("task.err.dirty", { n: m[1]! });
+  const [code = "", ...text] = error.split("|");
+  return known(`task.err.${code}`, { text: text.join("|") }) || error;
+}
+
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
 export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold">): string {
   if (x.status === "waiting" && x.waitingFor === "limit") {
@@ -105,6 +113,12 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   if (x.status === "waiting" && x.waitingFor === "account") return t("task.hold.account", { text: x.hold?.text ?? "" });
   const r = x.statusReason;
   if (!r) return "";
+  if (/^(env|place):|^worktree: /.test(r)) {
+    const [code = "", ...text] = r.slice(r.indexOf(":") + 1).trim().split("|");
+    if (r.startsWith("env:")) return t("task.reason.env", { text: errorLine(code) });
+    if (r.startsWith("worktree")) return code;
+    return [known(`task.reason.place.${code.split(" ")[0]}`) || t("task.reason.place.failed"), text.join("|").trim()].filter(Boolean).join("\n");
+  }
   if (r.startsWith("dependency:")) return t("task.reason.dependency", { id: r.slice(11) });
   if (r.startsWith("attention:")) {
     const why = r.slice(10);

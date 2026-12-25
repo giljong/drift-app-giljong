@@ -3,6 +3,7 @@
  * does differently from the general settings. A project is a folder; everything
  * else about it is worked out from its tasks (src/shared/task-waits.ts).
  */
+import { projectEnvHtml, readProjectEnv } from "./tasks-env.js";
 import type { TasksBridge } from "../../electron/preload";
 import { AUTO_PROFILE, HANDOFF_MODES, TASK_ROLES, settingsFor, type ProjectSettings, type TaskPolicy, type TaskRole, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
@@ -148,6 +149,7 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean)
     <section class="tk-sec"><h3>${esc(t("project.policy"))}</h3><p class="tk-hint">${esc(t("project.policyHint"))}</p><div class="tk-grid">${(Object.keys(CHOICES) as Choice[]).map(choice).join("")}
       ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
       ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
+    ${projectEnvHtml(p.env)}
     ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
 }
 
@@ -167,6 +169,8 @@ export function readProjectForm(host: HTMLElement): ProjectSettings {
     else Object.assign(policy, { [key]: on });
   });
   if (Object.keys(policy).length) out.policy = policy;
+  const env = readProjectEnv(host);
+  if (env) out.env = env;
   return out;
 }
 

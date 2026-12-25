@@ -96,6 +96,8 @@ export type ClaudeVerifyInfo = {
 
 /** Other agent CLIs a "claude" card can run instead of Claude Code. */
 export type CliAgent = "codex" | "gemini" | "cursor";
+/** What a card may show: these two only work for a task (ACP). */
+export type CardAgent = CliAgent | "opencode" | "acp";
 
 export type ClaudeCard = BoardCardBase & {
   kind: "claude";
@@ -108,7 +110,7 @@ export type ClaudeCard = BoardCardBase & {
    */
   sessionId: string;
   /** Runs Codex / Gemini CLI instead of Claude Code (absent = Claude). */
-  agent?: CliAgent;
+  agent?: CardAgent;
   agentStatus?: ClaudeAgentStatus;
   usage?: ClaudeUsageSnapshot;
   /**

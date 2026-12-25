@@ -215,7 +215,7 @@ process.stdin.on("data", (chunk) => {
 });
 `;
 
-const PARENT_SESSION_VARS = [
+export const PARENT_SESSION_VARS = [
   "CLAUDECODE",
   "CLAUDE_PID",
   "CLAUDE_CODE_CHILD_SESSION",

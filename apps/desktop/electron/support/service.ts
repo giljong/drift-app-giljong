@@ -7,7 +7,7 @@ import {
   EXTERNAL, feedbackText, readExternalOff,
   type AiTool, type ExternalId, type Feedback, type FeedbackApp, type FeedbackInput, type FeedbackState, type Health, type HealthItem,
 } from "../../src/shared/support";
-import { TASK_AGENTS, type TaskAgent } from "../../src/shared/task-core";
+import { CLI_AGENTS, type TaskAgent } from "../../src/shared/task-core";
 import type { TeamTask } from "../../src/shared/team-sync";
 import type { Edition } from "../edition";
 import type { TeamService } from "../team/service";
@@ -96,12 +96,12 @@ export function createSupport(deps: SupportDeps) {
   setCliPaths(saved.paths ?? {});
   /** `again`: asked for by the user, who may just have installed something. */
   function tools(again = false): Promise<AiTool[]> {
-    if (again && TASK_AGENTS.some((a) => !deps.findTool(a))) deps.forgetPath();
+    if (again && CLI_AGENTS.some((a) => !deps.findTool(a))) deps.forgetPath();
     if (again) deps.toolsChanged();
     return aiTools(deps.findTool, deps.env);
   }
   async function signedIn(agent: TaskAgent): Promise<boolean> {
-    const cli = TASK_AGENTS.includes(agent) ? deps.findTool(agent) : null;
+    const cli = (CLI_AGENTS as readonly TaskAgent[]).includes(agent) ? deps.findTool(agent) : null;
     const yes = Boolean(cli) && (await loginOf(agent, cli!, deps.env())) === "in";
     if (yes) deps.toolsChanged();
     return yes;
@@ -109,7 +109,7 @@ export function createSupport(deps: SupportDeps) {
 
   /** A program the user names runs once, only to say its version. */
   async function setTool(agent: TaskAgent, clear: boolean): Promise<{ tools: AiTool[]; error?: string }> {
-    if (!TASK_AGENTS.includes(agent)) return { tools: await tools(), error: "bad_request" };
+    if (!(CLI_AGENTS as readonly TaskAgent[]).includes(agent)) return { tools: await tools(), error: "bad_request" };
     const { [agent]: _old, ...rest } = saved.paths ?? {};
     if (clear) save({ paths: rest });
     else {

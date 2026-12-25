@@ -21,6 +21,7 @@ import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
 import { liveOf, oneLine, type ActivityLog } from "../../src/shared/activity";
 import { projectsOf } from "../../src/shared/task-waits";
+import { envFacts, type EnvFacts } from "../../src/renderer/tasks-env.js";
 import { busyLine, familyLive, flowOf, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
 export type Pill = { text: string; tone: Tone };
@@ -107,6 +108,15 @@ export function createView(state: () => TasksState) {
   const live = (s: TasksState, x: TaskView): string => liveLine(asTask(x), s.live[x.id]).slice(0, 200);
   const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = statusOf(asTask(x), root); return { text, tone }; };
 
+  const placeOf = (s: TasksState, x: TaskView): string => {
+    const rt = s.settings.profiles.find((p) => p.id === x.profileId)?.runtime;
+    return rt?.kind === "docker" ? `Docker · ${rt.image}` : rt?.kind === "ssh" ? `SSH · ${s.hosts.find((h) => h.id === rt.hostId)?.name ?? rt.hostId}` : "";
+  };
+  const envOf = (s: TasksState, x: TaskView): EnvFacts => {
+    const all = family(s, x.rootId);
+    return isQaRole(x.role) ? { rows: [], server: null, tidy: false } : envFacts(x, all, s.settings.projects[homeOf(all.find((k) => k.id === x.rootId) ?? x)]?.env, placeOf(s, x));
+  };
+
   function row(s: TasksState, x: TaskView): TaskRow {
     const all = family(s, x.id);
     const kids = all.filter((k) => k.id !== x.id && !isQaRole(k.role) && k.status !== "cancelled");
@@ -176,6 +186,10 @@ export function createView(state: () => TasksState) {
     if (isRoot && x.report && (x.status === "done" || x.status === "waiting")) add("recheck");
     if (x.status === "cancelled") add("retry");
     if (isRoot && isFinished(x.status)) add(x.archived ? "unarchive" : "archive");
+    const e = envOf(s, x);
+    if (e.server?.canStart) add("server-start");
+    if (e.server?.canStop) add("server-stop");
+    if (e.tidy) add("tidy", "", t("task.env.tidyConfirm"));
     if (!isFinished(x.status)) add("cancel", "danger", t("task.cancelConfirm"));
     return out;
   }
@@ -186,8 +200,7 @@ export function createView(state: () => TasksState) {
       return u.state === "out" ? (u.resetsAt ? t("task.use.out", { time: clockTime(u.resetsAt) }) : t("task.use.broken")) : u.left === undefined ? "" : t("task.use.left", { n: String(Math.round(u.left)) });
     };
     return s.settings.profiles
-      .filter((p) => p.runtime.kind === "local")
-      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
+      .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: s.agents[p.agent] && !s.missing.includes(p.id) && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
   }
 
   return {
@@ -280,6 +293,12 @@ export function createView(state: () => TasksState) {
         ]);
       }
       if (qa && root.qa.length) add("qa", t("task.sec.qa"), round(s, root, root.qa.at(-1)!, qaKindOf(x.role)));
+      const e = envOf(s, x);
+      if (e.server || e.rows.length)
+        add("env", t("task.sec.env"), [
+          ...(e.server ? [{ t: "rows", items: [{ title: t("task.env.server"), ...(e.server.url ? { sub: e.server.url } : {}), pill: { text: e.server.text, tone: e.server.tone as Tone } }] } as Block] : []),
+          ...(e.rows.length ? [{ t: "facts", rows: e.rows } as Block] : []),
+        ], Boolean(e.server));
       if (x.handoffs.length)
         add("workers", t("task.sec.workers"), x.handoffs.flatMap((h): Block[] => [
           { t: "rows", items: [{ title: `${h.from.model ? `${profile(s, h.from)} · ${h.from.model}` : profile(s, h.from)} → ${profile(s, h.to)}`, sub: `${clockTime(h.at)} · ${t(`task.handoff.${h.by === "policy" ? "auto" : "user"}`, { why: t(`task.handoff.why.${h.reason}`) })} · ${t("task.handoff.files", { n: String(h.files.length) })}` }] },

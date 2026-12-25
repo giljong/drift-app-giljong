@@ -306,7 +306,7 @@ function expandHome(p: string): string {
   return p;
 }
 
-function sshBinary(): string {
+export function sshBinary(): string {
   if (process.platform === "win32") return resolveWinClient("ssh");
   return "/usr/bin/ssh";
 }

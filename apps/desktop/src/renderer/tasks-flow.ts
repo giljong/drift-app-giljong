@@ -5,7 +5,7 @@
  */
 import { oneLine, toolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
 import { isFinished, isQaRole, type Task } from "../shared/task-core.js";
-import { waitOf, type Wait } from "../shared/task-waits.js";
+import { isShort, waitOf, type Wait } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { eventText, plain } from "./tasks-format.js";
 
@@ -138,6 +138,8 @@ export function waitView(x: Task, all: readonly Task[]): WaitView | null {
   const w = waitOf(x, all);
   if (!w) return null;
   const names = w.by.map((o) => `‘${cut(taskName(o), 60)}’`).join(", ") || t("task.waitFor.other");
+  const short = isShort(w.why);
+  const nameOf = (id: string): string => (id === "start" && w.why === "scope" ? "startScope" : id === "over" && short ? "overShort" : id);
   return {
     line: waitLine(w),
     short: t(`task.waitFor.${w.why}.none`),
@@ -145,10 +147,10 @@ export function waitView(x: Task, all: readonly Task[]): WaitView | null {
     by: w.by,
     how: w.how.map((id) => ({
       id,
-      label: t(`task.act.${id === "start" && w.why === "scope" ? "startScope" : id}`),
-      detail: t(`task.how.${id === "start" && w.why === "scope" ? "startScope" : id}`),
+      label: t(`task.act.${nameOf(id)}`),
+      detail: t(`task.how.${nameOf(id)}`),
       // Going past a limit is said again before it happens; the two others change nothing for anybody else.
-      confirm: id === "start" ? t("task.how.start.confirm", { tasks: names }) : id === "over" ? t("task.how.over.confirm") : "",
+      confirm: id === "start" ? t("task.how.start.confirm", { tasks: names }) : id === "over" ? t(`task.how.${nameOf(id)}.confirm`) : "",
     })),
   };
 }

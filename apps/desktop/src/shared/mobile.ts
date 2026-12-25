@@ -23,7 +23,7 @@ export type Command = keyof typeof COMMANDS;
 export const mayDo = (level: Level, c: Command): boolean => LEVELS.indexOf(level) >= LEVELS.indexOf(COMMANDS[c]);
 
 /** Actions on a task the phone offers; the rest (opening a terminal, for example) needs the computer. */
-export const PHONE_ACTIONS = ["pause", "resume", "cancel", "retry", "start", "worktree", "over", "first", "recheck", "fix", "accept", "archive", "unarchive", "wait"] as const;
+export const PHONE_ACTIONS = ["pause", "resume", "cancel", "retry", "start", "worktree", "over", "first", "recheck", "fix", "accept", "archive", "unarchive", "wait", "server-start", "server-stop", "tidy"] as const;
 export type PhoneAction = (typeof PHONE_ACTIONS)[number];
 
 export type AlertKind = "done" | "failed" | "needsUser" | "handoff" | "origin" | "qa" | "limit" | "approval" | "question";

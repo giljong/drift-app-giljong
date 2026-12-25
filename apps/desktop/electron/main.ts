@@ -128,8 +128,10 @@ import {
   type ClaudeAgentStatus,
   type ClaudeHost,
   type ClaudeSessionRecord,
+  PARENT_SESSION_VARS,
 } from "./claude-host";
-import { AGENT_LABEL, detectAgentCli, isAgentKind } from "./agent-cli";
+import { AGENT_LABEL, detectAgentCli, findProgram, isAgentKind } from "./agent-cli";
+import { ownCliPath } from "./cli-paths";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexUsage } from "./codex-usage";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
@@ -2562,7 +2564,10 @@ function registerIpc(): void {
       const agent = isAgentKind(asked) ? asked : undefined;
       const cols = Math.max(2, Math.floor(payload.cols ?? 120));
       const rows = Math.max(1, Math.floor(payload.rows ?? 30));
-      const opened = await host.openSession({
+      // A card of such an agent belongs to a task; without it there is nothing to open, least of all Claude.
+      if (asked && !agent && asked !== "claude" && !task?.acp) return { error: "This card's task is gone." };
+      const acp = await task?.acp?.(host.getHookPort());
+      const opened = acp ? (acp.ok ? { ...acp, tabId: acp.backend.id, sessionId: "" } : acp) : await host.openSession({
         ...(task ? { task: { prompt: task.prompt, build: task.build } } : {}),
         cardId,
         cwd: payload.cwd,
@@ -4146,6 +4151,12 @@ app.whenReady().then(async () => {
     },
   });
   powerMonitor.on("resume", () => teamService?.refresh());
+  const findTool = (agent: TaskAgent): string | null => {
+    if (agent === "acp") return null;
+    if (agent === "opencode") return ownCliPath(agent) || findProgram(agent, localShellEnv());
+    const r = agent === "claude" ? ensureClaudeHost().detectClaudeCli() : detectAgentCli(agent, localShellEnv());
+    return r.ok ? r.path : null;
+  };
   taskService = createTaskService({
     dataDir,
     send: (channel, payload) => {
@@ -4166,10 +4177,24 @@ app.whenReady().then(async () => {
     closeCard: closeTaskCard,
     verify: runChecks,
     webTool: (cardId, tool, args) => webAi.handleTool(cardId, tool, args, { isolated: true }),
-    agentInstalled: (agent) =>
-      agent === "claude"
-        ? ensureClaudeHost().detectClaudeCli().ok
-        : detectAgentCli(agent, localShellEnv()).ok,
+    agentInstalled: (agent) => findTool(agent) !== null,
+    shellEnv: () => {
+      const env = localShellEnv();
+      for (const k of PARENT_SESSION_VARS) delete env[k];
+      return env;
+    },
+    hosts: () => sessionStore.list(),
+    locale: () => (appSettings.locale === "en" ? "en" : "ko"),
+    cardPid: (cardId) => {
+      const b = tabs.get(claudeSessions.get(cardId)?.tabId ?? "")?.backend;
+      return b && "pid" in b ? b.pid : 0;
+    },
+    cardState: (cardId, agent, state) => {
+      const status = { working: "running", attention: "waiting", idle: "done" }[state] as ClaudeSessionRecord["status"];
+      const rec = claudeSessions.get(cardId);
+      if (rec) rec.status = status;
+      mainWindow?.webContents.send("claude:hook", { cardId, event: "TerminalState", status, agent });
+    },
     signedOut: async (agent) => {
       const cli = findTool(agent);
       return cli !== null && (await loginOf(agent, cli, localShellEnv())) === "out";
@@ -4202,6 +4227,7 @@ app.whenReady().then(async () => {
     openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
+  ipcMain.handle("tasks:check-agent", async (_e, id: string) => taskService!.checkAgent(String(id), await ensureClaudeHost().startServer()));
   mobileService = createMobileService({
     dataDir,
     secrets,
@@ -4228,10 +4254,6 @@ app.whenReady().then(async () => {
     },
   });
   mobileService.registerIpc(ipcMain);
-  const findTool = (agent: TaskAgent): string | null => {
-    const r = agent === "claude" ? ensureClaudeHost().detectClaudeCli() : detectAgentCli(agent, localShellEnv());
-    return r.ok ? r.path : null;
-  };
   const support = createSupport({
     dataDir,
     edition,
@@ -4330,7 +4352,19 @@ app.on("will-quit", () => {
   mobileService?.dispose();
   taskService?.dispose();
   teamService?.dispose();
+  endForSure();
 });
+
+/**
+ * Everything is saved and all windows are closed by now. Now and then the process still did not
+ * end, and a second start then found "Drift is already running". The start time makes sure that
+ * another program which got the same number is left alone.
+ */
+function endForSure(): void {
+  if (process.platform === "win32") return;
+  const script = 's=$(ps -o lstart= -p "$1"); [ -n "$s" ] || exit 0; sleep 10; [ "$(ps -o lstart= -p "$1")" = "$s" ] && kill -9 "$1"';
+  spawn("/bin/sh", ["-c", script, "drift-exit", String(process.pid)], { detached: true, stdio: "ignore" }).on("error", () => undefined).unref();
+}
 
 app.on("window-all-closed", () => {
   disposeAllTabs();

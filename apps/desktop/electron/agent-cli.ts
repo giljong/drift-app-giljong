@@ -410,41 +410,54 @@ export type AgentCliDetect =
   | { ok: true; path: string }
   | { ok: false; error: string; install: string };
 
-const detectCache = new Map<AgentKind, AgentCliDetect>();
+const found = new Map<string, string>();
+/** Looking costs a process; what is missing is not looked for again at every question. */
+const missed = new Map<string, number>();
+const MISS_MS = 10_000;
+/** The user installed something. */
+export const lookAgain = (): void => missed.clear();
 
 /**
- * Find `codex` / `gemini`: well-known installs first, then `which` with the
- * login-shell env. A hit is cached; a miss is retried next time (the user may
+ * Path of a program: well-known installs first, then `which` with the login-shell
+ * env. A hit is cached; a miss is looked for again next time (the user may
  * install it while Drift is open).
  */
+export function findProgram(bin: string, env: NodeJS.ProcessEnv): string | null {
+  if (/[\\/]/.test(bin)) {
+    const file = bin.replace(/^~(?=[\\/])/, os.homedir());
+    return path.isAbsolute(file) && existsSync(file) ? file : null;
+  }
+  // A leading dash would be an option of `which`.
+  if (!/^[\w@.][\w@.+-]*$/.test(bin)) return null;
+  const hit = found.get(bin);
+  if (hit && existsSync(hit)) return hit;
+  if (Date.now() - (missed.get(bin) ?? 0) < MISS_MS) return null;
+  let file = knownAgentPaths(bin).find((p) => existsSync(p)) ?? "";
+  if (!file) {
+    try {
+      const which = process.platform === "win32" ? "where" : "which";
+      const lines = execFileSync(which, [bin], { encoding: "utf8", timeout: 5000, env, stdio: ["ignore", "pipe", "ignore"] })
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      file = (process.platform === "win32" ? resolveWindowsCli(lines) : lines[0]) ?? "";
+    } catch {
+      /* not found */
+    }
+  }
+  if (!file || !existsSync(file)) {
+    missed.set(bin, Date.now());
+    return null;
+  }
+  found.set(bin, file);
+  return file;
+}
+
 export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentCliDetect {
   const own = ownCliPath(agent);
-  if (own) return { ok: true, path: own };
-  const hit = detectCache.get(agent);
-  if (hit?.ok && existsSync(hit.path)) return hit;
   const bin = AGENT_BIN[agent];
-  for (const p of knownAgentPaths(bin)) {
-    if (existsSync(p)) {
-      const found = { ok: true as const, path: p };
-      detectCache.set(agent, found);
-      return found;
-    }
-  }
-  try {
-    const which = process.platform === "win32" ? "where" : "which";
-    const lines = execFileSync(which, [bin], { encoding: "utf8", timeout: 5000, env })
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const out = process.platform === "win32" ? resolveWindowsCli(lines) : lines[0];
-    if (out && existsSync(out)) {
-      const found = { ok: true as const, path: out };
-      detectCache.set(agent, found);
-      return found;
-    }
-  } catch {
-    /* not found */
-  }
+  const file = own || findProgram(bin, env);
+  if (file) return { ok: true, path: file };
   return {
     ok: false,
     error: `${AGENT_LABEL[agent]} CLI (\`${bin}\`) was not found. Install with: ${AGENT_INSTALL_HINT[agent]}`,

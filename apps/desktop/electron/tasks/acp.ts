@@ -30,6 +30,8 @@ export type AcpTool = {
   status: "pending" | "in_progress" | "completed" | "failed";
   paths: string[];
   input?: unknown;
+  /** What it changes in files, as far as the agent says. */
+  diffs?: Array<{ path: string; before: string; after: string }>;
   output?: string;
 };
 export type AcpPermission = { tool: AcpTool; options: Array<{ id: string; name: string; kind: string }> };
@@ -276,6 +278,7 @@ function toolOf(call: Row, previous?: AcpTool): AcpTool {
       ? status : previous?.status ?? "pending",
     paths: [...new Set([...paths, ...diffs, ...(paths.length ? [] : [fallback])].map(clean).filter(Boolean))],
     input,
+    ...(diffs.length ? { diffs: content.filter((c) => c.type === "diff").map((c) => ({ path: clean(str(c.path)), before: str(c.oldText), after: str(c.newText) })) } : previous?.diffs ? { diffs: previous.diffs } : {}),
     output: output ? clean(output) : previous?.output,
   };
 }

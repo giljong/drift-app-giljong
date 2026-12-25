@@ -165,9 +165,12 @@ export function findCodexSession(s: TaskSession, cwd: string, taskId: string): s
   return "";
 }
 
+/** CLIs that keep a record of their tokens Drift can read. */
+const readsTokens = (s: TaskSession): boolean => s.agent === "claude" || s.agent === "codex";
+
 /** Log files of a session on this computer, its own first. Empty: none can be read. */
 export function sessionFiles(s: TaskSession): string[] {
-  if ((s.agent === "gemini" || s.agent === "cursor") || s.remote || !s.sessionId) return [];
+  if (!readsTokens(s) || s.remote || !s.sessionId) return [];
   return s.agent === "codex" ? codexFilesOf(s) : claudeFiles(s);
 }
 
@@ -210,7 +213,7 @@ export function createUsageReader() {
       const usd = t.sessions.reduce((n, s) => n + (s.costUsd ?? 0), 0);
       if (usd > 0) out.estimatedUsd[t.id] = usd;
       for (const s of t.sessions) {
-        const why = (s.agent === "gemini" || s.agent === "cursor") ? "unsupported" : s.remote ? "remote" : null;
+        const why = !readsTokens(s) ? "unsupported" : s.remote ? "remote" : null;
         const files = sessionFiles(s);
         if (!files.length) {
           out.missing.push({ taskId: t.id, agent: s.agent, why: why ?? "no_file" });

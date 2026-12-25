@@ -3,9 +3,10 @@
  * what was added since the last look is read, and only when something says that
  * there is news: a hook, or (Codex has none while it works) the size of its log.
  */
+import { appendFileSync, readFileSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
-import { liveOf, type ActivityLog, type Live, type Step } from "../../src/shared/activity";
-import type { TaskSession } from "../../src/shared/task-core";
+import { liveOf, type ActivityLog, type Live, type PlanItem, type Step } from "../../src/shared/activity";
+import { speaksAcp, type TaskSession } from "../../src/shared/task-core";
 import { createStepReader, rec, type Row, type StepReader } from "./steps";
 import { sessionFiles } from "./usage";
 
@@ -24,8 +25,11 @@ export type ActivityDeps = {
   files?: (s: TaskSession) => string[];
   /** Codex names its conversation only after the first turn; until then its log is found by what it was told. */
   find?: (s: TaskSession, taskId: string) => string;
+  /** Where what an ACP agent did is kept: it has no record of its own that Drift can read. */
+  record?: (taskId: string) => string;
   now?: () => number;
 };
+type Protocol = { steps: Array<Step & { id?: string }>; plan: PlanItem[] };
 
 const readable = (s: TaskSession): boolean => !s.remote && (s.agent === "claude" || s.agent === "codex");
 
@@ -35,6 +39,8 @@ export function createActivity(deps: ActivityDeps) {
   const follows = new Map<string, Follow>();
   /** Tool calls told by hooks, of CLIs that keep no record Drift can read. */
   const told = new Map<string, Step[]>();
+  /** What agents told over ACP, all of it. */
+  const protocol = new Map<string, Protocol>();
   const live = new Map<string, Live>();
   const news = new Map<string, NodeJS.Timeout>();
   const watched = new Set<string>();
@@ -143,8 +149,48 @@ export function createActivity(deps: ActivityDeps) {
     }
   }
 
+  function protocolOf(taskId: string): Protocol {
+    let p = protocol.get(taskId);
+    if (p) return p;
+    p = { steps: [], plan: [] };
+    protocol.set(taskId, p);
+    try {
+      for (const line of readFileSync(deps.record?.(taskId) ?? "", "utf8").split("\n").slice(-400)) if (line) p.steps.push(JSON.parse(line) as Step);
+    } catch {
+      /* nothing kept, or a half-written end */
+    }
+    return p;
+  }
+  /** Finished steps only: each is written once. */
+  function keep(taskId: string, { id: _id, ...s }: Step & { id?: string }): void {
+    try {
+      if (deps.record) appendFileSync(deps.record(taskId), `${JSON.stringify(s)}\n`, "utf8");
+    } catch {
+      /* the list in memory still has it */
+    }
+  }
+
   return {
     poke,
+    /** A step or the newest state of one, from an agent that speaks ACP. */
+    noteStep(taskId: string, step: Step & { id?: string }): void {
+      const p = protocolOf(taskId);
+      const old = step.id ? [...p.steps].reverse().find((s) => s.id === step.id) : undefined;
+      const over = (s: Step): boolean => s.kind !== "tool" || s.state === "ok" || s.state === "fail";
+      const at = old?.at ?? now();
+      const next = { ...step, at, ...(old && over(step) ? { ms: Math.max(0, now() - at) } : {}) };
+      const wasOver = old && over(old);
+      if (old) Object.assign(old, next);
+      else p.steps.push(next);
+      if (p.steps.length > 600) p.steps.shift();
+      if (over(next) && !wasOver) keep(taskId, next);
+      tell(taskId, liveOf(p.steps, p.plan));
+    },
+    notePlan(taskId: string, plan: PlanItem[]): void {
+      const p = protocolOf(taskId);
+      p.plan = plan;
+      tell(taskId, liveOf(p.steps, p.plan));
+    },
     noteTask,
     /** A call a hook told of, for a CLI without a readable record. */
     noteCall(taskId: string, call: { tool: string; text: string; out?: string }): void {
@@ -170,6 +216,12 @@ export function createActivity(deps: ActivityDeps) {
         await catchUp(f);
         out.steps.push(...f.reader.steps());
         out.plan = f.reader.plan();
+        out.source = "log";
+      }
+      if (all.some((s) => speaksAcp(s.agent))) {
+        const p = protocolOf(taskId);
+        out.steps = [...out.steps, ...p.steps.map(({ id: _id, ...s }) => s)].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+        if (p.plan.length) out.plan = p.plan;
         out.source = "log";
       }
       const calls = told.get(taskId);

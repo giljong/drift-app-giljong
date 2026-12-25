@@ -105,10 +105,12 @@ export type BoardClaudeRef = {
   sessionId: string;
   agentStatus?: string;
   /** Codex / Gemini card; Claude when absent. */
-  agent?: "codex" | "gemini" | "cursor";
+  agent?: "codex" | "gemini" | "cursor" | "opencode" | "acp";
 };
 
 export type TranscriptAgent = "claude" | "codex" | "gemini" | "cursor";
+/** An ACP agent has a card while it works, but no conversation file of its own to list. */
+type RailAgent = TranscriptAgent | "opencode" | "acp";
 
 export type ClaudeTranscriptRow = {
   agent: TranscriptAgent;
@@ -199,11 +201,13 @@ function agoLabel(ms: number): string {
   return t("projects.ago.days", { n: String(Math.round(min / 1440)) });
 }
 
-const AGENT_NAMES: Record<TranscriptAgent, string> = {
+const AGENT_NAMES: Record<RailAgent, string> = {
   claude: "Claude",
   codex: "Codex",
   gemini: "Gemini",
   cursor: "Cursor",
+  opencode: "OpenCode",
+  acp: "ACP",
 };
 const AGENT_FILTER_KEY = "drift.pastSessions.filter";
 /** Past chats shown under a folder before "Show N more" (open cards come first). */
@@ -212,7 +216,7 @@ const RECENT_ROWS = 5;
 const RECENT_TTL_MS = 60_000;
 
 export type RecentItem =
-  | { kind: "card"; agent: TranscriptAgent; title: string; cardId: string; status?: string }
+  | { kind: "card"; agent: RailAgent; title: string; cardId: string; status?: string }
   | { kind: "chat"; agent: TranscriptAgent; title: string; row: ClaudeTranscriptRow };
 
 /**
@@ -238,7 +242,7 @@ export function recentForFolder(
   const items: RecentItem[] = cards
     .filter((c) => inFolder(c.cwd))
     .map((c) => {
-      const agent: TranscriptAgent = c.agent ?? "claude";
+      const agent: RailAgent = c.agent ?? "claude";
       const chat = c.sessionId ? bySession.get(c.sessionId.toLowerCase()) : undefined;
       // "" = no prompt yet; the sidebar labels it "New chat".
       const title = c.title && !names.has(c.title) ? c.title : chat?.title || "";
