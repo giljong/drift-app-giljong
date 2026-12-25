@@ -117,18 +117,27 @@ export function sshProgram(s: SavedSession, p: { cwd: string; command: string[];
 }
 
 export type PlaceError = "no_git" | "unreachable" | "both_changed" | "no_remote_git" | "busy" | "failed";
-/** `tree`: the files over there when they were last read; "" when there is no copy. */
-type Synced = { ok: true; cwd: string; tree: string } | { error: PlaceError; text: string };
+/**
+ * `tree`: the files over there when they were last read; "" when nothing there is the agent's.
+ * `raw`: a folder of Drift's where the files never arrived in full.
+ */
+type Synced = { ok: true; cwd: string; tree: string; raw?: true } | { error: PlaceError; text: string };
 
+/** On the other side. IN: what was sent. DONE: what its folder was last made equal to. TURN: that is under way. OUT: what is there now. */
 const IN = "refs/drift/in";
+const DONE = "refs/drift/done";
+const TURN = "refs/drift/turn";
 const OUT = "refs/drift/out";
 /** Marks a folder as one that Drift made and may remove. */
 const MARK = ".git/drift-work";
 const WHO = { GIT_AUTHOR_NAME: "Drift", GIT_AUTHOR_EMAIL: "drift@localhost", GIT_COMMITTER_NAME: "Drift", GIT_COMMITTER_EMAIL: "drift@localhost" };
 const WHO_SH = Object.entries(WHO).map(([k, v]) => `${k}=${v}`).join(" ");
+const REF = "git rev-parse -q --verify";
 
-/** The other side's files as a commit. Its own index and branch stay as the agent left them. */
-const COLLECT = `git update-ref -d ${OUT}; i=.git/drift-index; cp -p .git/index $i 2>/dev/null; GIT_INDEX_FILE=$i git add -A && t=$(GIT_INDEX_FILE=$i git write-tree) && c=$(${WHO_SH} git commit-tree $t -m drift) && git update-ref ${OUT} $c`;
+/** The other side's files as a commit upon DONE. Its own index and branch stay as the agent left them. */
+const COLLECT = `git update-ref -d ${OUT}; i=.git/drift-index; cp -p .git/index $i 2>/dev/null; GIT_INDEX_FILE=$i git add -A && t=$(GIT_INDEX_FILE=$i git write-tree) && p=$(${REF} ${DONE}) && c=$(${WHO_SH} git commit-tree $t -p $p -m drift) && git update-ref ${OUT} $c`;
+/** Copies of earlier versions have no DONE: their branch starts at what the folder was made equal to. */
+const OLDER = `if ! ${REF} ${DONE} >/dev/null && ${REF} refs/heads/drift >/dev/null; then o=$(git rev-list --max-parents=0 refs/heads/drift | tail -1); [ "$(git show -s --format=%cn $o)" = Drift ] || { echo "The state of the copy is not known." >&2; exit 6; }; git update-ref ${DONE} $o || exit 6; fi`;
 
 export function createSshPlace(p: { session: SavedSession; dir: string; local: string; ssh?: string }) {
   const { options, target } = sshOptions(p.session);
@@ -136,8 +145,8 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   const gitSsh = [ssh, ...options].map((x) => (process.platform === "win32" ? `"${x.replace(/\\/g, "/")}"` : quote(x))).join(" ");
   const at = p.dir.startsWith("/") ? p.dir : `./${p.dir}`;
   const url = `${target}:${p.dir}`;
-  // One per copy: the same folder name on two computers, or below two folders, are two copies.
-  const mine = `refs/drift/${path.posix.basename(p.dir)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`;
+  // One per copy: the same folder name on two computers, behind two ports or below two folders, are two copies.
+  const mine = `refs/drift/${path.posix.basename(p.dir)}-${createHash("sha256").update(JSON.stringify([options, url])).digest("hex").slice(0, 12)}`;
 
   const say = (script: string, ms?: number): Promise<Done> => run(ssh, [...options, target, `sh -c ${quote(script)}`], { ms });
   const git = (args: string[], index?: string): Promise<Done> =>
@@ -169,36 +178,34 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
 
   const setRef = async (ref: string, to: string): Promise<Done> => git(["update-ref", ref, to]);
 
-  /** Brings back what the agent changed. Changes made here meanwhile are kept; the same lines changed on both sides stop it. */
+  const commit = async (tree: string): Promise<string> => (await git(["commit-tree", tree, "-m", "drift"])).out.trim();
+
+  /**
+   * Brings back what the agent changed. Changes made here meanwhile are kept; the same lines changed on both sides stop it.
+   * What the folder over there was given is asked there, never guessed: files that did not arrive are not files the agent deleted.
+   */
   async function pull(): Promise<Synced> {
-    let base = await id(`${mine}^{tree}`);
-    if (!base) {
-      // Never sent anything: nothing to bring back.
-      if (!(await id(`${mine}-next`))) return { ok: true, cwd: "", tree: "" };
-      // Sent, but not written down here. The other side still has what it was given.
-      const has = await say(`cd ${quote(at)} 2>/dev/null && test -f ${MARK} && git rev-parse -q --verify ${IN} || echo none`);
-      if (!has.ok) return bad("unreachable", has);
-      if (has.out.trim() === "none") return { ok: true, cwd: "", tree: "" };
-      const again = await git(["fetch", "--no-tags", "--quiet", "--no-write-fetch-head", url, `+${IN}:${mine}`]);
-      base = await id(`${mine}^{tree}`);
-      if (!again.ok || !base) return bad("failed", again);
-    }
-    const there = await say(`cd ${quote(at)} 2>/dev/null && test -f ${MARK} && { ${COLLECT}; } && pwd -P`, 5 * 60_000);
-    if (!there.ok) {
-      const gone = await say(`test -d ${quote(at)} || echo gone`);
-      if (gone.out.trim() === "gone") return { ok: true, cwd: "", tree: "" };
-      return bad(gone.ok ? "failed" : "unreachable", there);
-    }
-    const cwd = there.out.trim().split("\n").at(-1)!;
+    const there = await say(`[ -d ${quote(at)} ] || { echo gone; exit 0; }; cd ${quote(at)} || exit 4; [ -f ${MARK} ] || { echo gone; exit 0; }; pwd -P; ${OLDER}; if ${REF} ${TURN} >/dev/null || ! ${REF} ${DONE} >/dev/null; then echo raw; exit 0; fi; { ${COLLECT}; } || exit 8; git rev-parse ${DONE}`, 5 * 60_000);
+    if (!there.ok) return bad(there.code === 255 || there.code === undefined ? "unreachable" : "failed", there);
+    const said = there.out.trim().split("\n");
+    const last = said.at(-1)!;
+    if (last === "gone") return { ok: true, cwd: "", tree: "" };
+    const cwd = said.at(-2)!;
+    if (last === "raw") return { ok: true, cwd, tree: "", raw: true };
     const got = await git(["fetch", "--no-tags", "--quiet", "--no-write-fetch-head", url, `+${OUT}:${mine}-out`]);
     if (!got.ok) return bad("failed", got);
     const theirs = await id(`${mine}-out^{tree}`);
     if (!theirs) return bad("failed", got);
+    // The note here says what already came back. It counts only when it stands on what the folder was last given.
+    const note = await id(mine);
+    const from = note && (note === last || (await id(`${mine}^`)) === last) ? note : last;
+    const base = await id(`${from}^{tree}`);
+    if (!base) return bad("failed", got);
     if (theirs === base) return { ok: true, cwd, tree: theirs };
     return withTree<Synced>(async (here, index) => {
       let next = theirs;
       if (here !== base) {
-        const both = await git(["merge-tree", "--write-tree", "--name-only", `--merge-base=${mine}`, await commit(here), `${mine}-out`]);
+        const both = await git(["merge-tree", "--write-tree", "--name-only", `--merge-base=${from}`, await commit(here), `${mine}-out`]);
         if (!both.ok) return bad("both_changed", { ...both, err: both.out.split("\n").slice(1, 12).join("\n") || both.err });
         next = both.out.trim().split("\n")[0]!;
       }
@@ -211,47 +218,47 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     });
   }
 
-  const commit = async (tree: string): Promise<string> => (await git(["commit-tree", tree, "-m", "drift"])).out.trim();
-
   /** Goes on only while the files over there are still those that came back. 9: something was written since. */
   const unchanged = (tree: string): string => `{ ${COLLECT}; } || exit 8; [ "$(git rev-parse ${OUT}^{tree})" = ${tree} ] || exit 9`;
 
-  /** Makes the other side equal to this one, after its own changes came back. */
-  async function push(tries = 3): Promise<Synced> {
+  /** Makes the other side equal to this one, after its own changes came back. `made`: its folder is there, before anything is sent. */
+  async function push(made?: () => void, tries = 3): Promise<Synced> {
     const back = await pull();
     if ("error" in back) return back;
     const r = await withTree<Synced | "again">(async (tree) => {
-      const made = await say(`command -v git >/dev/null || { echo nogit; exit 3; }; mkdir -p ${quote(at)} && cd ${quote(at)} || exit 4; if [ ! -f ${MARK} ]; then [ -z "$(ls -A)" ] || exit 5; git init -q . && : > ${MARK}; fi; pwd -P`);
-      if (!made.ok) return bad(made.out.trim() === "nogit" ? "no_remote_git" : /exit|code/.test(made.err) && !made.out ? "failed" : "unreachable", made);
-      const cwd = made.out.trim().split("\n").at(-1)!;
+      const dir = await say(`command -v git >/dev/null || { echo nogit; exit 3; }; mkdir -p ${quote(at)} && cd ${quote(at)} || exit 4; if [ ! -f ${MARK} ]; then [ -z "$(ls -A)" ] || exit 5; git init -q . && : > ${MARK}; fi; pwd -P`);
+      if (!dir.ok) return bad(dir.out.trim() === "nogit" ? "no_remote_git" : dir.code === 255 || dir.code === undefined ? "unreachable" : "failed", dir);
+      made?.();
+      const cwd = dir.out.trim().split("\n").at(-1)!;
       const c = await commit(tree);
-      // First of all: from here on it is known that there is something over there.
-      const next = await setRef(`${mine}-next`, c);
-      if (!c || !next.ok) return bad("failed", next);
+      if (!c) return bad("failed", dir);
       const sent = await git(["push", "--quiet", "--no-verify", url, `+${c}:${IN}`]);
       if (!sent.ok) return bad("failed", sent);
-      const set = await say(`cd ${quote(at)} || exit 4; ${back.tree ? `${unchanged(back.tree)}; ` : ""}git add -A && git symbolic-ref HEAD refs/heads/drift && git reset -q --hard ${IN}; r=$?; [ $r = 0 ] || exit 7; echo set`, 5 * 60_000);
+      const done = `git symbolic-ref HEAD refs/heads/drift && git update-ref ${DONE} ${c} && git update-ref -d ${TURN} && echo set`;
+      // TURN stays when the files arrive only in part: then none of them says anything about the agent.
+      const set = await say(`cd ${quote(at)} || exit 4; ${back.tree
+        // Refuses file by file what was written since the look, so that nothing of it is lost.
+        ? `${unchanged(back.tree)}; git update-ref ${TURN} ${OUT} || exit 7; e=$(LC_ALL=C GIT_INDEX_FILE=$i git read-tree -m -u ${OUT} ${c} 2>&1) || { echo "$e" >&2; case "$e" in *uptodate*|*"would be"*) git update-ref -d ${TURN}; exit 9;; esac; exit 7; }; mv -f $i .git/index && git update-ref refs/heads/drift ${c} && ${done} || exit 7`
+        : `git update-ref ${TURN} ${c} && git add -A && git symbolic-ref HEAD refs/heads/drift && git reset -q --hard ${c} && ${done} || exit 7`}`, 5 * 60_000);
       if (!set.ok) return set.code === 9 && tries > 1 ? "again" : bad(set.code === 9 ? "busy" : "failed", set);
-      const noted = await setRef(mine, c);
-      if (!noted.ok) {
-        // With the old note a later look would take the user's own changes for the agent's.
-        await git(["update-ref", "-d", mine]);
-        return bad("failed", noted);
-      }
+      // Only saves a look next time: an older note does not stand on what was given now.
+      await setRef(mine, c);
       return { ok: true, cwd, tree };
     });
-    return r === "again" ? push(tries - 1) : r;
+    return r === "again" ? push(made, tries - 1) : r;
   }
 
   /** Removes the copy over there: only a folder that Drift made, and only when all of it is here. */
   async function remove(tries = 3): Promise<{ ok: true } | { error: PlaceError; text: string }> {
     const back = await pull();
     if ("error" in back) return back;
-    if (back.tree) {
-      const r = await say(`cd ${quote(at)} || exit 4; ${unchanged(back.tree)}; cd "$HOME" && rm -rf ${quote(at)}`, 5 * 60_000);
+    if (back.tree || back.raw) {
+      // Out of the way first: whoever still writes to its path does not write into what is being removed.
+      const away = quote(`${at}.gone`);
+      const r = await say(`[ ! -e ${away} ] && mv ${quote(at)} ${away} || exit 7; h=$PWD; if (cd ${away} || exit 4; ${back.tree ? unchanged(back.tree) : `[ -f ${MARK} ] || exit 7`}); then cd "$h" && rm -rf ${away}; else r=$?; cd "$h"; [ -e ${quote(at)} ] || mv ${away} ${quote(at)}; exit $r; fi`, 5 * 60_000);
       if (!r.ok) return r.code === 9 && tries > 1 ? remove(tries - 1) : (bad(r.code === 9 ? "busy" : "failed", r) as { error: PlaceError; text: string });
     }
-    for (const ref of [mine, `${mine}-out`, `${mine}-next`]) await git(["update-ref", "-d", ref]);
+    for (const ref of [mine, `${mine}-out`]) await git(["update-ref", "-d", ref]);
     return { ok: true };
   }
 
@@ -264,7 +271,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   return {
     where: url,
     pull: () => inTurn(pull),
-    push: () => inTurn(() => push()),
+    push: (made?: () => void) => inTurn(() => push(made)),
     remove: () => inTurn(() => remove()),
   };
 }

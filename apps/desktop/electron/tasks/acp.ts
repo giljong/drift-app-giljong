@@ -1,5 +1,5 @@
 /** ACP v1 over stdio. Only the presentation side speaks terminal escape sequences. */
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { constants } from "node:os";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -107,7 +107,10 @@ const windows = process.platform === "win32";
 const running = new Set<number>();
 /** The app is gone in a moment: nothing can be waited for any more. */
 export function endAllAcp(): void {
-  if (!windows) for (const pid of running) try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
+  for (const pid of running) {
+    if (windows) spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", timeout: 5000 });
+    else try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
+  }
   running.clear();
 }
 
@@ -434,6 +437,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   let ready = false;
   let busy = false;
   let cancelling = false;
+  let held = false;
   let ended = false;
   let disposed = false;
   let digits = "";
@@ -587,11 +591,14 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   }
 
   const write = lineEditor((text) => {
-    queue.push(text);
+    // Stopped before it had begun: it still has to hear what it is about.
+    queue.push([...(held && ready ? queue.splice(0) : []), text].join("\n\n---\n\n"));
+    held = false;
     void pump();
   }, (escape) => {
     const current = permissions.entries().next().value;
     if (escape && current) answer(current[0], current[1].options.find((o) => o.kind === "reject_once")?.id);
+    else if (escape && !ready) held = true;
     else cancel();
   }, (keys) => {
     const current = permissions.entries().next().value;
@@ -613,7 +620,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   }, screen.echo);
 
   async function pump() {
-    if (!ready || busy || disposed || ended || !queue.length) return;
+    if (!ready || held || busy || disposed || ended || !queue.length) return;
     const text = queue.shift()!;
     busy = true;
     cancelling = false;
@@ -667,7 +674,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     }
     if (disposed || ended) return;
     ready = true;
-    if (queue.length) void pump();
+    if (queue.length && !held) void pump();
     else events.onState("idle");
   }
 

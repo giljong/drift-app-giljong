@@ -173,7 +173,7 @@ export function createActivity(deps: ActivityDeps) {
   /** Call numbers count within one session, and a plan is that session's: what an earlier one left open is not known any more. */
   function turnTo(taskId: string, p: Protocol): string {
     const s = deps.subject(taskId)?.sessions.at(-1);
-    const session = s ? `${s.cardId}|${s.agent}|${s.startedAt}` : "";
+    const session = s ? `${s.cardId}|${s.agent}|${s.startedAt}|${s.sessionId}` : "";
     if (p.session !== undefined && p.session !== session) {
       for (const x of p.steps) if (x.state === "run") delete x.state;
       p.plan = [];
@@ -189,8 +189,10 @@ export function createActivity(deps: ActivityDeps) {
       const p = protocolOf(taskId);
       const session = turnTo(taskId, p);
       const step = given.id ? { ...given, id: `${session}#${given.id}` } : given;
-      const old = step.id ? [...p.steps].reverse().find((s) => s.id === step.id) : undefined;
       const over = (s: Step): boolean => s.kind !== "tool" || s.state === "ok" || s.state === "fail";
+      const last = step.id ? [...p.steps].reverse().find((s) => s.id === step.id) : undefined;
+      // Begins again under a number that is through: another call.
+      const old = last && over(last) && !over(step) ? undefined : last;
       const at = old?.at ?? now();
       const next = { ...step, at, ...(old && over(step) ? { ms: Math.max(0, now() - at) } : {}) };
       const wasOver = old && over(old);

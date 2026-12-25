@@ -126,6 +126,11 @@ describe("setup", () => {
     writeFileSync(path.join(source, "conf", "sample"), "s");
     symlinkSync("../conf/sample", path.join(source, "lib", "viaconf"));
 
+    // ".." after a link is the parent of what the link leads to: outside here.
+    mkdirSync(path.join(base, "outdir", "deep"));
+    symlinkSync(path.join(base, "outdir", "deep"), path.join(source, "lib", "far"));
+    symlinkSync("far/../x", path.join(source, "lib", "viafar"));
+
     const copy = [".env", ".env.local", "lib", "linked", "linked/x", "conf", "conf/k", "missing"];
     expect(await runner.prepare("T1", { cwd, source, cfg: { copy } })).toEqual({ ok: true });
     expect(store.get("T1")?.copied).toEqual([".env.local", "lib"]);
@@ -134,7 +139,7 @@ describe("setup", () => {
     expect(readlinkSync(path.join(cwd, "lib", "in"))).toBe("deep/a.txt");
     expect(realpathSync(path.join(cwd, "lib", "abs"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
     expect(existsSync(path.join(cwd, "lib", "out"))).toBe(false);
-    expect(() => lstatSync(path.join(cwd, "lib", "viaconf"))).toThrow();
+    for (const l of ["viaconf", "far", "viafar"]) expect(() => lstatSync(path.join(cwd, "lib", l))).toThrow();
     expect(() => lstatSync(path.join(cwd, "linked"))).toThrow();
     expect(existsSync(path.join(base, "outdir", "k"))).toBe(false);
   });
@@ -183,6 +188,20 @@ describe("setup", () => {
     expect(b.store.get("T1")!.setup).toMatchObject({ state: "failed" });
   });
 
+  it.skipIf(!posix)("ends it also when the crash came before its mark, but never an older program of that number", async () => {
+    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    undo.push(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
+    await until(() => isAlive(child.pid!));
+    const at = Date.now();
+    const old = setup({ T1: { port: 0, setup: { state: "running", at: at + 60_000, pid: child.pid } } });
+    await old.runner.recover(["T1"]);
+    expect(isAlive(child.pid!)).toBe(true);
+    const { runner, store } = setup({ T1: { port: 0, cleaning: { at, pid: child.pid! } } });
+    await runner.recover(["T1"]);
+    await until(() => child.exitCode !== null || child.signalCode !== null, 2000);
+    expect(store.get("T1")!.cleaning).toBeUndefined();
+  });
+
   it("stops a command that takes longer than ten minutes", async () => {
     const { runner, store, cwd, source, script, clock } = setup();
     const done = runner.prepare("T1", { cwd, source, cfg: { setup: script("w.js", "setInterval(() => {}, 1000)") } });
@@ -229,12 +248,14 @@ describe("server", () => {
     expect(await fetchPort(portOf(url))).toBe("ok");
   });
 
-  it.skipIf(!posix)("does not take another program's page for the task's own", async () => {
+  it.skipIf(!posix).each(["/", ""])("does not take another program's page for the task's own, whatever folder it works in", async (at) => {
     const { runner, store, cwd, script, clock } = setup({ T1: { port: 0 } });
     const port = await runner.ensurePort("T1");
     // Waits for the command to be running, then opens the port from another folder.
-    const other = spawn(process.execPath, ["-e", `setTimeout(() => { ${serve(String(port))} }, 1500)`], { cwd: "/", stdio: "ignore" });
+    const other = spawn(process.execPath, ["-e", `setTimeout(() => { ${serve(String(port))} }, 2600)`], { cwd: at || cwd, stdio: "ignore" });
     undo.push(() => other.kill("SIGKILL"));
+    // Start times are known to the second.
+    if (!at) await new Promise((r) => setTimeout(r, 1100));
     const p = runner.startServer("T1", { cwd, cfg: { dev: script("idle.js", "setTimeout(() => {}, 60000);") } });
     await until(async () => fetchPort(port).then(() => true, () => false));
     await new Promise((r) => setTimeout(r, 1200));

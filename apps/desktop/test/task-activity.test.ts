@@ -131,6 +131,11 @@ describe("following sessions", () => {
     a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "new", state: "run" });
     const log = await a.log("T1");
     expect(log.steps.map((s) => [s.text, s.state, s.out])).toEqual([["old", "ok", "old output"], ["left open", undefined, undefined], ["new", "run", undefined]]);
+    // The same card, but the program could not go on and began another conversation; there, a number is used twice.
+    t.sessions[1]!.sessionId = "next";
+    a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "third", state: "ok" });
+    a.noteStep("T1", { id: "1", kind: "tool", tool: "bash", text: "fourth", state: "run" });
+    expect((await a.log("T1")).steps.map((s) => s.text)).toEqual(["old", "left open", "new", "third", "fourth"]);
     a.dispose();
   });
   it("says where the information comes from when a CLI keeps no readable record", async () => {

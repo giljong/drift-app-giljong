@@ -24,6 +24,8 @@ export type TaskEnv = {
   port: number;
   setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string };
   copied?: string[];
+  /** The clean-up command at work: after a crash of the app this tells whose process it is. */
+  cleaning?: { pid: number; at: number };
   /** `error`: why it did not start, as a code. */
   server?: { phase: ServerPhase; error?: string; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string };
 };

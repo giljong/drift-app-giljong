@@ -2561,6 +2561,7 @@ function registerIpc(): void {
           : newId();
       // A task's card gets its brief, tools and flags from the engine, not from the board.
       const task = taskService?.launchFor(cardId);
+      if (task && "error" in task) return { error: task.error };
       const asked = task ? task.agent : payload.agent;
       const agent = isAgentKind(asked) ? asked : undefined;
       const cols = Math.max(2, Math.floor(payload.cols ?? 120));

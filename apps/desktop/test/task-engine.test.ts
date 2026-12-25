@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTaskEngine, type EngineState, type OpenRequest } from "../electron/tasks/engine";
+import { createTaskEngine, type EngineState, type LaunchSpec, type OpenRequest } from "../electron/tasks/engine";
 import { waitOf } from "../src/shared/task-waits";
 import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
@@ -37,7 +37,7 @@ function world(o: { split?: boolean; settings?: unknown; state?: EngineState; ve
     open: async (r) => {
       if (w.openError) return { error: w.openError };
       w.opened.push(r);
-      const spec = e.launchFor(r.cardId)!;
+      const spec = e.launchFor(r.cardId) as LaunchSpec;
       w.tokens[r.taskId] = spec.token;
       w.cards[r.taskId] = r.cardId;
       (w.prompts[r.taskId] ??= []).push(spec.prompt);
@@ -287,7 +287,8 @@ describe("a task with an environment of its own", () => {
     const branch = h.t(a).worktree!.branch;
     h.e.retry(a);
     await h.settle();
-    expect(h.t(a).worktree).toEqual({ path: `/wt/${branch}`, branch });
+    expect(h.t(a).worktree).toMatchObject({ path: `/wt/${branch}`, branch });
+    expect(h.t(a).worktree!.removed).toBeUndefined();
     expect(h.t(a).events.some((e) => e.type === "folder:back")).toBe(true);
   });
 });
@@ -435,6 +436,128 @@ beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
 const plan = (...tasks: object[]) => ({ tasks: tasks.map((t, i) => ({ goal: `part ${i}`, done_criteria: ["ok"], scope: [`d${i}`], ...t })) });
+
+describe("what the second review found", () => {
+  const local = { kind: "local" };
+  const far = { id: "far", agent: "opencode", runtime: { kind: "ssh", hostId: "h" } };
+  const carry = { canSplit: async () => true, push: async () => ({ ok: true as const, cwd: "/there" }), pull: async () => ({ ok: true as const }) };
+  const code = { "src/pay.ts": { added: ["export const pay = (n: number) => n * 2;"], removed: [] } };
+
+  it("asks the user when nobody they allow can review here, instead of the AI on the other computer", async () => {
+    const h = world({ settings: { profiles: [far, ...["claude", "codex", "gemini", "cursor"].map((agent) => ({ id: agent, agent, runtime: local, auto: false }))], defaultProfileId: "far", policy: { qa: "always" } }, deps: carry });
+    h.w.diffs = code;
+    const a = await h.start("결제 로직 수정");
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "2";
+    await h.report(a);
+    await h.settle();
+    expect(h.w.opened.map((o) => o.taskId)).toEqual([a]);
+    expect(h.t(a)).toMatchObject({ status: "waiting" });
+    expect(Object.values(h.t(a).qa[0]!.results)[0]).toMatchObject({ verdict: "error", summary: "no_auto_profile" });
+  });
+  it("starts from the beginning when the first start never got its own folder", async () => {
+    let no = true;
+    const shots: string[] = [];
+    const h = world({ split: true, deps: { addWorktree: async () => (no ? { error: "disk full" } : { path: "/wt/x" }), snapshot: async (d) => { shots.push(d); return { git: true, head: "h", files: {} }; } } });
+    const a = await h.start("apart", { worktree: true });
+    expect(h.t(a).status).toBe("failed");
+    no = false;
+    h.e.instruct(a, "try it like this");
+    await h.settle();
+    expect(h.w.opened).toHaveLength(1);
+    expect(h.w.opened[0]!.cwd).toBe("/wt/x");
+    expect(shots[0]).toBe("/wt/x");
+    expect(h.w.prompts[a]![0]!.match(/try it like this/g)).toHaveLength(1);
+  });
+  it("does not listen to the answer of an earlier opening", async () => {
+    const h = world();
+    let late!: (r: { error: string }) => void;
+    h.w.openAnswer = new Promise((r) => { late = r; });
+    const a = await h.start("slow window");
+    h.e.pause(a);
+    h.w.openAnswer = null;
+    h.e.instruct(a, "go on");
+    await h.settle();
+    h.e.pause(a);
+    h.w.cards = { ...h.w.cards };
+    h.e.cancel(a);
+    h.e.instruct(a, "once more");
+    await h.settle();
+    late({ error: "too late" });
+    await h.settle();
+    expect(h.t(a).status).toBe("running");
+  });
+  it("takes the word from a session that was stopped", async () => {
+    const h = world();
+    const a = await h.start("x");
+    await h.work(a);
+    const token = h.w.tokens[a]!;
+    h.e.cancel(a);
+    expect(h.e.taskByToken(token)).toBeUndefined();
+    h.e.instruct(a, "again");
+    await h.settle();
+    expect(await h.e.callTool(token, "task_report", { summary: "old" })).toHaveProperty("error");
+    expect(h.w.prompts[a]!.at(-1)).toContain("again");
+  });
+  it("prepares a folder that was put away before it runs the checks there", async () => {
+    const steps: string[] = [];
+    const h = world({ split: true, deps: {
+      tidy: async () => ({ ok: true }),
+      prepare: async () => { steps.push("prepare"); return { ok: true }; },
+      verify: async () => { steps.push("verify"); return { status: "passed", summary: "ok" }; },
+    } });
+    h.w.diffs = code;
+    const a = await h.start("로직", { worktree: true, policy: { qa: "off" } });
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "2";
+    await h.report(a);
+    await h.settle();
+    expect(h.t(a).status).toBe("done");
+    expect(await h.e.tidy(a)).toEqual({ ok: true });
+    expect(await h.e.showSession(a)).toEqual({ error: "folder_missing" });
+    steps.length = 0;
+    h.e.recheck(a);
+    await h.settle();
+    expect(steps.slice(0, 2)).toEqual(["prepare", "verify"]);
+  });
+  it("stops a handover whose files did not come home, until the user asks for it knowing that", async () => {
+    let lost = "place:both_changed|a.js";
+    const h = world({ settings: { profiles: [far, { id: "claude", agent: "claude", runtime: local }], defaultProfileId: "far" }, deps: { ...carry, pull: async () => (lost ? { error: lost } : { ok: true as const }) } });
+    const a = await h.start("far work");
+    await h.work(a);
+    h.e.handoff(a, "claude");
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "failed", statusReason: lost, agent: "opencode" });
+    expect(h.w.opened).toHaveLength(1);
+    h.e.handoff(a, "claude");
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "running", agent: "claude" });
+    expect(h.w.prompts[a]!.at(-1)).toContain("Check what is missing");
+    lost = "";
+  });
+  it("sends nothing of a folder that was made from a part of its repository", async () => {
+    const sent: string[] = [];
+    const h = world({ settings: { profiles: [{ id: "claude", agent: "claude", runtime: local }, far], defaultProfileId: "claude" }, deps: { ...carry, canSplit: async () => false, push: async () => { sent.push("push"); return { ok: true as const, cwd: "/there" }; } } });
+    const a = await h.start("apart", { worktree: true });
+    await h.work(a);
+    expect(h.e.handoff(a, "far")).toHaveProperty("error");
+    expect(sent).toEqual([]);
+  });
+  it("chooses nobody when none of the allowed can run", async () => {
+    const h = world({ settings: { profiles: [{ id: "a", agent: "claude", runtime: local }], defaultProfileId: "auto" }, deps: { usable: () => false } });
+    expect(h.e.create({ goal: "x", cwd: "/p", profileId: "auto" })).toEqual({ error: "no_auto_profile" });
+  });
+  it("tells an AI that begins anew what the user said before", async () => {
+    const h = world({ settings: { profiles: [{ id: "a", agent: "claude", runtime: local }] } });
+    const a = await h.start("x");
+    h.e.instruct(a, "use the blue one");
+    h.e.cancel(a);
+    h.e.retry(a);
+    await h.settle();
+    expect(h.w.opened).toHaveLength(2);
+    expect(h.w.prompts[a]!.at(-1)).toContain("use the blue one");
+  });
+});
 
 describe("reports plain code can see through", () => {
   const review = async () => {

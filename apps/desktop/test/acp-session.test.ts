@@ -31,11 +31,17 @@ describe("what Drift answers for the user", () => {
       symlinkSync(os.tmpdir(), path.join(dir, "w", "out"));
       symlinkSync(path.join(dir, "nowhere"), path.join(dir, "w", "dangling"));
       const e = (p: string, far = false) => answersItself(tool({ kind: "edit", paths: [path.join(dir, "w", p)] }), "edits", path.join(dir, "w"), far);
+      mkdirSync(path.join(dir, "away", "deep"), { recursive: true });
+      symlinkSync(path.join(dir, "away", "deep"), path.join(dir, "w", "far"));
+      symlinkSync("later", path.join(dir, "w", "soon"));
+      // ".." after a link is the parent of what it leads to.
+      expect([answersItself(tool({ kind: "edit", paths: [`${dir}/w/far/../x.js`] }), "edits", path.join(dir, "w")), e("soon")]).toEqual([false, true]);
       expect([e("new/a.js"), e("out/a.js"), e("dangling"), e("a.js", true)]).toEqual([true, false, false, false]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-    expect(answersItself(tool({ title: "drift_tasks_fake" }), "auto", cwd)).toBe(false);
+    for (const title of ["drift_tasks_fake", "drift_tasks_web_unknown", "drift_tasks_doc_delete"]) expect(answersItself(tool({ title }), "auto", cwd)).toBe(false);
+    for (const title of ["drift_tasks_web_open", "mcp__drift_tasks__doc_read"]) expect(answersItself(tool({ title }), "ask", cwd)).toBe(true);
     expect(answersItself(tool({ title: "drift_tasks_task_report", diffs: [{ path: "/w/a", before: "", after: "x" }] }), "auto", cwd)).toBe(false);
   });
   it("gives leave once, never for good", () => {
@@ -78,6 +84,13 @@ describe("words for a call", () => {
     expect(describeCall(tool({ kind: "execute", title: "run", input: { command: "git", args: ["push", "--force"] } }), "/w").detail).toContain("git push --force");
     const d = describeCall(tool({ kind: "edit", title: "edit", paths: ["/w/a.js", "/etc/hosts"], diffs: [{ path: "/w/a.js", before: "x", after: "y" }, { path: "/etc/hosts", before: "", after: "z" }] }), "/w").detail;
     expect(d).toMatch(/2 files[\s\S]*a\.js[\s\S]*\+ y[\s\S]*\/etc\/hosts[\s\S]*\+ z/);
+  });
+  it("shows every place, and a command next to its changes", () => {
+    expect(describeCall(tool({ kind: "edit", title: "edit", paths: ["/w/a.js", "/etc/hosts"] }), "/w").detail).toMatch(/2 files[\s\S]*a\.js[\s\S]*\/etc\/hosts/);
+    expect(describeCall(tool({ kind: "delete", title: "rm", paths: ["/w/a", "/w/b"] }), "/w")).toMatchObject({ tool: "Delete", detail: expect.stringMatching(/a[\s\S]*b/) });
+    const d = describeCall(tool({ kind: "execute", title: "run", input: { command: "git push --force" }, diffs: [{ path: "/w/a.js", before: "x", after: "y" }] }), "/w");
+    expect(d.tool).toBe("Bash");
+    expect(d.detail).toMatch(/git push --force[\s\S]*a\.js[\s\S]*\+ y/);
   });
   it("keeps secrets out of what is written down", () => {
     const s = stepOf(tool({ kind: "execute", input: { command: "x", description: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789" } }));

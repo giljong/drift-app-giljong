@@ -426,7 +426,7 @@ export type Task = {
   preview?: string;
   workspace: "shared" | "worktree";
   /** `removed`: the folder was tidied away; the branch is still there. */
-  worktree?: { path: string; branch: string; removed?: boolean };
+  worktree?: { path: string; branch: string; removed?: boolean; /** Made from a folder inside its repository, so it holds more than that. */ part?: true };
   /** Port, preparation and server of this task's own folder (envOwner). */
   env?: TaskEnv;
   dependsOn: string[];
@@ -514,7 +514,8 @@ export const needsUser = (t: Pick<Task, "status" | "waitingFor" | "hold">): bool
 
 const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
   queued: ["running", "waiting", "blocked", "paused", "failed", "cancelled"],
-  running: ["delegated", "waiting", "checking", "paused", "blocked", "failed", "done", "cancelled"],
+  // Back in the queue: stopped before its first session ever opened.
+  running: ["queued", "delegated", "waiting", "checking", "paused", "blocked", "failed", "done", "cancelled"],
   delegated: ["running", "waiting", "checking", "paused", "blocked", "failed", "cancelled"],
   waiting: ["queued", "running", "delegated", "checking", "paused", "blocked", "failed", "done", "cancelled"],
   checking: ["running", "waiting", "paused", "failed", "done", "cancelled"],
@@ -522,7 +523,7 @@ const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
   blocked: ["queued", "running", "waiting", "done", "failed", "cancelled"],
   failed: ["queued", "running", "cancelled"],
   // A finished task is reopened only by the user (retry / more instructions).
-  done: ["running", "checking"],
+  done: ["queued", "running", "checking"],
   cancelled: ["queued", "running"],
 };
 

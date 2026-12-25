@@ -1,6 +1,6 @@
 /** An ACP agent as the session of a task: where it runs, what it may do, and what it tells. */
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { LocalPtyBackend } from "@drift/host-local";
 import { approvalRisks, type Approval } from "../../src/shared/decisions";
@@ -11,8 +11,10 @@ import { createAcpBackend, type AcpEvents, type AcpPermission, type AcpTool } fr
 import type { ApprovalAnswer, LaunchSpec, SessionSignal } from "./engine";
 import { TASK_MCP } from "./launch";
 import { commandOf, dockerArgs, dockerHost, gitDirOf, localProgram, removeContainer, seenFromBox, sshProgram } from "./place";
+import { leadsTo } from "./real-path";
 import { rec } from "./steps";
 import { toolCall, type ToolCallRef } from "./tool-call";
+import { TOOL_NAMES } from "./tools";
 import type { SavedSession } from "@drift/core";
 
 /** Variables that name folders of this computer. */
@@ -46,27 +48,16 @@ const inside = (dir: string, file: string): boolean => {
   return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
 };
 
-/** The file behind links, for one that may not exist yet. */
-function real(file: string): string {
-  const rest: string[] = [];
-  for (let at = path.resolve(file); ; at = path.dirname(at)) {
-    try {
-      return path.join(realpathSync(at), ...rest);
-    } catch {
-      // A link that leads nowhere: writing would follow it, and nobody can say where to.
-      if (lstatSync(at, { throwIfNoEntry: false })) return "";
-      if (path.dirname(at) === at) return path.resolve(file);
-      rest.unshift(path.basename(at));
-    }
+function reallyInside(dir: string, file: string): boolean {
+  try {
+    const to = leadsTo(file, dir);
+    return Boolean(to) && inside(dir, file) && inside(leadsTo(dir), to);
+  } catch {
+    // Not readable (a file where a folder should be, no permission): nobody can say where it leads.
+    return false;
   }
 }
-const reallyInside = (dir: string, file: string): boolean => {
-  const to = real(path.resolve(dir, file));
-  return Boolean(to) && inside(dir, file) && inside(real(dir), to);
-};
 
-/** Each of them is checked again where it runs (tools.ts). */
-const OWN_TOOLS = /^(task_(get|report|delegate|ask|message|propose)|memory_save|qa_report|dev_server|doc_(read|make|view)|web_[a-z]+)$/;
 /**
  * What Drift may answer for the user: its own bookkeeping, and edits in the task's folder when they
  * allowed those. `far`: the folder is on another computer, where links cannot be looked at.
@@ -77,7 +68,8 @@ export function answersItself(tool: Pick<AcpTool, "kind" | "title" | "paths" | "
     return permission === "edits" && !far && files.length > 0 && files.every((p) => reallyInside(cwd, p));
   }
   if (tool.diffs?.length || /^(execute|delete|move|fetch|switch_mode)$/.test(tool.kind)) return false;
-  return OWN_TOOLS.test(new RegExp(`^(?:mcp__)?${TASK_MCP}[_:./ -]+([a-z_]+)$`).exec(tool.title.trim())?.[1] ?? "");
+  // Each of them is checked again where it runs.
+  return TOOL_NAMES.has(new RegExp(`^(?:mcp__)?${TASK_MCP}[_:./ -]+([a-z_]+)$`).exec(tool.title.trim())?.[1] ?? "");
 }
 
 /** Words of a command as one line that shows where each begins and ends. */
@@ -90,13 +82,23 @@ export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" 
   const args = Array.isArray(i.args) ? commandLine(i.args) : "";
   const line = [commandLine(i.command), args].filter(Boolean).join(" ");
   if (line) input.command = line;
-  // Allowed as one, so all of them are shown.
-  if ((tool.diffs?.length ?? 0) > 1) {
-    const all = tool.diffs!.map((d) => toolCall({ tool_name: "Edit", tool_input: { file_path: d.path, old_string: d.before, new_string: d.after } }, cwd));
-    const room = Math.floor(4000 / Math.min(all.length, 20));
+  const diffs = tool.diffs ?? [];
+  const runs = tool.kind === "execute" ? line : "";
+  // Allowed as one, so all of it is shown: every file, and a command next to them.
+  const others = /^(edit|delete|move|read)$/.test(tool.kind) ? tool.paths.filter((p) => !diffs.some((d) => d.path === p)) : [];
+  if (diffs.length + others.length + (runs ? 1 : 0) > 1) {
+    const name = { delete: "Delete", move: "Move", read: "Read" }[tool.kind] ?? "Edit";
+    const command = runs ? toolCall({ tool_name: "Bash", tool_input: { command: runs } }, cwd) : null;
+    const all = diffs.map((d) => toolCall({ tool_name: "Edit", tool_input: { file_path: d.path, old_string: d.before, new_string: d.after } }, cwd));
+    const more = others.map((p) => toolCall({ tool_name: name, tool_input: { file_path: p } }, cwd).target);
+    const room = Math.floor(4000 / Math.max(1, Math.min(all.length, 20)));
     const shown = all.slice(0, 20).map((c) => (c.detail.length > room ? `${c.detail.slice(0, room)}\n… (+${c.detail.length - room})` : c.detail));
-    const names = all.slice(20).map((c) => c.target);
-    return { tool: "Edit", detail: [`${all.length} files`, ...shown, ...names].join("\n\n"), risks: [...new Set(all.flatMap((c) => approvalRisks("Edit", c.target)))] };
+    const files = all.length + more.length;
+    return {
+      tool: command ? "Bash" : name,
+      detail: [...(command ? [command.detail] : []), ...(files > 1 ? [`${files} files`] : []), ...shown, [...all.slice(20).map((c) => c.target), ...more].join("\n")].filter(Boolean).join("\n\n"),
+      risks: [...new Set([...(command ? approvalRisks("Bash", command.target) : []), ...all.flatMap((c) => approvalRisks("Edit", c.target)), ...more.flatMap((p) => approvalRisks(name, p))])],
+    };
   }
   const first = tool.diffs?.[0];
   if (tool.kind === "edit" || first) {

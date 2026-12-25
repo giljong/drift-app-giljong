@@ -259,6 +259,18 @@ describe("승인 요청", () => {
     expect(r.texts).toEqual(["취소 수신 cancelled"]);
   });
 
+  it("초기화 중에 멈추면 다음 지시가 올 때까지 시작하지 않고, 처음 지시도 잃지 않는다", async () => {
+    const r = run("처음 지시");
+    r.write("\x1b");
+    await r.idle();
+    await new Promise((done) => setTimeout(done, 100));
+    expect(r.texts).toEqual([]);
+    expect(r.states).toEqual(["idle"]);
+    r.write("계속\r");
+    await r.idle(2);
+    expect(r.texts.join(" ")).toMatch(/처음 지시[\s\S]*계속/);
+  });
+
   it("이어받지 못하면 새 세션에 전체 지시를 보낸다", async () => {
     const r = run("이어서", "", { sessionId: "옛 세션", freshPrompt: "시작" });
     await r.idle();

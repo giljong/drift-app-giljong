@@ -359,25 +359,28 @@ export function createTaskService(deps: Deps) {
     },
     tidy: tidyFolder,
     shortOf: async (running) => shouldHold(await machineNow(), running),
-    push: async (t, p, copy) => {
-      const at = copy ?? (p.runtime.kind === "ssh" && t.worktree ? { hostId: p.runtime.hostId, dir: remoteDir(p.runtime.cwd, t.worktree.branch) } : null);
+    push: async (t, p, copy, began) => {
+      const at = copy ?? copyBy(t, p);
       const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
-      const r = await place.push();
+      const r = await place.push(() => began(at));
       return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: at };
     },
-    pull: async (t, _p, copy) => {
-      const place = placeAt(t, copy);
+    pull: async (t, s) => {
+      const at = copyOf(t, s);
+      const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
       const r = await place.pull();
       if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
       // Its lead merges the branch, and over there it has none to commit to.
       // The folder is this subtask's alone, so all of it belongs to the branch, also what another AI left before a handover.
       if (t.id !== t.rootId) {
-        await gitOut(t.cwd, ["add", "-A"]);
-        await gitOut(t.cwd, ["commit", "--no-verify", "-m", `${t.id} ${t.title}`]);
-        const left = await gitOut(t.cwd, ["status", "--porcelain"]);
-        if (left === null || left.trim()) return { error: "place:not_committed" };
+        // Asked in full: the user's settings may hide files that are not in git yet.
+        const left = (): Promise<string | null> => gitOut(t.cwd, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
+        if ((await left()) !== "") {
+          const made = (await gitOut(t.cwd, ["add", "-A"])) !== null && (await gitOut(t.cwd, ["commit", "--no-verify", "-m", `${t.id} ${t.title}`])) !== null;
+          if (!made || (await left()) !== "") return { error: "place:not_committed" };
+        }
       }
       return { ok: true };
     },
@@ -431,6 +434,12 @@ export function createTaskService(deps: Deps) {
     if (p.agent === "acp" || p.command) return !localProgram(p, ownCliPath("opencode"), "", deps.shellEnv());
     return !deps.agentInstalled(p.agent);
   }
+
+  type Copy = NonNullable<TaskSession["copy"]>;
+  const copyBy = (t: Task, p: AgentProfile | undefined): Copy | null =>
+    p?.runtime.kind === "ssh" && t.worktree ? { hostId: p.runtime.hostId, dir: remoteDir(p.runtime.cwd, t.worktree.branch) } : null;
+  /** Sessions of earlier versions did not write down where their copy is; their profile says it. */
+  const copyOf = (t: Task, s: TaskSession): Copy | null => s.copy ?? (s.remote && s.placeCwd ? copyBy(t, settings.profiles.find((p) => p.id === s.profileId)) : null);
 
   const places = new Map<string, SshPlace>();
   function placeAt(t: Task, copy: NonNullable<TaskSession["copy"]>): SshPlace | null {
@@ -521,7 +530,13 @@ export function createTaskService(deps: Deps) {
   async function tidyFolder(t: Task): Promise<{ ok: true } | { error: string }> {
     const cwd = t.worktree!.path;
     // Every other computer it worked on: what is still there comes home before anything is removed.
-    const used = new Map(t.sessions.flatMap((x) => (x.copy ? [[`${x.copy.hostId}|${x.copy.dir}`, x.copy] as const] : [])));
+    const used = new Map<string, Copy>();
+    for (const s of t.sessions) {
+      const c = copyOf(t, s);
+      if (c) used.set(`${c.hostId}|${c.dir}`, c);
+      // Its profile is gone: nobody knows where its files are, or whether all of them came home.
+      else if (s.remote && s.placeCwd) return { error: `place:no_host|${s.placeCwd}` };
+    }
     if (!existsSync(cwd)) return used.size ? { error: "folder_missing" } : { ok: true };
     const copies: SshPlace[] = [];
     for (const c of used.values()) {
@@ -533,7 +548,7 @@ export function createTaskService(deps: Deps) {
       const r = await c.pull();
       if ("error" in r) return { error: `place:${r.error}|${c.where}` };
     }
-    const status = await gitOut(cwd, ["status", "--porcelain"]);
+    const status = await gitOut(cwd, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
     if (status === null) return { error: "unreadable" };
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
@@ -607,9 +622,9 @@ export function createTaskService(deps: Deps) {
     build: (port: number) => TaskLaunch;
     /** An agent without a screen of its own is opened here instead of in a terminal. */
     acp?: (port: number) => Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }>;
-  } | null {
+  } | { error: string } | null {
     const spec = engine.launchFor(cardId);
-    if (!spec) return null;
+    if (!spec || "error" in spec) return spec;
     return {
       agent: spec.agent,
       sessionId: spec.sessionId,
@@ -734,12 +749,16 @@ export function createTaskService(deps: Deps) {
         }
       },
       call: async (name, args) => {
+        // Asked again after everything that takes time: the user may have stopped the task meanwhile.
+        const over = (): boolean => !t || engine.taskByToken(token) !== t || t.status === "cancelled";
+        if (over()) return { error: "This session is no longer attached to a Drift task." };
         if (name.startsWith("doc_") && t) {
           const card = t.sessions.at(-1)?.cardId;
           const r = await files.tool(rootOf(t), t, taskDir(t.id), name, args, async (what) => {
             // "Ask before every change" covers files Drift writes for the AI too.
+            if (over()) return false;
             if (t.policy.permission !== "ask" || !card) return true;
-            return (await engine.askApproval(card, { tool: name, detail: what, risks: [] }))?.allow === true;
+            return (await engine.askApproval(card, { tool: name, detail: what, risks: [] }))?.allow === true && !over();
           });
           if (r.image && isQaRole(t.role)) saveShot(token, t.id, r);
           return r;
