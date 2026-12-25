@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -133,7 +134,18 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                         val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
                         Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "))
                     }
-                    if (d.live.isNotEmpty() || d.plan.isNotEmpty()) Surface({ open("log/${p.pc.id}/$id") }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+                    // Each AI at work by itself, and its own record behind it.
+                    if (d.crew.isNotEmpty()) Panel {
+                        Hint(stringResource(R.string.now))
+                        for (b in d.crew) Row(Modifier.fillMaxWidth().clickable { open("log/${p.pc.id}/${b.id}") }.heightIn(min = 48.dp).padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (b.sub.isNotEmpty()) Text(b.sub, color = toneColor("work"), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.conversation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    else if (d.live.isNotEmpty() || d.plan.isNotEmpty()) Surface({ open("log/${p.pc.id}/$id") }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                         Column(Modifier.padding(12.dp), Arrangement.spacedBy(3.dp)) {
                             Hint(listOf(stringResource(R.string.now), d.plan).filter { it.isNotEmpty() }.joinToString(" · "))
                             if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -306,8 +318,19 @@ fun ChangesScreen(p: PcView, id: String) {
     var failed by remember { mutableStateOf<Throwable?>(null) }
     var file by rememberSaveable(id) { mutableStateOf("") }
     var diff by remember { mutableStateOf<Diff?>(null) }
-    LaunchedEffect(p.pc.id, id, p.state.conn) { if (p.state.conn == Conn.Online) try { changes = p.link.changes(id) } catch (e: java.io.IOException) { failed = e } }
-    LaunchedEffect(file, p.state.conn) { diff = null; if (file.isNotEmpty() && p.state.conn == Conn.Online) scope.attempt(c) { diff = p.link.diff(id, file) } }
+    // While an AI works, files go on changing; the list is read along, and once more when it ends.
+    val row = p.state.snapshot.rows.find { id == it.id || id.startsWith("${it.id}.") }
+    val busy = row != null && !row.finished
+    LaunchedEffect(p.pc.id, id, p.state.conn, busy, row?.updatedAt) {
+        while (p.state.conn == Conn.Online) {
+            try { changes = p.link.changes(id); failed = null } catch (e: java.io.IOException) { failed = e }
+            if (!busy) break
+            delay(10_000)
+        }
+    }
+    val now = changes?.files?.find { it.path == file }
+    LaunchedEffect(file) { diff = null }
+    LaunchedEffect(file, now?.add, now?.del, p.state.conn) { if (file.isNotEmpty() && p.state.conn == Conn.Online) scope.attempt(c) { diff = p.link.diff(id, file) } }
     val x = changes
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp)) {
         item { StaleNote(p); if (x == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else if (!x.repo) Hint(x.note.ifEmpty { stringResource(R.string.no_git) }) else { Hint(if (x.note.isEmpty()) stringResource(R.string.changes_sub, x.branch) else listOf(x.note, x.branch).filter { it.isNotEmpty() }.joinToString(" · ")); if (x.files.isEmpty() && x.note.isEmpty()) Hint(stringResource(R.string.no_changes)) } }
@@ -318,6 +341,7 @@ fun ChangesScreen(p: PcView, id: String) {
                     Text(f.path, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.StartEllipsis)
                     if (f.add > 0) Text("+${f.add}", color = toneColor("ok"), style = MaterialTheme.typography.labelMedium)
                     if (f.del > 0) Text("−${f.del}", color = toneColor("bad"), style = MaterialTheme.typography.labelMedium)
+                    (file == f.path).let { Icon(if (it) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, stringResource(if (it) R.string.collapse else R.string.expand), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 if (file == f.path) { if (f.note.isNotEmpty()) Hint(f.note, Modifier.padding(bottom = 8.dp)); diff?.let { if (it.note.isEmpty()) DiffView(it) else Hint(it.note, Modifier.padding(bottom = 10.dp)) } ?: Loading() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)

@@ -22,7 +22,7 @@ data class TaskRow(
     val folder: String = "", val project: String = "", val done: Int = 0, val total: Int = 0, val waiting: Int = 0,
     val updatedAt: Long = 0, val workedMs: Long = 0, val workingSince: Long = 0,
     val finished: Boolean = false, val archived: Boolean = false, val team: String = "",
-    val stage: String = "", val qa: Pill? = null, val files: Int = 0, val live: String = "",
+    val stage: String = "", val qa: Pill? = null, val files: Int = 0, val live: String = "", val pulse: Long = 0,
 ) {
     /** An older computer does not say where a task stands. */
     val at: String get() = stage.ifEmpty { if (waiting > 0) "need" else if (finished) "finished" else "working" }
@@ -84,7 +84,7 @@ data class TaskDetail(
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),
     val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
-    val wait: Wait? = null, val live: String = "", val plan: String = "",
+    val wait: Wait? = null, val live: String = "", val plan: String = "", val crew: List<Blocker> = emptyList(),
 )
 
 @Serializable data class Step(val kind: String, val text: String = "")

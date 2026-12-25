@@ -36,10 +36,15 @@ export type Live = {
   said?: string;
   tool?: string;
   what?: string;
+  /** The AI's own words about that call. */
+  note?: string;
   state?: StepState;
+  /** The words came after the call, so they are the newer of the two. */
+  spoke?: boolean;
   plan?: { done: number; total: number; now?: string };
 };
 
+export const oneLine = (s: string): string => s.replace(/\s+/g, " ").trim();
 const firstLine = (s: string): string => s.split("\n").find((l) => l.trim())?.trim() ?? "";
 
 export function liveOf(steps: readonly Step[], plan: readonly PlanItem[]): Live | undefined {
@@ -48,15 +53,22 @@ export function liveOf(steps: readonly Step[], plan: readonly PlanItem[]): Live 
   // What was said before the last request belongs to older work.
   let said: Step | undefined;
   let tool: Step | undefined;
+  let spoke = false;
   for (let i = steps.length - 1; i >= 0 && steps[i]!.kind !== "user" && !(said && tool); i--) {
     const s = steps[i]!;
-    if (s.kind === "ai") said ??= s;
-    else tool ??= s;
+    if (s.kind === "ai") {
+      spoke ||= !tool;
+      said ??= s;
+    } else if (!tool) {
+      // Of calls made at once, the one that is still open is what goes on.
+      tool = s;
+      for (let k = i; k >= 0 && steps[k]!.kind === "tool"; k--) if (steps[k]!.state === "run") { tool = steps[k]!; break; }
+    }
   }
   return {
     at: last?.at ?? 0,
     ...(said ? { said: firstLine(said.text).slice(0, 240) } : {}),
-    ...(tool ? { tool: tool.tool, what: (tool.note || firstLine(tool.text)).slice(0, 200), state: tool.state } : {}),
+    ...(tool ? { tool: tool.tool, what: oneLine(tool.text).slice(0, 200), ...(tool.note ? { note: firstLine(tool.note).slice(0, 200) } : {}), state: tool.state, ...(spoke ? { spoke } : {}) } : {}),
     ...(plan.length ? { plan: { done: plan.filter((p) => p.state === "done").length, total: plan.length, ...(plan.find((p) => p.state === "doing") ? { now: plan.find((p) => p.state === "doing")!.text.slice(0, 160) } : {}) } } : {}),
   };
 }

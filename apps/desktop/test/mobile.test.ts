@@ -410,7 +410,7 @@ describe("new work and project notes from a phone", () => {
 
   it("puts a task whose part waits for the user first and says what it waits for", () => {
     const task = (o: object): TaskView => ({ id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "delegated", session: "idle", sessions: [], dependsOn: [], qa: [], events: [], activeMs: 0, updatedAt: 1, ...o }) as unknown as TaskView;
-    const s = { tasks: [task({}), task({ id: "T2", role: "implement", status: "waiting", waitingFor: "question" })], settings: normalizeSettings({}), decisions: [] } as unknown as TasksState;
+    const s = { tasks: [task({}), task({ id: "T2", role: "implement", status: "waiting", waitingFor: "question" })], settings: normalizeSettings({}), decisions: [], live: {} } as unknown as TasksState;
     const [row] = createView(() => s).rows(s);
     expect(row).toMatchObject({ id: "T1", stage: "need", status: { tone: "need" }, files: 0, total: 1 });
     expect(row).not.toHaveProperty("qa");

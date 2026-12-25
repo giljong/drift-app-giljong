@@ -811,6 +811,8 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .tk-how span { color: var(--text-2); font-size: 0.75rem; line-height: 1.5; }
 .tp-now > p { margin: 0 0 6px; }
 .tp-run { display: flex; align-items: baseline; gap: 8px; color: #8fc0ee; }
+.tp-run.is-rest { color: var(--text-2); }
+.tp-run.is-bad { color: var(--danger); }
 .tp-run .tk-dot { position: relative; top: -1px; }
 .tp-run span { min-width: 0; overflow-wrap: anywhere; }
 .tp-plan { margin: 8px 0; padding: 0; list-style: none; }
@@ -847,6 +849,11 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .tp-files summary { display: flex; align-items: baseline; gap: 8px; padding: 7px 0; cursor: pointer; font-size: 0.77rem; list-style: none; }
 .tp-files summary::-webkit-details-marker { display: none; }
 .tp-files summary:hover .tp-path { text-decoration: underline; text-underline-offset: 3px; }
+.tp-files .tp-more { flex: none; align-self: center; color: var(--text-3); transition: transform 0.12s; }
+.tp-files details[open] > summary .tp-more { transform: rotate(90deg); }
+.tk-checks { display: grid; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; font-size: 0.78rem; }
+.tk-checks li { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.tk-checks b { min-width: 88px; font-weight: 500; }
 .tp-files details > .tk-btn { margin: 0 0 10px; }
 .tp-path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .tp-path small { color: var(--text-2); }
@@ -856,3 +863,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .tp-add, .tp-del { flex: none; font-size: 0.72rem; font-variant-numeric: tabular-nums; }
 .tp-more { grid-column: 5; }
 .tp-flow details[open] .tp-more { transform: rotate(90deg); }
+/* A long review result gives way to the title of the task. */
+.tv-lines > li > .tk-mini { flex: 0 1 auto; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-row-why.tk-tone-need { color: var(--warn, #e0b060); }
+.tk-row-why.tk-tone-bad { color: var(--danger); }

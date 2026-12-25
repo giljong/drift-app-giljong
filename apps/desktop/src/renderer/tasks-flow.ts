@@ -3,7 +3,7 @@
  * (its CLI's record), and what the engine noted (hand-outs, messages between AIs,
  * decisions, checks). Used by the drawer and, through electron/mobile/view.ts, the phone.
  */
-import { toolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
+import { oneLine, toolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
 import { isFinished, isQaRole, type Task } from "../shared/task-core.js";
 import { waitOf, type Wait } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
@@ -48,7 +48,7 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
   /** Looking around comes in long rows that say little one by one. */
   const flush = (): void => {
     if (!looks.length) return;
-    const names = looks.map((s) => nearPath(s.text, cwd));
+    const names = looks.map((s) => oneLine(nearPath(s.text, cwd)));
     const first = looks[0]!;
     out.push({
       key: `r${first.at}:${first.text}`, at: looks.at(-1)!.at ?? 0, kind: "do", state: looks.at(-1)!.state,
@@ -72,12 +72,14 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
     }
     if (s.kind === "ai") {
       const line = lineOf(s.text);
-      out.push({ key: `a${at}:${line.slice(0, 40)}`, at, kind: "say", title: cut(line, 240), ...(s.text.trim() !== line && s.text.length > line.length ? { body: s.text, md: true } : {}) });
+      out.push({ key: `a${at}:${line.slice(0, 40)}`, at, kind: "say", title: cut(line, 240), ...((s.text.trim() !== line && s.text.length > line.length) || line.length > 240 ? { body: s.text, md: true } : {}) });
       return;
     }
     const what = nearPath(s.text, cwd);
-    const body = [s.note || what.length > 180 ? what : "", s.out ?? ""].filter(Boolean).join("\n\n");
-    out.push({ key: `t${at}:${s.text.slice(0, 60)}`, at, kind: "do", title: `${toolText(s)}: ${cut(s.note || what || (s.tool ?? ""))}`, state: s.state, ...(s.ms !== undefined ? { ms: s.ms } : {}), ...(body ? { body } : {}), ...(body && g === "edit" ? { diff: true } : {}) });
+    const title = s.note ? oneLine(s.note) : `${toolText(s)}: ${oneLine(what) || (s.tool ?? "")}`;
+    // What the line leaves out is there after opening it.
+    const body = [s.note || what.length > 180 || what.includes("\n") ? what : "", s.out ?? ""].filter(Boolean).join("\n\n");
+    out.push({ key: `t${at}:${s.text.slice(0, 60)}`, at, kind: "do", title: cut(title), state: s.state, ...(s.ms !== undefined ? { ms: s.ms } : {}), ...(body ? { body } : {}), ...(body && g === "edit" ? { diff: true } : {}) });
   });
   flush();
   return out;
@@ -156,7 +158,30 @@ export function waitView(x: Task, all: readonly Task[]): WaitView | null {
 /** What the AI does at the moment, in one line: its own words about the call, or the call. */
 export function liveLine(x: Pick<Task, "cwd" | "session" | "status">, l: Live | undefined): string {
   if (!l || (x.session !== "working" && x.status !== "running")) return "";
-  if (l.state === "run" && l.tool) return `${toolText(l)}: ${nearPath(l.what ?? "", x.cwd)}`;
-  return plain(l.said ?? "") || (l.tool ? `${toolText(l)}: ${nearPath(l.what ?? "", x.cwd)}` : "");
+  const said = plain(l.said ?? "");
+  const call = callLine(x, l);
+  if (call && (l.state === "run" || (l.state === "fail" && !l.spoke))) return call;
+  return said || call;
+}
+/** The newest call and how it stands: a command that has ended is not shown as if it still ran. */
+export function callLine(x: Pick<Task, "cwd" | "session">, l: Live): string {
+  if (!l.tool) return "";
+  const how = l.state === "fail" ? "failed" : l.state === "run" && x.session === "working" ? "running" : "lastCall";
+  return `${t(`task.flow.${how}`)} · ${l.note || `${toolText(l)}: ${nearPath(l.what ?? "", x.cwd)}`}`;
+}
+/** What goes on in a whole task, with the name of whoever does it when that is not its lead. */
+export function familyLive<T extends Task>(root: T, family: readonly T[], live: (x: T) => string, who: (x: T) => string): string {
+  if (isFinished(root.status)) return "";
+  const at = family.filter((x) => x.session === "working" && !isFinished(x.status) && live(x));
+  const x = at[0];
+  if (!x) return "";
+  const name = at.length > 1 ? t("task.flow.others", { who: who(x), n: String(at.length - 1) }) : x.id === root.id ? "" : who(x);
+  return [name, live(x)].filter(Boolean).join(" · ");
+}
+/** Who works in a project: one with its task, and how many more. */
+export function busyLine<T extends Task>(busy: readonly T[], who: (x: T) => string): string {
+  const x = busy[0];
+  if (!x) return "";
+  return `${who(x)} · ${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}${busy.length > 1 ? ` ${t("task.waitFor.more", { n: String(busy.length - 1) })}` : ""}`;
 }
 export const planLine = (l: Live | undefined): string => (l?.plan ? t("task.flow.plan", { done: String(l.plan.done), total: String(l.plan.total) }) : "");

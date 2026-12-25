@@ -10,7 +10,8 @@ import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { clockTime, decisionLine, elapsed, esc, plain, shortPath, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { clockTime, decisionLine, elapsed, esc, plain, shortPath, qaShort, taskClock, type Tone } from "./tasks-format.js";
+import { busyLine, familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-progress.js";
 import { getLocale } from "./i18n.js";
 
@@ -120,10 +121,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   const speaker = (r: TaskView): TaskView => (isFinished(r.status) && r.status !== "failed" ? r : (deps.family(r.id).find((x) => needsUser(x)) ?? r));
   const workers = (r: TaskView): string => [...new Set(deps.family(r.id).filter((x) => x.sessions.length || x.id === r.id).map(deps.who))].join(", ");
   const qa = (r: TaskView): string => {
-    const last = r.qa.at(-1);
-    if (!last || last.verdict === "skipped") return "";
-    const v = last.verdict ?? "running";
-    return `<span class="tk-mini tk-${verdictTone(v)}">${esc(t("task.sec.qa"))} ${esc(t(`task.verdict.${v}`))}</span>`;
+    const s = qaShort(r);
+    return s ? `<span class="tk-mini tk-${s.tone}" title="${esc(s.text)}">${esc(s.text)}</span>` : "";
   };
   /** The one thing that makes sense to do without looking closer. */
   function quick(r: TaskView): string {
@@ -175,7 +174,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
         const first = rs.find((r) => stage(r) === "need") ?? (now ? undefined : rs.find((r) => stage(r) === "waiting"));
         const asks = first ? `<small${stage(first) === "need" ? ' class="tk-tone-need"' : ""}>${esc(`${deps.status(first).text}: ${first.title}`)}</small>` : "";
         return `<li><button type="button" class="pj-card" data-pick-project="${esc(p.dir)}" title="${esc(p.dir)}"><b>${esc(deps.projectName(p.dir))}</b><small>${counts.join(" · ") || esc(t(rs.length ? "project.quiet" : "project.empty"))}</small>
-          ${asks}${now ? `<small class="tv-live">${esc(`${[...new Set(busyHere.map(deps.who))].join(", ")} · ${now.id === now.rootId ? now.title : isQaRole(now.role) ? t(`task.role.${now.role}`) : now.title}`)}</small>` : last && !asks ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
+          ${asks}${now ? `<small class="tv-live">${esc(busyLine(busyHere, deps.who))}</small>` : last && !asks ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
       });
       return `<section><h2>${esc(t("task.view.projects"))}<em>${cards.length}</em></h2><ul class="pj-cards">${cards.join("")}<li><button type="button" class="pj-card is-add" data-add-project>${icons.folderPlus(14)}<b>${esc(t("project.add"))}</b></button></li></ul></section>`;
     };
@@ -211,7 +210,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const s = deps.status(x);
     const ask = deps.decisions().find((d) => d.rootId === r.id);
     const kids = kidsOf(r);
-    const why = (!ask && deps.live(x)) || plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
+    const why = (!ask && !needsUser(x) && familyLive(r, deps.family(r.id), deps.live, deps.who)) || plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
     return `
       <li class="tv-card${on(r)}">
         <button type="button" class="tv-card-open" data-open="${esc(r.id)}">
@@ -287,7 +286,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
         .filter((k) => k.to > from)
         .map((k) => `<i class="tv-span is-${k.kind}" style="left:${pct(k.from).toFixed(2)}%;width:max(3px,${(pct(k.to) - pct(k.from)).toFixed(2)}%)" title="${esc(`${t(`task.span.${k.kind}`)} · ${clockTime(k.from)} – ${clockTime(k.to)} · ${elapsed(k.to - k.from)}`)}"></i>`)
         .join("");
-      return `<div class="tv-trow${sub ? " is-sub" : ""}${on(x)}"><button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b><small><span class="tk-tone-${s.tone}">${esc(s.text)}</span> · ${esc(deps.who(x))}</small></button><div class="tv-track">${bars}</div></div>`;
+      return `<div class="tv-trow${sub ? " is-sub" : ""}${on(x)}"><button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b><small><span class="tk-tone-${s.tone}">${esc(s.text)}</span> · ${esc([deps.who(x), taskClock(deps.asTask(x), now)].filter(Boolean).join(" · "))}</small></button><div class="tv-track">${bars}</div></div>`;
     };
     const rows = list.filter((r) => deps.family(r.id).some(seen));
     return `<div class="tv-time">
@@ -313,7 +312,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           return `<button type="button" class="tv-node${on(v)}" data-open="${esc(x.id)}" data-node="${esc(x.id)}"><span class="tv-node-who"><i class="tk-dot tk-${s.tone}"></i><b>${esc(deps.who(v))}</b><small>${esc(t(`task.role.${x.role}`))}</small></span>${x.id === r.id ? "" : `<span class="tv-node-what">${esc(isQaRole(x.role) ? "" : x.title)}</span>`}<small><span class="tk-tone-${s.tone}">${esc(s.text)}</span>${[taskClock(x), asked ? t("task.view.asked", { n: String(asked) }) : "", before.length ? t("task.view.tookOver") : ""].filter(Boolean).map((k) => ` · ${esc(k)}`).join("")}</small>${v.session === "working" && deps.live(v) ? `<small class="tv-live">${esc(deps.live(v))}</small>` : ""}</button>`;
         };
         const links = fam.filter((x) => x.id !== r.id).flatMap((x) => (x.dependsOn.length ? x.dependsOn.map((d) => `${d}>${x.id}>dep`) : [`${r.id}>${x.id}>${isQaRole(x.role) ? "check" : "give"}`]));
-        return `<section class="tv-chain" data-links="${esc(links.join(" "))}"><h2><button type="button" class="tv-name" data-open="${esc(r.id)}"><b>${esc(r.title)}</b></button></h2><div class="tv-flow"><svg aria-hidden="true"></svg>${levels.map((l) => `<div class="tv-level">${l.map(node).join("")}</div>`).join("")}</div></section>`;
+        return `<section class="tv-chain" data-root="${esc(r.id)}" data-links="${esc(links.join(" "))}"><h2><button type="button" class="tv-name" data-open="${esc(r.id)}"><b>${esc(r.title)}</b></button></h2><div class="tv-flow"><svg aria-hidden="true"></svg>${levels.map((l) => `<div class="tv-level">${l.map(node).join("")}</div>`).join("")}</div></section>`;
       })
       .join("")}</div><p class="tv-key"><span><i class="tv-wire"></i>${esc(t("task.wire.give"))}</span><span><i class="tv-wire is-dep"></i>${esc(t("task.wire.dep"))}</span><span><i class="tv-wire is-check"></i>${esc(t("task.wire.check"))}</span></p>`;
   }
@@ -379,6 +378,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const focus = held && deps.stage.contains(held) ? held.dataset.open : undefined;
     const top = deps.stage.scrollTop;
     const left = deps.stage.firstElementChild?.scrollLeft ?? 0;
+    const flows = new Map([...deps.stage.querySelectorAll<HTMLElement>(".tv-chain")].map((s) => [s.dataset.root, s.querySelector(".tv-flow")!.scrollLeft]));
     const list = deps.roots().filter((r) => matches(deps.asTask(r), famTasks(r), view === "home" ? { ...filter, ended: true } : filter));
     // An empty project still has its folder, git and notes to show.
     const none = !deps.project() && !deps.projects().length;
@@ -389,7 +389,10 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     if (deps.stage.firstElementChild) deps.stage.firstElementChild.scrollLeft = left;
     if (focus) deps.stage.querySelector<HTMLElement>(`[data-open="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
     if (view === "list") fillTokens();
-    if (view === "chain") drawWires();
+    if (view === "chain") {
+      deps.stage.querySelectorAll<HTMLElement>(".tv-chain").forEach((s) => { s.querySelector(".tv-flow")!.scrollLeft = flows.get(s.dataset.root) ?? 0; });
+      drawWires();
+    }
   }
 
   function show(v: ViewId): void {

@@ -35,7 +35,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, clockTime, decisionLine, elapsed, esc, eventText, plain, reasonText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, checksOf, clockTime, decisionLine, elapsed, esc, eventText, plain, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -44,7 +44,7 @@ import { mountUsageView } from "./tasks-usage.js";
 import { mountTaskViews } from "./tasks-views.js";
 import { mountProjectSide, type SessionRow } from "./tasks-home.js";
 import { mountProgress } from "./tasks-progress.js";
-import { liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
+import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
 import { folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
@@ -421,7 +421,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const need = family(root.id).find((x) => needsUser(x));
     const shown = need && !isFinished(root.status) ? need : root;
     const asked = decisions.find((d) => d.rootId === root.id);
-    const doing = isFinished(root.status) ? undefined : family(root.id).find((x) => x.session === "working" && liveOf(x));
+    const doing = familyLive(root, family(root.id), liveOf, profileLabel);
     const reason = asked ? decisionLine(asked) : shown === root && doing ? "" : noted(shown).note;
     return `
       <button type="button" class="tk-row${sel === root.id || (sel && tasks.get(sel)?.rootId === root.id) ? " on" : ""}" data-open="${esc(root.id)}">
@@ -431,7 +431,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           ${kids.length ? `<span>${esc(t("task.list.subs", { done: String(p.done), total: String(p.total) }))}</span>` : ""}
           ${project ? "" : `<span class="tk-row-path" title="${esc(homeOf(root))}">${esc(projectName(homeOf(root)))}</span>`}
         </span>
-        ${doing && !asked ? `<span class="tk-row-why tk-row-live">${esc(liveOf(doing))}</span>` : ""}
+        ${isFinished(root.status) && qaShort(root) && qaShort(root)!.tone !== "ok" ? `<span class="tk-row-why tk-tone-${qaShort(root)!.tone}">${esc(qaShort(root)!.text)}</span>` : ""}
+        ${doing && !asked ? `<span class="tk-row-why tk-row-live">${esc(doing)}</span>` : ""}
         ${reason && !isFinished(root.status) ? `<span class="tk-row-why">${esc(plain(reason))}</span>` : ""}
       </button>`;
   }
@@ -749,9 +750,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return tabsOf(x).includes(k) ? k : "info";
   };
   function tabsHtml(x: TaskView): string {
-    const last = tasks.get(x.rootId)?.qa.at(-1);
-    const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
-    return `<div class="tk-tabs" role="tablist">${tabsOf(x).map((k) => `<button type="button" role="tab" aria-selected="${k === tabOf(x)}" class="${k === tabOf(x) ? "on" : ""}" data-tab="${k}">${esc(t(`task.tab.${k}`))}${k === "qa" && v ? `<i class="tk-dot tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}"></i>` : ""}</button>`).join("")}</div>`;
+    const root = tasks.get(x.rootId);
+    const s = root && qaShort(root);
+    return `<div class="tk-tabs" role="tablist">${tabsOf(x).map((k) => `<button type="button" role="tab" aria-selected="${k === tabOf(x)}" class="${k === tabOf(x) ? "on" : ""}" data-tab="${k}">${esc(t(`task.tab.${k}`))}${k === "qa" && s ? `<i class="tk-dot tk-${s.tone}" title="${esc(s.text)}"></i>` : ""}</button>`).join("")}</div>`;
   }
 
   function tabHtml(x: TaskView): string {
@@ -775,12 +776,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${needHtml(x)}
       ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
       ${progress.nowHtml(x)}
-      ${section(t("task.sec.result"), resultHtml(x))}
+      ${isRoot && x.qa.length ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
+      ${section(t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot ? section(t("task.sec.team"), teamHtml(x)) : ""}
-      ${isRoot && x.qa.at(-1)?.verdict ? section(t("task.sec.qa"), qaLine(x)) : ""}
       ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
       ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
       ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.attachments?.length ? `<h4>${esc(t("task.sec.attachments"))}</h4><ul class="tk-files">${x.attachments.map((a) => `<li><button type="button" class="tk-link" data-attached="${esc(a.path)}">${esc(a.name)}</button></li>`).join("")}</ul>` : ""}${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
@@ -802,11 +803,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       )}`;
   }
 
+  const seeQa = (): string => `<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
+  function checksHtml(x: TaskView): string {
+    const r = x.qa.at(-1);
+    return r ? `<ul class="tk-checks">${checksOf(r).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>${seeQa()}` : "";
+  }
   /** The last check in short; its own tab has all of it. */
   function qaLine(x: TaskView): string {
     const r = x.qa.at(-1)!;
-    const found = Object.values(r.results).reduce((n, k) => n + (k?.defects.length ?? 0), 0);
-    return `<p>${tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), found ? t("task.qa.found", { n: String(found) }) : r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
+    const s = qaShort(x);
+    return `<p>${s ? tone(s.text, s.tone) : tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${s ? `<ul class="tk-checks">${checksOf(r).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>` : ""}${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}${seeQa()}`;
   }
 
   const when = clockTime;
@@ -824,7 +830,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-head-meta">
         ${tone(statusText(asTask(x)), statusTone(asTask(x)))}
         <span>${esc(`${t(`task.role.${x.role}`)} · ${profileLabel(x)}${x.model ? ` · ${x.model}` : ""}`)}</span>
-        <span>${esc(t(`task.session.${x.session}`))}</span>
+        ${sessionText(x) ? `<span>${esc(sessionText(x))}</span>` : ""}
       </div>
       <div class="tk-actions">
         ${x.sessions.length ? btn("session") : ""}
@@ -1250,6 +1256,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="task-card-foot">
         ${plan ? `<small>${esc(plan)}</small>` : ""}
         ${kids.length ? `<span class="tk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.done}"><i style="width:${Math.round((p.done / p.total) * 100)}%"></i></span><small>${p.done}/${p.total}</small>` : ""}
+        ${last?.verify && (last.verify.status === "failed" || last.verify.status === "error") ? `<span class="tk-mini tk-bad" title="${esc(last.verify.summary)}">${esc(t("task.qa.verify"))} ✕</span>` : ""}
         ${last && last.verdict !== "skipped" ? [...last.carried, ...last.kinds].map((k) => { const v = last.carried.includes(k) ? "pass" : (last.results[k]?.verdict ?? (last.verdict ? "unverified" : "running")); return `<span class="tk-mini tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}">${esc(t(`task.role.qa-${k}`))} ${v === "pass" ? "✓" : v === "fail" ? "✕" : v === "running" ? "…" : "?"}</span>`; }).join("") : ""}
         ${x.sessions.length ? `<button type="button" class="ghost tk-btn" data-session>${esc(t("task.act.session"))}</button>` : ""}
       </div>`;

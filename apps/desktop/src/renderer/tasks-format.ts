@@ -1,6 +1,6 @@
 /** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
 import type { Decision, DecisionOption } from "../shared/decisions.js";
-import { AGENT_NAMES, isQaRole, qaKindOf, type Task, type TaskAgent } from "../shared/task-core.js";
+import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
 import { getLocale, t } from "./i18n.js";
 
 export const esc = (s: string): string =>
@@ -34,6 +34,49 @@ export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason
   if (x.hold?.auto) return t("task.wait.reset");
   if (x.statusReason === "attention:start" || x.statusReason === "attention:submit") return t("task.wait.session");
   return x.status === "waiting" ? t(`task.wait.${x.waitingFor ?? "approval"}`) : t(`task.status.${x.status}`);
+}
+
+/** The session in words that say what it rests for; nothing where the state says it all. */
+export function sessionText(x: Pick<Task, "status" | "session">): string {
+  if (isFinished(x.status)) return "";
+  if (x.session !== "idle") return t(`task.session.${x.session}`);
+  if (x.status === "delegated") return t("task.session.forParts");
+  if (x.status === "checking") return t("task.session.forCheck");
+  return x.status === "running" ? t("task.session.idle") : "";
+}
+
+type Said = { text: string; tone: Tone };
+const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
+/** Every check of a round by itself: the project's own, and each reviewer's. */
+export function checksOf(r: QaRound): Array<Said & { name: string }> {
+  const v = r.verify;
+  return [
+    ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
+    ...[...r.carried, ...r.kinds].map((k) => {
+      const s = r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict ? "unverified" : "running"));
+      return { name: t(`task.role.qa-${k}`), text: t(`task.verdict.${s}`), tone: verdictTone(s) };
+    }),
+  ];
+}
+/** A review in a few words for lists. A pass does not hide what stands next to it. */
+export function qaShort(x: Pick<Task, "qa" | "qaStale">): Said | null {
+  const r = x.qa.at(-1);
+  if (!r || r.verdict === "skipped") return null;
+  if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "need" };
+  const v = r.verdict ?? "running";
+  const all = Object.values(r.results);
+  const found = all.flatMap((k) => k?.defects ?? []);
+  const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
+  const low = found.every((d) => d.severity === "low");
+  return {
+    text: [
+      `${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`,
+      verifyFailed(r) ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "",
+      found.length ? t(low ? "task.qa.minor" : "task.qa.found", { n: String(found.length) }) : "",
+      open ? t("task.qa.open", { n: String(open) }) : "",
+    ].filter(Boolean).join(" · "),
+    tone: verifyFailed(r) && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
+  };
 }
 
 export function verdictTone(v: string): Tone {
@@ -106,6 +149,10 @@ export function eventText(e: { type: string; text: string }): string {
   }
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
   if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
+  if (e.type === "qa:start") return t("task.event.qa:start", { text: e.text.split("+").map((k) => t(`task.role.qa-${k}`)).join(", ") });
+  if (e.type === "qa:skipped") return `${t("task.sec.qa")} · ${t(`task.qaWhy.${e.text}`)}`;
+  const whole = e.type.match(/^qa:(pass|fail|unverified|error)$/);
+  if (whole) return t("task.event.qa:end", { text: t(`task.verdict.${whole[1]}`) });
   if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
     const [by = "", ...rest] = e.text.split("|");
     const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });

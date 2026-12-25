@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { eventText } from "../src/renderer/tasks-format";
-import { flowOf, helpersOf, liveLine } from "../src/renderer/tasks-flow";
+import { checksOf, eventText, qaShort, sessionText } from "../src/renderer/tasks-format";
+import { busyLine, familyLive, flowOf, helpersOf, liveLine } from "../src/renderer/tasks-flow";
+import { liveOf, type Step } from "../src/shared/activity";
 import { normalizeSettings, settingsFor, type Task } from "../src/shared/task-core";
 import { projectsOf } from "../src/shared/task-waits";
 
@@ -18,6 +19,48 @@ describe("projects", () => {
     expect(settingsFor(s, "/b")).toBe(s);
     expect(normalizeSettings(JSON.parse(JSON.stringify(s)))).toEqual(s);
     expect(normalizeSettings({}).projects).toEqual({});
+  });
+});
+
+describe("what a list says", () => {
+  const round = (o: object) => ({ qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa">;
+  it("a pass does not hide failing project checks, open points or later changes", () => {
+    expect(qaShort(round({}))).toEqual({ text: "검수 통과", tone: "ok" });
+    const bad = round({ verify: { status: "failed", summary: "typecheck ✗" } });
+    expect(qaShort(bad)).toEqual({ text: "검수 통과 · 프로젝트 검사 실패", tone: "need" });
+    expect(checksOf(bad.qa[0]!).map((c) => [c.text, c.tone])).toEqual([["실패: typecheck ✗", "bad"], ["통과", "ok"]]);
+    expect(qaShort({ ...round({}), qaStale: true })?.tone).toBe("need");
+    const open = round({});
+    open.qa[0]!.results.func!.unverified = ["a", "b"];
+    expect(qaShort(open)?.text).toContain("미확인 2개");
+    expect(qaShort({ qa: [] })).toBeNull();
+  });
+  it("names whoever works, with their own task", () => {
+    const root = task({ status: "delegated", session: "idle" });
+    const kids = [task({ id: "T1.1", title: "Tests", profileId: "codex" }), task({ id: "T1.2", title: "Docs", profileId: "claude" })];
+    const who = (x: Task) => x.profileId;
+    expect(familyLive(root, [root, ...kids], (x) => x.title, who)).toBe("codex 외 AI 1개 · Tests");
+    expect(familyLive(root, [root, kids[1]!], (x) => x.title, who)).toBe("claude · Docs");
+    expect(busyLine(kids, who)).toBe("codex · Tests 외 1개");
+    expect(sessionText(root)).toBe("맡긴 업무를 기다리는 중");
+    expect(sessionText({ status: "done", session: "idle" })).toBe("");
+  });
+  it("tells a running call from one that ended", () => {
+    const at = (state: "run" | "ok" | "fail", more: Step[] = []) => liveLine(task({}), liveOf([{ kind: "tool", tool: "Bash", text: "npm test", state }, ...more], []));
+    expect(at("run")).toMatch(/^실행 중 · .*npm test/);
+    expect(at("ok")).toMatch(/^마지막 실행 · /);
+    expect(at("fail")).toMatch(/^실패 · /);
+    expect(at("fail", [{ kind: "ai", text: "I fix it" }])).toBe("I fix it");
+    // The AI's own words about a call are not passed off as the command.
+    expect(liveLine(task({}), liveOf([{ kind: "tool", tool: "Bash", text: "npm test", note: "Run the tests", state: "run" }], []))).toBe("실행 중 · Run the tests");
+    // Of two calls at once the open one counts.
+    expect(liveLine(task({}), liveOf([{ kind: "tool", tool: "Bash", text: "slow", state: "run" }, { kind: "tool", tool: "Bash", text: "fast", state: "ok" }], []))).toContain("slow");
+  });
+  it("keeps the whole of what a line cuts, and words for every state of a review", () => {
+    const long = "x".repeat(255);
+    const f = flowOf(task({}), [], { steps: [{ kind: "ai", text: long }, { kind: "tool", tool: "Bash", text: "a\nb", state: "ok" }] }, () => "");
+    expect(f.map((i) => i.body)).toEqual([long, "a\nb"]);
+    for (const [type, text] of [["qa:start", "func+ui"], ["qa:pass", ""], ["qa:fail", ""], ["qa:skipped", "docsOnly"]]) expect(eventText({ type: type!, text: text! })).toMatch(/^검수 /);
   });
 });
 

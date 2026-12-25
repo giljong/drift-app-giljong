@@ -14,14 +14,14 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
-  agentName, clockTime, decisionBody, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, reasonText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+  agentName, clockTime, decisionBody, decisionLine, decisionTitle, elapsed, eventText, optionText, plain, checksOf, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
-import { liveOf, type ActivityLog } from "../../src/shared/activity";
+import { liveOf, oneLine, type ActivityLog } from "../../src/shared/activity";
 import { projectsOf } from "../../src/shared/task-waits";
-import { flowOf, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
+import { busyLine, familyLive, flowOf, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
 export type Pill = { text: string; tone: Tone };
 export type Block =
@@ -46,6 +46,8 @@ export type TaskRow = {
   stage: Stage; qa?: Pill; files: number;
   /** What an AI of it does right now; "" when nothing is known. */
   live: string;
+  /** Moves with everything any AI of it does, so that a phone knows when to look again. */
+  pulse: number;
 };
 export type ProjectRow = { dir: string; name: string; path: string; need: number; working: number; waiting: number; live: string; ask: string; last: string };
 export type FlowView = {
@@ -62,6 +64,8 @@ export type TaskDetail = {
   workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
   /** What it waits for, when that is not the user. */
   wait: WaitInfo | null; live: string; plan: string;
+  /** Who works for it while it rests. Older apps show the same as text in `live`. */
+  crew: WaitInfo["by"];
   handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; /** The computer can show the task's web page on the phone. */ preview: boolean; sections: Section[];
 };
 
@@ -109,17 +113,15 @@ export function createView(state: () => TasksState) {
     const says = isFinished(x.status) && x.status !== "failed" ? x : (all.find((k) => needsUser(asTask(k))) ?? x);
     const st = statusOf(asTask(says), x);
     const held = waitView(asTask(says), s.tasks.map(asTask));
-    const doing = all.find((k) => k.session === "working" && !isFinished(k.status) && live(s, k));
-    const last = x.qa.at(-1);
-    const v = last && last.verdict !== "skipped" ? (last.verdict ?? "running") : "";
+    const qa = qaShort(asTask(x));
     return {
-      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? st.note).split("\n")[0]!).slice(0, 200), live: doing ? live(s, doing) : "", who: profile(s, x),
+      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : Math.max(0, ...all.map((k) => s.live[k.id]?.at ?? 0)), who: profile(s, x),
       folder: homeOf(x), project: nameOfProject(s, homeOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
       finished: isFinished(x.status), archived: Boolean(x.archived), team: x.origin?.kind === "team" ? x.origin.channel : "",
       stage: stageOf(asTask(x), all.map(asTask)), files: x.versions?.at(-1)?.files.length ?? x.report?.artifacts.length ?? 0,
-      ...(v ? { qa: { text: `${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, tone: verdictTone(v) } } : {}),
+      ...(qa ? { qa } : {}),
     };
   }
 
@@ -200,7 +202,7 @@ export function createView(state: () => TasksState) {
         return {
           dir: p.dir, name: nameOfProject(s, p.dir), path: shortPath(p.dir, 3),
           need: at.filter((k) => k === "need").length, working: at.filter((k) => k === "working" || k === "checking").length, waiting: at.filter((k) => k === "waiting").length,
-          live: doing[0] ? `${[...new Set(doing.map((x) => profile(s, x)))].join(", ")} · ${isQaRole(doing[0].role) ? t(`task.role.${doing[0].role}`) : doing[0].title}` : "",
+          live: busyLine(doing, (x) => profile(s, x)),
           // Older apps show `last` only: there it says what waits, when nothing else would.
           ask: said("need"),
           last: said("need") || (doing.length ? "" : said("waiting")) || (done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : ""),
@@ -212,10 +214,10 @@ export function createView(state: () => TasksState) {
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
       return {
-        items: items.map((i) => ({ key: i.key, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").slice(0, 6000), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
+        items: items.map((i) => ({ key: i.key, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
         note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
-        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${k.text}` : k.text })),
+        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(k.text).slice(0, 300)}` : k.text })),
       };
     },
     changes: (c: TaskChanges | { error: string }): Record<string, unknown> =>
@@ -245,7 +247,10 @@ export function createView(state: () => TasksState) {
       const last = x.versions?.at(-1);
       if (r) {
         const kept = new Set((last?.files ?? []).map((f) => f.name));
-        add("result", t("task.sec.result"), [
+        const round = isRoot ? x.qa.at(-1) : undefined;
+        // What was checked stands before what the AI says about its own work.
+        if (round && round.verdict !== "skipped") add("checks", t("task.sec.qa"), [{ t: "rows", items: checksOf(round).map((c) => ({ title: c.name, pill: { text: c.text, tone: c.tone } })) }, ...(x.qaStale ? [{ t: "hint", text: t("task.qa.stale") } as Block] : [])]);
+        add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),
           ...(r.artifacts.some((a) => !kept.has(base(a))) ? [{ t: "h", text: t("task.sec.artifacts") } as Block, ...fileBlock(x.id, r.artifacts.filter((a) => !kept.has(base(a))))] : []),
@@ -263,7 +268,7 @@ export function createView(state: () => TasksState) {
         })) }]);
       if (isRoot && x.qa.length) {
         const [now, ...older] = [...x.qa].reverse();
-        add("qa", t("task.sec.qa"), [
+        add("qa", t("task.sec.qaAll"), [
           ...(x.qaStale ? [{ t: "hint", text: t("task.qa.stale") } as Block] : []),
           { t: "h", text: roundTitle(now!) },
           ...round(s, x, now!),
@@ -311,8 +316,9 @@ export function createView(state: () => TasksState) {
       return {
         wait: w && { line: w.by.length ? w.short : w.line, hint: w.hint, by: w.by.slice(0, 6).map((o) => ({ id: o.id, title: taskName(o), sub: live(s, o as TaskView) || profile(s, o as TaskView), pill: pillOf(o as TaskView, s.tasks.find((k) => k.id === o.rootId)) })) },
         live: live(s, x) || helpersOf(x, family(s, x.rootId)).map((h) => `${taskName(h)} · ${live(s, h) || profile(s, h)}`).join("\n"), plan: planLine(s.live[x.id]),
+        crew: helpersOf(x, family(s, x.rootId)).map((h) => ({ id: h.id, title: `${taskName(h)} · ${profile(s, h)}`, sub: live(s, h), pill: pillOf(h, root) })),
         id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
-        who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: t(`task.session.${x.session}`),
+        who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         // A reviewer is briefed by Drift only, so nobody steers its verdict.
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),

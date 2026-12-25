@@ -12,7 +12,7 @@ import { diffLines } from "./git-detail.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { flowOf, helpersOf, liveLine, type FlowKind } from "./tasks-flow.js";
+import { callLine, flowOf, helpersOf, liveLine, type FlowKind } from "./tasks-flow.js";
 import { clockTime, elapsed, esc } from "./tasks-format.js";
 
 const STEP = 80;
@@ -72,11 +72,13 @@ export function mountProgress(deps: {
     }
     if (!l || (!works && x.status !== "running" && x.status !== "checking")) return "";
     const log = logs.get(x.id);
-    const running = works && l.state === "run" ? liveLine(x, l) : "";
+    // A call the AI has already spoken about is history; its record has it.
+    const call = l.tool && (l.state === "run" || !l.spoke) ? callLine(x, l) : "";
+    const tone = l.state === "fail" ? "bad" : l.state === "run" && works ? "work" : "rest";
     const plan = log?.plan ?? [];
     return `<section class="tk-sec tp-now"><h3>${esc(t("task.flow.now"))}</h3>
       ${l.said ? `<p>${esc(l.said)}</p>` : ""}
-      ${running ? `<p class="tp-run"><i class="tk-dot tk-work"></i><span>${esc(running)}</span></p>` : ""}
+      ${call ? `<p class="tp-run is-${tone}"><i class="tk-dot tk-${tone}"></i><span>${esc(call)}</span></p>` : ""}
       ${plan.length ? `<ol class="tp-plan" aria-label="${esc(t("task.flow.planOf"))}">${plan.map((p) => `<li class="is-${p.state}">${p.state === "done" ? icons.check(11) : `<i></i>`}<span>${esc(p.text)}</span></li>`).join("")}</ol>` : ""}
       ${l.at ? `<p class="tk-hint">${esc(t("task.flow.last", { time: ago(l.at) }))}</p>` : ""}</section>`;
   }
@@ -112,7 +114,7 @@ export function mountProgress(deps: {
         const key = `${x.id}|${f.path}`;
         const d = diffs.get(key);
         const cut = f.path.lastIndexOf("/") + 1;
-        return `<li><details data-tp-file="${esc(f.path)}"${open.has(key) ? " open" : ""}><summary><span class="tp-kind is-${f.kind}" title="${esc(t(`task.changes.${f.kind}`))}">${f.kind === "new" ? "A" : f.kind === "gone" ? "D" : "M"}</span><span class="tp-path"><small>${esc(f.path.slice(0, cut))}</small>${esc(f.path.slice(cut))}</span>${f.added === undefined ? "" : `<span class="tp-add">+${f.added}</span><span class="tp-del">−${f.removed ?? 0}</span>`}</summary>
+        return `<li><details data-tp-file="${esc(f.path)}"${open.has(key) ? " open" : ""}><summary><span class="tp-kind is-${f.kind}" title="${esc(t(`task.changes.${f.kind}`))}">${f.kind === "new" ? "A" : f.kind === "gone" ? "D" : "M"}</span><span class="tp-path"><small>${esc(f.path.slice(0, cut))}</small>${esc(f.path.slice(cut))}</span>${f.added === undefined ? "" : `<span class="tp-add">+${f.added}</span><span class="tp-del">−${f.removed ?? 0}</span>`}<i class="tp-more">${icons.chevronRight(12)}</i></summary>
           ${f.before ? `<p class="tk-hint">${esc(t("task.changes.before"))}</p>` : ""}${d ?? `<p class="tk-hint">${esc(t("task.flow.loading"))}</p>`}
           ${f.kind === "gone" ? "" : `<button type="button" class="ghost tk-btn" data-tp-open="${esc(f.path)}">${esc(t("task.changes.open"))}</button>`}</details></li>`;
       }).join("")}</ul>
