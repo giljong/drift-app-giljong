@@ -100,6 +100,7 @@ export function verdictTone(v: string): Tone {
 export function errorLine(error: string): string {
   const m = /^dirty:(\d+)$/.exec(error);
   if (m) return t("task.err.dirty", { n: m[1]! });
+  if (error.startsWith("place:")) return `${t("task.err.kept")} ${reasonText({ status: "queued", statusReason: error, role: "lead" })}`;
   const [code = "", ...text] = error.split("|");
   return known(`task.err.${code}`, { text: text.join("|") }) || error;
 }

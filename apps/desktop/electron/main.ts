@@ -4180,7 +4180,8 @@ app.whenReady().then(async () => {
     agentInstalled: (agent) => findTool(agent) !== null,
     shellEnv: () => {
       const env = localShellEnv();
-      for (const k of PARENT_SESSION_VARS) delete env[k];
+      // Nor of a Drift card, when Drift itself was started from one.
+      for (const k of Object.keys(env)) if (PARENT_SESSION_VARS.includes(k) || k.startsWith("DRIFT_")) delete env[k];
       return env;
     },
     hosts: () => sessionStore.list(),

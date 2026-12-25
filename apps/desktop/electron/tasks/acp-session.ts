@@ -58,6 +58,8 @@ export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" 
   if (tool.kind === "edit" || first) {
     const file = first?.path || tool.paths[0] || "";
     delete input.command;
+    // The whole text is in the difference already.
+    if (first) delete input.content;
     Object.assign(input, { file_path: file }, first ? { old_string: first.before, new_string: first.after } : { old_string: i.oldString ?? i.old_string, new_string: i.newString ?? i.new_string });
   }
   const name = { edit: "Edit", execute: "Bash", read: "Read", search: "Search", fetch: "WebFetch", delete: "Delete", move: "Move" }[tool.kind] ?? tool.title;
@@ -95,6 +97,9 @@ export function pickOption(p: AcpPermission, answer: ApprovalAnswer): { optionId
   if (hit) return { optionId: hit.id };
   return answer.allow ? null : { cancelled: true };
 }
+
+/** Started under another name (a wrapper, a script) it is OpenCode all the same: without its rules it would not ask. */
+export const isOpenCode = (p: Pick<AgentProfile, "agent" | "command">): boolean => p.agent === "opencode" || /^opencode\b/.test(commandOf(p)[0]?.split(/[\\/]/).at(-1) ?? "");
 
 export type AcpDeps = {
   env: () => Record<string, string>;
@@ -146,7 +151,7 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
 
 export async function openAcpSession(deps: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
   const vars = { ...spec.env };
-  if (commandOf(spec.profile)[0]?.split(/[\\/]/).at(-1) === "opencode") {
+  if (isOpenCode(spec.profile)) {
     vars.OPENCODE_CONFIG_CONTENT = openCodeConfig(spec, vars.OPENCODE_CONFIG_CONTENT ?? (spec.profile.runtime.kind === "local" ? deps.env().OPENCODE_CONFIG_CONTENT : undefined));
   }
   const readOnly = Boolean(spec.readOnlyDir);

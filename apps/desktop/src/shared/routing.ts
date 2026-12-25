@@ -2,7 +2,7 @@
  * Which AI takes a piece of work, decided by plain rules. No AI session is started to choose one,
  * and a profile or account the user named always wins over this.
  */
-import { accountKey, accountUse, isQaRole, type AccountState, type AgentProfile, type TaskRole } from "./task-core";
+import { accountKey, accountUse, isQaRole, speaksAcp, type AccountState, type AgentProfile, type TaskRole } from "./task-core";
 import type { WorkKind } from "./work-kind";
 
 export type Strength = "fast" | "balanced" | "strong";
@@ -56,7 +56,8 @@ export function strengthOf(p: Pick<AgentProfile, "strength" | "model">): Strengt
   return "balanced";
 }
 
-export const mayAutoUse = (p: AgentProfile, paid: boolean): boolean => p.auto ?? !paid;
+/** An ACP agent may run on an API key that costs money at every call, and nothing here can tell: only when the user says so. */
+export const mayAutoUse = (p: AgentProfile, paid: boolean): boolean => p.auto ?? !(paid || speaksAcp(p.agent));
 
 export function chooseProfile(profiles: AgentProfile[], need: RouteNeed, f: RouteFacts): { profile: AgentProfile; why: RouteReason[] } | null {
   const pictures = need.role === "qa-ui" || [...(need.attachments ?? []), ...(need.files ?? [])].some((x) => PICTURE_RE.test(x));

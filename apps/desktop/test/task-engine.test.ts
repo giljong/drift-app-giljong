@@ -296,6 +296,12 @@ describe("automatic choice", () => {
     expect(h.t(own).profileId).toBe("opus");
     expect(h.t(own).events.some((e) => e.type === "route")).toBe(false);
   });
+  it("leaves an ACP agent out until the user allows it", async () => {
+    const oc = { id: "oc", agent: "opencode", runtime: local, strength: "strong" };
+    const id = async (o: object) => { const h = world({ settings: { ...settings, connections: [], profiles: [settings.profiles[0], { ...oc, ...o }] } }); return h.t(await h.start("결제 모듈 아키텍처 설계")).profileId; };
+    expect(await id({})).not.toBe("oc");
+    expect(await id({ auto: true })).toBe("oc");
+  });
   it("does not let the lead spend money on a service the user did not allow", async () => {
     const h = world({ settings, paid: ["ds"] });
     const id = await h.start("오타 수정");

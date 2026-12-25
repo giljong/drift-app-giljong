@@ -500,13 +500,19 @@ export function createTaskService(deps: Deps) {
   async function tidyFolder(t: Task): Promise<{ ok: true } | { error: string }> {
     const cwd = t.worktree!.path;
     if (!existsSync(cwd)) return { ok: true };
+    // Every other computer it worked on: what is still there comes home before anything is removed.
+    const used = new Set(t.sessions.filter((x) => x.remote).map((x) => x.profileId));
+    const copies = settings.profiles.filter((p) => used.has(p.id)).flatMap((p) => placeFor(t, p) ?? []);
+    for (const c of copies) {
+      const r = await c.pull();
+      if ("error" in r) return { error: `place:${r.error}|${c.where}` };
+    }
     const status = await gitOut(cwd, ["status", "--porcelain"]);
     if (status === null) return { error: "unreadable" };
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
     if ("error" in cleaned) return cleaned;
-    const p = settings.profiles.find((x) => x.id === [...t.sessions].reverse().find((s) => s.remote)?.profileId);
-    if (p) await placeFor(t, p)?.remove();
+    for (const c of copies) await c.remove();
     const gone = await removeWorktree(cwd);
     return "error" in gone ? { error: `failed|${gone.error}` } : { ok: true };
   }
@@ -683,7 +689,8 @@ export function createTaskService(deps: Deps) {
         delegation: t.policy.delegation === "auto",
         docs: (rootOf(t).kind ?? "dev") !== "dev" || Boolean(rootOf(t).attachments?.length),
         memory: settings.memory,
-        server: Boolean(envOf(t)?.dev),
+        // The server runs here, with files that come back from another computer only at the end of a turn.
+        server: Boolean(envOf(t)?.dev) && !t.sessions.at(-1)?.remote,
       }) : null,
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.

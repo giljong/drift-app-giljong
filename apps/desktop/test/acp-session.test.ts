@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AcpPermission, AcpTool } from "../electron/tasks/acp";
-import { answersItself, describeCall, openCodeConfig, pickOption, stepOf } from "../electron/tasks/acp-session";
+import { answersItself, describeCall, isOpenCode, openCodeConfig, pickOption, stepOf } from "../electron/tasks/acp-session";
 
 const tool = (o: Partial<AcpTool>): AcpTool => ({ id: "1", kind: "other", title: "", paths: [], status: "pending", ...o }) as AcpTool;
 
@@ -36,6 +36,10 @@ describe("OpenCode's rules", () => {
     expect(rules({ permission: "auto" })).toMatchObject({ edit: "allow", bash: "ask" });
     expect(rules({ permission: "cli" })).toBeUndefined();
     expect(rules({ permission: "cli" }, '{"permission":{"bash":"deny"}}')).toEqual({ bash: "deny" });
+  });
+  it("holds for a wrapper of OpenCode too, and is left out for other programs", () => {
+    for (const p of [{ agent: "opencode" as const }, { agent: "opencode" as const, command: "/x/my-wrapper acp" }, { agent: "acp" as const, command: "/usr/bin/opencode acp" }]) expect(isOpenCode(p)).toBe(true);
+    expect(isOpenCode({ agent: "acp", command: "gemini --acp" })).toBe(false);
   });
   it("keeps a reviewer from editing and keeps the user's other settings", () => {
     expect(rules({ permission: "auto", readOnlyDir: "/w" }).edit).toBe("deny");

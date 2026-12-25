@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SavedSession } from "@drift/core";
+import { removeWorktree } from "../electron/claude-projects";
 import { commandOf, createSshPlace, dockerArgs, dockerHost, remoteDir, splitCommand, sshProgram } from "../electron/tasks/place";
 
 const session = { id: "h", name: "Box", host: "box.example", user: "me", port: 22 } as unknown as SavedSession;
@@ -113,6 +114,19 @@ describe.skipIf(process.platform === "win32")("files between two computers", () 
     expect(await p.remove()).toBe(true);
     expect(existsSync(there())).toBe(false);
     expect(git("for-each-ref", "refs/drift")).toBe("");
+  });
+
+  it("removes a worktree, but neither the main folder nor unsaved work", async () => {
+    const wt = path.join(dir, "wt");
+    git("worktree", "add", "-q", "-b", "side", wt);
+    expect(await removeWorktree(local)).toHaveProperty("error");
+    put(wt, "new.txt", "x");
+    expect(await removeWorktree(wt)).toHaveProperty("error");
+    rmSync(path.join(wt, "new.txt"));
+    put(wt, "secret", "ignored by git");
+    expect(await removeWorktree(wt)).toEqual({ ok: true });
+    expect(existsSync(wt)).toBe(false);
+    expect(git("branch", "--list", "side")).toContain("side");
   });
 
   it("says when the other computer does not answer", async () => {

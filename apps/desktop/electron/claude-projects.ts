@@ -10,6 +10,7 @@ import {
   closeSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   statSync,
   unlinkSync,
@@ -454,9 +455,10 @@ export async function removeWorktree(
   if (!existsSync(wt)) {
     return { error: `Path not found: ${wt}` };
   }
-  const root = await resolveGitRoot(wt);
+  // The first one listed is the main folder; asked from inside a worktree, git's "top level" is that worktree itself.
+  const root = (await git(wt, ["worktree", "list", "--porcelain"]))?.match(/^worktree (.+)$/m)?.[1];
   if (!root) return { error: "Not a git worktree" };
-  if (normPath(root) === normPath(wt)) {
+  if (normPath(root) === normPath(realpathSync(wt))) {
     return { error: "Cannot remove the main worktree" };
   }
   const dirty = await git(wt, ["status", "--porcelain"]);

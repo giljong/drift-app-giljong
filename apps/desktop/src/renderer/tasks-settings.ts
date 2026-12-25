@@ -66,7 +66,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-check"><input type="checkbox" data-auto ${mayAutoUse(p, Boolean(conn && paysPerCall(conn))) ? "checked" : ""}/>${esc(t("task.set.auto"))}</label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
         ${useHtml(p)}
-        ${speaksAcp(p.agent) ? !missing.includes(p.id) || !commandKnown(p) || p.runtime.kind === "ssh" : installed[p.agent] ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
+        ${(speaksAcp(p.agent) ? !missing.includes(p.id) || !commandKnown(p) || p.runtime.kind === "ssh" : installed[p.agent]) ? "" : `<small class="tk-warn">${esc(t("task.set.missing"))}</small>`}
         ${conn && services[conn.id]?.state !== "ready" ? `<small class="tk-warn">${esc(t(`task.ai.state.${services[conn.id]?.state ?? "unchecked"}`))}</small>` : ""}
       </div>`;
   }

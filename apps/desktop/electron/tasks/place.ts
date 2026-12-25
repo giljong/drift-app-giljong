@@ -216,6 +216,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     return r;
   };
   return {
+    where: url,
     pull: () => inTurn(pull),
     push: () => inTurn(push),
     /** Removes the copy over there, and only a folder that Drift made. */
