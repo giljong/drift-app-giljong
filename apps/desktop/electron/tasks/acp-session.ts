@@ -1,5 +1,6 @@
 /** An ACP agent as the session of a task: where it runs, what it may do, and what it tells. */
-import { mkdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { LocalPtyBackend } from "@drift/host-local";
 import { approvalRisks, type Approval } from "../../src/shared/decisions";
@@ -11,7 +12,7 @@ import type { ApprovalAnswer, LaunchSpec, SessionSignal } from "./engine";
 import { TASK_MCP } from "./launch";
 import { commandOf, dockerArgs, dockerHost, gitDirOf, localProgram, removeContainer, seenFromBox, sshProgram } from "./place";
 import { rec } from "./steps";
-import { toolCall } from "./tool-call";
+import { toolCall, type ToolCallRef } from "./tool-call";
 import type { SavedSession } from "@drift/core";
 
 /** Variables that name folders of this computer. */
@@ -31,7 +32,8 @@ export function openCodeConfig(spec: Pick<LaunchSpec, "permission" | "readOnlyDi
   const rules: Record<string, unknown> = {};
   if (spec.permission === "ask") Object.assign(rules, { edit: "ask", bash: "ask", webfetch: "ask" });
   if (spec.permission === "edits" || spec.permission === "auto") Object.assign(rules, { edit: "allow", bash: "ask" });
-  if (spec.readOnlyDir) rules.edit = "deny";
+  // A reviewer changes nothing; a command could, so the user sees each one, whatever the mode.
+  if (spec.readOnlyDir) Object.assign(rules, { edit: "deny", bash: "ask" });
   const dirs = [...spec.addDirs, ...spec.readDirs];
   if (dirs.length) rules.external_directory = { "*": "ask", ...Object.fromEntries(dirs.map((d) => [`${d}/**`, "allow"])) };
   const had = base.permission;
@@ -44,16 +46,58 @@ const inside = (dir: string, file: string): boolean => {
   return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
 };
 
-/** What Drift may answer for the user: its own bookkeeping, and edits in the task's folder when they allowed those. */
-export function answersItself(tool: Pick<AcpTool, "kind" | "title" | "paths">, permission: TaskPermission, cwd: string): boolean {
-  if (tool.kind === "edit") return permission === "edits" && tool.paths.length > 0 && tool.paths.every((p) => inside(cwd, p));
-  return !/^(execute|delete|move|fetch|switch_mode)$/.test(tool.kind) && new RegExp(`^(mcp__)?${TASK_MCP}[_:./ -]+[a-z_]+$`).test(tool.title.trim());
+/** The file behind links, for one that may not exist yet. */
+function real(file: string): string {
+  const rest: string[] = [];
+  for (let at = path.resolve(file); ; at = path.dirname(at)) {
+    try {
+      return path.join(realpathSync(at), ...rest);
+    } catch {
+      // A link that leads nowhere: writing would follow it, and nobody can say where to.
+      if (lstatSync(at, { throwIfNoEntry: false })) return "";
+      if (path.dirname(at) === at) return path.resolve(file);
+      rest.unshift(path.basename(at));
+    }
+  }
 }
+const reallyInside = (dir: string, file: string): boolean => {
+  const to = real(path.resolve(dir, file));
+  return Boolean(to) && inside(dir, file) && inside(real(dir), to);
+};
+
+/** Each of them is checked again where it runs (tools.ts). */
+const OWN_TOOLS = /^(task_(get|report|delegate|ask|message|propose)|memory_save|qa_report|dev_server|doc_(read|make|view)|web_[a-z]+)$/;
+/**
+ * What Drift may answer for the user: its own bookkeeping, and edits in the task's folder when they
+ * allowed those. `far`: the folder is on another computer, where links cannot be looked at.
+ */
+export function answersItself(tool: Pick<AcpTool, "kind" | "title" | "paths" | "diffs">, permission: TaskPermission, cwd: string, far = false): boolean {
+  if (tool.kind === "edit") {
+    const files = [...tool.paths, ...(tool.diffs ?? []).map((d) => d.path)];
+    return permission === "edits" && !far && files.length > 0 && files.every((p) => reallyInside(cwd, p));
+  }
+  if (tool.diffs?.length || /^(execute|delete|move|fetch|switch_mode)$/.test(tool.kind)) return false;
+  return OWN_TOOLS.test(new RegExp(`^(?:mcp__)?${TASK_MCP}[_:./ -]+([a-z_]+)$`).exec(tool.title.trim())?.[1] ?? "");
+}
+
+/** Words of a command as one line that shows where each begins and ends. */
+const commandLine = (v: unknown): string => (Array.isArray(v) ? v.map(String).map((w) => (/^[\w@%+=:,./-]+$/.test(w) ? w : JSON.stringify(w))).join(" ") : typeof v === "string" ? v : "");
 
 /** A call in the words a permission card uses. */
 export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" | "detail" | "risks"> {
   const i = rec(tool.input);
   const input: Record<string, unknown> = { ...i };
+  const args = Array.isArray(i.args) ? commandLine(i.args) : "";
+  const line = [commandLine(i.command), args].filter(Boolean).join(" ");
+  if (line) input.command = line;
+  // Allowed as one, so all of them are shown.
+  if ((tool.diffs?.length ?? 0) > 1) {
+    const all = tool.diffs!.map((d) => toolCall({ tool_name: "Edit", tool_input: { file_path: d.path, old_string: d.before, new_string: d.after } }, cwd));
+    const room = Math.floor(4000 / Math.min(all.length, 20));
+    const shown = all.slice(0, 20).map((c) => (c.detail.length > room ? `${c.detail.slice(0, room)}\n… (+${c.detail.length - room})` : c.detail));
+    const names = all.slice(20).map((c) => c.target);
+    return { tool: "Edit", detail: [`${all.length} files`, ...shown, ...names].join("\n\n"), risks: [...new Set(all.flatMap((c) => approvalRisks("Edit", c.target)))] };
+  }
   const first = tool.diffs?.[0];
   if (tool.kind === "edit" || first) {
     const file = first?.path || tool.paths[0] || "";
@@ -71,20 +115,21 @@ export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" 
 /** A call as a line of what the AI did. */
 export function stepOf(tool: AcpTool): Step & { id: string } {
   const i = rec(tool.input);
-  const cmd = Array.isArray(i.command) ? i.command.join(" ") : i.command;
-  const what = tool.kind === "execute" && typeof cmd === "string" ? cmd : tool.paths[0] || (typeof i.url === "string" ? i.url : "") || (typeof i.pattern === "string" ? i.pattern : "") || tool.title;
+  const cmd = commandLine(i.command);
+  const what = tool.kind === "execute" && cmd ? cmd : tool.paths[0] || (typeof i.url === "string" ? i.url : "") || (typeof i.pattern === "string" ? i.pattern : "") || tool.title;
   const change = (tool.diffs ?? []).flatMap((d) => [...lines("-", d.before), ...lines("+", d.after)]);
   // toolGroup() knows the verbs of the CLIs; ACP's own kinds are named after them.
   const name = { execute: "exec", search: "search", fetch: "web_fetch", edit: "edit", delete: "delete", move: "move", read: "read" }[tool.kind] ?? tool.title;
-  const out = change.length ? change.slice(0, 60).join("\n") : (tool.output ?? "").slice(-1600);
+  // Masked before it is cut: half a secret is not recognised.
+  const out = change.length ? maskSecrets(change.slice(0, 60).join("\n")) : maskSecrets(tool.output ?? "").slice(-1600);
   return {
     id: tool.id,
     kind: "tool",
     tool: name,
     text: maskSecrets(what).slice(0, 4000),
     state: tool.status === "completed" ? "ok" : tool.status === "failed" ? "fail" : "run",
-    ...(out && (change.length || tool.kind === "execute" || tool.status === "failed") ? { out: maskSecrets(out) } : {}),
-    ...(typeof i.description === "string" && i.description ? { note: oneLine(i.description).slice(0, 300) } : {}),
+    ...(out && (change.length || tool.kind === "execute" || tool.status === "failed") ? { out } : {}),
+    ...(typeof i.description === "string" && i.description ? { note: maskSecrets(oneLine(i.description)).slice(0, 300) } : {}),
   };
 }
 const lines = (mark: string, s: string): string[] => (s ? s.replace(/\n$/, "").split("\n").map((l) => `${mark}${l}`) : []);
@@ -111,7 +156,9 @@ export type AcpDeps = {
   homeOf: (profileId: string) => string;
   locale: () => "ko" | "en";
   signal: (cardId: string, s: SessionSignal) => void;
-  ask: (cardId: string, a: Pick<Approval, "tool" | "detail" | "risks">) => Promise<ApprovalAnswer | null>;
+  ask: (cardId: string, a: Pick<Approval, "tool" | "detail" | "risks">, call: ToolCallRef) => Promise<ApprovalAnswer | null>;
+  /** Answered in the session's own terminal, or taken back by the agent. */
+  answered: (cardId: string, call: ToolCallRef) => void;
   /** Words that go with a no. */
   tell: (taskId: string, text: string) => void;
   step: (taskId: string, s: Step & { id?: string }) => void;
@@ -141,8 +188,9 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
     const home = deps.homeOf(p.id);
     mkdirSync(home, { recursive: true });
     const git = o.cwd ? await gitDirOf(o.cwd) : null;
-    const name = `drift-${o.name.replace(/[^\w.-]/g, "-")}`;
-    const args = dockerArgs({ image: rt.image, command, name, cwd: o.cwd, readOnly: o.readOnly, write: [...(git ? [git] : []), ...(o.write ?? [])], read: o.read ?? [], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
+    // Never the name of another container: this one is removed by it.
+    const name = `drift-${o.name.replace(/[^\w.-]/g, "-")}-${randomBytes(4).toString("hex")}`;
+    const args = dockerArgs({ image: rt.image, command, name, cwd: o.cwd, readOnly: o.readOnly, write: [...(git && !o.readOnly ? [git] : []), ...(o.write ?? [])], read: [...(git && o.readOnly ? [git] : []), ...(o.read ?? [])], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
     return { file: docker, args, spawnCwd: o.cwd, env, host: dockerHost(), port: o.port, after: () => removeContainer(docker, name) };
   }
   const here = localProgram(p, deps.ownPath(), o.cwd, { ...env, ...o.vars });
@@ -167,12 +215,13 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
       if (!answersItself(tool, "cli", cwd)) deps.step(spec.taskId, stepOf(tool));
     },
     onText: (text) => deps.step(spec.taskId, { kind: "ai", text: maskSecrets(text.trim()).slice(0, 6000) }),
-    onPlan: (list) => deps.plan(spec.taskId, list.map((e) => ({ text: e.text.slice(0, 300), state: e.status === "completed" ? "done" : e.status === "in_progress" ? "doing" : "todo" }))),
+    onPlan: (list) => deps.plan(spec.taskId, list.map((e) => ({ text: maskSecrets(e.text).slice(0, 300), state: e.status === "completed" ? "done" : e.status === "in_progress" ? "doing" : "todo" }))),
     onPermission: async (p) => {
       // Nothing in it can be allowed (a reviewer that wants to write): no reason to ask the user.
       if (!p.options.some((o) => /^allow/.test(o.kind))) return pickOption(p, { allow: false });
-      if (answersItself(p.tool, spec.permission, cwd)) return pickOption(p, { allow: true });
-      const answer = await deps.ask(cardId, describeCall(p.tool, cwd));
+      const far = spec.profile.runtime.kind === "ssh";
+      const card = describeCall(p.tool, cwd);
+      const answer = answersItself(p.tool, spec.permission, cwd, far) ? { allow: true } : await deps.ask(cardId, card, { tool: card.tool, id: p.tool.id, input: {} });
       if (!answer) return null;
       if (!answer.allow && answer.message) deps.tell(spec.taskId, answer.message);
       const choice = pickOption(p, answer);
@@ -180,10 +229,11 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
       if (!choice) deps.signal(cardId, { type: "attention", text: "prompt" });
       return choice;
     },
+    onAnswered: (p) => deps.answered(cardId, { tool: describeCall(p.tool, cwd).tool, id: p.tool.id, input: {} }),
     onUsage: (u) => {
       if (u.costUsd) deps.cost(cardId, u.costUsd);
     },
-    onError: (e) => deps.signal(cardId, { type: "error", error: { kind: e.kind === "auth" ? "account" : e.kind === "limit" ? "limit" : "transient", text: e.text.slice(0, 300) } }),
+    onError: (e) => deps.signal(cardId, { type: "error", error: { kind: e.kind === "auth" ? "account" : e.kind === "limit" ? "limit" : "transient", text: maskSecrets(e.text).slice(0, 300) } }),
   };
   const backend = createAcpBackend(
     {
@@ -193,6 +243,7 @@ export async function openAcpSession(deps: AcpDeps, cardId: string, spec: Launch
       mcp: { name: TASK_MCP, url: `http://${run.host}:${run.port}/task/${spec.token}` },
       sessionId: spec.sessionId || undefined,
       prompt: spec.prompt || undefined,
+      freshPrompt: spec.freshPrompt,
       model: spec.profile.model,
       readOnly,
       locale: deps.locale(),

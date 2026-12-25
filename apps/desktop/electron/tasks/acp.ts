@@ -18,6 +18,8 @@ export type AcpLaunch = {
   mcp?: { name: string; url: string };
   sessionId?: string;
   prompt?: string;
+  /** Said instead of `prompt` when the conversation could not be continued. */
+  freshPrompt?: string;
   model?: string;
   readOnly?: boolean;
   locale: "ko" | "en";
@@ -42,6 +44,8 @@ export type AcpEvents = {
   onTool(t: AcpTool): void;
   onText(text: string): void;
   onPlan(entries: Array<{ text: string; status: string }>): void;
+  /** A question is closed, whoever answered it. */
+  onAnswered?(p: AcpPermission): void;
   onPermission(p: AcpPermission): Promise<{ optionId: string } | { cancelled: true } | null>;
   onUsage(u: { usedTokens?: number; contextTokens?: number; costUsd?: number }): void;
   onError(e: { kind: AcpErrorKind; text: string }): void;
@@ -100,13 +104,20 @@ function errorKind(error: unknown, message: string): AcpErrorKind {
 
 const windows = process.platform === "win32";
 
+const running = new Set<number>();
+/** The app is gone in a moment: nothing can be waited for any more. */
+export function endAllAcp(): void {
+  if (!windows) for (const pid of running) try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }
+  running.clear();
+}
+
 async function shutdown(child: ChildProcessWithoutNullStreams, closed: Promise<void>): Promise<void> {
   child.stdin.end();
   const pid = child.pid;
   if (!pid) return;
   await Promise.race([closed, delay(300)]);
   if (windows) {
-    if (child.exitCode !== null || child.signalCode !== null) return;
+    if (child.exitCode !== null || child.signalCode !== null) return void running.delete(pid);
     await new Promise<void>((resolve) => {
       const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       killer.on("error", () => child.kill());
@@ -121,6 +132,7 @@ async function shutdown(child: ChildProcessWithoutNullStreams, closed: Promise<v
     } catch { /* group gone */ }
   }
   await Promise.race([closed, delay(500)]);
+  running.delete(pid);
 }
 
 function connect(
@@ -131,6 +143,7 @@ function connect(
   const child = spawn(launch.file, launch.args, {
     cwd: launch.spawnCwd, env: launch.env, windowsHide: true, detached: !windows, shell: false,
   });
+  if (child.pid) running.add(child.pid);
   let stderr = "";
   let failure: Error | undefined;
   let stopping: Promise<void> | undefined;
@@ -499,6 +512,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     permissions.delete(id);
     const option = p.options.find((o) => o.id === optionId);
     reply(id, option?.id);
+    events.onAnswered?.({ tool: p.tool, options: p.options });
     if (current) {
       screen.line(`→ ${option?.name ?? (ko ? "취소" : "Cancelled")}`, 33);
       if (permissions.size) void ask();
@@ -507,8 +521,12 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   }
 
   function cancelPermissions() {
-    for (const id of permissions.keys()) reply(id);
+    const open = [...permissions];
     permissions.clear();
+    for (const [id, p] of open) {
+      reply(id);
+      events.onAnswered?.(p);
+    }
   }
 
   // Only the first outstanding request owns the number keys.
@@ -547,7 +565,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     const call = rec(params.toolCall);
     const tool = toolOf(call, tools.get(str(call.toolCallId)));
     // A reviewer runs tests and uses its task tools: only what changes files is off the table.
-    const restrict = launch.readOnly && ["edit", "delete", "move", "switch_mode"].includes(tool.kind);
+    const restrict = launch.readOnly && (["edit", "delete", "move", "switch_mode"].includes(tool.kind) || Boolean(tool.diffs?.length));
     const options = rows(params.options).map((o) => ({
       id: str(o.optionId), name: clean(str(o.name)), kind: clean(str(o.kind)),
     })).filter((o) => o.id && o.name && (!restrict || o.kind === "reject_once" || o.kind === "reject_always"));
@@ -631,6 +649,8 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     const method = existing && caps.resume ? "session/resume" : existing && caps.load ? "session/load" : "session/new";
     if (existing && method === "session/new") {
       screen.line(ko ? "이어 열기를 지원하지 않아 새 세션을 엽니다." : "Cannot resume. Opening a new session.", 33);
+      // It knows nothing of the task: "go on" would tell it nothing.
+      if (launch.freshPrompt && queue[0] === launch.prompt) queue[0] = launch.freshPrompt;
     }
     const session = await rpc.request(method, {
       cwd: launch.sessionCwd,

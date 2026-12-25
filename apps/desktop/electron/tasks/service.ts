@@ -15,6 +15,7 @@ import {
   type AgentProfile,
   type LocalVerify,
   type Task,
+  type TaskSession,
   type TaskAgent,
   type TaskSettings,
   isQaRole,
@@ -35,7 +36,7 @@ import { openAcpSession, programFor, type AcpDeps } from "./acp-session";
 import { createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
-import { envVars, taskUrl, type EnvConfig } from "../../src/shared/task-env";
+import { agentVars, envVars, taskUrl, type EnvConfig } from "../../src/shared/task-env";
 import type { LocalPtyBackend } from "@drift/host-local";
 import type { SavedSession } from "@drift/core";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
@@ -314,7 +315,8 @@ export function createTaskService(deps: Deps) {
       return true;
     },
     pressEnter: (cardId) => void deps.writeToCard(cardId, "\r"),
-    interrupt: (cardId) => void deps.writeToCard(cardId, "\x1b"),
+    // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
+    interrupt: (cardId) => void deps.writeToCard(cardId, speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? "\x03" : "\x1b"),
     snapshot: takeSnapshot,
     close: deps.closeCard,
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -348,27 +350,34 @@ export function createTaskService(deps: Deps) {
       await runner.ensurePort(owner.id);
       mkdirSync(envDir(owner.id), { recursive: true });
     },
-    envVars: (owner) => (owner.env?.port ? envVars(owner.id, owner.env, envOf(owner), { data: envDir(owner.id) }) : {}),
+    envVars: (owner) => (owner.env?.port ? agentVars(envVars(owner.id, owner.env, envOf(owner), { data: envDir(owner.id) })) : {}),
     ended: (t) => {
-      if (!t.env) return;
       if (t.status !== "cancelled" && envOf(t)?.keepServer) return;
+      halted.set(t.id, (halted.get(t.id) ?? 0) + 1);
       void runner.stop(t.id);
     },
     tidy: tidyFolder,
     shortOf: async (running) => shouldHold(await machineNow(), running),
-    push: async (t, p) => {
-      const place = placeFor(t, p);
+    push: async (t, p, copy) => {
+      const at = copy ?? (p.runtime.kind === "ssh" && t.worktree ? { hostId: p.runtime.hostId, dir: remoteDir(p.runtime.cwd, t.worktree.branch) } : null);
+      const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
       const r = await place.push();
-      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd };
+      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: at };
     },
-    pull: async (t, p) => {
-      const place = placeFor(t, p);
+    pull: async (t, _p, copy) => {
+      const place = placeAt(t, copy);
       if (!place) return { error: "place:no_host" };
       const r = await place.pull();
       if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
       // Its lead merges the branch, and over there it has none to commit to.
-      if (t.id !== t.rootId) await gitOut(t.cwd, ["add", "-A"]).then(() => gitOut(t.cwd, ["commit", "--no-verify", "-m", `${t.id} ${t.title}`]));
+      // The folder is this subtask's alone, so all of it belongs to the branch, also what another AI left before a handover.
+      if (t.id !== t.rootId) {
+        await gitOut(t.cwd, ["add", "-A"]);
+        await gitOut(t.cwd, ["commit", "--no-verify", "-m", `${t.id} ${t.title}`]);
+        const left = await gitOut(t.cwd, ["status", "--porcelain"]);
+        if (left === null || left.trim()) return { error: "place:not_committed" };
+      }
       return { ok: true };
     },
     freePort: () =>
@@ -407,6 +416,8 @@ export function createTaskService(deps: Deps) {
     dataDir: envDir,
     takenPorts: () => engine.list().flatMap((t) => t.env?.port ?? []),
   });
+  /** Counts the stops of a task's server, so that a start still waiting for the setup command gives up. */
+  const halted = new Map<string, number>();
   void runner.recover(engine.list().filter((t) => t.env).map((t) => t.id));
 
   function isMissing(p: AgentProfile): boolean {
@@ -420,13 +431,12 @@ export function createTaskService(deps: Deps) {
   }
 
   const places = new Map<string, SshPlace>();
-  function placeFor(t: Task, p: AgentProfile): SshPlace | null {
-    const rt = p.runtime;
-    const session = rt.kind === "ssh" ? deps.hosts().find((h) => h.id === rt.hostId) : undefined;
-    if (rt.kind !== "ssh" || !session || !t.worktree) return null;
-    const key = [t.id, JSON.stringify(session), rt.cwd, t.worktree.path].join("|");
+  function placeAt(t: Task, copy: NonNullable<TaskSession["copy"]>): SshPlace | null {
+    const session = deps.hosts().find((h) => h.id === copy.hostId);
+    if (!session || !t.worktree) return null;
+    const key = [t.id, JSON.stringify(session), copy.dir, t.worktree.path].join("|");
     let place = places.get(key);
-    if (!place) places.set(key, (place = createSshPlace({ session, dir: remoteDir(rt.cwd, t.worktree.branch), local: t.worktree.path })));
+    if (!place) places.set(key, (place = createSshPlace({ session, dir: copy.dir, local: t.worktree.path })));
     return place;
   }
 
@@ -451,14 +461,17 @@ export function createTaskService(deps: Deps) {
   async function startServer(id: string): Promise<{ ok: true; url: string } | { error: string }> {
     const t = engine.get(id);
     if (!t) return { error: "not_found" };
+    if (engine.isTidying(t.rootId)) return { error: "tidying" };
     const owner = envOwner(t, rootOf(t));
     const cfg = envOf(owner);
+    const asked = halted.get(owner.id) ?? 0;
     if (!cfg?.dev) return { error: "no_command" };
     const cwd = owner.worktree?.path ?? owner.projectDir;
     if (owner.worktree?.removed || !existsSync(cwd)) return { error: "folder_missing" };
     if (owner.worktree && (cfg.setup || cfg.copy) && owner.env?.setup?.state !== "done") {
       const made = await runner.prepare(owner.id, { cwd, source: homeOf(rootOf(owner)), cfg });
       if ("error" in made) return made;
+      if ((halted.get(owner.id) ?? 0) !== asked) return { error: "stopped" };
     }
     const r = await runner.startServer(owner.id, { cwd, cfg });
     if ("error" in r) return r;
@@ -470,7 +483,9 @@ export function createTaskService(deps: Deps) {
   async function stopServer(id: string): Promise<{ ok: true } | { error: string }> {
     const t = engine.get(id);
     if (!t) return { error: "not_found" };
-    await runner.stopServer(envOwner(t, rootOf(t)).id);
+    const { id: owner } = envOwner(t, rootOf(t));
+    halted.set(owner, (halted.get(owner) ?? 0) + 1);
+    await runner.stopServer(owner);
     return { ok: true };
   }
   const serverLog = (id: string): string => {
@@ -480,6 +495,8 @@ export function createTaskService(deps: Deps) {
   };
   /** dev_server, called by an AI. */
   async function serverTool(t: Task, args: unknown): Promise<ToolResult> {
+    // The session's process may outlive the task for a moment.
+    if (t.status === "cancelled" || t.status === "paused" || rootOf(t).status === "cancelled") return { error: "The user stopped this task. End your turn." };
     const action = String((args as { action?: unknown })?.action ?? "status");
     const env = (): Task["env"] => engine.get(envOwner(t, rootOf(t)).id)?.env;
     const tail = (): string => serverLog(t.id).slice(-3000);
@@ -501,10 +518,15 @@ export function createTaskService(deps: Deps) {
   /** What nobody has committed stays; ignored files such as installed packages go with the folder. */
   async function tidyFolder(t: Task): Promise<{ ok: true } | { error: string }> {
     const cwd = t.worktree!.path;
-    if (!existsSync(cwd)) return { ok: true };
     // Every other computer it worked on: what is still there comes home before anything is removed.
-    const used = new Set(t.sessions.filter((x) => x.remote).map((x) => x.profileId));
-    const copies = settings.profiles.filter((p) => used.has(p.id)).flatMap((p) => placeFor(t, p) ?? []);
+    const used = new Map(t.sessions.flatMap((x) => (x.copy ? [[`${x.copy.hostId}|${x.copy.dir}`, x.copy] as const] : [])));
+    if (!existsSync(cwd)) return used.size ? { error: "folder_missing" } : { ok: true };
+    const copies: SshPlace[] = [];
+    for (const c of used.values()) {
+      const place = placeAt(t, c);
+      if (!place) return { error: `place:no_host|${c.dir}` };
+      copies.push(place);
+    }
     for (const c of copies) {
       const r = await c.pull();
       if ("error" in r) return { error: `place:${r.error}|${c.where}` };
@@ -514,7 +536,10 @@ export function createTaskService(deps: Deps) {
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
     if ("error" in cleaned) return cleaned;
-    for (const c of copies) await c.remove();
+    for (const c of copies) {
+      const r = await c.remove();
+      if ("error" in r) return { error: `place:${r.error}|${c.where}` };
+    }
     const gone = await removeWorktree(cwd);
     return "error" in gone ? { error: `failed|${gone.error}` } : { ok: true };
   }
@@ -531,11 +556,12 @@ export function createTaskService(deps: Deps) {
       const t = engine.taskByCard(cardId);
       if (t && (s.type === "working" || s.type === "idle")) deps.cardState(cardId, t.agent, s.type);
     },
-    ask: (cardId, a) => {
+    ask: (cardId, a, call) => {
       const t = engine.taskByCard(cardId);
       if (t) deps.cardState(cardId, t.agent, "attention");
-      return engine.askApproval(cardId, a);
+      return engine.askApproval(cardId, a, call);
     },
+    answered: (cardId, call) => engine.finishToolCall(cardId, call),
     tell: (id, text) => void engine.instruct(id, text),
     step: (id, s) => activity.noteStep(id, s),
     plan: (id, list) => activity.notePlan(id, list),
@@ -547,7 +573,8 @@ export function createTaskService(deps: Deps) {
     lookAgain();
     const p = settings.profiles.find((x) => x.id === id);
     if (!p || !speaksAcp(p.agent)) return { ok: false, error: "not_found" };
-    const here = path.join(dir(), "agents");
+    // An empty folder: a container sees all of the one it starts in.
+    const here = path.join(dir(), "check");
     mkdirSync(here, { recursive: true });
     const run = await programFor(acp, p, { name: `check-${p.id}`, cwd: here, port, vars: {} });
     if ("error" in run) return { ok: false, error: run.error };
@@ -680,6 +707,8 @@ export function createTaskService(deps: Deps) {
 
   /** Keys that answer or leave a prompt in the session's own terminal. */
   const typed = (cardId: string, data: string): void => {
+    // ACP says itself which question was answered (answered).
+    if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
     if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 

@@ -222,6 +222,8 @@ export type TaskSession = {
   place?: string;
   /** Its folder on another computer. */
   placeCwd?: string;
+  /** The copy it works in over there. Kept here: the profile may be changed later. */
+  copy?: { hostId: string; dir: string };
   model?: string;
   remote?: boolean;
   /** Given up on (kept for usage): the next start opens a new conversation. */
@@ -503,7 +505,7 @@ export const needsUser = (t: Pick<Task, "status" | "waitingFor" | "hold">): bool
   t.status === "failed";
 
 const NEXT: Record<TaskStatus, readonly TaskStatus[]> = {
-  queued: ["running", "waiting", "blocked", "paused", "cancelled"],
+  queued: ["running", "waiting", "blocked", "paused", "failed", "cancelled"],
   running: ["delegated", "waiting", "checking", "paused", "blocked", "failed", "done", "cancelled"],
   delegated: ["running", "waiting", "checking", "paused", "blocked", "failed", "cancelled"],
   waiting: ["queued", "running", "delegated", "checking", "paused", "blocked", "failed", "done", "cancelled"],

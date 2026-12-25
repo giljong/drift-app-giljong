@@ -182,6 +182,7 @@ import { killTree } from "./git-worker";
 import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
+import { endAllAcp } from "./tasks/acp";
 import { createTaskService, type TaskService } from "./tasks/service";
 import { createTeamService, type TeamService } from "./team/service";
 import { registerTeamIpc } from "./team/ipc";
@@ -4352,6 +4353,7 @@ app.on("before-quit", (e) => {
 app.on("will-quit", () => {
   mobileService?.dispose();
   taskService?.dispose();
+  endAllAcp();
   teamService?.dispose();
   endForSure();
 });

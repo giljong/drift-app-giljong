@@ -68,7 +68,7 @@ describe.skipIf(process.platform === "win32")("files between two computers", () 
     put(local, "secret", "key");
     const head = git("rev-parse", "HEAD");
     const p = place();
-    expect(await p.push()).toEqual({ ok: true, cwd: there() });
+    expect(await p.push()).toMatchObject({ ok: true, cwd: there() });
     expect(read(there(), "a.txt")).toContain("ONE");
     expect(read(there(), "new.txt")).toBe("n");
     expect(existsSync(path.join(there(), "secret"))).toBe(false);
@@ -113,9 +113,51 @@ describe.skipIf(process.platform === "win32")("files between two computers", () 
     rmSync(there(), { recursive: true });
     expect(await p.push()).toMatchObject({ ok: true });
     expect(read(there(), "a.txt")).toContain("one");
-    expect(await p.remove()).toBe(true);
+    expect(await p.remove()).toEqual({ ok: true });
     expect(existsSync(there())).toBe(false);
     expect(git("for-each-ref", "refs/drift")).toBe("");
+  });
+
+  it("keeps the two copies of one task apart, so that neither turns back what was done since", async () => {
+    const a = place();
+    await a.push();
+    put(local, "a.txt", "newer\ntwo\nthree\nfour\nfive\n");
+    const b = createSshPlace({ session, dir: remoteDir("other", "t1"), local, ssh });
+    expect(await b.push()).toMatchObject({ ok: true });
+    expect(await a.pull()).toMatchObject({ ok: true });
+    expect(read(local, "a.txt")).toContain("newer");
+  });
+
+  it("finds its way back when it could not write down what it had sent", async () => {
+    const p = place();
+    await p.push();
+    const ref = git("for-each-ref", "--format=%(refname)", "refs/drift").split("\n").find((r) => !/-(next|out)$/.test(r))!;
+    git("update-ref", "-d", ref);
+    const lock = path.join(local, ".git", `${ref}.lock`);
+    put(there(), "made.txt", "m");
+    writeFileSync(lock, "");
+    expect(await p.pull()).toHaveProperty("error");
+    expect(await p.push()).toHaveProperty("error");
+    expect(read(there(), "made.txt")).toBe("m");
+    rmSync(lock);
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(read(local, "made.txt")).toBe("m");
+    expect(read(there(), "made.txt")).toBe("m");
+  });
+
+  it("brings back what is written between its last look and the change over there", async () => {
+    const p = place();
+    await p.push();
+    // Written the moment the reset (push) or the removal is asked for.
+    const late = (when: string, file: string): void => writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}'\ncase "$last" in *"${when}"*) [ -e '${dir}/${file}' ] || { : > '${dir}/${file}'; echo late > '${there()}/${file}'; };; esac\nHOME='${far}' exec sh -c "$last"\n`);
+    late("reset -q --hard", "one.txt");
+    expect(await p.push()).toMatchObject({ ok: true });
+    expect(read(local, "one.txt")).toBe("late\n");
+    expect(read(there(), "one.txt")).toBe("late\n");
+    late("rm -rf", "two.txt");
+    expect(await p.remove()).toEqual({ ok: true });
+    expect(read(local, "two.txt")).toBe("late\n");
+    expect(existsSync(there())).toBe(false);
   });
 
   it("removes a worktree, but neither the main folder nor unsaved work", async () => {

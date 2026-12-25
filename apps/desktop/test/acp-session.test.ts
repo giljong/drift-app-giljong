@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { AcpPermission, AcpTool } from "../electron/tasks/acp";
@@ -20,6 +23,20 @@ describe("what Drift answers for the user", () => {
     for (const kind of ["execute", "delete", "move", "fetch"]) for (const p of ["edits", "auto"] as const) expect(answersItself(tool({ kind, title: "drift_tasks_task_report" }), p, cwd)).toBe(false);
     expect(answersItself(tool({ title: "drift_tasks_task_report" }), "ask", cwd)).toBe(true);
     expect(answersItself(tool({ title: "drift_tasks_x && rm -rf /" }), "ask", cwd)).toBe(false);
+  });
+  it("looks through links before it lets an edit pass, and takes nothing for its own that changes files", () => {
+    const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-acp-")));
+    try {
+      mkdirSync(path.join(dir, "w"));
+      symlinkSync(os.tmpdir(), path.join(dir, "w", "out"));
+      symlinkSync(path.join(dir, "nowhere"), path.join(dir, "w", "dangling"));
+      const e = (p: string, far = false) => answersItself(tool({ kind: "edit", paths: [path.join(dir, "w", p)] }), "edits", path.join(dir, "w"), far);
+      expect([e("new/a.js"), e("out/a.js"), e("dangling"), e("a.js", true)]).toEqual([true, false, false, false]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(answersItself(tool({ title: "drift_tasks_fake" }), "auto", cwd)).toBe(false);
+    expect(answersItself(tool({ title: "drift_tasks_task_report", diffs: [{ path: "/w/a", before: "", after: "x" }] }), "auto", cwd)).toBe(false);
   });
   it("gives leave once, never for good", () => {
     const p = (...kinds: string[]) => ({ options: kinds.map((kind) => ({ id: kind, kind, name: kind })) }) as unknown as AcpPermission;
@@ -44,7 +61,7 @@ describe("OpenCode's rules", () => {
     expect(isOpenCode({ agent: "acp", command: "gemini --acp" })).toBe(false);
   });
   it("keeps a reviewer from editing and keeps the user's other settings", () => {
-    expect(rules({ permission: "auto", readOnlyDir: "/w" }).edit).toBe("deny");
+    for (const permission of ["auto", "cli"]) expect(rules({ permission, readOnlyDir: "/w" })).toMatchObject({ edit: "deny", bash: "ask" });
     expect(JSON.parse(openCodeConfig(spec as never, '{"model":"m"}')).model).toBe("m");
   });
 });
@@ -55,6 +72,16 @@ describe("words for a call", () => {
     const d = describeCall(tool({ kind: "edit", title: "edit", paths: ["/w/a.js"], diffs: [{ path: "/w/a.js", before: "x", after: "y" }] } as Partial<AcpTool>), "/w");
     expect(d.tool).toBe("Edit");
     expect(d.detail).toContain("+ y");
+  });
+  it("leaves out neither a word of a command nor a file of a change", () => {
+    expect(describeCall(tool({ kind: "execute", title: "run", input: { command: ["rm", "-rf", "a b"] } }), "/w").detail).toContain('rm -rf "a b"');
+    expect(describeCall(tool({ kind: "execute", title: "run", input: { command: "git", args: ["push", "--force"] } }), "/w").detail).toContain("git push --force");
+    const d = describeCall(tool({ kind: "edit", title: "edit", paths: ["/w/a.js", "/etc/hosts"], diffs: [{ path: "/w/a.js", before: "x", after: "y" }, { path: "/etc/hosts", before: "", after: "z" }] }), "/w").detail;
+    expect(d).toMatch(/2 files[\s\S]*a\.js[\s\S]*\+ y[\s\S]*\/etc\/hosts[\s\S]*\+ z/);
+  });
+  it("keeps secrets out of what is written down", () => {
+    const s = stepOf(tool({ kind: "execute", input: { command: "x", description: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789" } }));
+    expect(s.note).not.toContain("ghp_abc");
   });
   it("turns calls into steps with their result", () => {
     expect(stepOf(tool({ kind: "execute", input: { command: "ls" }, status: "failed", output: "no" }))).toMatchObject({ text: "ls", state: "fail", out: "no" });
@@ -70,7 +97,7 @@ describe("a reviewer's session", () => {
       env: () => ({ PATH: process.env.PATH ?? "" }), ownPath: () => null, host: () => undefined, find: () => null, homeOf: () => "", locale: () => "ko",
       signal: (_: string, s: SessionSignal) => { if (s.type === "attention") asked.push("terminal"); },
       ask: async (_: string, a: { tool: string }) => { asked.push(a.tool); return { allow: true }; },
-      tell: () => undefined, step: (_: string, s: { kind: string; text: string }) => { if (s.kind === "ai") said.push(s.text); }, plan: () => undefined, cost: () => undefined,
+      answered: () => undefined, tell: () => undefined, step: (_: string, s: { kind: string; text: string }) => { if (s.kind === "ai") said.push(s.text); }, plan: () => undefined, cost: () => undefined,
     } as unknown as AcpDeps;
     const profile = { id: "a", label: "A", agent: "acp", command: `"${process.execPath}" "${agent}"`, runtime: { kind: "local" } };
     const r = await openAcpSession(deps, "c1", { taskId: "T1.Q1", token: "x", cwd: process.cwd(), env: {}, profile, permission: "auto", readOnlyDir: process.cwd(), addDirs: [], readDirs: [], prompt } as unknown as LaunchSpec, 1);

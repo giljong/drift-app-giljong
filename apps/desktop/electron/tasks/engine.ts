@@ -92,6 +92,8 @@ export type LaunchSpec = {
   /** Resume this CLI session; empty = new one. */
   sessionId: string;
   prompt: string;
+  /** The whole assignment, for an agent that turns out not to know the conversation any more. */
+  freshPrompt?: string;
   permission: TaskPolicy["permission"];
   /** Folders the session may use besides cwd. */
   addDirs: string[];
@@ -176,8 +178,8 @@ export type EngineDeps = {
   /** What this computer is short of, with that many AIs at work. */
   shortOf?: (running: number) => Promise<string | null>;
   /** Files to and from another computer an agent works on. */
-  push?: (t: Task, profile: AgentProfile) => Promise<{ ok: true; cwd: string } | { error: string }>;
-  pull?: (t: Task, profile: AgentProfile) => Promise<{ ok: true } | { error: string }>;
+  push?: (t: Task, profile: AgentProfile, copy?: TaskSession["copy"]) => Promise<{ ok: true; cwd: string; copy?: TaskSession["copy"] } | { error: string }>;
+  pull?: (t: Task, profile: AgentProfile, copy: NonNullable<TaskSession["copy"]>) => Promise<{ ok: true } | { error: string }>;
   /** Existing folder for a task's evidence and scratch files. */
   taskDir: (taskId: string) => string;
   freePort: () => Promise<number>;
@@ -407,7 +409,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!hasPending(t) || t.status === "paused" || t.status === "cancelled" || t.status === "queued") return;
     // Out of quota or handing over: the messages wait for whoever continues.
     if (t.hold || switching.has(t.id)) return;
+    // Being made ready, or put away: the session that opens next takes them along.
+    if (begun.has(t.id) || tidying.has(t.rootId)) return;
     if (t.session === "working" || t.session === "attention" || t.session === "starting") return;
+    // Stopped before its window opened: there is nobody yet to send it to.
+    if (t.session === "idle" && openings.has(t.id)) t.session = "closed";
     if (t.session === "idle") {
       const s = cur(t);
       const text = takePending(t);
@@ -486,14 +492,18 @@ export function createTaskEngine(deps: EngineDeps) {
   const mayUse = (p: AgentProfile): boolean => mayAutoUse(p, deps.traits?.(p).paid ?? false);
 
   /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
-  function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent } = {}): { profile: AgentProfile; why?: RouteReason[] } {
+  function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent; own?: AgentProfile } = {}): { profile: AgentProfile; why?: RouteReason[]; none?: true } {
     const all = settingsFor(deps.settings(), project);
     // Reviewers look at the folder on this computer.
     const here = all.profiles.filter((p) => !away(p));
     const settings = isQaRole(role) && here.length ? { ...all, profiles: here } : all;
     const asked = settings.profiles.find((p) => p.id === want.profileId);
     if (asked) return { profile: asked };
-    const fixed = profileFor(settings, role, want);
+    // `own` is the AI that asks: besides itself it only gets those the user lets Drift choose.
+    const may = (p: AgentProfile): boolean => mayUse(p) || p.id === want.own?.id;
+    const named = settings.roles[role] ?? settings.defaultProfileId;
+    let fixed = profileFor(settings, role, want);
+    if (want.own && fixed.id !== named && !may(fixed)) fixed = settings.profiles.find((p) => may(p) && (!want.agent || p.agent === want.agent)) ?? want.own;
     if (want.profileId !== AUTO_PROFILE && (settings.roles[role] ?? settings.defaultProfileId) !== AUTO_PROFILE) return { profile: fixed };
     const busy: Record<string, number> = {};
     for (const t of tasks.values()) {
@@ -510,7 +520,11 @@ export function createTaskEngine(deps: EngineDeps) {
       { ...need, role },
       { usable: (p) => deps.usable?.(p) ?? true, paid: (p) => deps.traits?.(p).paid ?? false, images: (p) => deps.traits?.(p).images, accounts, busy, history, now: now() }
     );
-    return best ?? { profile: fixed };
+    if (best) return best;
+    // Nobody is free or allowed. One that is only busy or out of quota can be waited for; one that was not allowed is never taken.
+    const pool = settings.profiles.filter((p) => may(p) && (!want.agent || p.agent === want.agent));
+    const next = pool.find((p) => deps.usable?.(p) ?? true) ?? pool[0] ?? want.own;
+    return next ? { profile: next } : { profile: fixed, none: true };
   }
   /** Written down so the user can see why an AI was chosen. */
   const logPick = (t: Task, p: { profile: AgentProfile; why?: RouteReason[] }): void => {
@@ -528,7 +542,14 @@ export function createTaskEngine(deps: EngineDeps) {
     for (const s of t.sessions) if (!s.sessionId && !s.dead) s.sessionId = deps.findSession?.(s, t.cwd, t.id) ?? "";
   }
 
-  async function openSession(t: Task, extra = ""): Promise<void> {
+  /** The opening under way, with the words it carries: a later one takes its place, and the words. */
+  const openings = new Map<string, { extra: string }>();
+
+  async function openSession(t: Task, words = ""): Promise<void> {
+    begun.delete(t.id);
+    const extra = [openings.get(t.id)?.extra, words].filter(Boolean).join("\n\n---\n\n");
+    const mine = { extra };
+    openings.set(t.id, mine);
     nameSessions(t);
     const profile = profileOf(t);
     const open = cur(t);
@@ -573,9 +594,10 @@ export function createTaskEngine(deps: EngineDeps) {
     heard.delete(cardId);
     log(t, "session:open", profile.label);
     /** Stopped, or given to another AI, while files or ports were being made ready. */
-    const over = (): boolean => cur(t)?.cardId !== cardId || t.session !== "starting";
+    const over = (): boolean => openings.get(t.id) !== mine || cur(t)?.cardId !== cardId || t.session !== "starting";
     const broken = (error: string): void => {
       clearTimer(`start:${t.id}`);
+      if (openings.get(t.id) === mine) openings.delete(t.id);
       t.session = "closed";
       launches.delete(cardId);
       log(t, "session:error", error);
@@ -587,18 +609,27 @@ export function createTaskEngine(deps: EngineDeps) {
       if (over()) return;
       if (back) return broken(back);
     }
+    // Also when an earlier try got the folder but its setup command failed.
+    if (owner.worktree && (unready.has(owner.id) || (owner.env?.setup && owner.env.setup.state !== "done"))) {
+      const made = await deps.prepare?.(owner)?.catch((err) => ({ error: String(err) }));
+      if (over()) return;
+      if (made && "error" in made) return broken(`env:${made.error}`);
+      unready.delete(owner.id);
+    }
     if (deps.ensureEnv) {
       await deps.ensureEnv(owner).catch((err) => log(t, "env:error", String(err)));
       if (over()) return;
     }
     if (away(profile) && deps.push) {
-      const sent = await deps.push(t, profile).catch((err) => ({ error: `place:failed ${String(err)}` }));
+      const sent = await deps.push(t, profile, cur(t)?.copy).catch((err) => ({ error: `place:failed ${String(err)}` }));
       if (over()) return;
       if ("error" in sent) return broken(sent.error);
       cur(t)!.placeCwd = sent.cwd;
+      if (sent.copy) cur(t)!.copy = sent.copy;
     }
-    fresh.delete(t.id);
+    openings.delete(t.id);
     prepareLaunch(t, profile, resume, prompt, cardId);
+    if (resume && prompt) launches.get(cardId)!.freshPrompt = [startPrompt(t), note, extra].filter(Boolean).join("\n\n---\n\n");
     if (prompt) {
       setTimer(`start:${t.id}`, START_TIMEOUT_MS, () => {
         if (t.session === "starting") onAttention(t, "start");
@@ -623,17 +654,16 @@ export function createTaskEngine(deps: EngineDeps) {
     }
   }
 
-  /** Tasks whose files have come back since their AI last did something. */
-  const fresh = new Set<string>();
+  /** Folders that are back but whose setup has not run yet. */
+  const unready = new Set<string>();
   /** What an AI on another computer changed. "" = it is all here. */
-  async function fetchBack(t: Task, profile = profileOf(t)): Promise<string> {
-    if (!away(profile) || !deps.pull || fresh.has(t.id)) return "";
-    const r = await deps.pull(t, profile).catch((err) => ({ error: `place:failed ${String(err)}` }));
+  async function fetchBack(t: Task, profile = profileOf(t), s = t.sessions.at(-1)): Promise<string> {
+    if (!s?.copy || !deps.pull) return "";
+    const r = await deps.pull(t, profile, s.copy).catch((err) => ({ error: `place:failed ${String(err)}` }));
     if ("error" in r) {
       log(t, "place:error", r.error);
       return r.error;
     }
-    fresh.add(t.id);
     return "";
   }
 
@@ -642,9 +672,9 @@ export function createTaskEngine(deps: EngineDeps) {
     const r = await deps.addWorktree(t.home ?? rootOf(t).projectDir, t.worktree!.branch);
     if ("error" in r) return `worktree: ${r.error}`;
     t.worktree = { path: r.path, branch: t.worktree!.branch };
+    unready.add(t.id);
     log(t, "folder:back");
-    const made = await deps.prepare?.(t);
-    return made && "error" in made ? `env:${made.error}` : "";
+    return "";
   }
 
   /** End the current session so that it can never act on this task again. */
@@ -753,7 +783,6 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (s.type === "working") {
       clearTimer(`turn:${t.id}`);
-      fresh.delete(t.id);
       if (t.session === "working") return;
       t.session = "working";
       markWorking(t);
@@ -936,12 +965,18 @@ export function createTaskEngine(deps: EngineDeps) {
     const fromLabel = profileOf(t).label;
     // Decided before anything is awaited: what the task was doing.
     const wasActive = ["running", "waiting", "failed", "blocked"].includes(t.status);
+    const wasPaused = t.status === "paused";
     const old = t.sessions.at(-1);
     const root = rootOf(t);
     try {
       // First of all: from here on the old session can neither write nor report.
       endSession(t);
-      const lost = old ? await fetchBack(t) : "";
+      const lost = old ? await fetchBack(t, profileOf(t), old) : "";
+      // Without the user nobody goes on from files that are known to be out of date.
+      if (lost && by === "policy") {
+        fail(t, lost);
+        return;
+      }
       const seen = ownSession(t, to);
       const [tail, place, snap] = await Promise.all([
         old ? deps.sessionTail?.(old).catch(() => "") : "",
@@ -977,7 +1012,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.status === "cancelled") return;
     if (isQaRole(t.role) && root.status !== "checking") return;
     if (t.status === "paused") {
-      resume(t.id);
+      // Paused meanwhile: the new AI starts when the user resumes.
+      if (wasPaused) resume(t.id);
       return;
     }
     // Finished, waiting for subtasks or being reviewed: the next message opens the new session.
@@ -1003,6 +1039,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!t || !to) return { error: "not_found" };
     if (t.status === "cancelled") return { error: "cancelled" };
     if (!(deps.usable?.(to) ?? true)) return { error: "not_usable" };
+    if (tidying.has(t.rootId)) return { error: "tidying" };
     // Before the first start it still gets a folder of its own.
     if (!usableFor(t)(to) && (t.sessions.length || isQaRole(t.role))) return { error: "needs_worktree" };
     if (switching.has(id)) return { error: "busy" };
@@ -1145,32 +1182,44 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.status !== "queued") return;
     // Each of these was said for this one start.
     for (const k of ["force", "overSlots", "first", "heldBy", "canSplit"] as const) delete t[k];
-    if (away(profileOf(t)) && !t.worktree) t.workspace = "worktree";
+    if (away(profileOf(t)) && !t.worktree) {
+      // A worktree holds the whole repository: more than the folder the user chose would go to the other computer.
+      if (deps.canSplit && !(await deps.canSplit(t.projectDir).catch(() => false))) {
+        if (t.status === "queued") fail(t, "place:not_root");
+        return;
+      }
+      if (t.status !== "queued") return;
+      t.workspace = "worktree";
+    }
     if (t.workspace === "worktree" && !t.worktree) {
       const branch = `drift/${t.id.toLowerCase().replace(/[^\w-]+/g, "-")}-${deps.newId().slice(0, 4)}`;
       const r = await deps.addWorktree(t.projectDir, branch);
-      if (t.status !== "queued") return;
       if ("error" in r) {
-        fail(t, `worktree: ${r.error}`);
+        if (t.status === "queued") fail(t, `worktree: ${r.error}`);
         return;
       }
+      // Written down also when the task was cancelled meanwhile: the folder is there and can be tidied.
       t.worktree = { path: r.path, branch };
       t.cwd = r.path;
       if (t.role === "lead") {
         t.home = t.projectDir;
         t.projectDir = r.path;
       }
+      if (t.status !== "queued") return touch(t);
     }
     const mine = Symbol();
     begun.set(t.id, mine);
     const made = t.worktree && !t.worktree.removed ? deps.prepare?.(t) : null;
-    if (!made) return begin(t);
+    if (!made) return begin(t, mine);
     move(t, "running", "preparing");
     void made.catch((err) => ({ error: String(err) })).then((r) => {
       // Paused, cancelled or started again meanwhile.
-      if (begun.get(t.id) !== mine || t.status !== "running" || t.session !== "none") return;
-      if ("error" in r) return fail(t, `env:${r.error}`);
-      return begin(t);
+      if (begun.get(t.id) !== mine || t.status !== "running" || live(t)) return;
+      if ("error" in r) {
+        begun.delete(t.id);
+        return fail(t, `env:${r.error}`);
+      }
+      return begin(t, mine);
     });
   }
 
@@ -1178,7 +1227,7 @@ export function createTaskEngine(deps: EngineDeps) {
   const begun = new Map<string, symbol>();
 
   /** Everything is in place: note how the files are now, and open the session. */
-  async function begin(t: Task): Promise<void> {
+  async function begin(t: Task, mine: symbol): Promise<void> {
     const at = t.status;
     if (t.role === "lead" && !t.baseline) {
       try {
@@ -1186,7 +1235,7 @@ export function createTaskEngine(deps: EngineDeps) {
       } catch (err) {
         log(t, "snapshot:error", String(err));
       }
-      if (t.status !== at) return;
+      if (t.status !== at || begun.get(t.id) !== mine) return;
     }
     // Known to be out of quota: a session would only be refused.
     const use = accountUse(accounts[accountKey(profileOf(t))], now());
@@ -1195,7 +1244,10 @@ export function createTaskEngine(deps: EngineDeps) {
         t.policy.handoff === "auto" && !t.sessions.length
           ? pickSuccessor(deps.settings(), profileOf(t), accounts, now(), usableFor(t))
           : undefined;
-      if (!next) return outOfReach(t, { kind: "limit", text: "", resetsAt: use.resetsAt });
+      if (!next) {
+        begun.delete(t.id);
+        return outOfReach(t, { kind: "limit", text: "", resetsAt: use.resetsAt });
+      }
       assign(t, next);
       log(t, "profile", next.label);
     }
@@ -1364,7 +1416,7 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     const role = qaRole(kind);
-    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, homeOf(root));
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, homeOf(root), { own: profileOf(root) });
     const id = old?.id ?? `${root.id}.Q${QA_KINDS.indexOf(kind) + 1}`;
     const dir = deps.taskDir(id);
     const goal = qaBrief(id, {
@@ -1546,11 +1598,13 @@ export function createTaskEngine(deps: EngineDeps) {
       const open = settings.profiles.filter((p) => mayUse(p) || p.id === t.profileId);
       const bad = parsed.items.find((i) => i.profileId && !open.some((p) => p.id === i.profileId));
       if (bad) return { error: `Unknown profile "${bad.profileId}". Use one of: ${open.map((p) => p.id).join(", ")}` };
+      const other = parsed.items.find((i) => !i.profileId && i.agent && !open.some((p) => p.agent === i.agent));
+      if (other) return { error: `The user has not allowed "${other.agent}" for work that Drift hands out. Leave the agent out, or use one of: ${[...new Set(open.map((p) => p.agent))].join(", ")}` };
       const ids = new Map<string, string>();
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
       for (const it of parsed.items) {
-        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, homeOf(t), { profileId: it.profileId, agent: it.agent });
+        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, homeOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) });
         const child = newTask(
           {
             id: ids.get(it.key)!,
@@ -1585,10 +1639,11 @@ export function createTaskEngine(deps: EngineDeps) {
       if (t.status !== "running" && t.status !== "waiting") return { error: `Cannot report now (task is ${t.status}).` };
       const r = parseReport(a, now());
       if ("error" in r) return r;
-      const lost = await fetchBack(t);
-      if (lost) return { error: `Not recorded: your files could not be copied back to the user's computer (${lost.slice(0, 300)}). Try once more; if it fails again, end your turn.` };
       const lang = missedLanguage(rootOf(t).goal, r.summary);
       if (lang && sendBack(`${t.id}:${t.sessions.length}`)) return { error: `Not recorded: the user reads this. Send the same report again in ${lang}.` };
+      const lost = await fetchBack(t);
+      if (taskByToken(token) !== t || !["running", "waiting"].includes(get(t.id)?.status ?? "")) return { error: "Not recorded: the user stopped this task meanwhile. End your turn." };
+      if (lost) return { error: `Not recorded: your files could not be copied back to the user's computer (${lost.slice(0, 300)}). Try once more; if it fails again, end your turn.` };
       return acceptReport(t, r);
     }
 
@@ -1936,6 +1991,7 @@ export function createTaskEngine(deps: EngineDeps) {
       WORK_KINDS.find((k) => k === input.kind) ??
       detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
     const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.cwd, { profileId: input.profileId });
+    if (pick.none) return { error: "no_auto_profile" };
     const t = newTask(
       {
         id: `T${++seq}`,
@@ -1963,6 +2019,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = []): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
+    if (tidying.has(t.rootId)) return { error: "tidying" };
     if (files.length) {
       const root = rootOf(t);
       root.attachments = [...(root.attachments ?? []), ...files];
@@ -2034,6 +2091,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (live(x)) x.session = "idle";
       clearTimer(`start:${x.id}`);
       clearTimer(`turn:${x.id}`);
+      begun.delete(x.id);
       const was = x.status;
       if (move(x, "paused", "user")) x.events.push({ at: now(), type: "paused:from", text: was });
     }
@@ -2091,6 +2149,8 @@ export function createTaskEngine(deps: EngineDeps) {
       // Servers and shells it started end with it. The conversation can still be reopened.
       const s = cur(x);
       markResting(x);
+      begun.delete(x.id);
+      openings.delete(x.id);
       if (s) dropApprovals(s.cardId);
       if (s && live(x)) {
         x.session = "closed";
@@ -2133,6 +2193,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function retry(id: string): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
+    if (tidying.has(t.rootId)) return { error: "tidying" };
     if (isQaRole(t.role)) return recheck(t.rootId);
     if (!["failed", "blocked", "cancelled"].includes(t.status)) return { error: "not_failed" };
     const parent = t.parentId ? get(t.parentId) : undefined;
@@ -2157,6 +2218,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const root = get(id);
     if (!root || root.role !== "lead") return { error: "not_found" };
     if (!root.report) return { error: "no_report" };
+    if (tidying.has(id)) return { error: "tidying" };
     if (root.status !== "waiting" && root.status !== "done") return { error: "busy" };
     for (const k of QA_KINDS) {
       const q = qaTask(root, k);
@@ -2202,12 +2264,23 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** Puts away the folders a finished task worked in. Branches, conversations and records stay. */
-  async function tidy(id: string): Promise<Result> {
+  const tidying = new Map<string, Promise<Result>>();
+  /** Until it is through, nothing of the task starts again. Asked twice, it runs once. */
+  function tidy(id: string): Promise<Result> {
+    const under = tidying.get(id);
+    if (under) return under;
+    // Set before the first step, so that nothing slips in between.
+    const p = Promise.resolve().then(() => tidyAll(id)).finally(() => tidying.delete(id));
+    tidying.set(id, p);
+    return p;
+  }
+
+  async function tidyAll(id: string): Promise<Result> {
     const root = get(id);
     if (!root || root.role !== "lead" || !deps.tidy) return { error: "not_found" };
     if (!isFinished(root.status)) return { error: "not_finished" };
     const list = family(id).filter((x) => x.worktree && !x.worktree.removed);
-    if (!list.length) return { error: "no_worktree" };
+    if (!list.length) return family(id).some((x) => x.worktree) ? { ok: true } : { error: "no_worktree" };
     // Subtasks first: when one of them holds unsaved work, the whole stays usable.
     for (const x of list.reverse()) {
       const s = cur(x);
@@ -2364,6 +2437,7 @@ export function createTaskEngine(deps: EngineDeps) {
     dropApprovals,
     archive,
     tidy,
+    isTidying: (rootId: string): boolean => tidying.has(rootId),
     setEnv,
     log: (id: string, type: string, text?: string): void => { const t = get(id); if (t) log(t, type, text); },
     setPreview,

@@ -251,6 +251,20 @@ describe("승인 요청", () => {
     expect(r.texts).toEqual(["no", "no"]);
   });
 
+  it("승인을 기다릴 때 Ctrl+C는 질문이 아니라 차례를 끝낸다", async () => {
+    const r = run("승인", "", {}, () => new Promise(() => undefined));
+    await r.wait(() => r.permissions.length === 1);
+    r.write("\x03");
+    await r.idle();
+    expect(r.texts).toEqual(["취소 수신 cancelled"]);
+  });
+
+  it("이어받지 못하면 새 세션에 전체 지시를 보낸다", async () => {
+    const r = run("이어서", "", { sessionId: "옛 세션", freshPrompt: "시작" });
+    await r.idle();
+    expect(r.texts.join(" ")).toContain("첫");
+  });
+
   it("읽기 전용이면 쓰기 승인을 제공하지 않고 잘못된 답도 허용하지 않는다", async () => {
     const r = run("쓰기", "", { readOnly: true }, async () => ({ optionId: "yes" }));
     await r.idle();

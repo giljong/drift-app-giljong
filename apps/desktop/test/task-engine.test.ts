@@ -185,6 +185,75 @@ describe("a task with an environment of its own", () => {
     expect(h.w.opened).toHaveLength(0);
     expect(ended).toEqual([a]);
   });
+  it("keeps what is said while the folder is made ready, and opens one session with it", async () => {
+    let done!: (r: { ok: true }) => void;
+    let shot!: () => void;
+    const h = world({ deps: { prepare: () => new Promise((r) => { done = r; }), snapshot: () => new Promise((r) => { shot = () => r({ git: true, head: "h", files: {} } as never); }) } });
+    const a = await h.start("first", tree);
+    h.e.instruct(a, "and one more thing");
+    await h.settle();
+    expect(h.w.opened).toHaveLength(0);
+    done({ ok: true });
+    await h.settle();
+    h.e.instruct(a, "a last thing");
+    await h.settle();
+    expect(h.w.opened).toHaveLength(0);
+    shot();
+    await h.settle();
+    expect(h.w.opened).toHaveLength(1);
+    expect(h.w.prompts[a]![0]).toMatch(/and one more thing[\s\S]*a last thing/);
+  });
+  it("fails once when no folder can be made, and does not try again by itself", async () => {
+    let n = 0;
+    const h = world({ deps: { addWorktree: async () => (n++, { error: "not a git repository" }) } });
+    const a = await h.start("first", tree);
+    await h.settle(60_000);
+    expect(h.t(a)).toMatchObject({ status: "failed", statusReason: "worktree: not a git repository" });
+    expect(n).toBe(1);
+  });
+  it("remembers a folder that was made while the task was cancelled", async () => {
+    let made!: (r: { path: string }) => void;
+    const h = world({ deps: { addWorktree: () => new Promise((r) => { made = r; }) } });
+    const a = await h.start("first", tree);
+    h.e.cancel(a);
+    made({ path: "/wt/x" });
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "cancelled", worktree: { path: "/wt/x" } });
+    expect(h.w.opened).toHaveLength(0);
+  });
+  it("runs the setup again when it failed in a folder that was made anew", async () => {
+    const answers: Array<{ ok: true } | { error: string }> = [{ ok: true }, { error: "setup_failed" }, { ok: true }];
+    let n = 0;
+    const h = world({ deps: { tidy: async () => ({ ok: true }), prepare: async () => answers[n++]! } });
+    const a = await h.start("first", tree);
+    await h.work(a);
+    h.e.cancel(a);
+    await h.e.tidy(a);
+    h.e.retry(a);
+    await h.settle();
+    expect(h.t(a)).toMatchObject({ status: "failed", statusReason: "env:setup_failed" });
+    h.e.retry(a);
+    await h.settle();
+    expect(n).toBe(3);
+    expect(h.t(a).status).toBe("running");
+  });
+  it("starts nothing while a folder is put away, and does that once", async () => {
+    let done!: (r: { ok: true }) => void;
+    let n = 0;
+    const h = world({ deps: { tidy: () => new Promise((r) => { n++; done = r; }) } });
+    const a = await h.start("first", tree);
+    await h.work(a);
+    h.e.cancel(a);
+    const one = h.e.tidy(a);
+    const two = h.e.tidy(a);
+    await h.settle();
+    expect(h.e.retry(a)).toEqual({ error: "tidying" });
+    expect(h.e.instruct(a, "go on")).toEqual({ error: "tidying" });
+    done({ ok: true });
+    expect([await one, await two, n]).toEqual([{ ok: true }, { ok: true }, 1]);
+    expect(h.t(a).worktree!.removed).toBe(true);
+    expect(h.e.retry(a)).toEqual({ ok: true });
+  });
   it("waits while the computer is short, starts by itself later, and lets the user insist", async () => {
     let short: string | null = "memory";
     const h = world({ deps: { shortOf: async (n) => (n ? short : null) } });
@@ -230,7 +299,8 @@ describe("an AI on another computer", () => {
     return {
       log, o,
       deps: {
-        push: async () => (log.push("push"), o.push ? { error: o.push } : { ok: true as const, cwd: "/there" }),
+        canSplit: async () => true,
+        push: async () => (log.push("push"), o.push ? { error: o.push } : { ok: true as const, cwd: "/there", copy: { hostId: "h", dir: "d" } }),
         pull: async () => (log.push("pull"), o.pull ? { error: o.pull } : { ok: true as const }),
       },
     };
@@ -260,6 +330,46 @@ describe("an AI on another computer", () => {
     const a = await h.start("far work");
     expect(h.t(a)).toMatchObject({ status: "failed", statusReason: "place:unreachable" });
     expect(h.w.opened).toHaveLength(0);
+  });
+  it("sends no more than the folder the user chose", async () => {
+    const c = carry();
+    const h = world({ settings, deps: { ...c.deps, canSplit: async () => false } });
+    expect(h.t(await h.start("far work"))).toMatchObject({ status: "failed", statusReason: "place:not_root" });
+    expect(c.log).toEqual([]);
+  });
+  it("looks again at a second report, and records none of a task that was stopped meanwhile", async () => {
+    const c = carry();
+    const h = world({ settings, deps: c.deps });
+    const a = await h.start("먼 곳의 일");
+    await h.work(a);
+    expect(await h.report(a, { summary: "all done in English only" })).toHaveProperty("error");
+    c.o.pull = "place:both_changed";
+    expect(await h.report(a)).toHaveProperty("error");
+    c.o.pull = "";
+    let open!: () => void;
+    const slow = new Promise<void>((r) => { open = r; });
+    const h2 = world({ settings, deps: { ...c.deps, pull: async () => { await slow; return { ok: true as const }; } } });
+    const b = await h2.start("far work");
+    await h2.work(b);
+    const late = h2.report(b);
+    await h2.settle();
+    h2.e.cancel(b);
+    open();
+    expect(await late).toHaveProperty("error");
+    expect(h2.t(b).report).toBeUndefined();
+  });
+  it("opens once when it is paused and resumed while the files are on their way", async () => {
+    const gates: Array<() => void> = [];
+    const h = world({ settings, deps: { ...carry().deps, push: () => new Promise((r) => { gates.push(() => r({ ok: true, cwd: "/there" })); }) } });
+    const a = await h.start("far work");
+    h.e.pause(a);
+    h.e.resume(a);
+    await h.settle();
+    for (const go of gates) go();
+    await h.settle();
+    expect(gates).toHaveLength(2);
+    expect(h.w.opened).toHaveLength(1);
+    expect(h.w.prompts[a]![0]).toContain("far work");
   });
   it("takes over only a task with a folder of its own", async () => {
     const h = world({ settings: { ...settings, defaultProfileId: "claude" }, deps: carry().deps });
@@ -295,6 +405,16 @@ describe("automatic choice", () => {
     const own = await h.start("오타 수정", { profileId: "opus" });
     expect(h.t(own).profileId).toBe("opus");
     expect(h.t(own).events.some((e) => e.type === "route")).toBe(false);
+  });
+  it("gives work to nobody the user has not allowed, also when an AI asks for it by its kind", async () => {
+    const oc = { id: "oc", agent: "opencode", runtime: local };
+    const h = world({ settings: { profiles: [settings.profiles[0], oc] } });
+    const a = await h.start("x");
+    await h.work(a);
+    expect(await h.call(a, "task_delegate", { tasks: [{ goal: "g", done_criteria: ["d"], agent: "opencode" }] })).toHaveProperty("error");
+    expect(h.e.create({ goal: "x", cwd: "/q", profileId: "auto" })).toMatchObject({ ok: true });
+    const none = world({ settings: { profiles: ["claude", "codex", "gemini", "cursor", "opencode"].map((agent) => ({ id: agent, agent, runtime: local, auto: false })) } });
+    expect(none.e.create({ goal: "x", cwd: "/p", profileId: "auto" })).toEqual({ error: "no_auto_profile" });
   });
   it("leaves an ACP agent out until the user allows it", async () => {
     const oc = { id: "oc", agent: "opencode", runtime: local, strength: "strong" };

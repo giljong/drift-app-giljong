@@ -22,7 +22,7 @@ export type ServerPhase = "off" | "starting" | "on" | "failed" | "stopped";
 export type TaskEnv = {
   /** The task's own; used again as long as it is free. */
   port: number;
-  setup?: { state: "running" | "done" | "failed"; at: number; ms?: number; code?: number | null; tail?: string };
+  setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string };
   copied?: string[];
   server?: { phase: ServerPhase; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string };
 };
@@ -74,6 +74,13 @@ export function normalizeEnvConfig(raw: unknown): EnvConfig | undefined {
   if (r.keepServer === true) out.keepServer = true;
   return Object.keys(out).length ? out : undefined;
 }
+
+/**
+ * What an AI session gets of them. Its login, its service and how its program starts come from the
+ * profile only: otherwise a key meant for the app under development would quietly pay for the AI.
+ */
+const AGENT_OWN_RE = /^(CLAUDE|CODEX|ANTHROPIC|OPENAI|OPENCODE|GEMINI|GOOGLE|CURSOR|COPILOT|QWEN|KIMI|GOOSE|AWS|XDG|NODE_OPTIONS$|BASH_ENV$|ENV$|ZDOTDIR$|GIT_)/i;
+export const agentVars = (vars: Record<string, string>): Record<string, string> => Object.fromEntries(Object.entries(vars).filter(([k]) => !AGENT_OWN_RE.test(k)));
 
 /** A host name of its own per task, so that cookies and storage of two tasks do not mix. */
 export function taskUrl(id: string, port: number): string {

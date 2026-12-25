@@ -121,6 +121,11 @@ describe("setup", () => {
     writeFileSync(path.join(source, "conf", "k"), "k");
     symlinkSync(path.join(base, "outdir"), path.join(cwd, "conf"));
 
+    // Fine at home, but from the work folder it would lead outside.
+    writeFileSync(path.join(base, "outdir", "sample"), "outside");
+    writeFileSync(path.join(source, "conf", "sample"), "s");
+    symlinkSync("../conf/sample", path.join(source, "lib", "viaconf"));
+
     const copy = [".env", ".env.local", "lib", "linked", "linked/x", "conf", "conf/k", "missing"];
     expect(await runner.prepare("T1", { cwd, source, cfg: { copy } })).toEqual({ ok: true });
     expect(store.get("T1")?.copied).toEqual([".env.local", "lib"]);
@@ -129,6 +134,7 @@ describe("setup", () => {
     expect(readlinkSync(path.join(cwd, "lib", "in"))).toBe("deep/a.txt");
     expect(realpathSync(path.join(cwd, "lib", "abs"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
     expect(existsSync(path.join(cwd, "lib", "out"))).toBe(false);
+    expect(() => lstatSync(path.join(cwd, "lib", "viaconf"))).toThrow();
     expect(() => lstatSync(path.join(cwd, "linked"))).toThrow();
     expect(existsSync(path.join(base, "outdir", "k"))).toBe(false);
   });
@@ -155,6 +161,26 @@ describe("setup", () => {
     expect(runner.log("T1")).toContain("API_TOKEN=[hidden] [hidden]");
     expect(runner.log("T1")).not.toMatch(/abc123|hunter22/);
     expect(runner.log("T1").length).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("starts nothing any more when it was stopped before the command began", async () => {
+    const { runner, store, cwd, source } = setup({ T1: { port: 0 } });
+    const p = runner.prepare("T1", { cwd, source, cfg: { setup: "touch made" } });
+    await runner.stop("T1");
+    expect(await p).toEqual({ error: "stopped" });
+    expect(existsSync(path.join(cwd, "made"))).toBe(false);
+    expect(store.get("T1")!.setup?.state).not.toBe("done");
+  });
+
+  it.skipIf(!posix)("ends a setup command that a crash left running", async () => {
+    const a = setup({ T1: { port: 0 } });
+    void a.runner.prepare("T1", { cwd: a.cwd, source: a.source, cfg: { setup: "sleep 30" } });
+    await until(() => Boolean(a.store.get("T1")!.setup?.startMark));
+    const left = structuredClone(a.store.get("T1")!);
+    const b = setup({ T1: left });
+    await b.runner.recover(["T1"]);
+    await until(() => !isAlive(left.setup!.pid!), 2000);
+    expect(b.store.get("T1")!.setup).toMatchObject({ state: "failed" });
   });
 
   it("stops a command that takes longer than ten minutes", async () => {
@@ -202,6 +228,21 @@ describe("server", () => {
     expect(portOf(url)).not.toBe(store.get("T1")!.port);
     expect(await fetchPort(portOf(url))).toBe("ok");
   });
+
+  it.skipIf(!posix)("does not take another program's page for the task's own", async () => {
+    const { runner, store, cwd, script, clock } = setup({ T1: { port: 0 } });
+    const port = await runner.ensurePort("T1");
+    // Waits for the command to be running, then opens the port from another folder.
+    const other = spawn(process.execPath, ["-e", `setTimeout(() => { ${serve(String(port))} }, 1500)`], { cwd: "/", stdio: "ignore" });
+    undo.push(() => other.kill("SIGKILL"));
+    const p = runner.startServer("T1", { cwd, cfg: { dev: script("idle.js", "setTimeout(() => {}, 60000);") } });
+    await until(async () => fetchPort(port).then(() => true, () => false));
+    await new Promise((r) => setTimeout(r, 1200));
+    expect(store.get("T1")!.server!.phase).toBe("starting");
+    clock.ahead = 120_000;
+    expect(await p).toEqual({ error: "port_taken" });
+    expect(isAlive(other.pid!)).toBe(true);
+  }, 15_000);
 
   it("can be stopped while it starts", async () => {
     const { runner, store, cwd, script } = setup();
