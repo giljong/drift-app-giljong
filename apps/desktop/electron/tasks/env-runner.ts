@@ -7,6 +7,7 @@
  * a shell or npm may be gone while the server it started still holds the port.
  */
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { constants, existsSync } from "node:fs";
 import { cp, lstat, mkdir, readlink, realpath, rm, symlink } from "node:fs/promises";
 import net from "node:net";
@@ -26,6 +27,8 @@ export type EnvRunnerDeps = {
   dataDir: (id: string) => string;
   /** Ports other tasks have. */
   takenPorts: () => number[];
+  /** What was set is on the disk when this returns. */
+  saveNow?: () => void;
   now?: () => number;
 };
 
@@ -37,6 +40,8 @@ const COMMAND_MS = 10 * 60_000;
 const OPEN_MS = 60_000;
 const TERM_MS = 3000;
 const KILL_MS = 2000;
+/** How often a server that runs is asked whether it still answers. */
+const LOOK_MS = 2000;
 /** Another port than $PORT counts only after this long: an API often opens before the page does. */
 const OTHER_PORT_MS = 2000;
 const MAX_LOG = 64 * 1024;
@@ -154,13 +159,34 @@ const groupMembers = async (pgid: number): Promise<number[]> =>
 const groupListeners = async (pgid: number): Promise<Map<number, number[]>> =>
   WIN ? new Map() : parseListeners(await ask("lsof", ["-nP", "-a", "-g", String(pgid), "-iTCP", "-sTCP:LISTEN", "-Fpn"]));
 
+/** In the environment of everything that one command starts, also of what leaves its group. */
+const RUN_VAR = "DRIFT_RUN";
+/** Whether a process comes from this run; null when the system does not show its environment. */
+async function comesFrom(pid: number, run: string): Promise<boolean | null> {
+  const line = await ask("ps", ["eww", "-o", "command=", "-p", String(pid)]);
+  return line.includes(`${RUN_VAR}=${run}`) ? true : /\sPATH=/.test(line) ? false : null;
+}
+/** Everything alive that comes from this run, with its group. macOS hides the environment of its own shells. */
+async function ofRun(run: string): Promise<Array<{ pid: number; pgid: number }>> {
+  if (WIN || !run) return [];
+  return (await ask("ps", ["axeww", "-o", "pid=,pgid=,command="])).split("\n").filter((l) => l.includes(`${RUN_VAR}=${run}`)).map((l) => l.trim().split(/\s+/, 2).map(Number)).map(([pid, pgid]) => ({ pid: pid!, pgid: pgid! }));
+}
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** Programs that open a port for a container: theirs is not the task's group, nor its folder. */
 const CARRIER_RE = /docker|vpnkit|orbstack|colima|lima|podman|rancher|gvproxy|containerd/i;
 
 /** Another program got the port first: its page is not the task's. Unknown counts as the task's own. */
 const bornAt = (mark: string | undefined): number => (mark ? Date.parse(`${mark} UTC`) : NaN);
 
-async function isForeign(port: number, pgid: number, cwd: string): Promise<boolean> {
+async function isForeign(port: number, pgid: number, cwd: string, run: string): Promise<boolean> {
   if (WIN) return false;
   const pids = [...(parseListeners(await ask("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"]))).keys()];
   if (!pids.length) return false;
@@ -168,6 +194,9 @@ async function isForeign(port: number, pgid: number, cwd: string): Promise<boole
   const dir = await realpath(cwd).catch(() => cwd);
   for (const pid of pids) {
     if (own.has(pid)) return false;
+    const ours = await comesFrom(pid, run);
+    if (ours) return false;
+    if (ours === false && !CARRIER_RE.test(await ask("ps", ["-o", "comm=", "-p", String(pid)]))) continue;
     // One that left the group (a build daemon's server) still works in the task's folder.
     const at = /^n(.+)$/m.exec(await ask("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]))?.[1];
     // One that was there before the task's own command is another program in the same folder.
@@ -206,6 +235,9 @@ const isFree = async (port: number): Promise<boolean> => !(await opens(port)) &&
 
 /* ---------- copies ---------- */
 
+/** Git's own data, by whatever name one gets there. */
+const holdsGit = (root: string, file: string): boolean => path.relative(root, file).split(path.sep).some((x) => /^\.git$/i.test(x));
+
 const statOf = (file: string) => lstat(file).catch(() => null);
 
 /**
@@ -217,10 +249,12 @@ async function copyEntry(source: string, cwd: string, rel: string, check: () => 
   const dst = path.join(cwd, rel);
   if (!(await statOf(src)) || within(src, cwd)) return false;
   // A linked folder on the way may lead outside on either side.
-  if (!within(source, await realpath(path.dirname(src)))) return false;
+  const from = await realpath(path.dirname(src));
+  if (!within(source, from) || holdsGit(source, from)) return false;
   let parent = path.dirname(dst);
   while (!(await statOf(parent))) parent = path.dirname(parent);
-  if (!within(cwd, await realpath(parent))) return false;
+  const into = await realpath(parent);
+  if (!within(cwd, into) || holdsGit(cwd, into)) return false;
 
   let made = false;
   const wanted = async (from: string, to: string): Promise<boolean> => {
@@ -232,13 +266,13 @@ async function copyEntry(source: string, cwd: string, rel: string, check: () => 
       const link = await readlink(from);
       // Also of a dangling link: where it aims decides.
       const real = leadsTo(from);
-      if (!real || !within(source, real)) return false;
+      if (!real || !within(source, real) || holdsGit(source, real)) return false;
       await mkdir(path.dirname(to), { recursive: true });
       // An absolute link would lead back into the original folder.
       const aimed = path.isAbsolute(link) ? path.relative(path.dirname(from), real) || "." : link;
       // The same words may lead elsewhere from here: a folder on the way can be a link in the new folder.
       const there = leadsTo(aimed, path.dirname(to));
-      if (!there || !within(cwd, there)) return false;
+      if (!there || !within(cwd, there) || holdsGit(cwd, there)) return false;
       await symlink(aimed, to);
       made = true;
       return false;
@@ -261,6 +295,10 @@ async function copyEntry(source: string, cwd: string, rel: string, check: () => 
 type Run = {
   id: string;
   kind: "server" | "command";
+  /** Its name in the environment (RUN_VAR). */
+  mark: string;
+  /** Ports it answers on. */
+  ports: Set<number>;
   pid: number;
   child: ChildProcess;
   /** The shell ended; others of its group may still be there. */
@@ -317,12 +355,23 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         await endGroup(run.pid, () => alive(run));
       }
     }
+    // One that left the group and still holds the task's port: the next server could not start.
+    for (const port of WIN ? [] : run.ports) {
+      for (const pid of parseListeners(await ask("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"])).keys()) {
+        if (!(await comesFrom(pid, run.mark))) continue;
+        for (const [signal, ms] of [["SIGTERM", TERM_MS], ["SIGKILL", KILL_MS]] as const) {
+          if (!isAlive(pid)) break;
+          try { process.kill(pid, signal); } catch { break; }
+          for (const until = performance.now() + ms; isAlive(pid) && performance.now() < until; ) await sleep(20);
+        }
+      }
+    }
     // The last lines may still be on their way. A daemon that left the group can hold the pipe open.
     await Promise.race([run.closed, sleep(300)]);
     runs.delete(run);
   }
 
-  async function run(id: string, kind: Run["kind"], text: string, cwd: string, cfg: EnvConfig | undefined, over: () => boolean = () => false): Promise<Run> {
+  async function run(id: string, kind: Run["kind"], text: string, cwd: string, cfg: EnvConfig | undefined, mark: string, over: () => boolean = () => false): Promise<Run> {
     const port = await ensurePort(id);
     const data = deps.dataDir(id);
     await mkdir(data, { recursive: true });
@@ -335,7 +384,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     const env: Record<string, string | undefined> = { ...deps.shellEnv() };
     // With CI set, dev servers and installers behave as on a build machine.
     delete env.CI;
-    Object.assign(env, vars);
+    Object.assign(env, vars, { [RUN_VAR]: mark });
     const shell = !WIN && env.SHELL && path.isAbsolute(env.SHELL) && existsSync(env.SHELL) ? env.SHELL : true;
     log.note(`$ ${text}`);
     const from = log.end;
@@ -361,7 +410,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       s.on("error", () => undefined);
     }
     const r: Run = {
-      id, kind, pid: child.pid, child, exited: false, over: false, code: null, from,
+      id, kind, mark, ports: new Set(kind === "server" ? [port] : []), pid: child.pid, child, exited: false, over: false, code: null, from,
       closed: new Promise((resolve) => child.once("close", () => resolve())),
       exit: new Promise((resolve) => child.once("exit", (code) => {
         r.exited = true;
@@ -441,12 +490,14 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       }
       check();
       if (!p.cfg.setup) return { ok: true };
-      patch(id, { setup: { state: "running", at } });
-      const r = await run(id, "command", p.cfg.setup, p.cwd, p.cfg, cancelled);
-      // After a crash of the app this tells whose process it is.
-      patch(id, { setup: { state: "running", at, pid: r.pid } });
+      const mark = randomUUID();
+      // Written down before it starts: after a crash of the app this tells whose process it is.
+      patch(id, { setup: { state: "running", at, run: mark } });
+      deps.saveNow?.();
+      const r = await run(id, "command", p.cfg.setup, p.cwd, p.cfg, mark, cancelled);
+      patch(id, { setup: { state: "running", at, run: mark, pid: r.pid } });
       let over = false;
-      void identify(r.pid).then((who) => { if (who && !over) patch(id, { setup: { state: "running", at, pid: r.pid, startMark: who.mark } }); });
+      void identify(r.pid).then((who) => { if (who && !over) patch(id, { setup: { state: "running", at, run: mark, pid: r.pid, startMark: who.mark } }); });
       const error = await finish(r, cancelled).finally(() => { over = true; });
       if (error) return fail(error === "stopped" ? error : `setup_${error}`, r.from, r.code);
       patch(id, { setup: { state: "done", at, ms: now() - at, code: r.code, tail: slot.log.tail(r.from) } });
@@ -470,7 +521,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       if (s.stop) return { error: "stopped" };
       if (!alive(r) || (r.exited && r.code !== 0)) return { error: "server_exited" };
       if (open && performance.now() - asked > 500) {
-        foreign = await isForeign(port, r.pid, cwd);
+        foreign = await isForeign(port, r.pid, cwd, r.mark);
         asked = performance.now();
         if (s.stop) return { error: "stopped" };
         if (!foreign) return { port };
@@ -504,7 +555,18 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
 
   /** Returns when the server is gone or no longer answers without its shell. */
   async function watch(s: Server, r: Run, port: number): Promise<void> {
-    await Promise.race([r.exit, s.stopped]);
+    const { url } = deps.get(r.id)?.server ?? {};
+    // The shell or a watcher goes on while nobody answers any more: said, until it is back.
+    for (let misses = 0; !s.stop && !r.exited; ) {
+      await Promise.race([sleep(LOOK_MS), r.exit, s.stopped]);
+      if (s.stop || r.exited) break;
+      const open = await opens(port);
+      misses = open ? 0 : misses + 1;
+      if (s.stop || r.exited) break;
+      const phase = deps.get(r.id)?.server?.phase;
+      if (misses === 2 && phase === "on") patchServer(r.id, { phase: "starting", url: undefined });
+      else if (open && phase === "starting") patchServer(r.id, { phase: "on", url });
+    }
     if (!s.stop && alive(r)) await adopt(r);
     for (let misses = 0; !s.stop && alive(r) && misses < 3; ) {
       misses = (await opens(port)) ? 0 : misses + 1;
@@ -525,15 +587,19 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       await recoverOne(id);
       await ensurePort(id);
       if (s.stop) return { error: "stopped" };
-      patch(id, { server: { phase: "starting", startedAt: now() } });
-      r = await run(id, "server", p.cfg.dev, p.cwd, p.cfg, () => s.stop);
+      const name = randomUUID();
+      patch(id, { server: { phase: "starting", startedAt: now(), run: name } });
+      deps.saveNow?.();
+      r = await run(id, "server", p.cfg.dev, p.cwd, p.cfg, name, () => s.stop);
       patchServer(id, { pid: r.pid });
       const mark = (await identify(r.pid))?.mark;
       if (mark) patchServer(id, { startMark: mark });
+      deps.saveNow?.();
       const port = deps.get(id)?.port ?? reserved.get(id)!;
       const opened = s.stop ? { error: "stopped" } : await waitOpen(s, r, port, p.cwd);
       if ("port" in opened) {
         const url = taskUrl(id, opened.port);
+        r.ports.add(opened.port);
         patchServer(id, { phase: "on", url });
         answer({ ok: true, url });
         await watch(s, r, opened.port);
@@ -546,7 +612,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         server: {
           ...deps.get(id)?.server,
           phase: s.stop || ("port" in opened && r.code === 0) ? "stopped" : "failed",
-          pid: undefined, startMark: undefined, url: undefined,
+          pid: undefined, startMark: undefined, run: undefined, url: undefined,
           code: byItself ? r.code : null,
           tail: log.tail(r.from),
           error: s.stop || ("port" in opened && r.code === 0) ? undefined : "error" in opened ? opened.error : "server_exited",
@@ -557,7 +623,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       if (r) await end(r);
       if (!s.stop) log.note(errorText(err));
       leave();
-      patchServer(id, { phase: s.stop ? "stopped" : "failed", error: s.stop ? undefined : errorText(err).slice(0, 200), pid: undefined, startMark: undefined, tail: log.tail(start) });
+      patchServer(id, { phase: s.stop ? "stopped" : "failed", error: s.stop ? undefined : errorText(err).slice(0, 200), pid: undefined, startMark: undefined, run: undefined, tail: log.tail(start) });
       return { error: s.stop ? "stopped" : errorText(err) };
     }
   }
@@ -601,30 +667,31 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     if (!p) recovering.set(id, (p = doRecover(id).finally(() => recovering.delete(id))));
     return p;
   }
-  async function endLeft(x: { pid?: number; startMark?: string }, at?: number): Promise<void> {
-    if (!x.pid) return;
-    const [who, me] = await Promise.all([identify(x.pid), identify(process.pid)]);
-    // Without its mark (the app ended in that moment): one that leads its own group and began just then.
-    const same = who && (x.startMark ? who.mark === x.startMark : who.pgid === x.pid && at !== undefined && Math.abs(bornAt(who.mark) - at) < 5000);
-    if (who && same && who.pgid !== me?.pgid) await endGroup(who.pgid, () => signalGroup(who.pgid, 0));
+  async function endLeft(id: string, x: { pid?: number; startMark?: string; run?: string }): Promise<void> {
+    const [who, me, marked] = await Promise.all([x.pid ? identify(x.pid) : null, identify(process.pid), ofRun(x.run ?? "")]);
+    const groups = new Set(marked.map((m) => m.pgid));
+    if (who && x.startMark && who.mark === x.startMark) groups.add(who.pgid);
+    for (const g of groups) if (g !== me?.pgid) await endGroup(g, () => signalGroup(g, 0));
+    // Only its number is known, and that may be anybody's by now.
+    if (who && !x.startMark && !groups.has(who.pgid) && who.pgid === x.pid) slotOf(id).log.note(`[drift] a process of the last session may still run (pid ${x.pid}); it was not ended`);
   }
   async function doRecover(id: string): Promise<void> {
     const env = deps.get(id);
     if (!env) return;
     if (env.setup?.state === "running" && !slots.get(id)?.prep) {
-      await endLeft(env.setup, env.setup.at);
-      patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped", pid: undefined, startMark: undefined } });
+      await endLeft(id, env.setup);
+      patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped", pid: undefined, startMark: undefined, run: undefined } });
     }
     if (env.cleaning && !slots.get(id)?.closing) {
-      await endLeft(env.cleaning, env.cleaning.at);
+      await endLeft(id, env.cleaning);
       patch(id, { cleaning: undefined });
     }
     const sv = env.server;
     if (!sv || (sv.phase !== "on" && sv.phase !== "starting") || serving(id)) return;
-    await endLeft(sv, sv.startedAt);
+    await endLeft(id, sv);
     // Somebody else's by now.
     if (deps.get(id)?.server?.pid !== sv.pid) return;
-    patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, url: undefined });
+    patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, run: undefined, url: undefined });
   }
 
   /* ----- clean-up ----- */
@@ -633,7 +700,9 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     const dir = deps.dataDir(id);
     // Only what dataDir names, and never a folder that holds more than this task's data.
     const holds = [os.homedir(), cwd, process.cwd()].some((d) => within(path.resolve(dir), path.resolve(d)));
-    if (!id || !path.isAbsolute(dir) || holds) return { error: "data_dir_refused" };
+    // Nor through a link: what it leads to belongs to somebody else.
+    const linked = Boolean((await statOf(path.dirname(dir)))?.isSymbolicLink());
+    if (!id || !path.isAbsolute(dir) || holds || linked) return { error: "data_dir_refused" };
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     return { ok: true };
   }
@@ -644,8 +713,12 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       await Promise.all([stopServer(id), slot.prep]);
       const cfg = normalizeEnvConfig(p.cfg);
       if (cfg?.cleanup && existsSync(p.cwd)) {
-        const r = await run(id, "command", cfg.cleanup, p.cwd, cfg);
-        patch(id, { cleaning: { pid: r.pid, at: now() } });
+        const [mark, at] = [randomUUID(), now()];
+        patch(id, { cleaning: { at, run: mark } });
+        deps.saveNow?.();
+        const r = await run(id, "command", cfg.cleanup, p.cwd, cfg, mark);
+        patch(id, { cleaning: { pid: r.pid, at, run: mark } });
+        void identify(r.pid).then((who) => { if (who && deps.get(id)?.cleaning?.run === mark) patch(id, { cleaning: { pid: r.pid, at, run: mark, startMark: who.mark } }); });
         const error = await finish(r, () => disposed);
         patch(id, { cleaning: undefined });
         // The data stays, so that the command can be tried again.

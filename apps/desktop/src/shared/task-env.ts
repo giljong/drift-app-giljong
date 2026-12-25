@@ -22,12 +22,12 @@ export type ServerPhase = "off" | "starting" | "on" | "failed" | "stopped";
 export type TaskEnv = {
   /** The task's own; used again as long as it is free. */
   port: number;
-  setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; ms?: number; code?: number | null; tail?: string; /** Why it failed, as a code. */ error?: string };
+  setup?: { state: "running" | "done" | "failed"; at: number; pid?: number; startMark?: string; run?: string; ms?: number; code?: number | null; tail?: string; /** Why it failed, as a code. */ error?: string };
   copied?: string[];
   /** The clean-up command at work: after a crash of the app this tells whose process it is. */
-  cleaning?: { pid: number; at: number };
+  cleaning?: { pid?: number; at: number; startMark?: string; run?: string };
   /** `error`: why it did not start, as a code. */
-  server?: { phase: ServerPhase; error?: string; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string };
+  server?: { phase: ServerPhase; error?: string; pid?: number; startedAt?: number; url?: string; code?: number | null; tail?: string; startMark?: string; /** Its name in the environment of its processes. */ run?: string };
 };
 
 const MAX_COMMAND = 4000;

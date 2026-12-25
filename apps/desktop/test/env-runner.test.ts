@@ -102,6 +102,16 @@ describe("ports", () => {
 });
 
 describe("setup", () => {
+  it.skipIf(!posix)("copies nothing into git's own folder, whatever way leads there", async () => {
+    const { runner, cwd, source } = setup();
+    mkdirSync(path.join(cwd, ".git/hooks"), { recursive: true });
+    symlinkSync(".git/hooks", path.join(cwd, "in"));
+    mkdirSync(path.join(source, "in"));
+    writeFileSync(path.join(source, "in/post-checkout"), "echo no");
+    await runner.prepare("T1", { cwd, source, cfg: { copy: ["in/post-checkout"] } });
+    expect(existsSync(path.join(cwd, ".git/hooks/post-checkout"))).toBe(false);
+  });
+
   it("copies without following links outside and without overwriting", async () => {
     const { runner, store, base, cwd, source } = setup();
     writeFileSync(path.join(base, "outside.txt"), "outside");
@@ -188,18 +198,23 @@ describe("setup", () => {
     expect(b.store.get("T1")!.setup).toMatchObject({ state: "failed" });
   });
 
-  it.skipIf(!posix)("ends it also when the crash came before its mark, but never an older program of that number", async () => {
-    const child = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
-    undo.push(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
-    await until(() => isAlive(child.pid!));
-    const at = Date.now();
-    const old = setup({ T1: { port: 0, setup: { state: "running", at: at + 60_000, pid: child.pid } } });
-    await old.runner.recover(["T1"]);
-    expect(isAlive(child.pid!)).toBe(true);
-    const { runner, store } = setup({ T1: { port: 0, cleaning: { at, pid: child.pid! } } });
-    await runner.recover(["T1"]);
-    await until(() => child.exitCode !== null || child.signalCode !== null, 2000);
+  it.skipIf(!posix)("ends it also when the crash came before its number was known, but nobody it cannot tell for sure", async () => {
+    const start = (env: NodeJS.ProcessEnv) => {
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore", env });
+      undo.push(() => { try { process.kill(-child.pid!, "SIGKILL"); } catch { /* gone */ } });
+      return child;
+    };
+    const other = start(process.env);
+    const own = start({ ...process.env, DRIFT_RUN: "run-of-t1" });
+    await until(() => isAlive(other.pid!) && isAlive(own.pid!));
+    // Began in the very moment, and has the number that was written down: that proves nothing.
+    const { runner, store } = setup({ T1: { port: 0, cleaning: { at: Date.now(), pid: other.pid! } }, T2: { port: 0, setup: { state: "running", at: Date.now(), run: "run-of-t1" } } });
+    await runner.recover(["T1", "T2"]);
+    await until(() => own.exitCode !== null || own.signalCode !== null, 2000);
+    expect(isAlive(other.pid!)).toBe(true);
     expect(store.get("T1")!.cleaning).toBeUndefined();
+    expect(runner.log("T1")).toContain(String(other.pid));
+    expect(store.get("T2")!.setup).toMatchObject({ state: "failed" });
   });
 
   it("stops a command that takes longer than ten minutes", async () => {
@@ -215,6 +230,17 @@ describe("setup", () => {
 });
 
 describe("server", () => {
+  it.skipIf(!posix)("does not go on naming an address where nobody answers any more", async () => {
+    const { runner, store, cwd, base, script } = setup();
+    const flag = path.join(base, "shut");
+    const dev = script("shut.cjs", `const fs = require("fs"); const s = require("http").createServer((q, r) => r.end("ok")); s.listen(process.env.PORT, "127.0.0.1"); setInterval(() => { if (fs.existsSync(${JSON.stringify(flag)})) { s.close(); s.closeAllConnections(); } }, 20);`);
+    ok(await runner.startServer("T1", { cwd, cfg: { dev } }));
+    expect(store.get("T1")!.server!.phase).toBe("on");
+    writeFileSync(flag, "");
+    await until(() => store.get("T1")!.server!.phase !== "on", 8000);
+    await runner.stopServer("T1");
+  });
+
   it("runs two tasks next to each other and starts each only once", async () => {
     const { runner, store, cwd, script } = setup();
     const dev = script("s.js", serve("process.env.PORT", "process.env.DRIFT_TASK_ID"));
