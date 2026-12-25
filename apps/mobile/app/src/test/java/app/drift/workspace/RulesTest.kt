@@ -1,5 +1,6 @@
 package app.drift.workspace
 
+import app.drift.workspace.link.Flow
 import app.drift.workspace.link.Snapshot
 import app.drift.workspace.link.json
 import app.drift.workspace.team.Space
@@ -24,6 +25,22 @@ class RulesTest {
         assertEquals("p", b.defaultProfile)
         assertEquals(20L, b.at)
         assertEquals("an answered decision disappears", 0, b.with(change("""{"decisions":[]}"""), 30).decisions.size)
+    }
+
+    @Test fun projectsComeFromTheComputerOrFromItsTasks() {
+        val old = Snapshot().with(change("""{"rows":[{"id":"a","folder":"/x","project":"x","stage":"need"},{"id":"b","folder":"/x","project":"x","stage":"checking"},{"id":"c","folder":"/y","project":"y","archived":true}]}"""), 1)
+        assertEquals(listOf("/x"), old.allProjects.map { it.dir })
+        assertEquals(1 to 1, old.allProjects[0].let { it.need to it.working })
+        val now = old.with(change("""{"projects":[{"dir":"/z","name":"Shop","working":2,"live":"Codex"}]}"""), 2)
+        assertEquals("Shop", now.allProjects.single().name)
+        assertEquals("a change of something else keeps them", 1, now.with(change("""{"rows":[]}"""), 3).projects.size)
+    }
+
+    @Test fun whatAnOlderComputerSendsOfASessionIsShownToo() {
+        val f = json.decodeFromString<Flow>("""{"steps":[{"kind":"user","text":"Do it"},{"kind":"tool","text":"[Bash] ls"},{"kind":"ai","text":"Done.\n\nAll of it."}]}""")
+        assertEquals(listOf("say", "do", "team"), f.lines.map { it.kind })
+        assertEquals("Done." to "Done.\n\nAll of it.", f.lines[0].title to f.lines[0].body)
+        assertEquals("", f.lines[1].body)
     }
 
     @Test fun aQuestionStaysUntilItIsAnswered() {

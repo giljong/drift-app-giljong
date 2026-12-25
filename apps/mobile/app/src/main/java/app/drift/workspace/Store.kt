@@ -26,6 +26,8 @@ data class Settings(
     val lock: Boolean = false,
     /** Computer, folder and AI of the last task made here. */
     val lastPc: String = "", val lastFolder: String = "", val lastProfile: String = "",
+    /** The project on screen: its computer and folder. Empty: all of them. */
+    val projectPc: String = "", val projectDir: String = "",
 )
 
 @Serializable data class Saved(val pcs: List<Pc> = emptyList(), val settings: Settings = Settings(), val team: TeamAccount? = null)

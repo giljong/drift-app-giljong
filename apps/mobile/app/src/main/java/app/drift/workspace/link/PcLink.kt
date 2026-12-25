@@ -203,7 +203,7 @@ class PcLink(
         send(http, path, q.toMap()) { json.decodeFromString<T>(it.body.string()) }
 
     suspend fun task(id: String): TaskDetail = get("task", "id" to id)
-    suspend fun log(id: String): List<Step> = get<Steps>("log", "id" to id).steps
+    suspend fun log(id: String): Flow = get("log", "id" to id)
     suspend fun changes(id: String): Changes = get("changes", "id" to id)
     suspend fun diff(id: String, path: String): Diff = get("diff", "id" to id, "path" to path)
     suspend fun notes(folder: String): Notes = get("memory", "folder" to folder)
@@ -213,7 +213,7 @@ class PcLink(
     suspend fun preview(id: String): String = get<PreviewAt>("preview", "id" to id).let { "https://$host:${it.port}${it.path}" }
     /** Whether the page that was opened still works: not after the computer has been restarted. */
     suspend fun previewOpen(id: String): Boolean = get<PreviewOpen>("preview", "id" to id, "still" to "1").open
-    suspend fun usage(): List<Section> = get<Usage>("usage").sections
+    suspend fun usage(project: String): List<Section> = get<Usage>("usage", "project" to project).sections
     suspend fun download(task: String, ref: String, into: File) = send(slow, "file", mapOf("id" to task, "ref" to ref)) { res ->
         into.parentFile?.mkdirs()
         into.outputStream().use { res.body.byteStream().copyTo(it) }

@@ -42,14 +42,13 @@
     <string name="no_decisions">Nothing waits for you</string>
     <string name="unknown_decisions">No computer is connected, so it is not known whether something waits for you.</string>
     <string name="needs_connection">Works once the computer is connected.</string>
-    <string name="conversation">Conversation</string>
+    <string name="conversation">Activity</string>
     <string name="changes">Changes</string>
     <string name="changes_sub">Everything in the folder that is not committed yet · %1$s</string>
     <string name="no_git">This folder has no Git repository.</string>
     <string name="no_changes">No changes</string>
     <string name="no_text_diff">No text to compare</string>
     <string name="diff_cut">The rest is on the computer.</string>
-    <string name="no_log">The conversation of this AI cannot be read here. Open it on the computer.</string>
     <string name="handoff">Hand over</string>
     <string name="take">Start this task</string>
     <string name="taken">Started</string>
@@ -60,7 +59,7 @@
     <string name="new_goal">What should be done?</string>
     <string name="new_more">Anything to add for your AI (stays private)</string>
     <string name="new_pc">Computer</string>
-    <string name="new_folder">Folder</string>
+    <string name="new_folder">Project</string>
     <string name="new_folder_none">New folder for this task</string>
     <string name="new_ai">AI</string>
     <string name="new_ai_default">Default AI</string>
@@ -241,4 +240,19 @@
     <string name="preview_unreachable">The page could not be reached on the computer.</string>
     <string name="out_check">Away from home, both the phone and the computer need Tailscale turned on, and the computer has to be awake.</string>
     <string name="out_setup">To use Drift away from home, follow Settings › Phone › “Use it away from home or the office” on the computer.</string>
+    <string name="projects">Projects</string>
+    <string name="switch_project">Switch project</string>
+    <string name="more_n">%1$d more</string>
+    <string name="need_elsewhere">%1$d waiting for you in other projects</string>
+    <string name="working_n">%1$d working</string>
+    <string name="queued_n">%1$d waiting</string>
+    <string name="now">Now</string>
+    <string name="plan_n">Plan %1$d/%2$d</string>
+    <string name="flow_all">All</string>
+    <string name="flow_say">AI\'s words</string>
+    <string name="flow_do">Actions</string>
+    <string name="flow_team">Teamwork and state</string>
+    <string name="flow_failed">Failed</string>
+    <string name="flow_running">Running</string>
+    <string name="flow_none">Nothing recorded yet.</string>
 </resources>

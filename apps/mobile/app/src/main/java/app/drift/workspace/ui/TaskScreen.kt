@@ -1,6 +1,7 @@
 package app.drift.workspace.ui
 
 import android.net.Uri
+import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -13,23 +14,25 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,15 +67,20 @@ import app.drift.workspace.link.Block
 import app.drift.workspace.link.Changes
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.Diff
-import app.drift.workspace.link.Step
+import app.drift.workspace.link.Flow
+import app.drift.workspace.link.FlowItem
+import app.drift.workspace.link.Pill
 import app.drift.workspace.link.TaskDetail
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
-import java.io.File
 
 private fun minutes(ms: Long): String = (ms / 60_000).let { if (it >= 60) "${it / 60}:${(it % 60).toString().padStart(2, '0')}h" else "${it}m" }
+
+/** Ways to start a task that waits; they stand with the reason it waits. */
+private val STARTS = setOf("start", "worktree", "over", "first")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -125,9 +133,31 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                         val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
                         Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "))
                     }
+                    if (d.live.isNotEmpty() || d.plan.isNotEmpty()) Surface({ open("log/${p.pc.id}/$id") }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+                        Column(Modifier.padding(12.dp), Arrangement.spacedBy(3.dp)) {
+                            Hint(listOf(stringResource(R.string.now), d.plan).filter { it.isNotEmpty() }.joinToString(" · "))
+                            if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    d.wait?.let { w ->
+                        Panel {
+                            Text(w.line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            for (b in w.by) Row(Modifier.fillMaxWidth().clickable { open("task/${p.pc.id}/${b.id}") }.heightIn(min = 44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) { Text(b.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Hint(b.sub) }
+                                PillView(b.pill)
+                            }
+                            for (a in d.actions.filter { it.id in STARTS }) Column {
+                                val may = !busy && full
+                                val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
+                                if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else FilledTonalButton(go, enabled = may) { Text(a.label) }
+                                if (a.hint.isNotEmpty()) Hint(a.hint)
+                            }
+                            if (w.hint.isNotEmpty()) Hint(w.hint)
+                        }
+                    }
                     if (d.need.isNotEmpty()) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (a in d.actions) {
+                        for (a in d.actions.filter { d.wait == null || it.id !in STARTS }) {
                             val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
                             val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
                             if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
@@ -136,7 +166,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (d.log) FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
-                        if (d.git) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
+                        if (d.git || d.log) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
                         if (d.preview) FilledTonalButton({ open("preview/${p.pc.id}/$root") }, enabled = full) { Text(stringResource(R.string.preview)) }
                         // An older computer sends no options and has no notes for phones either.
                         snap.rows.find { it.id == root }?.folder?.takeIf { it.isNotEmpty() && snap.options.isNotEmpty() }?.let { f -> FilledTonalButton({ open("notes/${p.pc.id}/${Uri.encode(f)}") }) { Text(stringResource(R.string.notes)) } }
@@ -201,37 +231,69 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, s
     }
 }
 
+/** What happened in a task, newest first: the AI's words, what it ran and changed, and what went between AIs. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LogScreen(p: PcView, id: String) {
-    var steps by remember(id) { mutableStateOf<List<Step>?>(null) }
+    var flow by remember(id) { mutableStateOf<Flow?>(null) }
     var failed by remember { mutableStateOf<Throwable?>(null) }
-    val list = rememberLazyListState()
-    // The conversation grows between the task's own events; while it is on screen it is read along.
+    var only by rememberSaveable(id) { mutableStateOf("") }
+    // It grows between the task's own events; while it is on screen it is read along.
     LaunchedEffect(p.pc.id, id, p.state.conn) {
         while (p.state.conn == Conn.Online) {
-            try {
-                val next = p.link.log(id)
-                val atEnd = steps == null || !list.canScrollForward
-                if (next != steps) { steps = next; if (atEnd && next.isNotEmpty()) list.scrollToItem(next.size) }
-                failed = null
-            } catch (e: java.io.IOException) { failed = e }
+            try { flow = p.link.log(id); failed = null } catch (e: java.io.IOException) { failed = e }
             delay(4000)
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { StaleNote(p); if (steps == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else if (steps!!.isEmpty()) Hint(stringResource(R.string.no_log)) }
-        itemsIndexed(steps.orEmpty()) { i, s ->
-            when (s.kind) {
-                "tool" -> Text(s.text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                "user" -> Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
-                    // The briefing Drift writes is long; its beginning tells which one it is.
-                    var all by rememberSaveable("$id-$i") { mutableStateOf(false) }
-                    Text(s.text, Modifier.fillMaxWidth().clickable { all = !all }.padding(12.dp), style = MaterialTheme.typography.bodyMedium, maxLines = if (all) Int.MAX_VALUE else 5, overflow = TextOverflow.Ellipsis)
+    val f = flow
+    val lines = f?.lines.orEmpty().filter { only.isEmpty() || it.kind == only }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp)) {
+        item("head") {
+            Column(Modifier.padding(bottom = 6.dp), Arrangement.spacedBy(8.dp)) {
+                StaleNote(p)
+                if (f == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading()
+                else {
+                    if (f.now.isNotEmpty()) Panel { Hint(listOf(stringResource(R.string.now), if (f.at > 0) clock(f.at) else "").filter { it.isNotEmpty() }.joinToString(" · ")); Text(f.now, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium) }
+                    if (f.plan.isNotEmpty()) Panel {
+                        Fold(stringResource(R.string.plan_n, f.plan.count { it.state == "done" }, f.plan.size), true, "$id-plan") {
+                            for (x in f.plan) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(when (x.state) { "done" -> "✓"; "doing" -> "●"; else -> "○" }, color = toneColor(when (x.state) { "done" -> "ok"; "doing" -> "work"; else -> "rest" }), style = MaterialTheme.typography.bodyMedium)
+                                Text(x.text, style = MaterialTheme.typography.bodyMedium, fontWeight = if (x.state == "doing") FontWeight.SemiBold else null, color = if (x.state == "done") MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified)
+                            }
+                        }
+                    }
+                    if (f.note.isNotEmpty()) Hint(f.note)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                        for ((k, label) in listOf("" to R.string.flow_all, "say" to R.string.flow_say, "do" to R.string.flow_do, "team" to R.string.flow_team)) FilterChip(only == k, { only = k }, { Text(stringResource(label)) })
+                    }
+                    if (lines.isEmpty() && f.note.isEmpty()) Hint(stringResource(R.string.flow_none))
                 }
-                else -> Markdown(s.text)
             }
         }
-        item { Box(Modifier.width(1.dp)) }
+        items(lines) { FlowLine(id, it) }
+    }
+}
+
+@Composable
+private fun FlowLine(id: String, x: FlowItem) {
+    var shown by rememberSaveable("$id-${x.key}") { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().then(if (x.body.isEmpty()) Modifier else Modifier.clickable { shown = !shown }).padding(vertical = 9.dp), Arrangement.spacedBy(3.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Hint(listOf(if (x.at > 0) clock(x.at) else "", stringResource(when (x.kind) { "do" -> R.string.flow_do; "team" -> R.string.flow_team; else -> R.string.flow_say }), x.who).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f))
+            if (x.state == "fail") PillView(Pill(stringResource(R.string.flow_failed), "bad")) else if (x.state == "run") PillView(Pill(stringResource(R.string.flow_running), "work")) else if (x.ms >= 1000) Hint(DateUtils.formatElapsedTime(x.ms / 1000))
+            if (x.body.isNotEmpty()) Icon(if (shown) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, stringResource(if (shown) R.string.collapse else R.string.expand), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(x.title, style = if (x.kind == "do") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium, fontFamily = if (x.kind == "do") FontFamily.Monospace else null, maxLines = if (shown) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
+        if (shown) { if (x.md) Markdown(x.body) else if (x.diff) DiffLines(x.body.lines()) else Code(x.body, wrap = true) }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable
+private fun DiffLines(lines: List<String>) = Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+    for (l in lines) {
+        val tone = when { l.startsWith("+") -> toneColor("ok"); l.startsWith("-") -> toneColor("bad"); else -> null }
+        Text(l.ifEmpty { " " }, Modifier.background(tone?.copy(alpha = 0.12f) ?: Color.Transparent).padding(horizontal = 6.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = if (l.startsWith("@@")) MaterialTheme.colorScheme.primary else Color.Unspecified, softWrap = false)
     }
 }
 
@@ -247,7 +309,7 @@ fun ChangesScreen(p: PcView, id: String) {
     LaunchedEffect(file, p.state.conn) { diff = null; if (file.isNotEmpty() && p.state.conn == Conn.Online) scope.attempt(c) { diff = p.link.diff(id, file) } }
     val x = changes
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 32.dp)) {
-        item { StaleNote(p); if (x == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else if (!x.repo) Hint(stringResource(R.string.no_git)) else { Hint(stringResource(R.string.changes_sub, x.branch)); if (x.files.isEmpty()) Hint(stringResource(R.string.no_changes)) } }
+        item { StaleNote(p); if (x == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else if (!x.repo) Hint(x.note.ifEmpty { stringResource(R.string.no_git) }) else { Hint(if (x.note.isEmpty()) stringResource(R.string.changes_sub, x.branch) else listOf(x.note, x.branch).filter { it.isNotEmpty() }.joinToString(" · ")); if (x.files.isEmpty() && x.note.isEmpty()) Hint(stringResource(R.string.no_changes)) } }
         items(x?.files.orEmpty(), { it.path }) { f ->
             Column {
                 Row(Modifier.fillMaxWidth().clickable { file = if (file == f.path) "" else f.path }.padding(vertical = 11.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
@@ -256,7 +318,7 @@ fun ChangesScreen(p: PcView, id: String) {
                     if (f.add > 0) Text("+${f.add}", color = toneColor("ok"), style = MaterialTheme.typography.labelMedium)
                     if (f.del > 0) Text("−${f.del}", color = toneColor("bad"), style = MaterialTheme.typography.labelMedium)
                 }
-                if (file == f.path) diff?.let { DiffView(it) } ?: Loading()
+                if (file == f.path) { if (f.note.isNotEmpty()) Hint(f.note, Modifier.padding(bottom = 8.dp)); diff?.let { if (it.note.isEmpty()) DiffView(it) else Hint(it.note, Modifier.padding(bottom = 10.dp)) } ?: Loading() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
@@ -267,11 +329,8 @@ fun ChangesScreen(p: PcView, id: String) {
 private fun DiffView(d: Diff) {
     val lines = remember(d) { d.diff.lines().dropWhile { !it.startsWith("@@") }.filter { !it.startsWith("diff --git ") && !it.startsWith("index ") && !it.startsWith("--- ") && !it.startsWith("+++ ") } }
     if (lines.isEmpty()) return Hint(stringResource(R.string.no_text_diff), Modifier.padding(bottom = 10.dp))
-    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp).horizontalScroll(rememberScrollState())) {
-        for (l in lines.take(1500)) {
-            val tone = when { l.startsWith("+") -> toneColor("ok"); l.startsWith("-") -> toneColor("bad"); else -> null }
-            Text(l.ifEmpty { " " }, Modifier.background(tone?.copy(alpha = 0.12f) ?: Color.Transparent).padding(horizontal = 6.dp), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = if (l.startsWith("@@")) MaterialTheme.colorScheme.primary else Color.Unspecified, softWrap = false)
-        }
+    Column(Modifier.fillMaxWidth().padding(bottom = 10.dp)) {
+        DiffLines(lines.take(1500))
         if (d.truncated || lines.size > 1500) Hint(stringResource(R.string.diff_cut))
     }
 }

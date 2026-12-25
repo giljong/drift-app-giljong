@@ -216,7 +216,7 @@ class MainActivity : FragmentActivity() {
         val p = at.split("/")
         val pc = pcs.find { it.pc.id == p.getOrNull(1) }
         when (p[0]) {
-            "tasks" -> TaskList(pcs, selected, open)
+            "tasks" -> TaskList(app, pcs, selected, open)
             "decisions" -> DecisionList(pcs, open)
             "team" -> TeamScreen(app, open)
             "teamtask" -> TeamTaskScreen(app, p[1], p[2], open)
@@ -228,7 +228,7 @@ class MainActivity : FragmentActivity() {
                 "task" -> TaskScreen(pc, p[2], open)
                 "log" -> LogScreen(pc, p[2])
                 "changes" -> ChangesScreen(pc, p[2])
-                "usage" -> UsageScreen(pc)
+                "usage" -> UsageScreen(pc, Uri.decode(p.getOrElse(2) { "" }))
                 "preview" -> PreviewScreen(pc, p[2])
                 "notes" -> NotesScreen(pc, Uri.decode(p[2]))
             }

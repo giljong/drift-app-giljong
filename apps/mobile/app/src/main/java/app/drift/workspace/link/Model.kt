@@ -22,12 +22,16 @@ data class TaskRow(
     val folder: String = "", val project: String = "", val done: Int = 0, val total: Int = 0, val waiting: Int = 0,
     val updatedAt: Long = 0, val workedMs: Long = 0, val workingSince: Long = 0,
     val finished: Boolean = false, val archived: Boolean = false, val team: String = "",
-    val stage: String = "", val qa: Pill? = null, val files: Int = 0,
+    val stage: String = "", val qa: Pill? = null, val files: Int = 0, val live: String = "",
 ) {
     /** An older computer does not say where a task stands. */
     val at: String get() = stage.ifEmpty { if (waiting > 0) "need" else if (finished) "finished" else "working" }
     fun matches(words: String): Boolean = "$id $title $note $who $team $project".lowercase().let { all -> words.lowercase().split(' ').filter { it.isNotEmpty() }.all { it in all } }
 }
+
+/** `last`: the task that ended last, when nothing runs. */
+@Serializable
+data class ProjectRow(val dir: String, val name: String = "", val path: String = "", val need: Int = 0, val working: Int = 0, val waiting: Int = 0, val live: String = "", val last: String = "")
 
 /** In this order on the first screen: what needs the user, then what runs, then what waits. */
 val STAGES = listOf("need", "working", "checking", "waiting")
@@ -52,7 +56,7 @@ fun isPrivateNet(address: String): Boolean = Regex("""100\.(6[4-9]|[7-9]\d|1[01]
 @Serializable data class PreviewOpen(val open: Boolean)
 @Serializable data class PreviewAt(val port: Int, val path: String)
 @Serializable data class Notes(val kinds: List<Choice> = emptyList(), val notes: List<Note> = emptyList())
-@Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "")
+@Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "", val hint: String = "")
 @Serializable data class Choice(val id: String, val label: String = "")
 @Serializable data class Parent(val id: String, val title: String = "")
 @Serializable data class RowItem(val title: String = "", val sub: String = "", val pill: Pill? = null, val side: String = "", val open: String = "")
@@ -70,19 +74,44 @@ data class Block(
 
 @Serializable data class Section(val id: String, val title: String = "", val open: Boolean = true, val blocks: List<Block> = emptyList())
 
+/** What a task waits for, when that is not the user, and the tasks in its way. */
+@Serializable data class Wait(val line: String = "", val hint: String = "", val by: List<Blocker> = emptyList())
+@Serializable data class Blocker(val id: String, val title: String = "", val sub: String = "", val pill: Pill = Pill())
+
 @Serializable
 data class TaskDetail(
     val id: String, val rootId: String = "", val parent: Parent? = null, val title: String = "", val status: Pill = Pill(), val who: String = "",
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),
     val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
+    val wait: Wait? = null, val live: String = "", val plan: String = "",
 )
 
 @Serializable data class Step(val kind: String, val text: String = "")
-@Serializable data class Steps(val steps: List<Step> = emptyList())
-@Serializable data class Change(val path: String, val status: String = "", val add: Int = 0, val del: Int = 0)
-@Serializable data class Changes(val repo: Boolean = false, val branch: String = "", val files: List<Change> = emptyList())
-@Serializable data class Diff(val diff: String = "", val truncated: Boolean = false)
+/** One line of what happened. `kind`: say (the AI's words), do (what it ran or changed), team (between AIs, checks, state). */
+@Serializable
+data class FlowItem(
+    val key: String = "", val at: Long = 0, val kind: String = "say", val who: String = "", val title: String = "", val body: String = "",
+    val md: Boolean = false, val diff: Boolean = false, val state: String = "", val ms: Long = 0,
+)
+@Serializable data class PlanItem(val text: String = "", val state: String = "todo")
+@Serializable
+data class Flow(
+    val items: List<FlowItem> = emptyList(), val plan: List<PlanItem> = emptyList(), val now: String = "", val at: Long = 0, val note: String = "",
+    /** All an older computer sends, oldest first. */
+    val steps: List<Step> = emptyList(),
+) {
+    val lines: List<FlowItem> get() = items.ifEmpty {
+        steps.mapIndexed { i, s ->
+            val first = s.text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty().trim()
+            FlowItem("$i", kind = if (s.kind == "tool") "do" else if (s.kind == "user") "team" else "say", title = first.take(240), body = if (s.text.trim() == first && first.length <= 240) "" else s.text, md = s.kind == "ai")
+        }.reversed()
+    }
+}
+@Serializable data class Change(val path: String, val status: String = "", val add: Int = 0, val del: Int = 0, val note: String = "")
+@Serializable data class Changes(val repo: Boolean = false, val branch: String = "", val files: List<Change> = emptyList(), val note: String = "")
+/** `note`: why there is nothing to compare, in words. */
+@Serializable data class Diff(val diff: String = "", val truncated: Boolean = false, val note: String = "")
 @Serializable data class Usage(val sections: List<Section> = emptyList())
 
 @Serializable
@@ -95,7 +124,15 @@ data class Alert(val n: Long, val at: Long = 0, val kind: String = "", val taskI
 data class Snapshot(
     val rows: List<TaskRow> = emptyList(), val decisions: List<Decision> = emptyList(), val profiles: List<Profile> = emptyList(),
     val defaultProfile: String = "", val folders: List<Folder> = emptyList(), val options: List<NewOption> = emptyList(), val at: Long = 0,
+    val projects: List<ProjectRow> = emptyList(),
 ) {
+    /** An older computer only says in which folder each task is. */
+    val allProjects: List<ProjectRow> get() = projects.ifEmpty {
+        rows.filter { !it.archived && it.folder.isNotEmpty() }.groupBy { it.folder }.map { (dir, x) ->
+            ProjectRow(dir, x[0].project, need = x.count { it.at == "need" }, working = x.count { it.at == "working" || it.at == "checking" }, waiting = x.count { it.at == "waiting" })
+        }
+    }
+
     /** Adds what a `state` event says; fields it does not name are as before. */
     fun with(change: JsonObject, now: Long): Snapshot {
         val fresh = change["rows"]?.let { json.decodeFromJsonElement<List<TaskRow>>(it) }.orEmpty()
@@ -108,6 +145,7 @@ data class Snapshot(
             defaultProfile = change["defaultProfile"]?.let { json.decodeFromJsonElement(it) } ?: defaultProfile,
             folders = change["folders"]?.let { json.decodeFromJsonElement(it) } ?: folders,
             options = change["options"]?.let { json.decodeFromJsonElement(it) } ?: options,
+            projects = change["projects"]?.let { json.decodeFromJsonElement(it) } ?: projects,
             at = now,
         )
     }

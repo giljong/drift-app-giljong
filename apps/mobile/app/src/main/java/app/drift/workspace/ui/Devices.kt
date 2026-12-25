@@ -214,13 +214,14 @@ fun LicensesScreen() {
 }
 
 @Composable
-fun UsageScreen(p: PcView) {
+fun UsageScreen(p: PcView, project: String = "") {
     val scope = rememberCoroutineScope()
     var sections by remember { mutableStateOf<List<Section>?>(null) }
     var failed by remember { mutableStateOf<Throwable?>(null) }
-    LaunchedEffect(p.state.conn) { if (p.state.conn == Conn.Online) try { sections = p.link.usage() } catch (e: java.io.IOException) { failed = e } }
+    LaunchedEffect(p.state.conn) { if (p.state.conn == Conn.Online) try { sections = p.link.usage(project) } catch (e: java.io.IOException) { failed = e } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         StaleNote(p)
+        if (project.isNotEmpty()) p.state.snapshot.allProjects.find { it.dir == project }?.let { Text(it.name, style = MaterialTheme.typography.titleMedium) }
         val s = sections
         if (s == null) failed?.let { Text(stringResource(errorText(it))) } ?: Loading()
         else for (x in s) Panel { Text(x.title, style = MaterialTheme.typography.titleSmall); Blocks(x.blocks, p.link, scope, {}) }

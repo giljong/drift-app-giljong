@@ -55,7 +55,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     if (pcs.isEmpty()) return NoPc(open)
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    val last = remember { app.saved.value.settings }
+    // In a project a new task is for that project.
+    val last = remember { app.saved.value.settings.let { if (it.projectDir.isEmpty()) it else it.copy(lastPc = it.projectPc, lastFolder = it.projectDir) } }
     var pcId by rememberSaveable { mutableStateOf(pcs.find { it.pc.id == last.lastPc && it.state.conn == Conn.Online }?.pc?.id ?: pcs.firstOrNull { it.state.conn == Conn.Online }?.pc?.id ?: pcs.first().pc.id) }
     val p = pcs.find { it.pc.id == pcId } ?: pcs.first()
     val snap = p.state.snapshot
