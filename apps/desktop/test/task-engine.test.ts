@@ -1980,3 +1980,98 @@ describe("what the third review found", () => {
     expect(last.match(/now the second part/g)).toHaveLength(1);
   });
 });
+
+describe("a review is about one version", () => {
+  const at = (files: Record<string, string>, head = "h1"): TreeSnapshot => ({ git: false, head: "", files: {}, repos: { app: { git: true, head, branch: "main", files } } });
+  /** Changed files of the fake: what differs in a repository, by content. */
+  const files = async (_c: string, a: TreeSnapshot, b: TreeSnapshot) => Object.entries(b.repos ?? {}).flatMap(([r, x]) => Object.keys(x.files).filter((f) => a.repos?.[r]?.files[f] !== x.files[f]).map((f) => `${r}/${f}`));
+
+  it("is made for work in a repository of the folder, and names its commit", async () => {
+    const h = world({ deps: { changedFiles: files } });
+    h.w.tree = at({});
+    const id = await h.start();
+    await h.work(id);
+    h.w.tree = at({ "src/a.ts": "2" }, "h2");
+    await h.report(id);
+    expect(h.t(id)).toMatchObject({ status: "checking", qa: [{ reason: "codeOnly", kinds: ["func"], files: ["app/src/a.ts"], target: [{ repo: "app", branch: "main", head: "h2" }] }] });
+    expect(h.t(id).qa[0]!.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    await h.pass(`${id}.Q1`);
+    expect(h.t(id).status).toBe("done");
+    // The next report of the same files keeps the pass; the one after that still knows of it.
+    for (const n of [2, 3]) {
+      await h.endTurn(id);
+      h.e.instruct(id, "정리해줘");
+      await h.work(id);
+      await h.report(id);
+      expect(h.t(id)).toMatchObject({ status: "done" });
+      expect(h.t(id).qa).toHaveLength(n);
+      expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: [], carried: ["func"], verdict: "pass" });
+    }
+    await h.endTurn(id);
+    h.e.instruct(id, "하나 더");
+    await h.work(id);
+    h.w.tree = at({ "src/a.ts": "3" }, "h3");
+    await h.report(id);
+    expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: ["func"], reason: "recheck", target: [{ head: "h3" }] });
+  });
+
+  it("does not say that nothing changed when it could not see everything", async () => {
+    const h = world();
+    h.w.tree = { ...h.w.tree, cut: true };
+    const id = await h.start();
+    await h.work(id);
+    await h.report(id);
+    expect(h.t(id).qa[0]).toMatchObject({ reason: "unseen", verdict: "skipped" });
+    // Asked for by hand, somebody looks.
+    expect(h.e.recheck(id)).toMatchObject({ ok: true });
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "checking" });
+    expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: ["func"], reason: "asked" });
+  });
+
+  it("says of an old round that it saw nothing of the repositories in the folder", async () => {
+    const h = world({ deps: { changedFiles: files } });
+    h.w.tree = at({});
+    const id = await h.start();
+    await h.work(id);
+    await h.report(id);
+    const saved = structuredClone(h.w.saved);
+    const old = saved.tasks[0]!;
+    old.baseline = { git: false, head: "", files: {} };
+    delete old.qa[0]!.target;
+    old.qa[0]!.fingerprint = "\nx:1";
+    const g = world({ state: saved, deps: { changedFiles: files } });
+    expect(g.t(id).qa[0]!.fingerprint).toMatch(/^[0-9a-f]{64}$/);
+    g.w.tree = at({ "src/a.ts": "2" }, "h2");
+    await g.e.checkCurrent(id);
+    expect(g.t(id)).toMatchObject({ status: "done", qaStale: true });
+    expect(g.t(id).events.at(-1)).toMatchObject({ type: "qa:missed", text: "app/src/a.ts" });
+  });
+
+  it("does not take a report while a part's result is still on its way to the lead", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_delegate", { tasks: [{ title: "부분", goal: "해줘", done_criteria: ["끝"] }] });
+    await h.work(`${id}.1`);
+    await h.report(`${id}.1`);
+    expect(await h.report(id)).toMatchObject({ error: expect.stringContaining("new message") });
+    expect(h.t(id).status).not.toBe("done");
+    await h.endTurn(id);
+    await h.work(id);
+    expect(await h.report(id)).toMatchObject({ text: expect.stringContaining("Recorded") });
+  });
+
+  it("adds up the time in each state", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.settle(10_000);
+    await h.report(id);
+    await h.settle(60_000);
+    h.e.instruct(id, "더");
+    await h.work(id);
+    expect(h.t(id).spent!.running).toBeGreaterThanOrEqual(10_000);
+    expect(h.t(id).spent!.done).toBeGreaterThanOrEqual(60_000);
+  });
+});

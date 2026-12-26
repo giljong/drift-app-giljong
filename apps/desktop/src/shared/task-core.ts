@@ -9,6 +9,7 @@
 import { classify, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
 import { agentOf, normalizeConnections, type Connection } from "./connections";
+import type { Version } from "./task-scope";
 import { STRENGTHS, type Strength } from "./routing";
 import { normalizeEnvConfig, type EnvConfig, type TaskEnv } from "./task-env";
 import { DOC_RULES, isDocumentFile, KIND_METHOD, KIND_REVIEW, type WorkKind } from "./work-kind";
@@ -308,8 +309,12 @@ export type QaRound = {
   verdict?: QaVerdict | "skipped";
   startedAt: number;
   finishedAt?: number;
-  /** Working tree the verdict is about. */
+  /** Working tree the verdict is about, as a hash. */
   fingerprint?: string;
+  /** The same for people: commit and branch of every repository it covers. Missing on older rounds. */
+  target?: Version[];
+  /** Repositories that changed too and were not looked at: no report of this task speaks of them. */
+  left?: string[];
 };
 
 export type TaskQuestion = {
@@ -480,10 +485,13 @@ export type Task = {
   events: TaskEvent[];
   /** Time an AI was actually working (session state `working`). */
   activeMs: number;
+  /** Time spent in each state so far; the current one counts from `statusAt`. Missing: not known. */
+  spent?: Partial<Record<TaskStatus, number>>;
+  statusAt?: number;
   workingSince?: number;
   /** Root only: tree at the start, to tell this task's changes from older ones. */
   baseline?: TreeSnapshot;
-  /** Root only: tree the last QA round looked at. */
+  /** Root only: tree the last QA round looked at. The verdict is about this one and no other. */
   reviewed?: TreeSnapshot;
   /** Root only: the lead wants no turn to combine finished subtasks. */
   autoFinish?: boolean;
@@ -511,6 +519,16 @@ export type TreeSnapshot = {
   files: Record<string, string>;
   /** Files that can be run are marked (":x"); earlier versions did not. */
   modes?: boolean;
+  branch?: string;
+  /** When it was taken (epoch ms). */
+  at?: number;
+  /**
+   * Repositories in a folder that is none itself, and the other worktrees of one that is: each as it was,
+   * by its path from the folder. Missing: from a version that did not look at them.
+   */
+  repos?: Record<string, TreeSnapshot>;
+  /** Not everything could be read or listed: "no difference" says less then. */
+  cut?: true;
 };
 
 // ── status ──────────────────────────────────────────────────────────────
@@ -1085,10 +1103,12 @@ export function changedBetween(a: TreeSnapshot, b: TreeSnapshot): string[] {
 }
 
 export function fingerprintOf(s: TreeSnapshot): string {
-  return `${s.head}\n${Object.entries(s.files)
+  const own = `${s.head}\n${Object.entries(s.files)
     .sort(([x], [y]) => (x < y ? -1 : 1))
     .map(([f, h]) => `${f}:${h}`)
     .join("\n")}`;
+  const repos = Object.entries(s.repos ?? {}).sort(([x], [y]) => (x < y ? -1 : 1));
+  return [own, ...repos.map(([r, x]) => `${r}\0${fingerprintOf(x)}`)].join("\0\0");
 }
 
 // ── progress ────────────────────────────────────────────────────────────
@@ -1308,6 +1328,7 @@ export type QaBriefInput = {
   risks?: RiskArea[];
   report: TaskReport;
   files: string[];
+  target?: Version[];
   verify?: LocalVerify;
   evidenceDir: string;
   port: number;
@@ -1327,6 +1348,10 @@ const RISK_WORDS: Record<RiskArea, string> = {
   release: "dependencies, build or environment",
 };
 
+/** Committed work leaves a clean folder: said, so that nobody takes that for "nothing changed". */
+const versionText = (v: Version[] | undefined): string =>
+  v?.length ? section("Version to check (changes may be committed already: compare with git, a clean working tree is not \"no change\")", v.map((x) => `${x.repo || "."}: ${x.branch || "detached"} at ${x.head.slice(0, 12) || "no commit"}${x.dirty ? `, ${x.dirty} uncommitted files` : ""}`)) : "";
+
 export function qaBrief(id: string, q: QaBriefInput): string {
   const ui = q.kind === "ui";
   const doc = q.kind === "doc";
@@ -1336,7 +1361,7 @@ export function qaBrief(id: string, q: QaBriefInput): string {
 ${q.goal}${section("Done when", q.doneCriteria)}${section("Asked later (newer wins)", q.addenda ?? [])}${attached(q.attachments)}
 
 ## What the implementer says
-${q.report.summary}${section("Delivered", q.artifacts ?? [])}${section("Changed files", q.files.slice(0, 60))}${
+${q.report.summary}${section("Delivered", q.artifacts ?? [])}${versionText(q.target)}${section("Changed files", q.files.slice(0, 60))}${
     q.verify && q.verify.status !== "skipped"
       ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
       : ""
@@ -1417,7 +1442,7 @@ export function defectsText(round: QaRound): string {
 
 export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined, addenda: string[] = []): string {
   const defects = (prev?.defects ?? []).map((d) => d.title);
-  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
+  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${versionText(round.target)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
 }
 
 export const NUDGE_TEXT =

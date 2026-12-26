@@ -195,3 +195,105 @@ describe.skipIf(process.platform === "win32")("links and what may be run", { tim
     expect(await changedFiles(dir, { ...before, modes: undefined }, after)).toEqual([]);
   });
 });
+
+describe("work that was committed, or done in another folder", { timeout: 30_000 }, () => {
+  const repo = (d: string, ...a: string[]) => execFileSync("git", ["-C", path.join(dir, d), "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { stdio: "pipe" }).toString().trim();
+  const made = (d: string, files: Record<string, string>) => {
+    for (const [f, text] of Object.entries(files)) put(`${d}/${f}`, text);
+    repo(d, "init", "-q", "-b", "main");
+    repo(d, "add", "-A");
+    repo(d, "commit", "-qm", "one");
+  };
+
+  it("sees commits in the repositories of a folder that is none itself", async () => {
+    made("app", { "a.ts": "1\n", "sub/b.ts": "1\n" });
+    made("other", { "c.ts": "1\n" });
+    put("notes.md", "x\n");
+    const from = await takeSnapshot(dir);
+    expect(from).toMatchObject({ git: false, repos: { app: { git: true, branch: "main" }, other: {} } });
+    expect(Object.keys(from.files)).toEqual(["notes.md"]);
+    expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual([]);
+    put("app/a.ts", "2\n");
+    repo("app", "commit", "-qam", "two");
+    put("app/sub/b.ts", "2\n");
+    repo("app", "commit", "-qam", "three");
+    put("app/new.ts", "n\n");
+    const to = await takeSnapshot(dir);
+    expect(await changedFiles(dir, from, to)).toEqual(["app/a.ts", "app/new.ts", "app/sub/b.ts"]);
+    const details = await changeDetails(dir, from, ["app/a.ts", "app/new.ts"]);
+    expect(details).toMatchObject([{ path: "app/a.ts", added: ["2"], removed: ["1"] }, { path: "app/new.ts", added: ["n", ""] }]);
+    expect((await changesSince(dir, from)).files.map((f) => [f.path, f.kind])).toEqual([["app/a.ts", "changed"], ["app/new.ts", "new"], ["app/sub/b.ts", "changed"]]);
+    expect(await diffSince(dir, from, "app/a.ts")).toMatchObject({ diff: expect.stringContaining("+2") });
+  });
+
+  it("sees a repository that is new: made from files that were there, or copied", async () => {
+    put("site/old.html", "old\n");
+    const from = await takeSnapshot(dir);
+    put("site/new.html", "new\n");
+    repo("site", "init", "-q", "-b", "main");
+    repo("site", "add", "-A");
+    repo("site", "commit", "-qm", "one");
+    expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual(["site/new.html"]);
+    execFileSync("git", ["clone", "-q", path.join(dir, "site"), path.join(dir, "copy")], { stdio: "pipe" });
+    put("copy/mine.html", "m\n");
+    expect((await changedFiles(dir, from, await takeSnapshot(dir))).filter((f) => f.startsWith("copy"))).toEqual(["copy/mine.html"]);
+  });
+
+  it("sees the first commit of a folder that became a repository, and of one without commits", async () => {
+    put("a.ts", "1\n");
+    const plain = await takeSnapshot(dir);
+    git("init", "-q", "-b", "main");
+    const empty = await takeSnapshot(dir);
+    expect(await changedFiles(dir, plain, empty)).toEqual([]);
+    put("b.ts", "1\n");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    const to = await takeSnapshot(dir);
+    expect(await changedFiles(dir, plain, to)).toEqual(["b.ts"]);
+    expect(await changedFiles(dir, empty, to)).toEqual(["b.ts"]);
+  });
+
+  it("sees another worktree of the repository, unless the task has one of its own", async () => {
+    made("app", { "a.ts": "1\n" });
+    const from = await takeSnapshot(path.join(dir, "app"));
+    repo("app", "worktree", "add", "-q", "-b", "feature", "../app-wt");
+    put("app-wt/a.ts", "2\n");
+    execFileSync("git", ["-C", path.join(dir, "app-wt"), "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qam", "two"]);
+    const to = await takeSnapshot(path.join(dir, "app"));
+    expect(await changedFiles(path.join(dir, "app"), from, to)).toEqual(["../app-wt/a.ts"]);
+    expect(await changeDetails(path.join(dir, "app"), from, ["../app-wt/a.ts"])).toMatchObject([{ added: ["2"], removed: ["1"] }]);
+    expect((await takeSnapshot(path.join(dir, "app"), true)).repos).toEqual({});
+    // Merged and put away: what is left is the change itself.
+    repo("app", "merge", "-q", "feature");
+    repo("app", "worktree", "remove", "../app-wt");
+    expect(await changedFiles(path.join(dir, "app"), from, await takeSnapshot(path.join(dir, "app")))).toEqual(["a.ts"]);
+  });
+
+  it("a commit of what was reviewed is no change; a rewritten history is compared by its files", async () => {
+    made("app", { "a.ts": "1\n" });
+    const app = path.join(dir, "app");
+    const from = await takeSnapshot(app);
+    put("app/a.ts", "2\n");
+    const seen = await takeSnapshot(app);
+    repo("app", "commit", "-qam", "two");
+    expect(await changedFiles(app, seen, await takeSnapshot(app))).toEqual([]);
+    repo("app", "checkout", "-q", "--orphan", "again");
+    repo("app", "commit", "-qm", "all anew");
+    repo("app", "branch", "-qD", "main");
+    repo("app", "reflog", "expire", "--expire=now", "--all");
+    repo("app", "gc", "-q", "--prune=now");
+    // The commit it started from is gone: nothing may be said to be unchanged.
+    expect(await changedFiles(app, from, await takeSnapshot(app))).toContain("a.ts");
+  });
+
+  it("knows a repository that an earlier version had not looked into by its history", async () => {
+    made("app", { "a.ts": "1\n", "b.ts": "1\n" });
+    const at = Date.now();
+    await new Promise((r) => setTimeout(r, 1100));
+    put("app/a.ts", "2\n");
+    const when = { GIT_COMMITTER_DATE: new Date(at + 60_000).toISOString() };
+    execFileSync("git", ["-C", path.join(dir, "app"), "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qam", "two"], { env: { ...process.env, ...when } });
+    const old = { git: false, head: "", files: { "app/a.ts": "2:1", "app/b.ts": "2:1" }, at: at + 1000 };
+    expect(await changedFiles(dir, old, await takeSnapshot(dir))).toEqual(["app/a.ts"]);
+  });
+});

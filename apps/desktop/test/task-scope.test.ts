@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import type { TreeSnapshot } from "../src/shared/task-core";
+import { joined, repoOf, scopeOf, versionsOf } from "../src/shared/task-scope";
+
+const snap = (repos: string[], git = false): TreeSnapshot => ({ git, head: git ? "h0" : "", files: {}, ...(git ? { branch: "main" } : {}), repos: Object.fromEntries(repos.map((r) => [r, { git: true, head: `h-${r}`, branch: `b-${r}`, files: { x: "1" } }])) });
+const scope = (o: Partial<Parameters<typeof scopeOf>[1]> = {}) => ({ top: "/dev", dir: "/dev", before: snap(["a", "b", "a.wt/t7"]), now: snap(["a", "b", "a.wt/t7"]), named: [], others: [], ...o });
+
+describe("whose changes these are", () => {
+  it("joins paths that go up", () => {
+    expect(joined("/dev/app", "../app-wt/a.ts")).toBe("/dev/app-wt/a.ts");
+    expect(joined("C:\\dev\\app", "src\\a.ts")).toBe("C:/dev/app/src/a.ts");
+    expect(joined("/dev", "/else/x")).toBe("/else/x");
+    expect(repoOf(snap(["a", "a/inner"]), "a/inner/x.ts")).toBe("a/inner");
+  });
+  it("takes everything in the folder while no report names a place", () => {
+    expect(scopeOf(["a/x.ts", "b/y.ts", "n.md"], scope())).toEqual({ files: ["a/x.ts", "b/y.ts", "n.md"], left: [] });
+  });
+  it("keeps to the repositories a report names, and says which others changed", () => {
+    const s = scope({ named: ["src/x.ts"] });
+    expect(scopeOf(["a.wt/t7/src/x.ts", "a.wt/t7/src/more.ts", "b/y.ts"], s)).toEqual({ files: ["a.wt/t7/src/more.ts", "a.wt/t7/src/x.ts"], left: ["b"] });
+    // A bare name could be in any of them.
+    expect(scopeOf(["a/README.md", "b/README.md"], scope({ named: ["README.md"] })).files).toHaveLength(2);
+    expect(scopeOf(["a/README.md", "b/README.md"], scope({ named: ["/dev/a"] }))).toEqual({ files: ["a/README.md"], left: ["b"] });
+  });
+  it("leaves out the folders of other tasks, unless this one says it worked there", () => {
+    expect(scopeOf(["a/x.ts", "b/y.ts"], scope({ others: ["/dev/b"] }))).toEqual({ files: ["a/x.ts"], left: [] });
+    expect(scopeOf(["b/y.ts"], scope({ others: ["/dev/b"], named: ["b/y.ts"] })).files).toEqual(["b/y.ts"]);
+    // A task in the folder above does not take this one's files away.
+    expect(scopeOf(["x.ts"], scope({ top: "/dev/a", dir: "/dev/a", others: ["/dev"], now: snap([], true) })).files).toEqual(["x.ts"]);
+  });
+  it("counts another worktree when it is new or named, and speaks of it only when nothing else changed", () => {
+    const was = snap(["../old"], true);
+    const s = scope({ top: "/dev/a", dir: "/dev/a", before: was, now: snap(["../old", "../new"], true) });
+    expect(scopeOf(["x.ts", "../old/y.ts", "../new/z.ts"], s)).toEqual({ files: ["../new/z.ts", "x.ts"], left: [] });
+    expect(scopeOf(["../old/y.ts"], s)).toEqual({ files: [], left: ["../old"] });
+    expect(scopeOf(["../old/src/y.ts"], { ...s, named: ["/dev/old/src/y.ts"] }).files).toEqual(["../old/src/y.ts"]);
+  });
+  it("names the version of each repository that a review covers", () => {
+    expect(versionsOf(snap(["a", "b"]), ["a/x.ts", "n.md"])).toEqual([{ repo: "a", branch: "b-a", head: "h-a", dirty: 1 }]);
+    expect(versionsOf(snap([], true), ["x.ts"])).toEqual([{ repo: "", branch: "main", head: "h0", dirty: 0 }]);
+  });
+});

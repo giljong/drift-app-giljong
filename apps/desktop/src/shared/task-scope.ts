@@ -1,0 +1,80 @@
+/**
+ * Whose changes are these? A folder is measured as a whole, but other tasks and people work in it too,
+ * and an AI may work in a repository next to the one it was started in.
+ */
+import type { TreeSnapshot } from "./task-core";
+
+const slash = (p: string): string => p.replace(/\\/g, "/").replace(/\/+$/, "");
+const isAbs = (p: string): boolean => /^([a-zA-Z]:)?[\\/]/.test(p);
+
+/** `rel` from `top`, as one path. Both use forward slashes. */
+export function joined(top: string, rel: string): string {
+  if (isAbs(rel)) return slash(rel);
+  const out = slash(top).split("/");
+  for (const part of slash(rel).split("/")) {
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  }
+  return out.join("/");
+}
+export const within = (dir: string, f: string): boolean => f === slash(dir) || f.startsWith(`${slash(dir)}/`);
+
+export type Scope = {
+  /** Where the paths start (the repository's root, or the folder). */
+  top: string;
+  /** The folder the task was given. */
+  dir: string;
+  before: TreeSnapshot;
+  now: TreeSnapshot;
+  /** Files and folders its reports name. */
+  named: string[];
+  /** Folders of other tasks, and of parts whose work is not merged yet. */
+  others: string[];
+};
+export type Scoped = {
+  files: string[];
+  /** Repositories that changed too, but that no report of the task speaks of. */
+  left: string[];
+};
+
+/** The repository a path is in; "" = the folder itself. */
+export const repoOf = (s: Pick<TreeSnapshot, "repos">, f: string): string =>
+  Object.keys(s.repos ?? {}).filter((r) => f === r || f.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0] ?? "";
+
+export function scopeOf(all: string[], s: Scope): Scoped {
+  const at = (f: string): string => joined(s.top, f);
+  const theirs = s.others.filter((d) => !within(d, slash(s.dir)));
+  const names = s.named.map((n) => slash(n)).filter(Boolean);
+  const says = (f: string): boolean =>
+    names.some((n) => {
+      if (isAbs(n)) return within(n, at(f)) || at(f) === n;
+      const rel = n.replace(/^\.\//, "");
+      // A bare name says too little: every repository has a README.
+      return f === rel || (rel.includes("/") && (f.endsWith(`/${rel}`) || f.includes(`/${rel}/`) || f.startsWith(`${rel}/`)));
+    });
+  const groups = new Map<string, string[]>();
+  for (const f of all) {
+    if (theirs.some((d) => within(d, at(f))) && !says(f)) continue;
+    const r = repoOf(s.now, f);
+    groups.set(r, [...(groups.get(r) ?? []), f]);
+  }
+  const spoken = new Set([...groups].filter(([, fs]) => fs.some(says)).map(([r]) => r));
+  // Work next to its folder counts when it says so, or when that place is new. Work in it always does,
+  // except where it names some repositories of many: then the rest is most likely somebody else's.
+  const keep = (r: string): boolean => {
+    if (spoken.has(r)) return true;
+    if (r.startsWith("..") || (s.now.git && r)) return s.before.repos !== undefined && !(r in s.before.repos);
+    return s.now.git || !spoken.size;
+  };
+  const files = [...groups].flatMap(([r, fs]) => (keep(r) ? fs : [])).sort();
+  // The other worktrees of a repository change all the time; they matter when nothing else did.
+  return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort() };
+}
+
+/** The version a review was made of, in words git knows. */
+export type Version = { repo: string; branch: string; head: string; dirty: number };
+export function versionsOf(now: TreeSnapshot, files: string[]): Version[] {
+  const one = (repo: string, s: TreeSnapshot): Version => ({ repo, branch: s.branch ?? "", head: s.head, dirty: Object.keys(s.files).length });
+  const repos = [...new Set(files.map((f) => repoOf(now, f)))].sort();
+  return repos.flatMap((r) => (r ? (now.repos?.[r] ? [one(r, now.repos[r])] : []) : now.git ? [one("", now)] : []));
+}

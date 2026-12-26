@@ -5,10 +5,13 @@
  *
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolCallRef } from "./tool-call";
 import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
+import { joined, repoOf, scopeOf, versionsOf, within, type Scoped } from "../../src/shared/task-scope";
 import { chooseProfile, mayAutoUse, type RouteNeed, type RouteReason } from "../../src/shared/routing";
 import {
   AUTO_PROFILE,
@@ -163,7 +166,10 @@ export type EngineDeps = {
   /** The last things a session said and ran, read from its log. */
   sessionTail?: (session: TaskSession) => Promise<string>;
   gitPlace?: (cwd: string) => Promise<HandoffFacts["git"]>;
-  snapshot: (cwd: string) => Promise<TreeSnapshot>;
+  /** `alone`: other worktrees of the repository are not this task's. */
+  snapshot: (cwd: string, alone?: boolean) => Promise<TreeSnapshot>;
+  /** Where paths of a snapshot start, when that is not the folder itself. */
+  topOf?: (cwd: string) => Promise<string>;
   changedFiles: (cwd: string, from: TreeSnapshot, to: TreeSnapshot) => Promise<string[]>;
   changeDetails: (cwd: string, from: TreeSnapshot, files: string[]) => Promise<FileChange[]>;
   /** Which of these files the project's tests mention. */
@@ -223,6 +229,36 @@ const MAX_FINISHED_ROOTS = 200;
 /** How often a computer that was short of something is looked at again, while work waits for it. */
 const SHORT_CHECK_MS = 15_000;
 
+/** The whole list of files was kept here before, half a megabyte per round. */
+const hashOf = (fingerprint: string): string => (/^[0-9a-f]{64}$/.test(fingerprint) ? fingerprint : createHash("sha256").update(fingerprint).digest("hex"));
+
+/** Time in each state, from a history that is still complete. */
+function spentOf(t: Task): Pick<Task, "spent" | "statusAt"> {
+  const marks = t.events.filter((e) => e.type.startsWith("status:"));
+  if (!marks.length || t.events[0]!.at > t.createdAt + 60_000) return {};
+  const spent: NonNullable<Task["spent"]> = {};
+  marks.forEach((m, i) => {
+    const next = marks[i + 1]?.at;
+    const was = m.type.slice(7) as TaskStatus;
+    if (next !== undefined) spent[was] = (spent[was] ?? 0) + Math.max(0, next - m.at);
+  });
+  return { spent, statusAt: marks.at(-1)!.at };
+}
+
+/** Tasks as an earlier version left them. */
+function upgraded(t: Task): Task {
+  return {
+    ...t,
+    handoffs: t.handoffs ?? [],
+    addenda: t.addenda ?? [],
+    policy: normalizePolicy(t.policy),
+    qa: t.qa.map((r) => (r.fingerprint ? { ...r, fingerprint: hashOf(r.fingerprint) } : r)),
+    ...(t.baseline && !t.baseline.at && t.startedAt ? { baseline: { ...t.baseline, at: t.startedAt } } : {}),
+    ...(t.reviewed && !t.reviewed.at && t.qa.at(-1) ? { reviewed: { ...t.reviewed, at: t.qa.at(-1)!.startedAt } } : {}),
+    ...(t.spent || t.statusAt ? {} : spentOf(t)),
+  };
+}
+
 const CONTINUE_TEXT = "[Drift] The last turn was cut off by the service, not by you. Check where you left off and continue; do not repeat finished work.";
 
 export type CreateInput = {
@@ -250,7 +286,7 @@ export function createTaskEngine(deps: EngineDeps) {
   let seq = loaded.seq;
   const tasks = new Map<string, Task>(
     // Fields added since the state was written.
-    loaded.tasks.map((t) => [t.id, { ...t, handoffs: t.handoffs ?? [], addenda: t.addenda ?? [], policy: normalizePolicy(t.policy) }])
+    loaded.tasks.map((t) => [t.id, upgraded(t)])
   );
   const accounts: Record<string, AccountState> = loaded.accounts ?? {};
   /** Turns in a row that ended in a passing error, per task. */
@@ -340,6 +376,10 @@ export function createTaskEngine(deps: EngineDeps) {
   function move(t: Task, to: TaskStatus, reason?: string, waitingFor?: WaitReason): boolean {
     if (!canMove(t.status, to)) return false;
     const from = t.status;
+    if (from !== to) {
+      if (t.spent && t.statusAt) t.spent[from] = (t.spent[from] ?? 0) + Math.max(0, now() - t.statusAt);
+      t.statusAt = now();
+    }
     t.status = to;
     t.statusReason = reason;
     t.waitingFor = to === "waiting" ? waitingFor : undefined;
@@ -392,6 +432,8 @@ export function createTaskEngine(deps: EngineDeps) {
       proposals: [],
       events: [],
       activeMs: 0,
+      spent: {},
+      statusAt: now(),
       createdAt: at,
       updatedAt: at,
       ...input,
@@ -1165,11 +1207,11 @@ export function createTaskEngine(deps: EngineDeps) {
       const [tail, place, snap] = await Promise.all([
         old ? deps.sessionTail?.(old).catch(() => "") : "",
         deps.gitPlace?.(t.cwd).catch(() => null),
-        deps.snapshot(root.projectDir).catch(() => null),
+        look(root).catch(() => null),
       ]);
       const base = root.baseline;
       if (off()) return;
-      const files = base && snap ? await deps.changedFiles(root.projectDir, base, snap).catch(() => []) : [];
+      const files = base && snap ? await mineOf(root, base, snap).then((m) => m.files).catch(() => []) : [];
       const note = handoffNote(t, {
         reason,
         fromLabel,
@@ -1277,21 +1319,55 @@ export function createTaskEngine(deps: EngineDeps) {
 
   // ── is the verdict still about these files? ───────────────────────────
 
+  const look = (root: Task): Promise<TreeSnapshot> => deps.snapshot(root.projectDir, Boolean(root.worktree));
+
+  /** Everything its reports name: who else works in the same folder is told apart by it. */
+  const namedBy = (root: Task): string[] => [root, ...workChildren(root)].flatMap((t) => t.report?.changedFiles ?? []);
+
+  /** What changed between two states of the folder, without what is known to be somebody else's. */
+  async function mineOf(root: Task, from: TreeSnapshot, to: TreeSnapshot): Promise<Scoped> {
+    return ours(root, await deps.changedFiles(root.projectDir, from, to), to, (await deps.topOf?.(root.projectDir)) ?? root.projectDir);
+  }
+  function ours(root: Task, all: string[], to: TreeSnapshot, top: string): Scoped {
+    const since = root.startedAt ?? root.createdAt;
+    const others = [...tasks.values()].filter((o) => (o.rootId !== root.id ? o.updatedAt >= since && o.projectDir !== root.projectDir : o.id !== root.id && Boolean(o.worktree)));
+    return scopeOf(all, {
+      top,
+      dir: root.projectDir,
+      before: root.baseline ?? to,
+      now: to,
+      named: namedBy(root),
+      others: others.flatMap((o) => [...(o.rootId !== root.id ? [o.projectDir] : []), ...(o.worktree ? [o.worktree.path] : [])]),
+    });
+  }
+
   /** Files the last QA round looked at that are different now. */
   async function movedSince(root: Task): Promise<string[]> {
     if (!root.reviewed) return [];
-    const snap = await deps.snapshot(root.projectDir);
-    return deps.changedFiles(root.projectDir, root.reviewed, snap);
+    return (await mineOf(root, root.reviewed, await look(root))).files;
+  }
+
+  /**
+   * Earlier versions did not look into the repositories of a folder and said "no files were changed".
+   * Such a round is not made better afterwards, but it is said that it saw nothing.
+   */
+  async function missedThen(root: Task): Promise<string[]> {
+    const last = root.qa.at(-1);
+    if (last?.reason !== "noChanges" || last.target || !root.baseline || root.baseline.repos) return [];
+    const now = await look(root);
+    const { files } = await mineOf(root, root.baseline, now);
+    return files.filter((f) => repoOf(now, f));
   }
 
   /** The user kept working in a finished session: the QA verdict may no longer hold. */
   async function checkStale(root: Task, onlyOwn = false): Promise<void> {
     if (root.status !== "done" || root.qaStale || !root.qa.at(-1)?.verdict) return;
     const own = new Set(root.qa.flatMap((r) => r.files));
-    const moved = (await movedSince(root).catch(() => [])).filter((f) => !onlyOwn || own.has(f));
+    const missed = await missedThen(root).catch(() => []);
+    const moved = missed.length ? missed : (await movedSince(root).catch(() => [])).filter((f) => !onlyOwn || own.has(f));
     if (!moved.length || root.status !== "done" || root.qaStale) return;
     root.qaStale = true;
-    log(root, "qa:stale", moved.slice(0, 10).join(", "));
+    log(root, missed.length ? "qa:missed" : "qa:stale", moved.slice(0, 10).join(", "));
   }
 
   /** Asked when the user looks at a finished task: other people and tools change files too. */
@@ -1428,7 +1504,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const at = t.status;
     if (t.role === "lead" && !t.baseline) {
       try {
-        t.baseline = await deps.snapshot(t.projectDir);
+        t.baseline = await look(t);
       } catch (err) {
         log(t, "snapshot:error", String(err));
       }
@@ -1507,18 +1583,25 @@ export function createTaskEngine(deps: EngineDeps) {
     let changes: FileChange[];
     let tested: string[] = [];
     let snap: TreeSnapshot;
+    let left: string[] = [];
+    let blind = false;
     let verify: LocalVerify = { status: "skipped", summary: "" };
     const work = root.kind ?? "dev";
     let code = false;
     try {
-      snap = await deps.snapshot(root.projectDir);
-      code = snap.git;
+      snap = await look(root);
       const base = root.baseline ?? snap;
-      files = await deps.changedFiles(root.projectDir, base, snap);
+      ({ files, left } = await mineOf(root, base, snap));
       changes = await deps.changeDetails(root.projectDir, base, files);
+      // What its report names and nothing here can measure: outside the folder, or in one too big to compare.
+      const loose = await unmeasured(root, snap, files);
+      files = [...files, ...loose];
+      changes = [...changes, ...loose.map((f) => ({ path: f }))];
+      blind = !files.length && Boolean(snap.cut || base.cut);
+      code = snap.git || files.some((f) => repoOf(snap, f));
       if (stale()) return;
       // Free of tokens, so it runs whenever code changed — even with QA off.
-      if ((code || work === "dev") && needsChecks(changes)) verify = await deps.verify(root.projectDir);
+      if (code || work === "dev") verify = await verifyAll(root, snap, changes);
       if (stale()) return;
       // Only looked up when the answer decides.
       const ask = { policy: root.policy.qa, changes, verify: verify.status, goal, work, code };
@@ -1533,31 +1616,36 @@ export function createTaskEngine(deps: EngineDeps) {
     await keepVersion(root, files);
     if (stale()) return;
     const plan = planQa({ policy: root.policy.qa, changes, verify: verify.status, tested, goal, work, code });
-    const recheck = prev?.verdict && prev.verdict !== "skipped" && prev.kinds.length > 0;
+    // A round that only carried earlier passes on is still a review of these files.
+    const recheck = prev?.verdict && prev.verdict !== "skipped" && prev.kinds.length + prev.carried.length > 0;
     let kinds = plan.kinds;
     let carried: QaKind[] = [];
     let roundFiles = files;
     if (recheck && root.policy.qa !== "off") {
       const before = root.reviewed;
       roundFiles =
-        prev!.fingerprint === fingerprintOf(snap) ? [] : before ? await deps.changedFiles(root.projectDir, before, snap) : files;
+        prev!.fingerprint === hashOf(fingerprintOf(snap)) ? [] : before ? (await mineOf(root, before, snap)).files : files;
       const since = before ? await deps.changeDetails(root.projectDir, before, roundFiles) : changes;
       if (stale()) return;
       ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work));
-      if (force === "recheck" && !kinds.length) kinds = prev!.kinds;
+      if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
       carried = carried.filter((k) => !kinds.includes(k));
     }
+    // The user wants somebody to look, whatever the rules make of the change.
+    else if (force === "recheck" && !kinds.length) kinds = [work === "dev" ? "func" : "doc"];
     const round: QaRound = {
       n: root.qa.length + 1,
       kinds,
       carried,
-      reason: recheck ? "recheck" : plan.reason,
+      reason: recheck ? "recheck" : force && !plan.kinds.length ? "asked" : blind && plan.reason === "noChanges" ? "unseen" : plan.reason,
       files: roundFiles,
+      target: versionsOf(snap, files),
+      ...(left.length ? { left } : {}),
       ...(plan.risks.length ? { risks: plan.risks } : {}),
       verify,
       results: Object.fromEntries(carried.flatMap((k) => (prev?.results[k] ? [[k, prev.results[k]!]] : []))),
       startedAt: now(),
-      fingerprint: fingerprintOf(snap),
+      fingerprint: hashOf(fingerprintOf(snap)),
     };
     root.reviewed = snap;
     root.qa.push(round);
@@ -1580,6 +1668,35 @@ export function createTaskEngine(deps: EngineDeps) {
       if (stale()) return;
     }
     void tick();
+  }
+
+  /** Files its reports name that are neither in the folder nor known to be unchanged. */
+  async function unmeasured(root: Task, snap: TreeSnapshot, files: string[]): Promise<string[]> {
+    if ((root.kind ?? "dev") !== "dev") return [];
+    const top = (await deps.topOf?.(root.projectDir)) ?? root.projectDir;
+    const known = new Set(files.map((f) => joined(top, f)));
+    const seen = [top, ...Object.keys(snap.repos ?? {}).map((r) => joined(top, r))];
+    const own = [...new Set([root, ...workChildren(root)].map((t) => deps.taskDir(t.id)))];
+    const out = new Set<string>();
+    for (const f of root.report?.changedFiles ?? []) {
+      const full = joined(root.projectDir, f);
+      if (known.has(full) || out.has(full) || own.some((d) => within(d, full)) || !existsSync(full)) continue;
+      if (seen.some((d) => within(d, full)) ? snap.cut : path.isAbsolute(f)) out.add(full);
+    }
+    return [...out].slice(0, 100);
+  }
+
+  /** The project's own checks, in each repository that changed. */
+  async function verifyAll(root: Task, snap: TreeSnapshot, changes: FileChange[]): Promise<LocalVerify> {
+    const places = [...new Set(changes.map((c) => repoOf(snap, c.path)))].filter((r) => needsChecks(changes.filter((c) => repoOf(snap, c.path) === r)));
+    if (!places.length) return { status: "skipped", summary: "" };
+    const top = places.some(Boolean) ? ((await deps.topOf?.(root.projectDir)) ?? root.projectDir) : root.projectDir;
+    const all: Array<LocalVerify & { repo: string }> = [];
+    for (const r of places.slice(0, 4)) all.push({ repo: r, ...(await deps.verify(r ? joined(top, r) : root.projectDir)) });
+    if (all.length === 1) return { status: all[0]!.status, summary: all[0]!.summary, ...(all[0]!.detail ? { detail: all[0]!.detail } : {}) };
+    const worst = (["failed", "error", "passed", "skipped"] as const).find((s) => all.some((v) => v.status === s))!;
+    const detail = all.flatMap((v) => (v.detail ? [`${v.repo || "."}\n${v.detail}`] : [])).join("\n\n");
+    return { status: worst, summary: all.filter((v) => v.summary).map((v) => `${v.repo || "."}: ${v.summary}`).join(" / "), ...(detail ? { detail } : {}) };
   }
 
   /** All checks are through: done, or shown to the user first when they asked for that. */
@@ -1645,6 +1762,7 @@ export function createTaskEngine(deps: EngineDeps) {
       risks: round.risks,
       report: root.report!,
       files: round.files,
+      target: round.target,
       verify: round.verify,
       evidenceDir: dir,
       port,
@@ -1723,16 +1841,19 @@ export function createTaskEngine(deps: EngineDeps) {
     const run = gates.get(root.id);
     let verdict: QaVerdict = aggregateQa(round);
     try {
-      const snap = await deps.snapshot(root.projectDir);
+      const snap = await look(root);
       if (gates.get(root.id) !== run || root.status !== "checking" || round.verdict) return;
       const before = root.reviewed;
       // New untracked files are leftovers of running things; edits to files that
       // were part of the reviewed state are not.
       const edited =
         before &&
-        (await deps.changedFiles(root.projectDir, before, snap)).filter(
-          (f) => f in before.files || snap.head !== before.head || snap.files[f] === "gone"
-        );
+        (await mineOf(root, before, snap)).files.filter((f) => {
+          const r = repoOf(snap, f);
+          const [was, is] = r ? [before.repos?.[r], snap.repos![r]!] : [before, snap];
+          const name = r ? f.slice(r.length + 1) : f;
+          return !was || name in was.files || is.head !== was.head || is.files[name] === "gone";
+        });
       if (root.status !== "checking" || round.verdict) return;
       if (edited?.length) {
         if (verdict === "pass") verdict = "unverified";
@@ -1873,7 +1994,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if ("error" in r) return r;
       const lang = missedLanguage(rootOf(t).goal, r.summary);
       if (lang && sendBack(`${t.id}:${t.sessions.length}`)) return { error: `Not recorded: the user reads this. Send the same report again in ${lang}.` };
-      const more = (): boolean => t.outbox.some((m) => m.from === "user" && !m.sentAt);
+      const more = (): boolean => t.outbox.some((m) => !m.sentAt && (m.from === "user" || m.kind === "result"));
       const later = { error: "Not recorded: there is a new message for you. End your turn now; you get it next. Report when that is done too." };
       if (waiting || more()) return later;
       const heardSoFar = asks.get(t.id);
@@ -2720,6 +2841,10 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   return {
+    ours: (id: string, all: string[], to: TreeSnapshot, top: string): string[] => {
+      const t = get(id);
+      return !t || (t.id !== t.rootId && t.worktree) ? all : ours(rootOf(t), all, to, top).files;
+    },
     list: (): Task[] => [...tasks.values()],
     get,
     family,

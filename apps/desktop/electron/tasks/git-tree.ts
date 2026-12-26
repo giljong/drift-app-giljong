@@ -3,7 +3,7 @@
  * AI's word: a snapshot when the task starts, compared when it reports.
  * Folders without git fall back to file size + mtime.
  */
-import { lstat, readdir, readFile, readlink } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { FileChange } from "../../src/shared/qa-plan";
 import { changedBetween, type TreeSnapshot } from "../../src/shared/task-core";
@@ -54,38 +54,94 @@ async function statId(file: string): Promise<string> {
   }
 }
 
-async function walk(root: string): Promise<Record<string, string>> {
-  const files: Record<string, string> = {};
+type Walked = { files: Record<string, string>; repos: string[]; cut: boolean };
+const MAX_REPOS = 80;
+const MAX_DEPTH = 8;
+
+/**
+ * Every file of a folder without git, the nearest first. A repository in it is only named: git knows
+ * more about it than sizes and times, commits included.
+ */
+async function walk(root: string): Promise<Walked> {
+  const out: Walked = { files: {}, repos: [], cut: false };
   let count = 0;
-  const visit = async (dir: string): Promise<void> => {
-    let entries;
-    try {
-      entries = await readdir(dir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    for (const e of entries) {
-      if (count >= MAX_FILES) return;
-      const full = path.join(dir, e.name);
-      if (e.isDirectory()) {
-        if (!SKIP_DIRS.has(e.name)) await visit(full);
-      } else if (e.isFile()) {
-        count++;
-        files[path.relative(root, full).replace(/\\/g, "/")] = await statId(full);
+  let level = [""];
+  for (let depth = 0; level.length && !out.cut; depth++) {
+    const next: string[] = [];
+    for (const dir of level) {
+      const entries = await readdir(path.join(root, dir), { withFileTypes: true }).catch(() => null);
+      if (!entries) {
+        if (dir) out.cut = true;
+        continue;
+      }
+      if (dir && entries.some((e) => e.name === ".git")) {
+        if (out.repos.length < MAX_REPOS) out.repos.push(dir);
+        else out.cut = true;
+        continue;
+      }
+      for (const e of entries) {
+        const f = dir ? `${dir}/${e.name}` : e.name;
+        if (e.isDirectory()) {
+          if (SKIP_DIRS.has(e.name)) continue;
+          if (depth < MAX_DEPTH) next.push(f);
+          else out.cut = true;
+        } else if (e.isFile()) {
+          if (++count > MAX_FILES) out.cut = true;
+          else out.files[f] = await statId(path.join(root, f));
+        }
       }
     }
-  };
-  await visit(root);
-  return files;
+    level = next;
+  }
+  return out;
 }
 
-export async function takeSnapshot(cwd: string): Promise<TreeSnapshot> {
+/** The other folders of this repository (`git worktree`), named from `root`. */
+async function linkedTo(root: string): Promise<string[]> {
+  const out = (await git(root, ["worktree", "list", "--porcelain", "-z"])) ?? "";
+  // Older versions of git cannot separate with NUL.
+  const list = out ? out.split("\0") : ((await git(root, ["worktree", "list", "--porcelain"])) ?? "").split("\n");
+  const here = await realpath(root).catch(() => root);
+  const dirs: string[] = [];
+  for (const l of list) {
+    if (!l.startsWith("worktree ")) continue;
+    const real = await realpath(l.slice(9)).catch(() => "");
+    if (real && real !== here) dirs.push(path.relative(here, real).replace(/\\/g, "/"));
+  }
+  return dirs.slice(0, MAX_REPOS);
+}
+
+async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Promise<R[]> {
+  const out: R[] = new Array(list.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(wide, list.length) }, async () => {
+    while (next < list.length) {
+      const i = next++;
+      out[i] = await fn(list[i]!);
+    }
+  }));
+  return out;
+}
+
+/** The folder as it is now. `alone`: a worktree of the task's own, where the other folders of the repository are not its work. */
+export async function takeSnapshot(cwd: string, alone = false): Promise<TreeSnapshot> {
+  const at = Date.now();
   const root = await gitRootOf(cwd);
-  if (!root) return { git: false, head: "", files: await walk(cwd) };
+  const found: Walked = root ? { files: {}, repos: alone ? [] : await linkedTo(root), cut: false } : await walk(cwd);
+  const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
+  const states = await eachOf(found.repos, async (r) => [r, await snapshotOf(path.join(root ?? cwd, r))] as const);
+  return { ...own, at, repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
+}
+
+/** One repository, without what lies in or next to it. */
+async function snapshotOf(root: string): Promise<TreeSnapshot> {
   const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() ?? "";
-  const raw = (await git(root, ["status", "--porcelain=v1", "-z", "-uall"])) ?? "";
+  const [status, branch] = await Promise.all([
+    git(root, ["status", "--porcelain=v1", "-z", "-uall"]),
+    git(root, ["branch", "--show-current"]),
+  ]);
   const names = new Set<string>();
-  for (const r of parsePorcelain(raw)) {
+  for (const r of parsePorcelain(status ?? "")) {
     names.add(r.path);
     if (r.oldPath) names.add(r.oldPath);
   }
@@ -108,14 +164,60 @@ export async function takeSnapshot(cwd: string): Promise<TreeSnapshot> {
   for (const [i, f] of present.entries()) {
     files[f] = `${ids && ids.length === present.length ? ids[i]!.trim() : await statId(path.join(root, f))}${runs.has(f) ? ":x" : ""}`;
   }
-  return { git: true, head, files, ...(process.platform === "win32" ? {} : { modes: true }) };
+  return {
+    git: true, head, files, ...(process.platform === "win32" ? {} : { modes: true }), ...(branch?.trim() ? { branch: branch.trim() } : {}),
+    // Not read is not "clean".
+    ...(status === null || names.size > MAX_FILES ? { cut: true as const } : {}),
+  };
 }
 
-/** Files that differ between two snapshots of the same folder, commits included. */
-export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnapshot): Promise<string[]> {
+/** `git diff` with nothing. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const inside = (repo: string, f: string): string => (repo ? `${repo}/${f}` : f);
+/** Where the paths of a snapshot start. */
+const topOf = async (cwd: string, git: boolean): Promise<string> => (git ? ((await gitRootOf(cwd)) ?? cwd) : cwd);
+const hasCommit = async (root: string, id: string): Promise<boolean> => id === EMPTY_TREE || (await git(root, ["cat-file", "-e", `${id}^{commit}`])) !== null;
+
+/** How a repository was at that time, from its own history: for one that was not looked at then. `guess`: its files then are not known. */
+type Base = TreeSnapshot & { guess?: true };
+async function baseAt(root: string, at: number): Promise<Base> {
+  // Git counts in seconds: a commit of the same second may be the task's own.
+  const head = at ? (await git(root, ["rev-list", "-1", `--before=${Math.floor(at / 1000) - 1}`, "HEAD"]))?.trim() : "";
+  return { git: true, head: head || EMPTY_TREE, files: {}, at, guess: true };
+}
+
+/** What a repository of the folder (`repo`; "" = the folder itself) is compared with. */
+async function baseOf(top: string, repo: string, from: TreeSnapshot): Promise<Base> {
+  const root = path.join(top, repo);
+  const was = repo ? from.repos?.[repo] : from;
+  if (was?.git && was.head && (await hasCommit(root, was.head))) return was;
+  // Its first commit came later. What lay there before is known by content.
+  if (was?.git && !was.head) return { ...was, head: EMPTY_TREE };
+  // Rewritten so that the commit is gone: the last one before the task.
+  if (was?.git) return { ...(await baseAt(root, from.at ?? 0)), files: was.files };
+  // Not there when the task began, as far as that is known.
+  if (from.repos && !from.cut) {
+    // Another folder of the same repository: what its branch added.
+    if (from.git && from.head && (await hasCommit(root, from.head))) return { git: true, head: (await git(root, ["merge-base", from.head, "HEAD"]))?.trim() || from.head, files: {} };
+    // A copy of something published: only what came on top.
+    const origin = (await git(root, ["rev-parse", "--verify", "--quiet", "origin/HEAD"]))?.trim();
+    const shared = origin ? (await git(root, ["merge-base", "HEAD", origin]))?.trim() : "";
+    return { git: true, head: shared || EMPTY_TREE, files: {} };
+  }
+  return baseAt(root, from.at ?? 0);
+}
+
+/** One repository: what differs from `from`, commits included. */
+async function changedIn(root: string, from: Base, to: TreeSnapshot): Promise<string[]> {
   const out = new Set(changedBetween(from, to));
-  if (from.git && to.git && from.head !== to.head && from.head && to.head) {
-    const root = (await gitRootOf(cwd)) ?? cwd;
+  if (from.guess)
+    for (const f of [...out]) {
+      if (from.files[f]) continue;
+      // Uncommitted, and not known since when: its own time says it.
+      const st = await lstat(path.join(root, f)).catch(() => null);
+      if (st && st.mtimeMs < (from.at ?? 0)) out.delete(f);
+    }
+  if (from.head !== to.head && from.head && to.head) {
     const names = await git(root, ["diff", "--name-only", "-z", from.head, to.head]);
     for (const f of (names ?? "").split("\0")) if (f) out.add(f);
     // Dirty before, committed unchanged since: the task did not touch it.
@@ -127,7 +229,86 @@ export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnap
       if (blob && (now === from.files[f] || (!from.modes && blob === from.files[f]))) out.delete(f);
     }
   }
+  return [...out];
+}
+
+/**
+ * Files that differ between two snapshots of the same folder: commits included, and those of the repositories
+ * in it or next to it. Paths start at the folder (at the repository's root, when it is one).
+ */
+export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnapshot): Promise<string[]> {
+  const top = await topOf(cwd, to.git);
+  const repos = Object.keys(to.repos ?? {});
+  const out = new Set<string>();
+  if (to.git) {
+    if (from.git) (await changedIn(top, await baseOf(top, "", from), to)).forEach((f) => out.add(f));
+    else {
+      // The folder became a repository meanwhile: compared as the folder it was.
+      const now = (await walk(top)).files;
+      for (const f of changedBetween({ ...from, files: from.files }, { ...to, files: now })) out.add(f);
+    }
+  } else {
+    // Earlier versions stopped at that many without saying so.
+    const gaps = from.cut || (!from.repos && Object.keys(from.files).length >= MAX_FILES);
+    // Seen as plain files before, as a repository now: git has the better answer.
+    const mine = (f: string): boolean => !repos.some((r) => f.startsWith(`${r}/`));
+    for (const f of changedBetween(from, to)) {
+      if (!mine(f)) continue;
+      if (gaps && from.files[f] === undefined) {
+        const st = await lstat(path.join(top, f)).catch(() => null);
+        if (!st || st.mtimeMs < (from.at ?? 0)) continue;
+      }
+      // Cut off this time: not seen is not gone.
+      if (to.cut && to.files[f] === undefined && (await statId(path.join(top, f))) === from.files[f]) continue;
+      out.add(f);
+    }
+  }
+  const parts = await eachOf(repos, async (r) => {
+    const now = to.repos![r]!;
+    const was = from.repos?.[r];
+    if (was && was.head === now.head && !changedBetween(was, now).length) return [];
+    const base = await baseOf(top, r, from);
+    const list = await changedIn(path.join(top, r), base, now);
+    if (was || from.git) return list.map((f) => inside(r, f));
+    // Made a repository from files that were there already.
+    const kept = await Promise.all(list.map(async (f) => from.files[inside(r, f)] === undefined || from.files[inside(r, f)] !== (await statId(path.join(top, r, f)))));
+    return list.filter((_, i) => kept[i]).map((f) => inside(r, f));
+  });
+  for (const f of parts.flat()) out.add(f);
+  // A whole repository is gone; the other folders of one come and go.
+  if (!from.git && !to.cut) for (const r of Object.keys(from.repos ?? {})) if (!to.repos?.[r]) out.add(r);
   return [...out].sort();
+}
+
+/** The repository of the folder each of these files is in, the deepest one. */
+async function byRepo(top: string, files: string[], isGit: boolean): Promise<Map<string, string[]>> {
+  const known = new Map<string, string | null>();
+  const repoOf = async (dir: string): Promise<string | null> => {
+    if (dir === "." || dir === "" || /^(\.\.\/?)+$/.test(dir)) return isGit ? "" : null;
+    const had = known.get(dir);
+    if (had !== undefined) return had;
+    const r = (await lstat(path.join(top, dir, ".git")).catch(() => null)) ? dir : await repoOf(path.posix.dirname(dir));
+    known.set(dir, r);
+    return r;
+  };
+  const out = new Map<string, string[]>();
+  for (const f of files) {
+    const r = (await repoOf(path.posix.dirname(f))) ?? "-";
+    out.set(r, [...(out.get(r) ?? []), r === "" || r === "-" ? f : f.slice(r.length + 1)]);
+  }
+  return out;
+}
+
+/** Runs `fn` for each repository among the files, with what it is compared with; `null`: files that no git knows. */
+async function perRepo<T>(cwd: string, from: TreeSnapshot, files: string[], fn: (root: string, base: Base | null, files: string[], repo: string) => Promise<T[]>): Promise<T[]> {
+  const top = await topOf(cwd, true);
+  const isGit = (await gitRootOf(cwd)) !== null;
+  const groups = [...(await byRepo(isGit ? top : cwd, files, isGit))];
+  return (await eachOf(groups, async ([r, list]) => {
+    const at = isGit ? top : cwd;
+    if (r === "-" || (r === "" && !from.git)) return fn(at, null, list, "");
+    return fn(path.join(at, r), await baseOf(at, r, from), list, r);
+  }, 4)).flat();
 }
 
 const MAX_DETAIL_FILES = 200;
@@ -159,41 +340,45 @@ export function parseDiffLines(diff: string): Map<string, { added: string[]; rem
 /** What changed in each file, for deciding which checks it needs (qa-plan.ts). */
 export async function changeDetails(cwd: string, from: TreeSnapshot, files: string[]): Promise<FileChange[]> {
   if (files.length > MAX_DETAIL_FILES) return files.map((path) => ({ path }));
-  const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
-  const textOf = async (f: string): Promise<string | undefined> => {
-    const text = await contentOf(root, f, 4 * MAX_TEXT);
-    return text === null || text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
-  };
-  // Dirty before the task: git cannot tell its edits from the older ones.
-  const clean = from.git && from.head ? files.filter((f) => !from.files[f]) : [];
-  const diff = clean.length
-    ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", from.head, "--", ...clean])
-    : null;
-  const parsed = diff === null ? null : parseDiffLines(diff);
-  return Promise.all(
-    files.map(async (f): Promise<FileChange> => {
-      const text = await textOf(f);
-      const base: FileChange = { path: f, ...(text === undefined ? {} : { text }) };
-      if (!parsed || !clean.includes(f)) return base;
-      const d = parsed.get(f);
-      if (d) return d.binary ? base : { ...base, added: d.added, removed: d.removed };
-      // Not in the diff: a new file git does not track yet.
-      return text === undefined ? base : { ...base, added: text.split(/\r?\n/), removed: [] };
-    })
-  );
+  const found = await perRepo(cwd, from, files, async (root, was, mine, repo) => {
+    const textOf = async (f: string): Promise<string | undefined> => {
+      const text = await contentOf(root, f, 4 * MAX_TEXT);
+      return text === null || text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
+    };
+    // Dirty before the task: git cannot tell its edits from the older ones.
+    const clean = was?.head ? mine.filter((f) => !was.files[f]) : [];
+    const diff = clean.length
+      ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", was!.head, "--", ...clean])
+      : null;
+    const parsed = diff === null ? null : parseDiffLines(diff);
+    return Promise.all(
+      mine.map(async (f): Promise<FileChange> => {
+        const text = await textOf(f);
+        const base: FileChange = { path: inside(repo, f), ...(text === undefined ? {} : { text }) };
+        if (!parsed || !clean.includes(f)) return base;
+        const d = parsed.get(f);
+        if (d) return d.binary ? base : { ...base, added: d.added, removed: d.removed };
+        // Not in the diff: a new file git does not track yet.
+        return text === undefined ? base : { ...base, added: text.split(/\r?\n/), removed: [] };
+      })
+    );
+  });
+  const at = new Map(files.map((f, i) => [f, i]));
+  return found.sort((x, y) => (at.get(x.path) ?? 0) - (at.get(y.path) ?? 0));
 }
 
 /** Which of these files the project's tests mention by name. */
 export async function testedFiles(cwd: string, files: string[]): Promise<string[]> {
-  const root = await gitRootOf(cwd);
-  const names = [...new Set(files.map((f) => path.posix.basename(f).replace(/\.[^.]+$/, "")))].filter((n) => n.length > 1);
-  if (!root || !names.length || names.length > 50) return [];
-  const out = await git(root, [
-    "grep", "--untracked", "-hoFw", ...names.flatMap((n) => ["-e", n]), "--",
-    ":(glob)**/test/**", ":(glob)**/tests/**", ":(glob)**/__tests__/**", ":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.*",
-  ]);
-  const found = new Set((out ?? "").split(/\r?\n/));
-  return files.filter((f) => found.has(path.posix.basename(f).replace(/\.[^.]+$/, "")));
+  return perRepo(cwd, { git: true, head: "", files: {} }, files, async (root, was, mine, repo) => {
+    const names = [...new Set(mine.map((f) => path.posix.basename(f).replace(/\.[^.]+$/, "")))].filter((n) => n.length > 1);
+    if (!was || !names.length || names.length > 50) return [];
+    const out = await git(root, [
+      "grep", "--untracked", "-hoFw", ...names.flatMap((n) => ["-e", n]), "--",
+      ":(glob)**/test/**", ":(glob)**/tests/**", ":(glob)**/__tests__/**", ":(glob)**/*.test.*", ":(glob)**/*.spec.*", ":(glob)**/test_*.py", ":(glob)**/*_test.*",
+    ]);
+    const found = new Set((out ?? "").split(/\r?\n/));
+    return mine.filter((f) => found.has(path.posix.basename(f).replace(/\.[^.]+$/, ""))).map((f) => inside(repo, f));
+  });
 }
 
 /** Where the work stands in git, for whoever takes it over. */
@@ -221,53 +406,60 @@ export type TaskChanges = { git: boolean; branch: string; files: TaskChange[]; m
 const MAX_LISTED = 300;
 const MAX_DIFF = 400_000;
 
-/** What is different in the folder since the task began, with the size of each change. */
-export async function changesSince(cwd: string, from: TreeSnapshot, only?: string[]): Promise<TaskChanges> {
-  const to = await takeSnapshot(cwd);
-  const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
+/**
+ * What is different in the folder since the task began, with the size of each change.
+ * `only`: the files its report names. `mine`: leaves out what is known to be somebody else's.
+ */
+export async function changesSince(cwd: string, from: TreeSnapshot, only?: string[], mine?: (all: string[], to: TreeSnapshot, top: string) => string[], alone = false): Promise<TaskChanges> {
+  const to = await takeSnapshot(cwd, alone);
+  const root = await topOf(cwd, to.git);
   let all = await changedFiles(cwd, from, to);
+  if (mine) all = mine(all, to, root);
   if (only?.length) {
     // Reports name files from the folder of the task, which may lie below the repository's root.
     const own = only.map((f) => (path.isAbsolute(f) ? path.relative(root, f) : f).replace(/\\/g, "/").replace(/^\.\//, ""));
     all = all.filter((f) => own.some((o) => f === o || f.endsWith(`/${o}`)));
   }
-  const files = all.slice(0, MAX_LISTED);
-  const inBase = new Set<string>();
-  const count = new Map<string, [number, number]>();
-  if (from.git && from.head && files.length) {
-    ((await git(root, ["ls-tree", "-r", "--name-only", "-z", from.head, "--", ...files])) ?? "").split("\0").forEach((f) => f && inBase.add(f));
-    for (const l of ((await git(root, ["diff", "--numstat", "-z", "--no-renames", from.head, "--", ...files])) ?? "").split("\0")) {
-      const m = /^(\d+)\t(\d+)\t(.+)$/s.exec(l);
-      if (m) count.set(m[3]!, [Number(m[1]), Number(m[2])]);
+  const found = await perRepo(cwd, from, all.slice(0, MAX_LISTED), async (at, was, files, repo) => {
+    const inBase = new Set<string>();
+    const count = new Map<string, [number, number]>();
+    if (was?.head) {
+      ((await git(at, ["ls-tree", "-r", "--name-only", "-z", was.head, "--", ...files])) ?? "").split("\0").forEach((f) => f && inBase.add(f));
+      for (const l of ((await git(at, ["diff", "--numstat", "-z", "--no-renames", was.head, "--", ...files])) ?? "").split("\0")) {
+        const m = /^(\d+)\t(\d+)\t(.+)$/s.exec(l);
+        if (m) count.set(m[3]!, [Number(m[1]), Number(m[2])]);
+      }
     }
-  }
-  const out = await Promise.all(files.map(async (f): Promise<TaskChange> => {
-    const size = (await cutOff(root, f)) ? -1 : await lstat(path.join(root, f)).then((s) => s.size, () => -1);
-    const had = from.git ? inBase.has(f) || (from.files[f] !== undefined && from.files[f] !== "gone") : from.files[f] !== undefined;
-    const c: TaskChange = { path: f, kind: size < 0 ? "gone" : had ? "changed" : "new", ...(from.git && from.files[f] ? { before: true } : {}) };
-    const n = count.get(f);
-    if (n) [c.added, c.removed] = n;
-    else if (c.kind === "new" && size < MAX_DIFF) {
-      const text = (await contentOf(root, f)) ?? "\0";
-      if (!text.includes("\0")) [c.added, c.removed] = [text ? text.replace(/\n$/, "").split("\n").length : 0, 0];
-    }
-    return c;
-  }));
-  const branch = from.git ? ((await git(root, ["branch", "--show-current"]))?.trim() ?? "") : "";
-  return { git: from.git, branch, files: out, more: all.length - files.length };
+    const before = was?.files ?? from.files;
+    return Promise.all(files.map(async (f): Promise<TaskChange> => {
+      const size = (await cutOff(at, f)) ? -1 : await lstat(path.join(at, f)).then((s) => s.size, () => -1);
+      const had = was ? inBase.has(f) || (before[f] !== undefined && before[f] !== "gone") : before[f] !== undefined;
+      const c: TaskChange = { path: inside(repo, f), kind: size < 0 ? "gone" : had ? "changed" : "new", ...(was && before[f] ? { before: true } : {}) };
+      const n = count.get(f);
+      if (n) [c.added, c.removed] = n;
+      else if (c.kind === "new" && size < MAX_DIFF) {
+        const text = (await contentOf(at, f)) ?? "\0";
+        if (!text.includes("\0")) [c.added, c.removed] = [text ? text.replace(/\n$/, "").split("\n").length : 0, 0];
+      }
+      return c;
+    }));
+  });
+  return { git: to.git, branch: to.branch ?? "", files: found.sort((a, b) => (a.path < b.path ? -1 : 1)), more: Math.max(0, all.length - MAX_LISTED) };
 }
 
 /** One file since the task began. The caller has checked that the file is in the list above. */
 export async function diffSince(cwd: string, from: TreeSnapshot, file: string): Promise<{ diff: string; truncated: boolean } | { error: string }> {
-  const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
-  const known = from.git && from.head ? await git(root, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "-U3", from.head, "--", file]) : "";
-  if (known) return { diff: known.slice(0, MAX_DIFF), truncated: known.length > MAX_DIFF };
-  // Without git there is nothing to compare with; a new file is all new.
-  if (!from.git && from.files[file] !== undefined) return { error: "no_before" };
-  const text = await contentOf(root, file);
-  if (text === null) return { error: "gone" };
-  if (text.includes("\0")) return { error: "binary" };
-  const lines = text.replace(/\n$/, "").split("\n");
-  const diff = `--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n`;
-  return { diff: diff.slice(0, MAX_DIFF), truncated: diff.length > MAX_DIFF };
+  const [r] = await perRepo<{ diff: string; truncated: boolean } | { error: string }>(cwd, from, [file], async (root, was, [f]) => {
+    const known = was?.head ? await git(root, ["diff", "--no-ext-diff", "--no-color", "--no-renames", "-U3", was.head, "--", f!]) : "";
+    if (known) return [{ diff: known.slice(0, MAX_DIFF), truncated: known.length > MAX_DIFF }];
+    // Without git there is nothing to compare with; a new file is all new.
+    if (!was && from.files[f!] !== undefined) return [{ error: "no_before" }];
+    const text = await contentOf(root, f!);
+    if (text === null) return [{ error: "gone" }];
+    if (text.includes("\0")) return [{ error: "binary" }];
+    const lines = text.replace(/\n$/, "").split("\n");
+    const diff = `--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n`;
+    return [{ diff: diff.slice(0, MAX_DIFF), truncated: diff.length > MAX_DIFF }];
+  });
+  return r ?? { error: "gone" };
 }

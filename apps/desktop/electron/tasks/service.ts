@@ -50,7 +50,7 @@ import type { DocWindow } from "../doc-window";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
-import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, takeSnapshot, testedFiles, type TaskChanges } from "./git-tree";
+import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, gitRootOf, takeSnapshot, testedFiles, type TaskChanges } from "./git-tree";
 import type { TreeSnapshot } from "../../src/shared/task-core";
 import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
 import { createAiRelay, type MonthUse } from "../ai-relay";
@@ -417,6 +417,7 @@ export function createTaskService(deps: Deps) {
       return speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? unsentOf(cardId) : entering.get(cardId)?.ids ?? [];
     },
     snapshot: takeSnapshot,
+    topOf: async (dir) => (await gitRootOf(dir)) ?? dir,
     close: (cardId) => {
       forget(cardId);
       deps.closeCard(cardId);
@@ -1133,15 +1134,15 @@ export function createTaskService(deps: Deps) {
   });
 
   /** Where a task's changes are counted from. */
-  function changeBase(id: string): { cwd: string; from: TreeSnapshot; only?: string[] } | null {
+  function changeBase(id: string): { cwd: string; from: TreeSnapshot; only?: string[]; alone?: boolean } | null {
     const t = engine.get(id);
     const base = t && rootOf(t).baseline;
     if (!t || !base) return null;
     // A part in a worktree of its own began at the commit the whole started from.
-    if (t.id !== t.rootId && t.worktree) return { cwd: t.cwd, from: { git: true, head: base.head, files: {} } };
+    if (t.id !== t.rootId && t.worktree) return { cwd: t.cwd, from: { git: true, head: base.head, files: {} }, alone: true };
     // What came after the end is somebody else's.
     const only = ["done", "cancelled", "failed"].includes(t.status) || t.id !== t.rootId ? t.report?.changedFiles : undefined;
-    return { cwd: rootOf(t).projectDir, from: base, ...(only ? { only } : {}) };
+    return { cwd: rootOf(t).projectDir, from: base, ...(only ? { only } : {}), ...(rootOf(t).worktree ? { alone: true } : {}) };
   }
   async function changes(id: string): Promise<TaskChanges | { error: string }> {
     const b = changeBase(id);
@@ -1149,7 +1150,7 @@ export function createTaskService(deps: Deps) {
     if (!existsSync(b.cwd)) return { error: "folder_gone" };
     // It says that nothing changed.
     if (b.only && !b.only.length) return { git: b.from.git, branch: "", files: [], more: 0 };
-    return changesSince(b.cwd, b.from, b.only);
+    return changesSince(b.cwd, b.from, b.only, (all, to, top) => engine.ours(id, all, to, top), b.alone);
   }
   async function changeDiff(id: string, file: string): Promise<{ diff: string; truncated: boolean } | { error: string }> {
     const b = changeBase(id);
