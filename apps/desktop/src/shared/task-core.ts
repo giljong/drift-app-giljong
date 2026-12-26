@@ -1502,6 +1502,7 @@ ${bullets(
     : [
         "Design cases from the goal, not from the implementation: the main path, edges, wrong input, and what the change could have broken nearby.",
         "Execute them: run the program or write throwaway tests. Reading code is not execution.",
+        "Size a script so that it ends within seconds: some hundred random inputs show what a hundred thousand do. Let one run longer only when the length itself is what you test.",
       ]
 )}
 
@@ -1578,7 +1579,10 @@ export function recheckText(round: QaRound, report: TaskReport, prev: QaReport |
 export function followUps(round: Pick<QaRound, "results">): Array<Pick<TaskProposal, "title" | "reason">> {
   return roundDefects(round)
     .filter((d) => d.severity === "low")
-    .map((d) => ({ title: d.title.slice(0, 120), reason: [d.steps, d.expected && `→ ${d.expected}`, d.actual && `≠ ${d.actual}`].filter(Boolean).join("\n").slice(0, 600) }));
+    .map((d) => {
+      const [want, got] = languageOf(d.title) === "Korean" ? ["기대", "실제"] : ["Expected", "Actual"];
+      return { title: d.title.slice(0, 120), reason: [d.steps, d.expected && `${want}: ${d.expected}`, d.actual && `${got}: ${d.actual}`].filter(Boolean).join("\n").slice(0, 600) };
+    });
 }
 
 export const NUDGE_TEXT =

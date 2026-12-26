@@ -77,7 +77,7 @@ describe("reviews", () => {
     await h.report(id);
     await h.work(q);
     await h.pass(q, { defects: [defect("Odd spacing", "low"), defect("odd  spacing!", "low")] });
-    expect(h.t(id)).toMatchObject({ status: "done", proposals: [{ title: "Odd spacing" }] });
+    expect(h.t(id)).toMatchObject({ status: "done", proposals: [{ title: "Odd spacing", reason: "1\nExpected: a\nActual: b" }] });
   });
 
   it("sees the same defect again although the remarks differ", async () => {
