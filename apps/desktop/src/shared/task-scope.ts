@@ -30,11 +30,17 @@ export type Scope = {
   named: string[];
   /** Folders of other tasks, and of parts whose work is not merged yet. */
   others: string[];
+  /** Repositories its reports spoke of before: a review of one is about all of it. */
+  repos?: string[];
+  /** Files that earlier rounds were about. */
+  seen?: string[];
 };
 export type Scoped = {
   files: string[];
   /** Repositories that changed too, but that no report of the task speaks of. */
   left: string[];
+  /** Repositories its reports speak of. */
+  spoken: string[];
 };
 
 /** The repository a path is in; "" = the folder itself. */
@@ -45,15 +51,23 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   const at = (f: string): string => joined(s.top, f);
   const theirs = s.others.filter((d) => !within(d, slash(s.dir)));
   const names = s.named.map((n) => slash(n)).filter(Boolean);
+  const places = names.map((n) => (isAbs(n) ? [n] : [joined(s.dir, n), joined(s.top, n)]));
+  /** Names that are the path of something of the task already. */
+  const exact = new Set(names.filter((_, i) => [...all, ...(s.seen ?? [])].some((f) => { const r = repoOf(s.now, f); return !own(r) && places[i]!.some((p) => within(p, at(f))); })));
+  function own(r: string): boolean { return s.now.repos?.[r]?.kind === "ignored" || s.now.repos?.[r]?.kind === "loose"; }
   const says = (f: string): boolean =>
-    names.some((n) => {
+    names.some((n, i) => {
       if (isAbs(n)) return within(n, at(f)) || at(f) === n;
+      const r = repoOf(s.now, f);
+      // The folder of a repository is no bare name.
+      if (r && places[i]!.includes(at(r))) return true;
+      if (own(r) && exact.has(n)) return places[i]!.some((p) => within(p, at(f)));
       const rel = n.replace(/^\.\//, "");
       // A bare name says too little: every repository has a README.
       return f === rel || (rel.includes("/") && (f.endsWith(`/${rel}`) || f.includes(`/${rel}/`) || f.startsWith(`${rel}/`)));
     });
   /** With its whole path: where the same file also lies in somebody else's folder, its end alone is not enough. */
-  const saysWhere = (f: string): boolean => names.some((n) => within(joined(s.dir, n), at(f)) || within(joined(s.top, n), at(f)));
+  const saysWhere = (f: string): boolean => places.some((ps) => ps.some((p) => within(p, at(f))));
   const groups = new Map<string, string[]>();
   for (const f of all) {
     if (theirs.some((d) => within(d, at(f))) && !saysWhere(f)) continue;
@@ -64,7 +78,7 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   // Work next to its folder counts when it says so, or when that place is new. Work in it always does,
   // except where it names some repositories of many: then the rest is most likely somebody else's.
   const keep = (r: string): boolean => {
-    if (spoken.has(r)) return true;
+    if (spoken.has(r) || (r && s.repos?.includes(r))) return true;
     const it = s.now.repos?.[r];
     if (r.startsWith("..") || (s.now.git && r && (it?.linked || !s.now.inner))) return s.before.repos !== undefined && !(r in s.before.repos);
     // One that merely lies within is its own project: only a submodule belongs to what is around it.
@@ -74,7 +88,7 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   };
   const files = [...groups].flatMap(([r, fs]) => (keep(r) ? fs : [])).sort();
   // The other worktrees of a repository change all the time; they matter when nothing else did.
-  return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort() };
+  return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort(), spoken: [...spoken].filter(Boolean).sort() };
 }
 
 /** Whether something may have changed there without being seen: in the folder, or a repository in it. */

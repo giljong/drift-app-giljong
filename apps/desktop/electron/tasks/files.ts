@@ -4,7 +4,7 @@
  * checked against the folders the task may use.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { OutputVersion, Task, TaskAttachment } from "../../src/shared/task-core";
@@ -48,6 +48,12 @@ export function createTaskFiles(deps: Deps) {
   }
 
   /** Copies, so that the task keeps what it was given even when the original changes. */
+  /** Takes back copies that belong to nothing: what they were sent with was refused. */
+  function detach(list: TaskAttachment[]): void {
+    for (const f of list) rmSync(f.path, { force: true });
+    for (const dir of new Set(list.map((f) => path.dirname(f.path)))) try { rmdirSync(dir); } catch { /* others lie there */ }
+  }
+
   function attach(files: IncomingFile[], into?: string): TaskAttachment[] | { error: string } {
     if (!files.length) return [];
     const dir = into ?? path.join(deps.filesDir(), "input", randomUUID());
@@ -56,8 +62,10 @@ export function createTaskFiles(deps: Deps) {
     for (const f of files.slice(0, 30)) {
       const from = "path" in f ? f.path : "";
       const size = from ? (existsSync(from) && statSync(from).isFile() ? statSync(from).size : -1) : (f as { data: Uint8Array }).data.byteLength;
-      if (size < 0) return { error: "attachment_missing" };
-      if (size > MAX_ATTACH) return { error: "attachment_too_big" };
+      if (size < 0 || size > MAX_ATTACH) {
+        detach(out);
+        return { error: size < 0 ? "attachment_missing" : "attachment_too_big" };
+      }
       const name = safeName(path.basename("path" in f ? f.path : f.name)) || "file";
       const ext = path.extname(name);
       let target = path.join(dir, name);
@@ -163,5 +171,5 @@ export function createTaskFiles(deps: Deps) {
     }
   }
 
-  return { attach, keepOutputs, find, versionText, tool };
+  return { attach, detach, keepOutputs, find, versionText, tool };
 }

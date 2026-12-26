@@ -45,8 +45,39 @@ const FIELD_RE = /(?<![\w-])([\w-]+)(\\?["']?\s*(?:=>|:=|[=:](?![=:]))\s*)/g;
 const FLAG_RE = /(?<![\w-])(--?[\w-]+)(\\?["'][ \t]*,\s*|[ \t]+(?:\\\n[ \t]*)?)/g;
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces; what was cut off has no end. */
 const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;
-/** `${NAME:-two words}`, whole. */
-const EXPANDED = /\$\{\w+:?[-=+?](?:[^{}\n]|\{[^{}\n]*\})*\}/y;
+/** Behind the end of the `${…}` that starts at `i`, whatever stands in it; 0 when it has none on this line. */
+export function closed(s: string, i: number): number {
+  if (!/^\$\{\w/.test(s.slice(i, i + 3))) return 0;
+  let deep = 0;
+  for (let k = i + 1; k < s.length && k < i + 4000 && s[k] !== "\n"; k++) {
+    if (s[k] === "{") deep++;
+    else if (s[k] === "}" && --deep === 0) return k + 1;
+  }
+  return 0;
+}
+/** A word in quotes that goes on right behind something: `${A:-x}"rest"`. */
+const GLUED = /(["'])\w[^\s"']*\1/y;
+/** A value that has a `${…}` in it, to its end: `${A:-two words}_rest`. "" when it has none. */
+function expanded(s: string, from: number): string {
+  let at = from;
+  let last = 0;
+  for (;;) {
+    const to = closed(s, at);
+    if (to) { at = last = to; continue; }
+    // What was cut off, or cannot be told: to the end of the line.
+    if (/^\$\{\w+:?[-=+]/.test(s.slice(at, at + 200))) { const nl = s.indexOf("\n", at); return s.slice(from, nl < 0 ? s.length : nl); }
+    const glued = last ? read(GLUED, s, at) : "";
+    if (glued) { at += glued.length; continue; }
+    const bare = read(BARE, s, at);
+    const next = bare.indexOf("${", bare.startsWith("${") ? 2 : 0);
+    if (!bare) break;
+    if (next >= 0) { at += next; continue; }
+    // Closing signs behind it belong to what is around it.
+    if (!last || !/^[})\];.,]+$/.test(bare)) at += bare.length;
+    break;
+  }
+  return last ? s.slice(from, at) : "";
+}
 const BARE = /(?:[^\s"',;]|[,;](?=[^\s"'}\]])(?![\w-]+["']?\s*[=:]))+/y;
 const LITERAL = /^(?:v\d{1,2}|null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
 /** The next word of a sentence rather than a value: a few letters, or Korean, also after a number. */
@@ -58,7 +89,7 @@ const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-
 const read = (re: RegExp, s: string, at: number): string => { re.lastIndex = at; return re.exec(s)?.[0] ?? ""; };
 
 /** All of the value, not only its beginning. */
-const HIDDEN_ALREADY = /^(?:\\?(["'])\[hidden\]\\?\1|(?:\\?["']?\$\{\w+:?[-=+])?\[hidden\](?=[\s"',;)}\]&|\\@]|$))/;
+const HIDDEN_ALREADY = /^(?:\\?(["'])\[hidden\]\\?\1|(?:\\?["']?(?:\$\{\w+:?[-=+])+)?\[hidden\](?=[\s"',;)}\]&|\\@]|$))/;
 /** A variable or the output of a command: the text does not hold the value. `${NAME:-abcd}` does. */
 const REFERENCE = /^\\?["']?\$(?:\(|\{\w+(?::?\?[^}]*)?\}\\?["']?$|[A-Z_][A-Z\d_]*\\?["']?$)/;
 
@@ -93,11 +124,11 @@ function hideValues(s: string, names: RegExp, secret: (name: string, sign: strin
     if (!isSecretName(m[1]!)) continue;
     const had = HIDDEN_ALREADY.exec(s.slice(from, from + 120));
     if (had) { names.lastIndex = from + had[0].length; continue; }
-    const open = read(EXPANDED, s, from);
+    const open = expanded(s, from);
     // Said when there is no such variable, and no value.
-    if (/^\$\{\w+:?\?/.test(open)) { names.lastIndex = from + open.length; continue; }
+    if (/^\$\{\w+:?\?/.test(open) && closed(open, 0) === open.length) { names.lastIndex = from + open.length; continue; }
     const quoted = read(QUOTED, s, from);
-    const value = (open && !REFERENCE.test(open) && !/^\$\{\w+:?[-=+](?:\$\w+|\[hidden\])?\}$/.test(open) ? open : "") || quoted || read(BARE, s, from);
+    const value = (open && !REFERENCE.test(open) && !/^(?:\$\{\w+:?[-=+])+(?:\$\w+|\[hidden\])?\}+$/.test(open) ? open : "") || quoted || read(BARE, s, from);
     if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || REFERENCE.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
     out += `${s.slice(done, from)}[hidden]`;
     done = names.lastIndex = from + value.length;
@@ -129,16 +160,90 @@ function hideFlags(s: string): string {
   });
 }
 
+/** Who signs in, and with what: `user:password@`. What stands after a port (`:3000?to=me@x`) is none. */
+const LOGIN_PART = /([^\s:/@"'`]*:)(?!\d{2,5}[?#,;(\u3131-\uD79D])([^\s/@"'`]+)@/y;
+export type Span = { from: number; to: number };
+export function loginsIn(s: string, part: RegExp): Span[] {
+  const out: Span[] = [];
+  for (let i = s.indexOf("://"); i >= 0; i = s.indexOf("://", i + 3)) {
+    if (!/[a-z\d]/i.test(s[i - 1] ?? "")) continue;
+    part.lastIndex = i + 3;
+    const m = part.exec(s);
+    if (m && m[2] !== "[hidden]") out.push({ from: i + 3 + m[1]!.length, to: i + 3 + m[1]!.length + m[2]!.length });
+  }
+  return out;
+}
+
+const HEADER_NAME = /(?<![\w-])((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|secret|auth))(?:(\\?["'])\s*[:=,]\s*|\s*[:=]\s*)(\\?["'`])?/gi;
+const SCHEME = /^(?:Bearer|Basic|Digest|token|ApiKey)\s+/i;
+const HEADER_REFERENCE = /^(?:\$[A-Za-z_]\w*$|\$\(|\$$|`|%\w+%$|<[^>]*>?$|\{+[^}]*\}+$|\[hidden)/;
+/**
+ * The values of headers wherever they stand: in the settings of a program, in JSON, in a script. A header is as long
+ * as the text in quotes that holds it. `strict`: in any text, where only what looks like one counts.
+ */
+export function headersIn(s: string, strict = false): Span[] {
+  const out: Span[] = [];
+  HEADER_NAME.lastIndex = 0;
+  for (let m = HEADER_NAME.exec(s); m; m = HEADER_NAME.exec(s)) {
+    let from = HEADER_NAME.lastIndex;
+    const cookie = /cookie$/i.test(m[1]!);
+    const before = /(\\?["'`])$/.exec(s.slice(Math.max(0, m.index - 2), m.index))?.[1];
+    // Between which quotes: its own, or those of the whole header.
+    const quote = m[3] ?? (m[2] ? "" : before ?? "");
+    const nl = s.slice(from, from + 8000).search(/\r|\n|\\[rn]/);
+    let to = nl < 0 ? Math.min(s.length, from + 8000) : from + nl;
+    const raw = !quote && (m.index === 0 || /[\r\n]|\\[rn]$/.test(s.slice(Math.max(0, m.index - 2), m.index)));
+    if (quote) {
+      for (let k = from; k < to; k++) {
+        if (closed(s, k)) { k = closed(s, k) - 1; continue; }
+        if (s.startsWith(quote, k) && (quote.length > 1 || s[k - 1] !== "\\")) { to = k; break; }
+      }
+    }
+    const scheme = SCHEME.exec(s.slice(from, Math.min(to, from + 40)))?.[0].length ?? 0;
+    from += scheme;
+    if (!quote) {
+      let k = from;
+      while (k < to) {
+        const end = closed(s, k);
+        if (end) { k = end; continue; }
+        if (/[\s"'`\\,;)}\]]/.test(s[k]!)) {
+          // The next cookie of the same line.
+          const more = cookie ? /^;\s*[\w.-]+=/.exec(s.slice(k, k + 200))?.[0].length : 0;
+          if (!more) break;
+          k += more;
+        } else k++;
+      }
+      to = k;
+    }
+    while (to > from && /\s/.test(s[to - 1]!)) to--;
+    const value = s.slice(from, to);
+    if (!value || HEADER_REFERENCE.test(value) || /^\$\{\w+(?::?\?[^}]*|[^\w:}?=+-][^}]*)?\}$/.test(value)) continue;
+    if (/^(?:true|false|null|undefined|none)$/i.test(value)) continue;
+    // The name of something in a program, and no text.
+    if (!quote && !raw && !scheme && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
+    if (strict && !scheme && !(cookie && /^[\w.-]+=[^\s=]/.test(value))) continue;
+    out.push({ from, to });
+    HEADER_NAME.lastIndex = to;
+  }
+  return out;
+}
+function hideSpans(s: string, find: (s: string) => Span[]): string {
+  let out = "";
+  let at = 0;
+  for (const x of find(s).sort((a, b) => a.from - b.from)) {
+    if (x.from < at) continue;
+    out += `${s.slice(at, x.from)}[hidden]`;
+    at = x.to;
+  }
+  return out + s.slice(at);
+}
+
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string, output = false): string {
-  return hideFlags(hideFields(hideBlocks(s)
-    // What stands after a port (`:3000?to=me@x`) is none.
-    .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`]{0,200}:)(?!\d{2,5}[?#,;(\u3131-\uD79D])[^\s/@"'`]+@/gi, "$1[hidden]@")
+  return hideFlags(hideFields(hideSpans(hideBlocks(s), (x) => [...loginsIn(x, LOGIN_PART), ...headersIn(x, true)])
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"), output))
-    .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]")
-    // After the header's own name also a short one. `<token>` and `$TOKEN` stand for one.
-    .replace(/(\bauthorization\\?["']?\s*[:=,]\s*\\?["'`]?(?:Bearer|Basic|Digest|ApiKey)\s+)(?![$<{%]|\[hidden\])[^\s"'`\\,;)}\]]+/gi, "$1[hidden]");
+    .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }
 
 const WHY: Record<TaskHandoff["reason"], string> = {

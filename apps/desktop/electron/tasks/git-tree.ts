@@ -151,15 +151,17 @@ async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Prom
 }
 
 /** The folder as it is now. `alone`: a worktree of the task's own, where the other folders of the repository are not its work. */
-export async function takeSnapshot(cwd: string, alone = false): Promise<TreeSnapshot> {
+export async function takeSnapshot(cwd: string, alone = false, also: string[] = []): Promise<TreeSnapshot> {
   const at = Date.now();
   const root = await gitRootOf(cwd);
   const linked = root ? await linkedTo(root) : [];
   const kinds = root ? await innerOf(root) : new Map<string, NonNullable<TreeSnapshot["kind"]>>();
   const inner = root ? [...kinds.keys()].filter((r) => !linked.includes(r)).slice(0, MAX_REPOS) : [];
-  const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner], cut: false } : await walk(cwd);
+  const more: string[] = [];
+  if (root) for (const r of also) if (!r.startsWith("..") && !inner.includes(r) && !linked.includes(r) && (await lstat(path.join(root, r, ".git")).catch(() => null))) more.push(r);
+  const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner, ...more], cut: false } : await walk(cwd);
   const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
-  const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : kinds.has(r) ? { kind: kinds.get(r)! } : {}) }] as const);
+  const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : kinds.has(r) ? { kind: kinds.get(r)! } : more.includes(r) ? { kind: "ignored" as const, deep: true as const } : {}) }] as const);
   return { ...own, at, ...(root ? { inner: true as const } : {}), repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
 }
 
@@ -218,9 +220,10 @@ async function baseAt(root: string, at: number): Promise<Base> {
 }
 
 /** What a repository of the folder (`repo`; "" = the folder itself) is compared with. */
-async function baseOf(top: string, repo: string, from: TreeSnapshot): Promise<Base> {
+async function baseOf(top: string, repo: string, from: TreeSnapshot, deep = false): Promise<Base> {
   const root = path.join(top, repo);
   const was = repo ? from.repos?.[repo] : from;
+  if (!was && (deep || (repo.split("/").length > 3 && !repo.startsWith("..") && from.git && !(await linkedTo(top)).includes(repo)))) return baseAt(root, from.at ?? 0);
   // Earlier versions did not look for a repository within a repository: that it is missing says nothing.
   if (!was && repo && from.git && !from.inner && !repo.startsWith("..") && !(await linkedTo(top)).includes(repo)) return baseAt(root, from.at ?? 0);
   if (was?.git && was.head && (await hasCommit(root, was.head))) return was;
@@ -300,7 +303,7 @@ export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnap
     const now = to.repos![r]!;
     const was = from.repos?.[r];
     if (was && was.head === now.head && !changedBetween(was, now).length) return [];
-    const base = await baseOf(top, r, from);
+    const base = await baseOf(top, r, from, now.deep);
     const list = await changedIn(path.join(top, r), base, now);
     if (was || from.git) return list.map((f) => inside(r, f));
     // Made a repository from files that were there already.

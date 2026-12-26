@@ -505,6 +505,8 @@ export type Task = {
   baseline?: TreeSnapshot;
   /** Root only: tree the last QA round looked at. The verdict is about this one and no other. */
   reviewed?: TreeSnapshot;
+  /** Repositories in or next to its folder that its reports spoke of: what changes there is its work from then on. */
+  repos?: string[];
   /** Root only: the lead wants no turn to combine finished subtasks. */
   autoFinish?: boolean;
   createdAt: number;
@@ -543,6 +545,8 @@ export type TreeSnapshot = {
   cut?: true;
   /** Another worktree of the repository above, not one of its own. */
   linked?: true;
+  /** Lies deeper than is looked, and was found because a report named it: that an earlier state lacks it says nothing. */
+  deep?: true;
   /** How a repository within one is related to it: its submodule, one it does not track, one it ignores. */
   kind?: "module" | "loose" | "ignored";
   /** Repositories within a repository were looked for, too; earlier versions did not. */
@@ -592,6 +596,12 @@ export function canMove(from: TaskStatus, to: TaskStatus): boolean {
 }
 
 // ── input from AIs ──────────────────────────────────────────────────────
+
+/** What a user may write at once, and what may come from a team: that was written elsewhere and cannot be shortened here. */
+export const MAX_ASK = 20_000;
+export const MAX_TEAM_ASK = 150_000;
+/** As it would be kept: line ends of another system do not count. */
+export const tooLong = (v: unknown, max = MAX_ASK): boolean => typeof v === "string" && v.length > max && cleanText(v, Infinity).length > max;
 
 export function cleanText(v: unknown, max: number): string {
   if (typeof v !== "string") return "";

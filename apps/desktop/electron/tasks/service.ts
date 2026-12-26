@@ -4,7 +4,7 @@ import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -54,7 +54,7 @@ import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
 import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, gitRootOf, takeSnapshot, testedFiles, trackedOf, type TaskChanges } from "./git-tree";
-import type { TreeSnapshot } from "../../src/shared/task-core";
+import { MAX_ASK, MAX_TEAM_ASK, tooLong, type TreeSnapshot } from "../../src/shared/task-core";
 import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
 import { createAiRelay, type MonthUse } from "../ai-relay";
 import type { SecretStore } from "../secret-store";
@@ -1110,12 +1110,18 @@ export function createTaskService(deps: Deps) {
   /** Start work from any client. Files are copied before the task exists, so a bad one stops it. */
   function newTask(input: Omit<NewTaskInput, "files">, incoming: IncomingFile[] = []): { ok: true; id: string } | { error: string } {
     if (!String(input.goal ?? "").trim()) return { error: "empty_goal" };
+    if (tooLong(input.goal, input.origin ? MAX_TEAM_ASK : MAX_ASK)) return { error: "too_long" };
     let cwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
     if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) return { error: "no_folder" };
     const attachments = files.attach(incoming);
     if ("error" in attachments) return attachments;
-    cwd ||= newWorkFolder(String(input.goal));
-    return engine.create({ ...input, cwd: path.resolve(cwd), attachments });
+    const made = cwd ? "" : (cwd = newWorkFolder(String(input.goal)));
+    const r = engine.create({ ...input, cwd: path.resolve(cwd), attachments });
+    if ("error" in r) {
+      files.detach(attachments);
+      if (made) try { rmdirSync(made); } catch { /* not empty: not ours any more */ }
+    }
+    return r;
   }
 
   /** The main folder of the repository `folder` is a worktree of, or the same folder under the name it is known by. "": itself. */
@@ -1241,10 +1247,13 @@ export function createTaskService(deps: Deps) {
   function instruct(id: string, text: string, incoming: IncomingFile[] = []): { ok: true } | { error: string } {
     const t = engine.get(id);
     if (!t) return { error: "not_found" };
+    if (tooLong(text)) return { error: "too_long" };
     const first = rootOf(t).attachments?.[0];
     const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
     if ("error" in added) return added;
-    return engine.instruct(id, text, false, added);
+    const r = engine.instruct(id, text, false, added);
+    if ("error" in r) files.detach(added);
+    return r;
   }
 
   /** A deliverable by the name an AI gave it, or an older version Drift kept. */

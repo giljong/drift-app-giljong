@@ -96,6 +96,12 @@ describe("secrets that are easy to miss", () => {
     ["DB_PASSWORD=${PASSWORD:-sep qA1_7x} tool", "DB_PASSWORD=${PASSWORD:-[hidden]} tool"],
     [`curl --header="X-API-Key: \${API_KEY}" host`, `curl --header="X-API-Key: \${API_KEY}" host`],
     [`curl -H "Authorization: Basic \${AUTH:-QA1_7x}" host`, `curl -H "Authorization: Basic [hidden]" host`],
+    [`git -c http.extraHeader="Cookie: theme=light; session=QAPrivate42" fetch`, `git -c http.extraHeader="Cookie: [hidden]" fetch`],
+    [`git -c http.extraHeader="Authorization: Bearer \${PART:-aa}QASuffix42" fetch`, `git -c http.extraHeader="Authorization: Bearer [hidden]" fetch`],
+    [`tool --config '{"Authorization":"Basic \${P:-aa}QASuffix42","port":1}'`, `tool --config '{"Authorization":"Basic [hidden]","port":1}'`],
+    ['echo "Check authorization, then refresh cookie, then save."', 'echo "Check authorization, then refresh cookie, then save."'],
+    ["node -e 'const {cookie, currentProject} = options; f({authorization: false, cookie: req.cookie})'", "node -e 'const {cookie, currentProject} = options; f({authorization: false, cookie: req.cookie})'"],
+    [`curl https://${"u".repeat(201)}:QALong74@x.test/`, `curl https://${"u".repeat(201)}:[hidden]@x.test/`],
     ["PASSWORD=${ABC:?설정 필요} run", "PASSWORD=${ABC:?설정 필요} run"],
     ["echo http://localhost:3000?to=a@b.test", "echo http://localhost:3000?to=a@b.test"],
     ["PWD=/tmp/Project-One run", "PWD=/tmp/Project-One run"],
@@ -109,6 +115,9 @@ describe("secrets that are easy to miss", () => {
   it("hides every line of a YAML block, and stops where it ends", () => {
     expect(maskSecrets("a: 1\npassword: |\n  QAonly_1234\n  more\nport: 3000")).toBe("a: 1\npassword: [hidden]\n  [hidden]\n  [hidden]\nport: 3000");
     expect(maskSecrets("password: |- # note\n  QA1_7x\nport: 3500")).toBe("password: [hidden] # note\n  [hidden]\nport: 3500");
+    for (const v of ["${PREFIX:?설정필수}QASuffix42", "${PREFIX:-demo}_QASuffix42", "${PREFIX:-abc}${TAIL:-QASuffix42}", "${P:-${B:-${C:-하나 둘}}}", '${P:-a b}"QASuffix42"', "${P:-cut off QA"])
+      expect(maskSecrets(`DB_PASSWORD=${v}\nPORT=1`)).toBe("DB_PASSWORD=[hidden]\nPORT=1");
+    expect(maskSecrets("Cookie: theme=light; session=QAPrivate42\nCookie: 설명을 읽는다")).toBe("Cookie: [hidden]\nCookie: 설명을 읽는다");
     expect(maskSecrets("- password: |\n    QA1_7x\n  port: 4000")).toBe("- password: [hidden]\n    [hidden]\n  port: 4000");
     expect(maskSecrets("-password: |\n-  QA1_7x\n+port: 1")).not.toContain("QA1");
     expect(maskSecrets("DB_PASSWORD=${PASSWORD:-sep qA1_7x}\nPORT=1")).toBe("DB_PASSWORD=[hidden]\nPORT=1");

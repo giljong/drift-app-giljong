@@ -434,6 +434,8 @@ describe("new work and project notes from a phone", () => {
     expect(service.view().folders).toEqual([opened]);
     expect(await cmd("memory", { folder: opened, text: "Use tabs", kind: "rule" })).toMatchObject({ notes: [{ text: "Use tabs", pinned: false }] });
     expect(await cmd("create", { goal: "g", folder: opened, options: { qa: "always", worktree: "true", permission: "auto" } })).toMatchObject({ ok: true });
+    // Refused, not cut: its end may say what must not be done.
+    expect(await cmd("create", { goal: "x".repeat(20_001), folder: opened })).toMatchObject({ error: "too_long" });
     expect(began).toEqual([{ goal: "g", cwd: opened, policy: { qa: "always" }, worktree: true }]);
     await ask("mobile:folder", { remove: opened });
     expect((await call("GET", `/memory?folder=${encodeURIComponent(opened)}`, { token })).body).toEqual({ error: "no_folder" });

@@ -141,7 +141,8 @@ export function stepOf(tool: AcpTool, known = new KnownSecrets()): Step & { id: 
     ...(typeof i.description === "string" && i.description ? { note: maskSecrets(oneLine(i.description)).slice(0, 300) } : {}),
   };
 }
-const lines = (mark: string, s: string): string[] => (s ? s.replace(/\n$/, "").split("\n").map((l) => `${mark}${l}`) : []);
+// Hidden before the signs are put in front: a file may hold signs of its own.
+const lines = (mark: string, s: string): string[] => (s ? maskSecrets(s).replace(/\n$/, "").split("\n").map((l) => `${mark}${l}`) : []);
 
 /** Only this one time: a standing permission is given in the agent's own terminal, not from a card. */
 export function pickOption(p: AcpPermission, answer: ApprovalAnswer): { optionId: string } | { cancelled: true } | null {

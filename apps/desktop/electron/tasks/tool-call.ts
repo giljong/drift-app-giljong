@@ -6,7 +6,8 @@ import { maskSecrets } from "../../src/shared/task-handoff";
 const MAX_DETAIL = 4000;
 type Row = Record<string, unknown>;
 const rec = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
-const lines = (mark: string, v: unknown): string[] => (typeof v === "string" && v ? v.replace(/\n$/, "").split("\n").map((l) => `${mark} ${l}`) : []);
+// Hidden before the signs are put in front: a file may hold signs of its own.
+const lines = (mark: string, v: unknown): string[] => (typeof v === "string" && v ? maskSecrets(v).replace(/\n$/, "").split("\n").map((l) => `${mark} ${l}`) : []);
 
 function childPath(base: string, file: string): string | undefined {
   const rel = path.relative(base, file);

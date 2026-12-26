@@ -4,18 +4,10 @@
  * word is known as an option, a value, a header or an address. What was found once is hidden in the same session's
  * later output, too.
  */
-import { isSecretName, maskSecrets } from "./task-handoff";
+import { closed, headersIn, isSecretName, loginsIn, maskSecrets, type Span } from "./task-handoff";
 
 export const HIDDEN = "[hidden]";
 type Word = { from: number; to: number; text: string; /** Position in the source of each character of `text`. */ at: number[] };
-type Span = { from: number; to: number };
-
-/** Behind the end of a `${…}` that starts at `i`; 0 when it has none. */
-function closed(s: string, i: number): number {
-  const m = EXPANSION.exec(s.slice(i, i + 2000));
-  return m ? i + m[0].length : 0;
-}
-const EXPANSION = /^\$\{\w+(?::?[-=+?](?:[^{}\n]|\{[^{}\n]*\})*)?\}/;
 
 /** Words and operators of a command line. A quoted text is one word, without its quotes. */
 function split(s: string, base: number[]): Array<Word | null> {
@@ -75,6 +67,8 @@ const TAKES: Take[] = [
 ];
 /** `-p` of these two sub-commands only: elsewhere it is a port, a path or a project. */
 const LOGIN = /^(?:docker|podman|nerdctl|helm|az)$/;
+/** In a word that is known to be one, a password may hold any sign. */
+const LOGIN_WORD = /([^\s/@:]*:)(?!\d{2,5}[?#,;(])([^\s/@]+)@/y;
 const RUNS_TEXT = /^(?:ba|z|da|k)?sh$|^(?:ssh|eval|cmd|pwsh|powershell|watch|timeout|env|su)$/;
 const SECRET_HEADER = /^(?:proxy-)?authorization$|^(?:set-)?cookie$|(?:^|[-_])(?:key|token|secret|auth|password|signature)$/i;
 /** A name that a variable has: here `*_KEY` and `*_AUTH` are what they say. */
@@ -151,8 +145,7 @@ function find(words: Array<Word | null>, spans: Span[], values: Set<string>, dep
       // Text that is run again: `bash -c "…"`, `ssh host "…"`.
       if (depth < 3 && /\s/.test(text) && RUNS_TEXT.test(program)) find(split(text, w.at.concat(w.at.at(-1)! + 1)), spans, values, depth + 1);
       // An address with who signs in.
-      const url = text.includes("://") ? /[a-z][a-z\d+.-]{0,30}:\/\/[^\s/@:]{0,200}:(?!\d{2,5}[?#,;(])([^\s/@]+)@/i.exec(text) : null;
-      if (url) { const at = url.index + url[0].length - 1 - url[1]!.length; hide(w, at, at + url[1]!.length); }
+      for (const x of loginsIn(text, LOGIN_WORD)) hide(w, x.from, x.to);
       for (const m of text.matchAll(/[?&]([\w.-]+)=([^&#\s]+)/g)) if (secretVar(m[1]!) || /^sig$/i.test(m[1]!)) hide(w, m.index + m[0].length - m[2]!.length, m.index + m[0].length);
     });
     function pair(w: Word, from = 0): void {
@@ -188,17 +181,17 @@ export function secretsOf(command: string): { spans: Span[]; values: string[] } 
   return lately.found;
 }
 let lately: { command: string; found: { spans: Span[]; values: string[] } } | null = null;
-/** A header wherever it stands: in the settings of a program, in JSON, in a script. */
-const HEADER_IN = /((?<![\w-])(?:(?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|secret|auth))\\?["']?\s*[:=,]\s*\\?["'`]?(?:(?:Bearer|Basic|Digest|token|ApiKey)\s+)?)(\$\{[^}\n]*\}|[^\s"'`\\,;)}\]]+)/gi;
 function readCommand(command: string): { spans: Span[]; values: string[] } {
   const spans: Span[] = [];
   const values = new Set<string>();
   // A text of many pages is a document that is written, not a command: patterns are enough for it.
   if (command.length <= 20_000) find(split(command, Array.from({ length: command.length + 1 }, (_, i) => i)), spans, values, 0);
-  for (const m of command.matchAll(HEADER_IN)) {
-    if (reference(m[2]!) || m[2]!.startsWith("[hidden")) continue;
-    spans.push({ from: m.index + m[1]!.length, to: m.index + m[0].length });
-    values.add(m[2]!);
+  for (const x of headersIn(command)) {
+    spans.push(x);
+    const v = command.slice(x.from, x.to);
+    values.add(v);
+    // A program may print one cookie of many.
+    for (const c of v.split(/;\s*/)) if (c !== v) values.add(c.slice(c.indexOf("=") + 1));
   }
   return { spans: spans.sort((a, b) => a.from - b.from), values: [...values] };
 }

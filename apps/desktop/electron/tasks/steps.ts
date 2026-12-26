@@ -19,7 +19,8 @@ const MAX_CALL = 4000;
 const whole = (s: string): string => cap(s.trim(), MAX_CALL);
 const words = (content: unknown, type = "text"): string => (typeof content === "string" ? content : arr(content).filter((c) => c.type === type).map((c) => str(c.text)).join("\n"));
 const timeOf = (o: Row): number | undefined => { const at = Date.parse(str(o.timestamp)); return Number.isNaN(at) ? undefined : at; };
-const signed = (mark: string, v: unknown): string[] => (str(v) ? str(v).replace(/\n$/, "").split("\n").map((l) => `${mark}${l}`) : []);
+// Hidden before the signs are put in front: a file may hold signs of its own.
+const signed = (mark: string, v: unknown): string[] => (str(v) ? maskSecrets(str(v)).replace(/\n$/, "").split("\n").map((l) => `${mark}${l}`) : []);
 
 /** Drift records what goes through its own tools itself; only the page a reviewer looks at is news. */
 const ownTool = (name: string): boolean => /^mcp__drift/.test(name) && !/__web_/.test(name);

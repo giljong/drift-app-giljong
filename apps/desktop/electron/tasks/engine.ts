@@ -6,7 +6,7 @@
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolCallRef } from "./tool-call";
@@ -23,6 +23,9 @@ import {
   childrenResultText,
   combinedReport,
   cleanText,
+  MAX_ASK,
+  MAX_TEAM_ASK,
+  tooLong,
   decideStarts,
   defectsText,
   fingerprintOf,
@@ -170,7 +173,7 @@ export type EngineDeps = {
   sessionTail?: (session: TaskSession) => Promise<string>;
   gitPlace?: (cwd: string) => Promise<HandoffFacts["git"]>;
   /** `alone`: other worktrees of the repository are not this task's. */
-  snapshot: (cwd: string, alone?: boolean) => Promise<TreeSnapshot>;
+  snapshot: (cwd: string, alone?: boolean, also?: string[]) => Promise<TreeSnapshot>;
   /** Where paths of a snapshot start, when that is not the folder itself. */
   topOf?: (cwd: string) => Promise<string>;
   changedFiles: (cwd: string, from: TreeSnapshot, to: TreeSnapshot) => Promise<string[]>;
@@ -1351,7 +1354,7 @@ export function createTaskEngine(deps: EngineDeps) {
 
   // ── is the verdict still about these files? ───────────────────────────
 
-  const look = (root: Task): Promise<TreeSnapshot> => deps.snapshot(root.projectDir, Boolean(root.worktree));
+  const look = (root: Task): Promise<TreeSnapshot> => deps.snapshot(root.projectDir, Boolean(root.worktree), root.repos);
 
   /** Everything its reports name: who else works in the same folder is told apart by it. */
   const namedBy = (root: Task): string[] => [root, ...workChildren(root)].flatMap((t) => t.report?.changedFiles ?? []);
@@ -1369,6 +1372,8 @@ export function createTaskEngine(deps: EngineDeps) {
       before: root.baseline ?? to,
       now: to,
       named: namedBy(root),
+      repos: root.repos ?? [],
+      seen: root.qa.flatMap((r) => r.files),
       others: others.flatMap((o) => [...(o.rootId !== root.id ? [o.projectDir] : []), ...(o.worktree ? [o.worktree.path] : [])]),
     });
   }
@@ -1622,8 +1627,15 @@ export function createTaskEngine(deps: EngineDeps) {
     let code = false;
     try {
       snap = await look(root);
+      const deep = await deeper(root, snap);
+      if (deep.length) {
+        root.repos = [...(root.repos ?? []), ...deep];
+        snap = await look(root);
+      }
       const base = root.baseline ?? snap;
-      ({ files, left } = await mineOf(root, base, snap));
+      const mine = await mineOf(root, base, snap);
+      ({ files, left } = mine);
+      root.repos = [...new Set([...(root.repos ?? []), ...mine.spoken])].slice(-40);
       changes = await deps.changeDetails(root.projectDir, base, files);
       // What its report names and nothing here can measure: outside the folder, or in one too big to compare.
       const loose = await unmeasured(root, snap, files);
@@ -1702,6 +1714,28 @@ export function createTaskEngine(deps: EngineDeps) {
     void tick();
   }
 
+  /** Repositories within the folder that lie deeper than is looked, but that its reports name. From the folder's top. */
+  async function deeper(root: Task, snap: TreeSnapshot): Promise<string[]> {
+    if (!snap.git || !deps.topOf) return [];
+    const top = await deps.topOf(root.projectDir);
+    const known = new Set(Object.keys(snap.repos ?? {}).map((r) => joined(top, r)));
+    const asked = new Set<string>();
+    const out = new Set<string>();
+    for (const f of namedBy(root).slice(0, 300)) {
+      for (const full of [joined(root.projectDir, f), joined(top, f)]) {
+        // The folder itself may be what is named.
+        for (const dir of [full, path.dirname(full)]) {
+          if (!within(top, dir) || dir === top || asked.has(dir)) continue;
+          asked.add(dir);
+          if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
+          const at = joined(await deps.topOf(dir), "");
+          if (at !== joined(top, "") && within(top, at) && !known.has(at)) out.add(at.slice(joined(top, "").length + 1));
+        }
+      }
+    }
+    return [...out].slice(0, 20);
+  }
+
   /** Files its reports name that are neither in the folder nor known to be unchanged. */
   async function unmeasured(root: Task, snap: TreeSnapshot, files: string[]): Promise<string[]> {
     if ((root.kind ?? "dev") !== "dev") return [];
@@ -1718,11 +1752,6 @@ export function createTaskEngine(deps: EngineDeps) {
       const full = joined(root.projectDir, f);
       if (known.has(full) || out.has(full) || own.some((d) => within(d, full)) || !existsSync(full)) continue;
       if (unsure(full) ?? path.isAbsolute(f)) out.add(full);
-      // Named outright, and in a repository that lies deeper than was looked: nothing says it is unchanged.
-      else if (snap.git && within(top, full)) {
-        const at = await deps.topOf?.(path.dirname(full));
-        if (at && within(top, at) && at !== top && !Object.keys(snap.repos ?? {}).some((r) => joined(top, r) === at)) out.add(full);
-      }
     }
     return [...out].slice(0, 100);
   }
@@ -2388,9 +2417,10 @@ export function createTaskEngine(deps: EngineDeps) {
   // ── user actions ──────────────────────────────────────────────────────
 
   function create(input: CreateInput): Result<{ id: string }> {
-    const goal = cleanText(input.goal, 20_000);
+    const max = input.origin ? MAX_TEAM_ASK : MAX_ASK;
+    const goal = cleanText(input.goal, max);
     if (!goal) return { error: "empty_goal" };
-    if (!input.origin && input.goal.trim().length > 20_000) return { error: "too_long" };
+    if (tooLong(input.goal, max)) return { error: "too_long" };
     const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
     const policy = normalizePolicy(input.policy, settings.policy);
     const files = input.attachments ?? [];
@@ -2429,14 +2459,15 @@ export function createTaskEngine(deps: EngineDeps) {
     const t = get(id);
     if (!t) return { error: "not_found" };
     if (tidying.has(t.rootId)) return { error: "tidying" };
+    const max = fromTeam ? MAX_TEAM_ASK : MAX_ASK;
+    // Said, not cut: the end of an instruction is as good as its beginning.
+    if (tooLong(raw, max)) return { error: "too_long" };
+    const text = [cleanText(raw, max), ...(files.length ? [`Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`] : [])].filter(Boolean).join("\n\n");
+    if (!text) return { error: "empty" };
     if (files.length) {
       const root = rootOf(t);
       root.attachments = [...(root.attachments ?? []), ...files];
     }
-    const text = [cleanText(raw, 20_000), ...(files.length ? [`Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`] : [])].filter(Boolean).join("\n\n");
-    if (!text) return { error: "empty" };
-    // Said, not cut: the end of an instruction is as good as its beginning.
-    if (!fromTeam && raw.trim().length > 20_000) return { error: "too_long" };
     for (const q of t.questions) {
       if (q.to === "user" && !q.answer) {
         q.answer = text;
@@ -2854,6 +2885,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const o = root?.origin;
     if (!root || !o?.change) return { error: "not_found" };
     const c = o.change;
+    if (tell && c.kind === "changed" && tooLong(c.text, MAX_TEAM_ASK)) return { error: "too_long" };
     if (c.kind === "changed") o.text = c.text;
     else o.seen = c.kind === "taken" ? `taken:${c.by}` : c.kind;
     delete o.change;

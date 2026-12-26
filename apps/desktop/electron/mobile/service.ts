@@ -5,7 +5,7 @@ import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import type { Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
-import { AUTO_PROFILE, homeOf, projectOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
+import { AUTO_PROFILE, homeOf, projectOf, isFinished, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
 import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
@@ -125,7 +125,7 @@ export function createMobileService(deps: MobileDeps) {
         const slow = new Promise<Reply>((r) => { timer = setTimeout(() => r({ ok: true, pending: true, later: did.then(said, () => ({ error: "failed" })) }), deps.patience ?? 10_000); });
         return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
-      case "instruct": return deps.tasks.instruct(id, str(args.text), files!) as Reply;
+      case "instruct": return deps.tasks.instruct(id, str(args.text, Infinity), files!) as Reply;
       case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply;
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
       case "memory": {
@@ -156,7 +156,9 @@ export function createMobileService(deps: MobileDeps) {
         const team = args.team as { workspaceId?: unknown; taskId?: unknown; userId?: unknown } | undefined;
         const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
         if (req && "error" in req) return req;
-        const goal = [req?.goal, str(args.goal).trim()].filter(Boolean).join("\n\n");
+        const own = str(args.goal, Infinity).trim();
+        if (tooLong(own)) return { error: "too_long" };
+        const goal = [req?.goal, own].filter(Boolean).join("\n\n");
         return deps.tasks.begin(
           { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), policy, worktree: Boolean(folder) && worktree === true },
           files!, args.takeOver === true

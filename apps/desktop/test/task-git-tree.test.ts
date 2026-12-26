@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
@@ -324,6 +324,28 @@ describe("changes that are easy to miss", { timeout: 30_000 }, () => {
     // One that an earlier version had not looked for is compared by its own history: nothing older is counted.
     const { inner: _i, ...old } = { ...from, repos: {}, at: Date.now() + 10_000 };
     expect(await changedFiles(dir, old, await takeSnapshot(dir))).toEqual([]);
+  });
+  it("a repository that a report named is compared from then on, however deep it lies", async () => {
+    git("init", "-q");
+    put(".gitignore", "cache/\n");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    const d = "cache/one/two/three";
+    put(`${d}/main.ts`, "1");
+    put(`${d}/other.ts`, "1");
+    git("-C", d, "init", "-q");
+    git("-C", d, "add", "-A");
+    git("-C", d, "commit", "-qm", "1");
+    const from = { ...(await takeSnapshot(dir)), at: Date.now() + 5000 };
+    expect(from.repos).toEqual({});
+    put(`${d}/main.ts`, "2");
+    const seen = await takeSnapshot(dir, false, [d, "cache/none"]);
+    expect(Object.keys(seen.repos!)).toEqual([d]);
+    utimesSync(path.join(dir, d, "main.ts"), new Date(Date.now() + 9000), new Date(Date.now() + 9000));
+    // What was committed before the task is not its work.
+    expect(await changedFiles(dir, from, seen)).toEqual([`${d}/main.ts`]);
+    put(`${d}/main.ts`, "3");
+    expect(await changedFiles(dir, seen, await takeSnapshot(dir, false, [d]))).toEqual([`${d}/main.ts`]);
   });
   it("code that was renamed to a document is gone as code", async () => {
     git("init", "-q");
