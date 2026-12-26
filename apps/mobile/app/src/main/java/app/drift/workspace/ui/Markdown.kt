@@ -78,7 +78,7 @@ fun inline(text: String, accent: Color): AnnotatedString = buildAnnotatedString 
         val (code, bold, label, href) = m.destructured
         when {
             code.isNotEmpty() -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) { append(code) }
-            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(bold) }
+            bold.isNotEmpty() -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(inline(bold, accent)) }
             else -> withLink(LinkAnnotation.Url(href, TextLinkStyles(SpanStyle(color = accent, textDecoration = TextDecoration.Underline)))) { append(label) }
         }
         at = m.range.last + 1

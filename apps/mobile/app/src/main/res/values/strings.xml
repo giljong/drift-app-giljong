@@ -6,7 +6,7 @@
     <string name="tab_team">Team</string>
     <string name="tab_settings">Settings</string>
     <string name="task">Task</string>
-    <string name="new_task">New task</string>
+    <string name="new_task">New chat</string>
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="licenses">Open source licenses</string>
@@ -217,7 +217,7 @@
     <string name="group_need">Needs you</string>
     <string name="group_checking">In review</string>
     <string name="group_waiting">Waiting</string>
-    <string name="search_tasks">Find a task</string>
+    <string name="search_tasks">Find a chat</string>
     <string name="clear">Clear</string>
     <string name="all_projects">All projects</string>
     <string name="no_match">No task matches.</string>

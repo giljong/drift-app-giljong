@@ -73,7 +73,8 @@ export function chatOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, 
   }
 
   for (const r of x.earlier ?? []) out.push({ k: "report", key: `r${r.at}`, at: r.at, report: r, earlier: true });
-  if (x.report) out.push({ k: "report", key: `r${x.report.at}`, at: x.report.at, report: x.report, earlier: false });
+  // The result stands where the whole ended, after the reviews that let it pass.
+  if (x.report) out.push({ k: "report", key: `r${x.report.at}`, at: isRoot && x.status === "done" && x.statusReason !== "answered" ? Math.max(x.report.at, x.finishedAt ?? 0) : x.report.at, report: x.report, earlier: false });
 
   out.sort((a, b) => a.at - b.at);
   // Ten permissions in a row are one line to read, not ten.

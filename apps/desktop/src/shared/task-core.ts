@@ -1282,6 +1282,7 @@ export function languageRule(userText: string): string {
 }
 
 const COMMON_RULES = [
+  "A command may have to wait for the user's permission, and that costs more time than anything else. Write files with your file tools, never through the shell; run checks as short single commands, and put test code in a file instead of on the command line.",
   "Stay inside this goal. Found something unrelated worth doing? Call task_propose; do not do it.",
   "Stop servers and other background processes you started before you report.",
   "Report only what you really did and saw. List anything you could not check under `unverified`.",

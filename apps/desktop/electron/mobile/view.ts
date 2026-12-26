@@ -147,7 +147,7 @@ const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail"
 export function forPhone(s: TasksState): TasksState {
   const tasks = s.tasks.map((x): TaskView => {
     const own = new Set([...x.questions.map((q) => q.text), ...x.addenda.map((a) => a.text), x.report?.summary ?? ""]);
-    const why = (r: string): string => (own.has(r) ? r : bareReason(r));
+    const why = (r: string): string => (own.has(r) || r === "answered" ? r : bareReason(r));
     return {
       ...x,
       ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
@@ -506,7 +506,7 @@ export function createView(raw: () => TasksState) {
         live: live(s, x) || helpersOf(x, family(s, x.rootId)).map((h) => `${taskName(h)} · ${live(s, h) || profile(s, h)}`).join("\n"), plan: planLine(s.live[x.id]),
         crew: ((hs) => (hs.length && x.session === "working" ? [x, ...hs] : hs))(helpersOf(x, family(s, x.rootId))).map((h) => ({ id: h.id, title: `${taskName(h)} · ${profile(s, h)}`, sub: live(s, h), pill: pillOf(h, root) })),
         id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
-        who: [t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
+        who: [isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         // A reviewer is briefed by Drift only, so nobody steers its verdict.
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),

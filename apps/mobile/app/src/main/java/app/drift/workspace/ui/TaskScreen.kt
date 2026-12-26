@@ -179,12 +179,12 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             }
             if (d.need.isNotEmpty()) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (a in d.actions.filter { d.wait == null || it.id !in STARTS }) {
+                for (a in d.actions.filter { (d.wait == null || it.id !in STARTS) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }) {
                     val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
                     val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
                     if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
                 }
-                if (d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
+                if (tab != "chat" && d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
             }
         }
     }
@@ -224,7 +224,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 else items(chat.reversed(), { it.key }) { ChatLine(id, it) }
             }
             else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                item("now") { now() }
+                if (tab == "info") item("now") { now() }
                 if (tab == "info") item("links") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }

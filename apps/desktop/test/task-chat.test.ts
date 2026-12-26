@@ -88,6 +88,17 @@ describe("a task as a conversation", () => {
   });
 });
 
+it("tells a phone that a chat has its answer, in the same words as the window", async () => {
+  const h = world();
+  const id = await h.start("1+1?", { mode: "chat" });
+  await h.work(id);
+  await h.endTurn(id);
+  const s = { tasks: h.w.saved.tasks.map((x) => ({ ...x, session: "idle" })) as unknown as TaskView[], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
+  const d = createView(() => s).detail(id, () => "")!;
+  expect(d.status.text).toBe("Answered");
+  expect(d.who).toMatch(/^Chat/);
+});
+
 describe("projects with their chats", () => {
   const x = (n: number, o: object = {}): TaskView => ({ id: `T${n}`, rootId: `T${n}`, title: `<b>chat ${n}</b>`, status: "done", ...o }) as unknown as TaskView;
   const chat = (n: number, o: object = {}): Chat => ({ x: x(n, o), tone: "ok", status: "Done", on: false, line: "", at: n });

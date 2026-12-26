@@ -5,7 +5,7 @@
     <string name="tab_team">팀</string>
     <string name="tab_settings">설정</string>
     <string name="task">업무</string>
-    <string name="new_task">새 업무</string>
+    <string name="new_task">새 채팅</string>
     <string name="back">뒤로</string>
     <string name="cancel">취소</string>
     <string name="licenses">오픈소스 라이선스</string>
@@ -216,7 +216,7 @@
     <string name="group_need">확인 필요</string>
     <string name="group_checking">검수 중</string>
     <string name="group_waiting">대기</string>
-    <string name="search_tasks">업무 찾기</string>
+    <string name="search_tasks">채팅 찾기</string>
     <string name="clear">지우기</string>
     <string name="all_projects">전체 프로젝트</string>
     <string name="no_match">조건에 맞는 업무가 없습니다.</string>

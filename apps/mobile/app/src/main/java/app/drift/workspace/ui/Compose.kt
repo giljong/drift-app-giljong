@@ -70,7 +70,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile && it.ready } ?: snap.profiles.find { it.ready }
     val modes = snap.options.find { it.id == "mode" }?.choices.orEmpty()
     // The way of working stays as it was chosen last.
-    val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf<String, String>().also { m -> if (last.lastMode.isNotEmpty() && modes.any { it.id == last.lastMode }) m["mode"] = last.lastMode } }
+    val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf<String, String>().also { m -> last.lastMode.ifEmpty { "chat" }.let { k -> if (modes.any { it.id == k }) m["mode"] = k } } }
     var words by rememberSaveable { mutableStateOf("") }
     val text = if (team == null) draft.text else words
     fun type(s: String) { if (team == null) draft.text = s else words = s }
@@ -92,7 +92,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             }
             try {
                 val r = p.link.command("create", args)
-                app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = chosen["mode"].orEmpty()) }
+                app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = if (modes.isEmpty()) it.lastMode else chosen["mode"].orEmpty().ifEmpty { "-" }) }
                 draft.files = emptyList()
                 chosen.keys.filter { it != "mode" }.forEach(chosen::remove)
                 type("")
