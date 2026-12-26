@@ -18,7 +18,7 @@
 | 프로젝트별 채팅: 새 채팅, 이어 말하기, 검색, 이름 바꾸기, 보관 | O | O | 채팅 삭제는 PC에서만 |
 | 실행 방식(직접 채팅·빠른 작업·자동 협업·정밀 검수) 고르기와 바꾸기 | O | O | |
 | 대화 복사: 끌어서 고르기, 메시지별·보고서 전체·코드 블록 | O (Markdown 원문도) | O (길게 눌러 고르기) | |
-| 협업 보기: 누가 누구에게 무엇을 맡기고 묻고 답하고 검수했는지 | O (구조도와 시간 막대) | O (목록) | |
+| 협업 보기: 누가 누구에게 무엇을 맡기고 묻고 답하고 검수했는지 | O (단계별 카드, 시간 막대, 옆 패널로 상세) | O (목록, 시트로 상세) | |
 | 이 업무에서 같은 종류의 실행을 계속 허용 | O | X | 권한과 같은 이유로 PC에서만 |
 | 프로젝트 전환, 전체 현황, 프로젝트별 현황·설정·사용량 | O | O (프로젝트별 설정 바꾸기는 PC에서) | 권한과 같은 이유로 실행 방식은 PC에서만 바꾼다 |
 | 지금 하는 일, 진행 기록(설명·실행·협업), AI의 계획 | O | O | Gemini·Cursor는 실행한 도구만 알 수 있다 |
@@ -71,6 +71,18 @@
 | Vibe Kanban | 결과를 보고 되돌려 보내는 흐름이 한 화면에 | 모든 대화를 칸반 카드로 시작하는 방식: 간단한 질문에는 무겁다 |
 | Infinitary | 멈춘 이유와 할 일을 대화 안에 | |
 
+화면 정리(2026-12-26)에서 참고한 것. 공개 문서와 검색 결과로만 보았다:
+
+| 제품 | 가져온 것 | 가져오지 않은 것과 이유 |
+| --- | --- | --- |
+| [Notion](https://www.notion.com/releases/2022-07-20), [Linear Peek](https://linear.app/docs/peek) | 목록을 떠나지 않고 옆에서 열고, 필요하면 전체 화면으로 | |
+| [LangSmith](https://docs.langchain.com/langsmith/view-traces), [OpenSearch](https://observability.opensearch.org/docs/ai-observability/agent-tracing/graph/) | 관계도에서 고른 것의 상세를 오른쪽 패널에 | 호출 하나하나의 추적: 개발자용 정보다 |
+| [Codex 앱](https://developers.openai.com/codex/app/features), [Claude Code 데스크톱](https://claude.com/blog/claude-code-desktop-redesign) | 답이 필요한 세션을 상태로 구분 | |
+| [Cursor](https://forum.cursor.com/t/side-panel-behavior/158627) | 옆 패널이 멋대로 열리고 닫힌다는 불만: 누를 때만 열고 자리를 지킨다 | |
+| [Vibe Kanban](https://github.com/BloopAI/vibe-kanban) | 검수할 차례인 일을 따로 드러내기 | 시도마다 새 카드: 지난 차수는 한 업무 안에 접는다. 이 프로젝트는 운영 종료를 알렸다 |
+| [Paperclip](https://github.com/paperclipai/paperclip) | 맡긴 관계를 위에서 아래로 | 직함과 보고 체계 |
+| [Agent Deck](https://github.com/asheshgoplani/agent-deck) | 실행·대기·쉼을 한눈에 구분(이미 있던 방식을 확인) | 터미널 화면 |
+
 ## 전과 후
 
 | | 전 | 후 |
@@ -113,9 +125,9 @@
 ## 화면에 적는 말의 기준
 
 - 명령은 `실행 중`, `마지막 실행`, `실패`로 나눈다. 끝난 명령을 도는 것처럼 보이지 않는다. AI가 명령에 붙인 설명은 명령인 것처럼 적지 않는다.
-- 검수 전의 결과는 `AI가 보고한 결과 (검수 전)`이다. 검수가 통과해도 프로젝트 검사 실패, 경미한 결함, 미확인 항목이 있으면 목록에 함께 적는다. 검수 뒤 파일이 바뀌면 `변경 뒤 재검수 필요`가 먼저다.
+- 검수 전의 결과는 `AI가 보고한 결과 (검수 전)`이다. 검수가 통과해도 프로젝트 검사 실패, 경미한 결함, 미확인 항목이 있으면 목록에 함께 적는다. 검수 뒤 파일이 바뀌면 `AI 재검수 필요`가 먼저다. 사용자가 직접 볼 일이 아니면 그렇게 적는다.
 - 여러 AI가 일하면 담당과 업무를 짝으로 적는다. 휴대폰에서는 담당을 누르면 그 AI의 기록이 열린다.
-- 문구와 색은 `tasks-format.ts`(`qaShort`, `checksOf`)와 `tasks-flow.ts`(`liveLine`, `familyLive`)에서만 정한다.
+- 문구와 색은 `tasks-format.ts`(`qaShort`, `checksOf`, `reviewOf`)와 `tasks-flow.ts`(`liveLine`, `familyLive`)에서만 정한다.
 
 ## 확인창으로 새는 키 입력 막기
 
