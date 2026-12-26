@@ -31,6 +31,12 @@ export function projectMark(id: string, name: string): string {
 }
 
 const DOCK_KEY = "drift.projects.order";
+/** `list` with `id` right before or after `at`. */
+export function moved(list: readonly string[], id: string, at: string, after: boolean): string[] {
+  const rest = list.filter((x) => x !== id);
+  const i = rest.indexOf(at);
+  return i < 0 || id === at ? [...list] : [...rest.slice(0, i + (after ? 1 : 0)), id, ...rest.slice(i + (after ? 1 : 0))];
+}
 /**
  * The projects as a row above the work, always in sight: one click goes into another one, and what waits or runs
  * in the others shows without going there. New ones come last, so nothing moves under the pointer.
@@ -45,6 +51,20 @@ export function mountProjectDock(host: HTMLElement, source: () => ProjectSource 
     /* no storage */
   }
   host.setAttribute("role", "navigation");
+  const keep = (): void => {
+    try {
+      localStorage.setItem(DOCK_KEY, JSON.stringify(order.slice(-300)));
+    } catch {
+      /* no storage */
+    }
+  };
+  /** Puts a project before or after another one, where the user wants it. */
+  function place(id: string, at: string, after: boolean): void {
+    if (id === at) return;
+    order = moved(order, id, at, after);
+    keep();
+    render();
+  }
 
   function render(): void {
     const s = source();
@@ -55,29 +75,25 @@ export function mountProjectDock(host: HTMLElement, source: () => ProjectSource 
     const news = rows.filter((r) => !order.includes(r.id)).map((r) => r.id);
     if (news.length) {
       order.push(...news);
-      try {
-        localStorage.setItem(DOCK_KEY, JSON.stringify(order.slice(-300)));
-      } catch {
-        /* no storage */
-      }
+      keep();
     }
     const now = s.current();
     const sum = rows.reduce((a, r) => ({ need: a.need + r.need, live: a.live + r.live }), { need: 0, live: 0 });
     const item = (id: string, name: string, tip: string, mark: string, n: { need: number; live: number }): string => {
       const says = [n.need ? t("space.need", { name, n: String(n.need) }) : "", n.live ? t("space.live", { name, n: String(n.live) }) : ""].filter(Boolean);
-      return `<button type="button" data-dock="${esc(id)}" aria-current="${id === now}" aria-label="${esc(says.join(", ") || name)}" title="${esc([tip, ...says].join("\n"))}">${mark}<span>${esc(name)}</span>${n.need ? `<em class="is-need">${n.need}</em>` : ""}${n.live ? `<em class="is-live">${n.live}</em>` : ""}</button>`;
+      return `<button type="button" data-dock="${esc(id)}"${id ? ` draggable="true" aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"` : ""} aria-current="${id === now}" aria-label="${esc(says.join(", ") || name)}" title="${esc([tip, ...says, id ? t("space.dockMove") : ""].filter(Boolean).join("\n"))}">${mark}<span>${esc(name)}</span>${n.need ? `<em class="is-need">${n.need}</em>` : ""}${n.live ? `<em class="is-live">${n.live}</em>` : ""}</button>`;
     };
     const html = `${item("", t("space.all"), t("space.allTitle"), icons.layers(13), sum)}<div class="pj-dock-list">${[...rows].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map((r) => item(r.id, r.name, r.path || r.name, projectMark(r.id, r.name), r)).join("")}</div>${s.add ? `<button type="button" data-dock-add title="${esc(t("space.add"))}" aria-label="${esc(t("space.add"))}">${icons.plus(13)}</button>` : ""}`;
     if (html === shown) return;
     const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-dock]");
     const focus = held && host.contains(held) ? held.dataset.dock : undefined;
     const left = host.querySelector(".pj-dock-list")?.scrollLeft ?? 0;
-    const moved = host.dataset.now !== now;
+    const went = host.dataset.now !== now;
     shown = html;
     host.dataset.now = now;
     host.innerHTML = html;
     host.querySelector(".pj-dock-list")!.scrollLeft = left;
-    if (moved) host.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (went) host.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
     if (focus !== undefined) host.querySelector<HTMLElement>(`[data-dock="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
   host.addEventListener("click", (e) => {
@@ -94,8 +110,44 @@ export function mountProjectDock(host: HTMLElement, source: () => ProjectSource 
     const i = all.indexOf(document.activeElement as HTMLElement);
     if (i < 0) return;
     e.preventDefault();
+    const id = all[i]!.dataset.dock;
+    if (e.altKey) {
+      const next = all[i + step]?.dataset.dock;
+      if (id && next) place(id, next, step > 0);
+      host.querySelector('.pj-dock-list :focus')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      return;
+    }
     all[(i + step + all.length) % all.length]!.focus();
   });
+  let held = "";
+  const over = (e: DragEvent): { el: HTMLElement; after: boolean } | null => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-dock]");
+    if (!held || !el?.dataset.dock) return null;
+    const box = el.getBoundingClientRect();
+    return { el, after: e.clientX > box.left + box.width / 2 };
+  };
+  const unmark = (): void => host.querySelectorAll("[data-drop]").forEach((x) => x.removeAttribute("data-drop"));
+  host.addEventListener("dragstart", (e) => {
+    held = (e.target as HTMLElement).closest<HTMLElement>("[data-dock]")?.dataset.dock ?? "";
+    if (!held || !e.dataTransfer) return;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/x-drift-project", held);
+  });
+  host.addEventListener("dragover", (e) => {
+    const at = over(e);
+    if (!at) return;
+    e.preventDefault();
+    unmark();
+    if (at.el.dataset.dock !== held) at.el.dataset.drop = at.after ? "after" : "before";
+  });
+  host.addEventListener("drop", (e) => {
+    const at = over(e);
+    if (!at) return;
+    e.preventDefault();
+    unmark();
+    place(held, at.el.dataset.dock!, at.after);
+  });
+  host.addEventListener("dragend", () => { held = ""; unmark(); });
   host.addEventListener("wheel", (e) => {
     const list = host.querySelector(".pj-dock-list");
     if (list && Math.abs(e.deltaY) > Math.abs(e.deltaX)) list.scrollLeft += e.deltaY;
@@ -213,6 +265,8 @@ const CHOICES = { decisions: ["ask", "recommend", "auto"], qa: ["auto", "always"
 type Choice = keyof typeof CHOICES;
 
 /** One of the project's other folders. The field is what is read back when the form is saved. */
+export const joinOptions = (others: Array<{ dir: string; name: string }>): string =>
+  `<option value="">${esc(t("space.alsoProject"))}</option>${others.map((o) => `<option value="${esc(o.dir)}">${esc(`${o.name} · ${shortPath(o.dir, 2)}`)}</option>`).join("")}`;
 export const alsoRow = (d: string): string =>
   `<li><input type="hidden" data-pj-folder value="${esc(d)}"/><span title="${esc(d)}">${esc(shortPath(d, 4))}</span><button type="button" class="icon ghost" data-pj-drop title="${esc(t("space.alsoDrop", { name: folderName(d) }))}" aria-label="${esc(t("space.alsoDrop", { name: folderName(d) }))}">${icons.close(11)}</button></li>`;
 
@@ -234,7 +288,7 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
       ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
       ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
     <section class="tk-sec"><h3>${esc(t("space.also"))}</h3><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
-      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button>${others.length && !p.also?.includes(dir) ? `<select class="tk-btn" data-pj-join aria-label="${esc(t("space.alsoProject"))}"><option value="">${esc(t("space.alsoProject"))}</option>${others.map((o) => `<option value="${esc(o.dir)}">${esc(`${o.name} · ${shortPath(o.dir, 2)}`)}</option>`).join("")}</select>` : ""}</div></section>
+      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div></section>
     ${projectEnvHtml(p.env)}
     ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
 }

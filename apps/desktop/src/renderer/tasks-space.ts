@@ -48,9 +48,12 @@ export function mountSpace(deps: SpaceDeps) {
     // A page of a server that is off leads nowhere.
     const pages = roots.filter((r) => r.preview && !(r.previewAuto && all.some(({ x }) => x.rootId === r.id && x.env?.server && x.env.server.phase !== "on")));
     const servers = all.filter(({ x }) => x.env?.server && !["off", "stopped"].includes(x.env.server.phase));
+    // One and the same page is one row.
+    const others = pages.filter((r) => !servers.some(({ x }) => x.env!.server!.url === r.preview));
     const open = deps.sessions(dir || null);
+    const shown = new Set(open.map((c) => c.cardId));
     const past = all
-      .filter(({ x }) => x.sessions.length && x.session !== "working")
+      .filter(({ x }) => x.sessions.length && x.session !== "working" && !x.sessions.some((s) => shown.has(s.cardId)))
       .sort((p, q) => q.x.updatedAt - p.x.updatedAt)
       .slice(0, MAX_ROWS);
     const at = (x: TaskView, r: TaskView): string => (x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`);
@@ -62,9 +65,9 @@ export function mountSpace(deps: SpaceDeps) {
         ? ul(open.slice(0, MAX_ROWS).map((c) => line({ data: `data-pj-do="card" data-arg="${esc(c.cardId)}"`, title: c.title, subs: [c.kind === "terminal" ? esc(t("project.terminal")) : esc(t(c.status === "running" ? "project.session.running" : c.status === "waiting" ? "project.session.waiting" : "project.session.idle"))], tone: c.kind === "terminal" ? undefined : c.status === "running" ? "work" : c.status === "waiting" ? "need" : "rest" })))
         : none(t("space.sessions.noneOpen")))}
       </div><div>
-      ${servers.length + pages.length ? sec(t("space.sessions.servers"), servers.length + pages.length, ul([
+      ${servers.length + others.length ? sec(t("space.sessions.servers"), servers.length + others.length, ul([
         ...servers.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: x.env!.server!.url ?? t("task.env.server"), tone: x.env!.server!.phase === "on" ? "ok" : x.env!.server!.phase === "failed" ? "bad" : "work", subs: [esc(where(r, dir)), esc(r.title)] })),
-        ...pages.filter((r) => !servers.some(({ x }) => x.env!.server!.url === r.preview)).map((r) => line({ data: `data-pj-do="web" data-arg="${esc(r.id)}"`, title: r.preview!, subs: [esc(where(r, dir)), esc(r.title)] })),
+        ...others.map((r) => line({ data: `data-pj-do="web" data-arg="${esc(r.id)}"`, title: r.preview!, subs: [esc(where(r, dir)), esc(r.title)] })),
       ])) : ""}
       ${past.length ? sec(t("space.sessions.past"), past.length, ul(past.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), subs: [esc(where(r, dir)), esc(at(x, r))], side: `<time title="${esc(clockTime(x.updatedAt))}">${esc(ago(x.updatedAt))}</time>` })))) : ""}
       </div></div>`;

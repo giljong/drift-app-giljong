@@ -12,7 +12,7 @@ import {
   canRunProfile,
   canTakeOver,
 } from "../../src/shared/task-core";
-import { crewOf, reviewNow, roundState, runsOf, standingOf } from "../../src/shared/task-standing";
+import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../../src/shared/task-standing";
 import { maskSecrets } from "../../src/shared/task-handoff";
 import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
@@ -115,6 +115,9 @@ function safe<T>(v: T, key = ""): T {
   return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, safe(x, k)])) as T;
 }
 
+/** Finished tasks in the list of the phone: the latest of all, and at least so many of each project. */
+const MAX_DONE = 200;
+const MIN_DONE = 10;
 /** A number that differs when the text does. */
 const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i++) h = (Math.imul(h, 31) + s.charCodeAt(i)) | 0; return h; };
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
@@ -218,7 +221,7 @@ export function createView(raw: () => TasksState) {
       if (of.length) out.push({ t: "facts", rows: [[t("task.qa.of"), of.join("\n")]] });
       if (r.left?.length) out.push({ t: "hint", text: t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }) });
       const next = root.qa.find((k) => k.n === r.n + 1);
-      if (next && r.verdict && r.verdict !== "skipped") out.push({ t: "hint", text: t(r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }) });
+      if (next && r.verdict && r.verdict !== "skipped") out.push({ t: "hint", text: t(tookOver(next) ? "task.qa.keptBy" : r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }) });
     }
     if (!only && r.verify && r.verify.status !== "skipped") {
       const ok = r.verify.status === "passed";
@@ -326,7 +329,16 @@ export function createView(raw: () => TasksState) {
     rows: (s: TasksState): TaskRow[] => {
       const roots = s.tasks.filter((x) => x.id === x.rootId);
       const old = Date.now() - 60 * 86_400_000;
-      return roots.filter((x) => !x.archived || x.updatedAt > old).map((x) => row(s, x)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 200).map((x) => safe(x));
+      const all = roots.filter((x) => !x.archived || x.updatedAt > old).map((x) => row(s, x)).sort((a, b) => b.updatedAt - a.updatedAt);
+      // What has not ended is always there. Of the rest the latest, and some of every project, however busy another one is.
+      let done = 0;
+      const per = new Map<string, number>();
+      return all.filter((x) => {
+        if (!x.finished) return true;
+        const n = (per.get(x.folder) ?? 0) + 1;
+        per.set(x.folder, n);
+        return ++done <= MAX_DONE || n <= MIN_DONE;
+      }).map((x) => safe(x));
     },
     decisions: (s: TasksState): DecisionView[] => safe(s.decisions.map(decisionView)),
     profiles,
@@ -424,7 +436,7 @@ export function createView(raw: () => TasksState) {
       facts.push(...timeRows(asTask(x), Date.now()));
       add("details", t("task.sec.details"), [{ t: "facts", rows: facts }], false);
       add("activity", t("task.sec.activity"), ((): Block[] => {
-        const events = x.events.map((e) => ({ title: eventText(e, x.report?.summary), side: clockTime(e.at) })).filter((e) => e.title).reverse().slice(0, 60);
+        const events = x.events.map((e) => ({ title: eventText(e.type === "project" ? { ...e, text: nameOfProject(s, e.text) } : e, x.report?.summary), side: clockTime(e.at) })).filter((e) => e.title).reverse().slice(0, 60);
         return events.length ? [{ t: "rows", items: events }] : [];
       })(), false);
 
@@ -462,10 +474,14 @@ export function createView(raw: () => TasksState) {
       if (page === "sessions") {
         const all = roots.filter((r) => !r.archived).flatMap((r) => family(s, r.id).map((x) => ({ x, r })));
         const busy = all.filter(({ x }) => x.session === "working" && !isFinished(x.status));
-        const past = all.filter(({ x }) => x.sessions.length && x.session !== "working").sort((a, b) => b.x.updatedAt - a.x.updatedAt);
+        // Not over yet: it waits for an answer, or rests between two turns.
+        const isOpen = (x: TaskView): boolean => !isFinished(x.status) && ["starting", "attention", "idle"].includes(x.session) && !x.sessions.at(-1)?.endedAt;
+        const resting = all.filter(({ x }) => x.sessions.length && isOpen(x));
+        const past = all.filter(({ x }) => x.sessions.length && x.session !== "working" && !isOpen(x)).sort((a, b) => b.x.updatedAt - a.x.updatedAt);
         const on = all.filter(({ x }) => x.env?.server?.phase === "on");
         return [
           ...page_("now", t("space.sessions.now"), busy.map(({ x, r }) => ({ title: profile(s, x), sub: sub(where(r), at(x, r), live(s, x)), side: taskClock(asTask(x)), pill: pillOf(x, r), open: x.id })), t("space.sessions.none")),
+          ...page_("open", t("phone.sessions.open"), resting.map(({ x, r }) => ({ title: profile(s, x), sub: sub(where(r), at(x, r)), pill: pillOf(x, r), open: x.id }))),
           ...page_("servers", t("space.sessions.servers"), on.map(({ x, r }) => ({ title: x.env!.server!.url ?? t("task.env.server"), sub: sub(where(r), r.title), open: x.id }))),
           ...page_("past", t("space.sessions.past"), past.map(({ x, r }) => ({ title: profile(s, x), sub: sub(where(r), at(x, r)), pill: pillOf(x, r), side: clockTime(x.updatedAt), open: x.id }))),
         ];

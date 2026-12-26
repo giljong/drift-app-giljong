@@ -83,11 +83,14 @@ function lastAt(x: Task, type: string): number {
 /**
  * What a review still says about the task as it is now.
  * `now`: it is about the last result. `moved`: files have changed since. `earlier`: more was asked for, or
- * reported, after it. `replaced`: a later round looked again.
+ * reported, after it. `replaced`: a later round looked again. `kept`: the later ones took its verdict over.
  */
-export type RoundState = "running" | "now" | "moved" | "earlier" | "replaced";
+export type RoundState = "running" | "now" | "moved" | "earlier" | "replaced" | "kept";
+/** A round in which nobody looked, because the verdict before still held. Earlier versions called it a recheck. */
+export const tookOver = (r: Pick<QaRound, "kinds" | "reason" | "verdict">): boolean => !r.kinds.length && r.verdict !== "skipped" && (r.reason === "kept" || r.reason === "recheck");
 export function roundState(root: Pick<Task, "qa" | "qaStale" | "addenda" | "status" | "statusReason">, r: QaRound): RoundState {
-  if (r !== root.qa.at(-1) && r.n !== root.qa.at(-1)?.n) return "replaced";
+  const later = root.qa.filter((k) => k.n > r.n);
+  if (later.length) return later.some((k) => k.kinds.length) ? "replaced" : later.every(tookOver) ? "kept" : "earlier";
   if (!r.verdict) return "running";
   // Being worked on again: whatever it said, it was not about what comes out of that.
   if ((root.addenda.at(-1)?.at ?? 0) > r.startedAt) return "earlier";

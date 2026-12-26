@@ -447,6 +447,15 @@ describe("new work and project notes from a phone", () => {
     expect(row).not.toHaveProperty("qa");
   });
 
+  it("lists every task that has not ended, and some of each project, however many others are done", () => {
+    const task = (id: string, dir: string, status: string, updatedAt: number): TaskView => ({ id, rootId: id, role: "lead", title: id, goal: "", projectDir: dir, cwd: dir, profileId: "claude", agent: "claude", status, session: "idle", sessions: [], dependsOn: [], qa: [], events: [], addenda: [], activeMs: 0, updatedAt, ...(status === "done" ? { finishedAt: updatedAt } : {}) }) as unknown as TaskView;
+    const s = { tasks: [task("old", "/b", "paused", 1), ...Array.from({ length: 12 }, (_, i) => task(`b${i}`, "/b", "done", 2 + i)), ...Array.from({ length: 300 }, (_, i) => task(`a${i}`, "/a", "done", 100 + i))], settings: normalizeSettings({}), decisions: [], live: {} } as unknown as TasksState;
+    const rows = createView(() => s).rows(s);
+    expect(rows.map((r) => r.id)).toContain("old");
+    expect(rows.filter((r) => r.folder === "/b")).toHaveLength(11);
+    expect(rows.filter((r) => r.folder === "/a")).toHaveLength(200);
+  });
+
   it("says on a phone what a passed review leaves open, and that later changes need a new one", () => {
     const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude", agent: "claude", status: "done", session: "idle", sessions: [], dependsOn: [], scope: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], activeMs: 0, updatedAt: 1,
       report: { summary: "Done", changedFiles: [], artifacts: [], checks: [], unverified: [] },

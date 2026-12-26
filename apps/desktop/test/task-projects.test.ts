@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checksOf, eventText, preparing, qaShort, sessionText } from "../src/renderer/tasks-format";
+import { moved } from "../src/renderer/tasks-projects";
 import { busyLine, familyLive, flowOf, helpersOf, liveLine } from "../src/renderer/tasks-flow";
 import { liveOf, type Step } from "../src/shared/activity";
 import { normalizeSettings, settingsFor, type Task } from "../src/shared/task-core";
@@ -22,7 +23,21 @@ describe("projects", () => {
   });
 });
 
+describe("the order of the projects", () => {
+  it("is the user's: one is put before or after another", () => {
+    expect(moved(["a", "b", "c"], "c", "a", false)).toEqual(["c", "a", "b"]);
+    expect(moved(["a", "b", "c"], "a", "b", true)).toEqual(["b", "a", "c"]);
+    expect(moved(["a", "b"], "a", "x", true)).toEqual(["a", "b"]);
+    expect(moved(["a", "b"], "a", "a", true)).toEqual(["a", "b"]);
+  });
+});
+
 describe("what a list says", () => {
+  it("who cancelled is not told as a pause, and a move names the project without its folder", () => {
+    expect(eventText({ type: "status:cancelled", text: "user" })).toBe("취소됨: 직접 취소했습니다");
+    expect(eventText({ type: "status:paused", text: "user" })).toContain("일시 중지");
+    expect(eventText({ type: "project", text: "/Users/me/work/shop" })).toBe("프로젝트 옮김: shop");
+  });
   const round = (o: object) => ({ status: "done", addenda: [], qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa" | "status" | "addenda" | "statusReason">;
   it("a pass does not hide failing project checks, open points or later changes", () => {
     expect(qaShort(round({}))).toEqual({ text: "검수 통과", tone: "ok" });

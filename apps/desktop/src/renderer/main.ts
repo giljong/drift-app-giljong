@@ -1494,6 +1494,7 @@ function applyUiLocale(): void {
   teamPane?.relabel();
   supportUi?.relabel();
   mobileUi?.show();
+  showProjects();
 }
 
 async function applyLocale(next: AppLocale): Promise<void> {

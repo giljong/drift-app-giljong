@@ -51,6 +51,9 @@ describe("which review counts", () => {
     const x = task({ status: "done", qa: [r(1), r(2)] });
     expect(x.qa.map((k) => roundState(x, k))).toEqual(["replaced", "now"]);
     expect(roundState({ ...x, qaStale: true }, x.qa[1]!)).toBe("moved");
+    // Nobody looked again: the verdict was taken over, also by a round of an earlier version.
+    for (const reason of ["kept", "recheck"]) expect(roundState({ ...x, qa: [x.qa[0]!, r(2, { kinds: [], carried: ["func"], reason })] }, x.qa[0]!)).toBe("kept");
+    expect(roundState({ ...x, qa: [x.qa[0]!, r(2, { kinds: [], carried: [], reason: "off", verdict: "skipped" })] }, x.qa[0]!)).toBe("earlier");
     const more = { ...x, status: "running" as const, addenda: [{ at: 25, text: "더" }] };
     expect(roundState(more, more.qa[1]!)).toBe("earlier");
     expect(reviewNow(more)).toBeNull();

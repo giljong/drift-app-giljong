@@ -163,6 +163,7 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   if (x.status === "waiting" && x.waitingFor === "account") return t("task.hold.account", { text: x.hold?.text ?? "" });
   const r = x.statusReason;
   if (!r) return "";
+  if (r === "user" && x.status === "cancelled") return t("task.reason.user_cancelled");
   // Somebody's own words, whatever they look like.
   if ((x.status === "waiting" && (x.waitingFor === "question" || x.waitingFor === "peer")) || r === x.report?.summary) return r;
   if (/^(env|place):\S|^worktree: /.test(r)) {
@@ -231,7 +232,7 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 export function eventText(e: { type: string; text: string }, said?: string): string {
   if (e.type.startsWith("status:")) {
     // A state alone does not say why it changed.
-    const why = e.text ? plain(e.text === said ? e.text : whyText(e.text)).split("\n")[0]! : "";
+    const why = e.text ? plain(e.text === said ? e.text : e.type === "status:cancelled" && e.text === "user" ? t("task.reason.user_cancelled") : whyText(e.text)).split("\n")[0]! : "";
     return `${t(`task.status.${e.type.slice(7)}`)}${why ? `: ${why}` : ""}`;
   }
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
@@ -252,6 +253,7 @@ export function eventText(e: { type: string; text: string }, said?: string): str
     const [name = "", why = ""] = e.text.split("|");
     return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
   }
+  if (e.type === "project") return t("task.event.project", { text: e.text.split(/[\\/]/).filter(Boolean).at(-1) ?? e.text });
   const key = `task.event.${e.type}`;
   // These carry a reason; in the others the words are somebody's own.
   const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(e.type !== "folder:kept" && /^(env|place):/.test(e.text) ? whyText(e.text) : errorLine(e.text)).split("\n")[0]! : e.text });
