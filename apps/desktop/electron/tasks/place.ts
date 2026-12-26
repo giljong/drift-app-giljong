@@ -86,7 +86,8 @@ type Done = { ok: boolean; out: string; err: string; code?: number };
 function run(file: string, args: string[], opts: { env?: NodeJS.ProcessEnv; ms?: number; input?: string } = {}): Promise<Done> {
   return new Promise((resolve) => {
     const child = execFile(file, args, { timeout: opts.ms ?? 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: opts.env ?? process.env }, (err, out, stderr) =>
-      resolve({ ok: !err, ...(typeof err?.code === "number" ? { code: err.code } : {}), out: String(out), err: String(stderr).trim() || (err ? err.message : "") })
+      // Not `err.message`: it holds the whole script.
+      resolve({ ok: !err, ...(typeof err?.code === "number" ? { code: err.code } : {}), out: String(out), err: String(stderr).trim() || (!err ? "" : typeof err.code === "number" ? `exit ${err.code}` : err.killed ? "timeout" : err.code ?? "") })
     );
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(opts.input ?? "");

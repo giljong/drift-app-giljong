@@ -272,7 +272,7 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     put(local, ".gitignore", "");
     put(local, "own.env", "other");
     shim("ls-files -o", "exit 1");
-    expect(await p.push()).toHaveProperty("error");
+    expect(await p.push()).toEqual({ error: "failed", text: "exit 8" });
     expect(read(there(), "own.env")).toBe("mine");
   });
 });
