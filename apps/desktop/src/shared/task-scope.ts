@@ -39,7 +39,7 @@ export type Scoped = {
   files: string[];
   /** Repositories that changed too, but that no report of the task speaks of. */
   left: string[];
-  /** Repositories its reports speak of. */
+  /** Repositories its reports speak of, also where nothing has changed so far. */
   spoken: string[];
 };
 
@@ -58,6 +58,7 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   const says = (f: string): boolean =>
     names.some((n, i) => {
       if (isAbs(n)) return within(n, at(f)) || at(f) === n;
+      if (n.startsWith("../")) return within(places[i]![0]!, at(f));
       const r = repoOf(s.now, f);
       // The folder of a repository is no bare name.
       if (r && places[i]!.includes(at(r))) return true;
@@ -75,6 +76,8 @@ export function scopeOf(all: string[], s: Scope): Scoped {
     groups.set(r, [...(groups.get(r) ?? []), f]);
   }
   const spoken = new Set([...groups].filter(([, fs]) => fs.some(says)).map(([r]) => r));
+  const heard = new Set(spoken);
+  for (const r of Object.keys(s.now.repos ?? {})) if (names.some((n, i) => !(own(r) && exact.has(n)) && places[i]!.some((p) => within(at(r), p)))) heard.add(r);
   // Work next to its folder counts when it says so, or when that place is new. Work in it always does,
   // except where it names some repositories of many: then the rest is most likely somebody else's.
   const keep = (r: string): boolean => {
@@ -88,7 +91,7 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   };
   const files = [...groups].flatMap(([r, fs]) => (keep(r) ? fs : [])).sort();
   // The other worktrees of a repository change all the time; they matter when nothing else did.
-  return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort(), spoken: [...spoken].filter(Boolean).sort() };
+  return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort(), spoken: [...heard].filter(Boolean).sort() };
 }
 
 /** Whether something may have changed there without being seen: in the folder, or a repository in it. */

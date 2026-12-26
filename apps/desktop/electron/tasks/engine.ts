@@ -6,7 +6,7 @@
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
 import { createHash } from "node:crypto";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, statSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolCallRef } from "./tool-call";
@@ -239,6 +239,10 @@ const MAX_FINISHED_ROOTS = 200;
 /** How often a computer that was short of something is looked at again, while work waits for it. */
 const SHORT_CHECK_MS = 15_000;
 
+/** Git names folders without links in their path; what a task was given may have one. */
+const realDir = (dir: string): string => {
+  try { return realpathSync.native(dir); } catch { return dir; }
+};
 /** The whole list of files was kept here before, half a megabyte per round. */
 const hashOf = (fingerprint: string): string => (/^[0-9a-f]{64}$/.test(fingerprint) ? fingerprint : createHash("sha256").update(fingerprint).digest("hex"));
 
@@ -1368,7 +1372,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const others = [...tasks.values()].filter((o) => (o.rootId !== root.id ? o.updatedAt >= since && o.projectDir !== root.projectDir : o.id !== root.id && Boolean(o.worktree)));
     return scopeOf(all, {
       top,
-      dir: root.projectDir,
+      dir: to.git ? realDir(root.projectDir) : root.projectDir,
       before: root.baseline ?? to,
       now: to,
       named: namedBy(root),
@@ -1669,7 +1673,10 @@ export function createTaskEngine(deps: EngineDeps) {
       const before = root.reviewed;
       roundFiles =
         prev!.fingerprint === hashOf(fingerprintOf(snap)) ? [] : before ? (await mineOf(root, before, snap)).files : files;
-      const since = before ? await deps.changeDetails(root.projectDir, before, roundFiles) : changes;
+      // Left out last time and part of the work now: nobody has looked at it, changed since or not.
+      const late = files.filter((f) => prev!.left?.includes(repoOf(snap, f)));
+      roundFiles = [...new Set([...roundFiles, ...late])];
+      const since = before ? [...(await deps.changeDetails(root.projectDir, before, roundFiles.filter((f) => !late.includes(f)))), ...changes.filter((c) => late.includes(c.path))] : changes;
       if (stale()) return;
       ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work, work === "dev" || code));
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
@@ -1722,12 +1729,13 @@ export function createTaskEngine(deps: EngineDeps) {
     const asked = new Set<string>();
     const out = new Set<string>();
     for (const f of namedBy(root).slice(0, 300)) {
-      for (const full of [joined(root.projectDir, f), joined(top, f)]) {
+      for (const full of [joined(realDir(root.projectDir), f), joined(top, f)]) {
         // The folder itself may be what is named.
-        for (const dir of [full, path.dirname(full)]) {
+        for (let dir of [full, path.dirname(full)]) {
           if (!within(top, dir) || dir === top || asked.has(dir)) continue;
           asked.add(dir);
-          if (!existsSync(dir) || !statSync(dir).isDirectory()) continue;
+          if (dir !== full) for (let up = dir; !existsSync(up); up = dir) { dir = path.dirname(up); if (!within(top, dir) || dir === top) break; }
+          if (dir === top || !existsSync(dir) || !statSync(dir).isDirectory()) continue;
           const at = joined(await deps.topOf(dir), "");
           if (at !== joined(top, "") && within(top, at) && !known.has(at)) out.add(at.slice(joined(top, "").length + 1));
         }
@@ -1742,16 +1750,20 @@ export function createTaskEngine(deps: EngineDeps) {
     const top = (await deps.topOf?.(root.projectDir)) ?? root.projectDir;
     const known = new Set(files.map((f) => joined(top, f)));
     /** Whether the place it lies in was not seen whole; null: it lies in none that was looked at. */
+    const since = root.baseline;
     const unsure = (full: string): boolean | null => {
       const repos = Object.entries(snap.repos ?? {}).filter(([r]) => within(joined(top, r), full)).sort(([a], [b]) => b.length - a.length);
-      return repos[0] ? Boolean(repos[0][1].cut) : within(top, full) ? Boolean(snap.cut) : null;
+      // Found only because it was named: how it was before is a guess, and "nothing changed" as well.
+      return repos[0] ? Boolean(repos[0][1].cut || (repos[0][1].deep && !since?.repos?.[repos[0][0]])) : within(top, full) ? Boolean(snap.cut) : null;
     };
     const own = [...new Set([root, ...workChildren(root)].map((t) => deps.taskDir(t.id)))];
     const out = new Set<string>();
+    const dir = snap.git ? realDir(root.projectDir) : root.projectDir;
     for (const f of root.report?.changedFiles ?? []) {
-      const full = joined(root.projectDir, f);
-      if (known.has(full) || out.has(full) || own.some((d) => within(d, full)) || !existsSync(full)) continue;
-      if (unsure(full) ?? path.isAbsolute(f)) out.add(full);
+      const full = joined(dir, f);
+      if (known.has(full) || out.has(full) || own.some((d) => within(d, full))) continue;
+      const open = unsure(full);
+      if (open ? existsSync(full) || !(snap.cut && within(top, full)) : open === null && path.isAbsolute(f) && existsSync(full)) out.add(full);
     }
     return [...out].slice(0, 100);
   }
@@ -1919,7 +1931,7 @@ export function createTaskEngine(deps: EngineDeps) {
       // What the task has touched, and what git keeps track of, is no leftover.
       const all = before ? (await mineOf(root, before, snap)).files : [];
       const kept = new Set([...root.qa.flatMap((r) => r.files), ...(all.length ? ((await deps.trackedOf?.(root.projectDir, all)) ?? []) : [])]);
-      const edited =
+      let edited =
         before &&
         all.filter((f) => {
           if (kept.has(f)) return true;
@@ -1928,7 +1940,10 @@ export function createTaskEngine(deps: EngineDeps) {
           const name = r ? f.slice(r.length + 1) : f;
           return !was || name in was.files || is.head !== was.head || is.files[name] === "gone";
         });
+      // A repository that was looked at is not there any more, or is none.
+      const missing = before ? [...new Set(root.qa.flatMap((r) => r.files).map((f) => repoOf(before, f)))].filter((r) => r && !snap.repos?.[r]) : [];
       if (root.status !== "checking" || round.verdict) return;
+      if (missing.length) edited = [...(edited ?? []), ...missing];
       if (edited?.length) {
         if (verdict === "pass") verdict = "unverified";
         root.qaStale = true;

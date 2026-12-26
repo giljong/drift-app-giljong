@@ -68,7 +68,7 @@ const TAKES: Take[] = [
 /** `-p` of these two sub-commands only: elsewhere it is a port, a path or a project. */
 const LOGIN = /^(?:docker|podman|nerdctl|helm|az)$/;
 /** In a word that is known to be one, a password may hold any sign. */
-const LOGIN_WORD = /([^\s/@:]*:)(?!\d{2,5}[?#,;(])([^\s/@]+)@/y;
+const LOGIN_WORD = /((?!(?:localhost|[\w-]+(?:\.[\w-]+)+):\d{2,5}[,;])[^\s/@:]*:)(?!\d{2,5}[?#(])([^\s/@]+)@/y;
 const RUNS_TEXT = /^(?:ba|z|da|k)?sh$|^(?:ssh|eval|cmd|pwsh|powershell|watch|timeout|env|su)$/;
 const SECRET_HEADER = /^(?:proxy-)?authorization$|^(?:set-)?cookie$|(?:^|[-_])(?:key|token|secret|auth|password|signature)$/i;
 /** A name that a variable has: here `*_KEY` and `*_AUTH` are what they say. */
@@ -191,7 +191,7 @@ function readCommand(command: string): { spans: Span[]; values: string[] } {
     const v = command.slice(x.from, x.to);
     values.add(v);
     // A program may print one cookie of many.
-    for (const c of v.split(/;\s*/)) if (c !== v) values.add(c.slice(c.indexOf("=") + 1));
+    for (const c of v.split(/;\s*/)) if (c !== v || /^[\w.-]+=./.test(c)) values.add(c.slice(c.indexOf("=") + 1).replace(/^"(.*)"$/, "$1"));
   }
   return { spans: spans.sort((a, b) => a.from - b.from), values: [...values] };
 }

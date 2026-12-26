@@ -158,7 +158,7 @@ export async function takeSnapshot(cwd: string, alone = false, also: string[] = 
   const kinds = root ? await innerOf(root) : new Map<string, NonNullable<TreeSnapshot["kind"]>>();
   const inner = root ? [...kinds.keys()].filter((r) => !linked.includes(r)).slice(0, MAX_REPOS) : [];
   const more: string[] = [];
-  if (root) for (const r of also) if (!r.startsWith("..") && !inner.includes(r) && !linked.includes(r) && (await lstat(path.join(root, r, ".git")).catch(() => null))) more.push(r);
+  if (root) for (const r of also) if (!r.startsWith("..") && !inner.includes(r) && (alone || !linked.includes(r)) && (await lstat(path.join(root, r, ".git")).catch(() => null))) more.push(r);
   const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner, ...more], cut: false } : await walk(cwd);
   const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
   const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : kinds.has(r) ? { kind: kinds.get(r)! } : more.includes(r) ? { kind: "ignored" as const, deep: true as const } : {}) }] as const);

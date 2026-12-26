@@ -1,0 +1,121 @@
+/** What a review covers, with real repositories: a change the report names is never passed over as "nothing changed". */
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { changeDetails, changedFiles, gitRootOf, takeSnapshot, trackedOf } from "../electron/tasks/git-tree";
+import { world } from "./helpers/engine-world";
+
+const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", env: { ...process.env, ...(old ? { GIT_COMMITTER_DATE: "2020-01-01T12:00:00Z" } : {}) } }).toString().trim();
+let old = false;
+const put = (file: string, text = "print(1)\n"): void => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
+const commit = (dir: string): void => { old = true; git(dir, "add", "-A"); git(dir, "commit", "-qm", "c"); old = false; };
+
+let base = "";
+beforeEach(() => { base = mkdtempSync(path.join(os.tmpdir(), "drift-bounds-")); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }); });
+afterEach(() => { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); });
+const until = async (ok: () => unknown): Promise<void> => {
+  for (let i = 0; i < 400; i++) { await delay(10); await vi.advanceTimersByTimeAsync(0); if (ok()) return; }
+  throw new Error("timeout");
+};
+
+/** A repository that ignores `inner`, which is one of its own. */
+async function scene(inner = "cache/a/b/lib", o: { own?: boolean; cwd?: string; prepare?: (repo: string) => void } = {}) {
+  const top = path.join(base, "main");
+  const repo = path.join(top, inner);
+  put(path.join(top, ".gitignore"), "cache/\n.claude/worktrees/\n");
+  put(path.join(top, "app/start.py"));
+  git(top, "init", "-q", "-b", "main");
+  commit(top);
+  if (o.own) {
+    renameSync(top, path.join(base, "source"));
+    git(path.join(base, "source"), "worktree", "add", "-qb", "task", top);
+    git(top, "worktree", "add", "-qb", "side", repo);
+  } else {
+    put(path.join(repo, "src/a.py"));
+    put(path.join(repo, "b.py"));
+    git(repo, "init", "-q", "-b", "main");
+    commit(repo);
+  }
+  o.prepare?.(repo);
+  const h = world({ deps: { addWorktree: async () => ({ path: top }), snapshot: takeSnapshot, changedFiles, changeDetails, trackedOf, topOf: async (p) => (await gitRootOf(p)) ?? p } });
+  const id = await h.start("Update Python code", { worktree: Boolean(o.own), cwd: o.own ? path.join(base, "source") : path.join(top, o.cwd ?? "") });
+  await until(() => h.w.tokens[id]);
+  await h.work(id);
+  const report = async (...files: string[]): Promise<void> => {
+    const n = h.t(id).qa.length;
+    await h.report(id, { changed_files: files, summary: `done ${n}` });
+    await until(() => h.t(id).qa.length > n && (h.t(id).status === "done" || h.w.tokens[`${id}.Q1`]));
+  };
+  const pass = async (): Promise<void> => { await h.work(`${id}.Q1`); await h.pass(`${id}.Q1`); await until(() => h.t(id).qa.at(-1)!.verdict); };
+  return { h, id, top, repo, report, pass, t: () => h.t(id) };
+}
+
+const A = "cache/a/b/lib/src/a.py";
+it("reviews a commit that was only taken over", async () => {
+  const s = await scene(undefined, { prepare: (r) => { git(r, "switch", "-qc", "ready"); put(path.join(r, "src/a.py"), "print(2)\n"); commit(r); git(r, "switch", "-q", "main"); } });
+  git(s.repo, "merge", "-q", "--ff-only", "ready");
+  await s.report(A);
+  expect(s.t()).toMatchObject({ status: "checking" });
+  expect(s.t().qa[0]!.files.join()).toContain("src/a.py");
+});
+it("reviews a copy that kept its old time, and a folder that was deleted", async () => {
+  put(path.join(base, "old.py"), "print(3)\n");
+  await delay(1100);
+  const s = await scene();
+  cpSync(path.join(base, "old.py"), path.join(s.repo, "src/a.py"), { preserveTimestamps: true });
+  await s.report(A);
+  expect(s.t().status).toBe("checking");
+});
+it("reviews a deletion that took the folder along", async () => {
+  const s = await scene();
+  git(s.repo, "rm", "-qr", "src");
+  await s.report(A);
+  expect(s.t().status).toBe("checking");
+});
+it("understands a path that leads out of the task's folder", async () => {
+  const s = await scene("cache/lib", { cwd: "app" });
+  put(path.join(s.repo, "src/a.py"), "print(2)\n");
+  await s.report("../cache/lib/src/a.py");
+  expect(s.t().qa[0]).toMatchObject({ files: ["cache/lib/src/a.py"] });
+});
+it("reviews a worktree that was made inside the task's own", async () => {
+  const s = await scene(".claude/worktrees/fix", { own: true });
+  put(path.join(s.repo, "app/start.py"), "print(2)\n");
+  await s.report(".claude/worktrees/fix/app/start.py");
+  expect(s.t().qa[0]).toMatchObject({ files: [".claude/worktrees/fix/app/start.py"] });
+});
+it("does not pass what was moved away or replaced during the review", async () => {
+  const s = await scene();
+  put(path.join(s.repo, "src/a.py"), "print(2)\n");
+  await s.report(A);
+  renameSync(s.repo, path.join(base, "moved"));
+  put(path.join(s.repo, "src/a.py"), "print(6)\n");
+  await s.pass();
+  expect(s.t()).toMatchObject({ status: "waiting", statusReason: "qa_moved", qaStale: true });
+});
+it("keeps an eye on a repository the report names, also when it was clean", async () => {
+  const s = await scene("cache/lib");
+  put(path.join(s.top, "app/start.py"), "print(2)\n");
+  await s.report("app/start.py", "cache/lib/src/a.py");
+  put(path.join(s.repo, "b.py"), "print(4)\n");
+  await s.pass();
+  expect(s.t()).toMatchObject({ status: "waiting", statusReason: "qa_moved" });
+});
+it("gives no earlier pass to a repository nobody had looked at", async () => {
+  const s = await scene("cache/lib");
+  put(path.join(s.top, "app/start.py"), "print(2)\n");
+  put(path.join(s.repo, "src/a.py"), "print(2)\n");
+  await s.report("app/start.py");
+  expect(s.t().qa[0]!.left).toEqual(["cache/lib"]);
+  await s.pass();
+  await s.h.endTurn(s.id);
+  s.h.e.instruct(s.id, "Also include cache/lib");
+  await s.h.settle(3000);
+  await s.h.work(s.id);
+  await s.report("cache/lib/");
+  expect(s.t()).toMatchObject({ status: "checking" });
+  expect(s.t().qa[1]).toMatchObject({ files: ["cache/lib/src/a.py"], kinds: ["func"] });
+});

@@ -50,23 +50,35 @@ export function closed(s: string, i: number): number {
   if (!/^\$\{\w/.test(s.slice(i, i + 3))) return 0;
   let deep = 0;
   for (let k = i + 1; k < s.length && k < i + 4000 && s[k] !== "\n"; k++) {
-    if (s[k] === "{") deep++;
+    if (/["']/.test(s[k]!) && /[-=+?]/.test(s[k - 1]!)) {
+      // A default in quotes may hold the closing sign.
+      const end = s.indexOf(s[k]!, k + 1);
+      const nl = s.indexOf("\n", k);
+      if (end > 0 && (nl < 0 || end < nl)) k = end;
+    } else if (s[k] === "{") deep++;
     else if (s[k] === "}" && --deep === 0) return k + 1;
   }
   return 0;
 }
-/** A word in quotes that goes on right behind something: `${A:-x}"rest"`. */
-const GLUED = /(["'])\w[^\s"']*\1/y;
+/** What stands in quotes right behind something goes on with it: `${A:-x}"the rest"`. */
+const GLUED = /(["'])[^"'\n]+\1/y;
+/** The quote at `i` ends a text that began before `from`. */
+function endsQuote(s: string, from: number, i: number): boolean {
+  const line = s.slice(Math.max(s.lastIndexOf("\n", from - 1) + 1, from - 2000), from);
+  return line.split(s[i]!).length % 2 === 0;
+}
 /** A value that has a `${…}` in it, to its end: `${A:-two words}_rest`. "" when it has none. */
 function expanded(s: string, from: number): string {
   let at = from;
   let last = 0;
-  for (;;) {
+  for (let n = 0; ; n++) {
+    // Nobody writes that many: what is left of the line belongs to it.
+    if (n > 400) { const nl = s.indexOf("\n", at); return s.slice(from, nl < 0 ? s.length : nl); }
     const to = closed(s, at);
     if (to) { at = last = to; continue; }
     // What was cut off, or cannot be told: to the end of the line.
     if (/^\$\{\w+:?[-=+]/.test(s.slice(at, at + 200))) { const nl = s.indexOf("\n", at); return s.slice(from, nl < 0 ? s.length : nl); }
-    const glued = last ? read(GLUED, s, at) : "";
+    const glued = last && /["']/.test(s[at] ?? "") && !endsQuote(s, from, at) ? read(GLUED, s, at) : "";
     if (glued) { at += glued.length; continue; }
     const bare = read(BARE, s, at);
     const next = bare.indexOf("${", bare.startsWith("${") ? 2 : 0);
@@ -161,7 +173,7 @@ function hideFlags(s: string): string {
 }
 
 /** Who signs in, and with what: `user:password@`. What stands after a port (`:3000?to=me@x`) is none. */
-const LOGIN_PART = /([^\s:/@"'`]*:)(?!\d{2,5}[?#,;(\u3131-\uD79D])([^\s/@"'`]+)@/y;
+const LOGIN_PART = /((?!(?:localhost|[\w-]+(?:\.[\w-]+)+):\d{2,5}[,;])[^\s:/@"'`]*:)(?!\d{2,5}[?#(\u3131-\uD79D])([^\s/@"'`]+)@/y;
 export type Span = { from: number; to: number };
 export function loginsIn(s: string, part: RegExp): Span[] {
   const out: Span[] = [];
@@ -176,6 +188,7 @@ export function loginsIn(s: string, part: RegExp): Span[] {
 
 const HEADER_NAME = /(?<![\w-])((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|secret|auth))(?:(\\?["'])\s*[:=,]\s*|\s*[:=]\s*)(\\?["'`])?/gi;
 const SCHEME = /^(?:Bearer|Basic|Digest|token|ApiKey)\s+/i;
+const LINE_END = /\r|\n|\\[rn]/g;
 const HEADER_REFERENCE = /^(?:\$[A-Za-z_]\w*$|\$\(|\$$|`|%\w+%$|<[^>]*>?$|\{+[^}]*\}+$|\[hidden)/;
 /**
  * The values of headers wherever they stand: in the settings of a program, in JSON, in a script. A header is as long
@@ -184,14 +197,18 @@ const HEADER_REFERENCE = /^(?:\$[A-Za-z_]\w*$|\$\(|\$$|`|%\w+%$|<[^>]*>?$|\{+[^}
 export function headersIn(s: string, strict = false): Span[] {
   const out: Span[] = [];
   HEADER_NAME.lastIndex = 0;
+  let line = -1;
   for (let m = HEADER_NAME.exec(s); m; m = HEADER_NAME.exec(s)) {
     let from = HEADER_NAME.lastIndex;
     const cookie = /cookie$/i.test(m[1]!);
     const before = /(\\?["'`])$/.exec(s.slice(Math.max(0, m.index - 2), m.index))?.[1];
     // Between which quotes: its own, or those of the whole header.
     const quote = m[3] ?? (m[2] ? "" : before ?? "");
-    const nl = s.slice(from, from + 8000).search(/\r|\n|\\[rn]/);
-    let to = nl < 0 ? Math.min(s.length, from + 8000) : from + nl;
+    if (line < from) {
+      LINE_END.lastIndex = from;
+      line = LINE_END.exec(s)?.index ?? s.length;
+    }
+    let to = line;
     const raw = !quote && (m.index === 0 || /[\r\n]|\\[rn]$/.test(s.slice(Math.max(0, m.index - 2), m.index)));
     if (quote) {
       for (let k = from; k < to; k++) {
@@ -199,6 +216,7 @@ export function headersIn(s: string, strict = false): Span[] {
         if (s.startsWith(quote, k) && (quote.length > 1 || s[k - 1] !== "\\")) { to = k; break; }
       }
     }
+    const digest = /^Digest\s/i.test(s.slice(from, from + 7));
     const scheme = SCHEME.exec(s.slice(from, Math.min(to, from + 40)))?.[0].length ?? 0;
     from += scheme;
     if (!quote) {
@@ -206,9 +224,12 @@ export function headersIn(s: string, strict = false): Span[] {
       while (k < to) {
         const end = closed(s, k);
         if (end) { k = end; continue; }
+        // `sid="…"`
+        const shut = s[k] === '"' && s[k - 1] === "=" ? s.indexOf('"', k + 1) : -1;
+        if (shut > 0 && shut < to) { k = shut + 1; continue; }
         if (/[\s"'`\\,;)}\]]/.test(s[k]!)) {
           // The next cookie of the same line.
-          const more = cookie ? /^;\s*[\w.-]+=/.exec(s.slice(k, k + 200))?.[0].length : 0;
+          const more = cookie || digest ? /^[;,]\s*[\w.-]+(?:=|(?=;|$))/.exec(s.slice(k, k + 200))?.[0].length : 0;
           if (!more) break;
           k += more;
         } else k++;
@@ -220,7 +241,8 @@ export function headersIn(s: string, strict = false): Span[] {
     if (!value || HEADER_REFERENCE.test(value) || /^\$\{\w+(?::?\?[^}]*|[^\w:}?=+-][^}]*)?\}$/.test(value)) continue;
     if (/^(?:true|false|null|undefined|none)$/i.test(value)) continue;
     // The name of something in a program, and no text.
-    if (!quote && !raw && !scheme && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
+    const given = !/\s$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
+    if (!quote && !raw && !scheme && !given && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
     if (strict && !scheme && !(cookie && /^[\w.-]+=[^\s=]/.test(value))) continue;
     out.push({ from, to });
     HEADER_NAME.lastIndex = to;
@@ -231,7 +253,7 @@ function hideSpans(s: string, find: (s: string) => Span[]): string {
   let out = "";
   let at = 0;
   for (const x of find(s).sort((a, b) => a.from - b.from)) {
-    if (x.from < at) continue;
+    if (x.from < at) { at = Math.max(at, x.to); continue; }
     out += `${s.slice(at, x.from)}[hidden]`;
     at = x.to;
   }

@@ -59,20 +59,31 @@ export function createTaskFiles(deps: Deps) {
     const dir = into ?? path.join(deps.filesDir(), "input", randomUUID());
     const out: TaskAttachment[] = [];
     mkdirSync(dir, { recursive: true });
+    /** All or nothing: what is refused must not lie where a task could read it. */
+    const undo = (): void => {
+      detach(out);
+      try { rmdirSync(dir); } catch { /* holds what was given before, or is gone */ }
+    };
     for (const f of files.slice(0, 30)) {
       const from = "path" in f ? f.path : "";
       const size = from ? (existsSync(from) && statSync(from).isFile() ? statSync(from).size : -1) : (f as { data: Uint8Array }).data.byteLength;
       if (size < 0 || size > MAX_ATTACH) {
-        detach(out);
+        undo();
         return { error: size < 0 ? "attachment_missing" : "attachment_too_big" };
       }
       const name = safeName(path.basename("path" in f ? f.path : f.name)) || "file";
       const ext = path.extname(name);
       let target = path.join(dir, name);
       for (let n = 2; existsSync(target); n++) target = path.join(dir, `${path.basename(name, ext)} (${n})${ext}`);
-      if ("path" in f) copyFileSync(f.path, target);
-      else writeFileSync(target, f.data);
+      // Named before it is written: half a copy is removed, too.
       out.push({ name: path.basename(target), path: target, size });
+      try {
+        if ("path" in f) copyFileSync(f.path, target);
+        else writeFileSync(target, f.data);
+      } catch {
+        undo();
+        return { error: "attachment_unreadable" };
+      }
     }
     return out;
   }

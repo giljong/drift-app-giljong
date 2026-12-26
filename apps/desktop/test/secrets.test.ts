@@ -124,3 +124,41 @@ describe("secrets that are easy to miss", () => {
     expect(maskSecrets("+ password: |\n+   QAonly_1234\n+ port: 3000")).not.toContain("QAonly");
   });
 });
+
+describe("what an independent review still found", () => {
+  const X = "Fake9876";
+  it.each([
+    "git -c http.extraHeader=Authorization:Fake9876 fetch",
+    "git -c http.extraHeader=X-Auth:Fake9876 fetch",
+    'Cookie: theme=light; sid="Fake9876"',
+    'Set-Cookie: sid="Fake9876"; Path=/; HttpOnly',
+    'Authorization: Digest username="bob", response="Fake9876"',
+    'DB_PASSWORD=${P:-foo}"!Fake9876"',
+    'DB_PASSWORD=${P:-foo}"x Fake9876"',
+    'DB_PASSWORD=${P:-"a} Fake9876"} tool',
+    `Authorization: Bearer ${"x".repeat(7993)}Fake9876`,
+    `Cookie: a=${"x".repeat(2700)}; b=${"y".repeat(2700)}; c=${"z".repeat(2700)}; sid=Fake9876`,
+    "curl https://user:1234,Fake9876@x.test/",
+  ])("hides it in %.60s", (s) => {
+    expect(maskCommand(s)).not.toContain(X);
+    if (!s.startsWith("git")) expect(maskSecrets(s)).not.toContain(X);
+  });
+  it("hides two that overlap to the end of both", () => {
+    expect(maskSecrets("Cookie: redirect=https://u:abc)Fake9876@host/")).not.toContain(X);
+  });
+  it("remembers the value of a single cookie for what is printed later", () => {
+    const known = new KnownSecrets();
+    known.learn('curl -H "Cookie: sid=Fake9876" host');
+    expect(known.hide("result: Fake9876")).toBe("result: [hidden]");
+  });
+  it("leaves the rest of the command to be judged", () => {
+    expect(maskCommand('echo "PASSWORD=${A:-x}" && echo "b" && rm -rf build')).toContain('rm -rf build');
+    expect(maskCommand('DB_PASSWORD=${P:-"a} b"} tool --run')).toContain("tool --run");
+  });
+  it("takes no longer than the text is long", () => {
+    const at = performance.now();
+    maskSecrets(`PASSWORD=${"a${A}".repeat(32_000)}`);
+    maskSecrets("Cookie: ".repeat(20_000));
+    expect(performance.now() - at).toBeLessThan(600);
+  });
+});
