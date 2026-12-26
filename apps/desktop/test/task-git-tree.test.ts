@@ -115,6 +115,12 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     const before = await takeSnapshot(dir);
     put("users.ts", "// mine\nrun();\n");
     expect(await changeDetails(dir, before, ["users.ts"])).toEqual([{ path: "users.ts", text: "// mine\nrun();\n", gone: ["guard();"] }]);
+    // Under another name since: moved with git or without.
+    git("checkout", "-q", "--", "users.ts");
+    git("mv", "users.ts", "people.ts");
+    const moved = await takeSnapshot(dir);
+    put("people.ts", "run();\n");
+    expect(await changeDetails(dir, moved, ["people.ts"])).toEqual([{ path: "people.ts", text: "run();\n", gone: ["guard();"] }]);
   });
 
   it("works in a folder without git", async () => {

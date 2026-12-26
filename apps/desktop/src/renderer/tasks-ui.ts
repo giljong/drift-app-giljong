@@ -521,7 +521,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     // The user may go on elsewhere while it is being made.
     const at = project;
     const asked = origin;
-    const sent = files.map((f) => f.path).join("\n");
+    const paths = (list: Array<{ path: string }>): string => list.map((f) => f.path).join("\n");
+    const sent = paths(files);
+    const isSent = (d: { text: string; files: Array<{ path: string }>; origin?: TaskOrigin }): boolean => d.text.trim() === goal && d.origin === asked && paths(d.files) === sent;
     starting = true;
     startEl.disabled = true;
     const r = await api.create({ goal, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
@@ -537,8 +539,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     if (asked?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(asked.entryId, cwd);
     // Something else is being written by now, in another project or for one: that stays.
-    if (project !== at || goalEl.value.trim() !== goal || origin !== asked || files.map((f) => f.path).join("\n") !== sent) {
-      if (project !== at && goals.get(at)?.text.trim() === goal) goals.delete(at);
+    const now = isSent({ text: goalEl.value, files, ...(origin ? { origin } : {}) });
+    if (project !== at || !now) {
+      const left = goals.get(at);
+      if (project !== at && left && isSent(left)) goals.delete(at);
+      // Written before a project was chosen, it went along when one was.
+      if (project !== at && !at && now) {
+        goalEl.value = "";
+        files = [];
+        origin = undefined;
+        growGoal();
+      }
       leavePlace();
       renderComposer();
       return;
@@ -1593,7 +1604,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const left = goals.get(project);
     // Written before the project was chosen: it goes along.
     // What came from another project's request stays where it is.
-    if (left && !project && !(left.origin && folder && folder !== "-" && folder !== dir) && !goals.get(dir)?.text) {
+    if (left && !project && !(left.origin && folder && folder !== "-" && folder !== dir) && !goals.has(dir)) {
       goals.set(dir, left);
       goals.delete(project);
     }

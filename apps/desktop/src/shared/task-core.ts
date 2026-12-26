@@ -838,7 +838,7 @@ export function planRecheck(
   const covered = [...new Set([...last.kinds, ...last.carried])];
   const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
   const files = changedSince.map((c) => ({ ...classify(c), acts: work !== "dev" && actingPage(c, policy) }));
-  const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => !f.acts && isDocumentFile(f.path)) : files.some((f) => f.kinds.includes(k) && (f.acts || (code && (work === "dev" || !isDocumentFile(f.path)))))));
+  const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => (!f.acts || covered.includes("doc")) && isDocumentFile(f.path)) : files.some((f) => f.kinds.includes(k) && (f.acts || (code && (work === "dev" || !isDocumentFile(f.path)))))));
   // Every change is to be looked at, also one that no check would be chosen for.
   if (policy === "always" && !touched.length && files.some((f) => !isGenerated(f.path))) touched.push(work === "dev" ? "func" : "doc");
   const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));

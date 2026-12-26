@@ -143,7 +143,7 @@ const placeless = (line: string): string => line
   .replace(/\b(?:ssh|sftp|git\+ssh):\/\/\S+/g, "…")
   .replace(/(^|[\s"'=(])[\w.-]+@[\w.-]+(?::[^\s"')]*)?/g, "$1…")
   .replace(/(^|[\s"'`=:(,;&|<>[{])(?:~|[A-Za-z]:)?[\\/](?:[^\s"'`\\/:;,|&)]+[\\/])+(?=([^\s"'`\\/;,|&)]*))/g, "$1…/");
-const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}), ...(k.out && toolGroup(k.tool) !== "edit" ? { out: placeless(k.out) } : {}) } : k);
+const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}), ...(k.out ? { out: toolGroup(k.tool) === "edit" ? k.out.replace(/^@@ .*$/gm, placeless) : placeless(k.out) } : {}) } : k);
 
 /** What an AI does right now, without folders, addresses and passwords. */
 const nearby = (l: Live, cwd: string): Live => ({ ...l, ...(l.what ? { what: maskSecrets(placeless(nearPath(l.what, cwd))) } : {}), ...(l.note ? { note: maskSecrets(placeless(l.note)) } : {}), ...(l.said ? { said: maskSecrets(l.said) } : {}) });
@@ -375,7 +375,7 @@ export function createView(raw: () => TasksState) {
       const steps = safe(log.steps);
       const told = (k: TaskView): Task => ({ ...asTask(k), events: k.events.map((e) => ({ ...e, text: maskSecrets(e.text) })) });
       const l = liveOf(steps, log.plan);
-      const items = flowOf(told(x), family(s, x.rootId).map(told), { steps }, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
+      const items = flowOf(told(x), family(s, x.rootId).map(told), { steps }, (k) => maskSecrets(`${taskName(k)} · ${profile(s, k as TaskView)}`), (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {
         chat: safe(talk(s, x, log)),
         items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),

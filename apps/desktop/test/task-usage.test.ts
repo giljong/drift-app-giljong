@@ -86,7 +86,8 @@ describe("findCodexSession", () => {
   });
   it("finds a plain chat by the words it began with, and not the one of another chat with the same words", () => {
     const goal = 'Choose a "color"\nplease';
-    log("chat-a", { text: `${goal}\n\nAttached: x` });
+    log("chat-a", { text: `${goal}\n\n## Notes from earlier work in this project (x)\n- y` });
+    log("chat-longer", { text: `${goal}\n\nIn three words.` });
     expect(findCodexSession(s, "/p", "T7", { goal, taken: new Set() })).toBe("chat-a");
     expect(findCodexSession(s, "/p", "T8", { goal, taken: new Set(["chat-a"]) })).toBe("");
     expect(findCodexSession(s, "/p", "T7", { goal: "Choose a size", taken: new Set() })).toBe("");
@@ -99,6 +100,10 @@ describe("findCodexSession", () => {
     log("beta", { at: startedAt + 900, text: goal + files("/att/b") });
     expect(findCodexSession(s, "/p", "T7", { goal, folder: "/att/b", taken: none, rivals: [startedAt - 1500] })).toBe("beta");
     expect(findCodexSession(s, "/p", "T7", { goal, taken: none })).toBe("");
+    // Told apart by its files, the earlier chat is no rival; and one with files never takes a log without them.
+    log("plain", { at: startedAt + 950, text: goal });
+    expect(findCodexSession(s, "/p", "T7", { goal, taken: none })).toBe("plain");
+    expect(findCodexSession(s, "/p", "T7", { goal, folder: "/att/c", taken: none })).toBe("");
     log("longer", { text: "Name a color for the banner" });
     expect(findCodexSession(s, "/p", "T7", { goal: "Name a color", taken: none })).toBe("");
     // The same words without files: by who began when, and not at all where that does not tell.

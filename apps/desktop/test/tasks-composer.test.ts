@@ -110,3 +110,34 @@ it.each([true, false])("does not take files and origin of a request to another p
   expect(u.calls.at(-1).origin).toBeUndefined();
   expect(u.marked).toEqual([]);
 });
+
+it("keeps files and requests that came after sending, and files without words", async () => {
+  const u = await setup();
+  u.newIn("/a");
+  u.send("summarize");
+  u.drop("/a/new.pdf");
+  u.newIn("/b");
+  await u.made();
+  u.newIn("/a");
+  u.send("summarize this one");
+  expect(u.calls.at(-1).files).toEqual(["/a/new.pdf"]);
+  await u.made();
+  u.drop("/a/one.txt");
+  u.newIn("");
+  u.write("summary");
+  u.newIn("/a");
+  u.send("go");
+  expect(u.calls.at(-1).files).toEqual(["/a/one.txt"]);
+});
+
+it("does not send a request twice when a project was chosen meanwhile", async () => {
+  const u = await setup();
+  u.ui.compose({ goal: "request A", cwd: "/a", origin: asked("a"), files: [{ name: "x.txt", path: "/a/x.txt" }] });
+  u.send("request A");
+  u.newIn("/a");
+  await u.made();
+  expect(u.goal.value).toBe("");
+  u.send("next");
+  expect(u.calls.at(-1)).toMatchObject({ goal: "next", files: [] });
+  expect(u.calls.at(-1).origin).toBeUndefined();
+});

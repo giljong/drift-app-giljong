@@ -586,8 +586,9 @@ describe("new work and project notes from a phone", () => {
     // Of what went well: no folders, addresses and passwords, in the line, the list and what a command printed.
     s.live.T1 = { ...s.live.T1!, state: "ok", tool: "Bash", note: undefined, what: "git fetch dev@fake.example:/srv/mock/app", said: "" };
     expect(v.rows(forPhone(s)).find((r) => r.id === "T1")!.live).toContain("git fetch");
-    s.tasks.find((k) => k.id === "T1")!.events.push({ at: 6, type: "asked", text: "T2: **password**: FakeValue123" });
-    const ok = JSON.stringify([v.rows(forPhone(s)).map(({ folder: _f, ...r }) => r), v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "pwd", at: 5, state: "ok", out: "/srv/mock/app\norigin dev@fake.example:/srv/mock/app" }], plan: [], source: "log" })]);
+    s.tasks.find((k) => k.id === "T1")!.events.push({ at: 6, type: "asked", text: "T2: **password**: FakeValue123" }, { at: 7, type: "delegated", text: "T2" });
+    s.tasks.find((k) => k.id === "T2")!.title = "Sign in password: FakeValue123";
+    const ok = JSON.stringify([v.rows(forPhone(s)).filter((r) => r.id === "T1").map(({ folder: _f, ...r }) => r), v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "pwd", at: 5, state: "ok", out: "/srv/mock/app\norigin dev@fake.example:/srv/mock/app" }], plan: [], source: "log" })]);
     expect(ok).toContain("password");
     expect(ok).not.toMatch(/srv|fake\.example|FakeValue123/);
     // Why it failed is read on the computer: the words of a call may name others.

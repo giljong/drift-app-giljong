@@ -41,6 +41,8 @@ describe("planRecheck", () => {
     const page = (to: string) => `<form action="${to}"><input type="password"></form>`;
     expect(planRecheck(last, [{ path: "login.html", added: [page("/auth/sign-in")], removed: [page("/login")] }], "risk", "document").kinds.sort()).toEqual(["func", "ui"]);
     expect(planRecheck(last, [{ path: "guide.html", added: ["<p>b</p>"], removed: ["<p>a</p>"] }], "risk", "document").kinds).toEqual(["doc"]);
+    // Its words were read, too: they are read again.
+    expect(planRecheck({ ...last, carried: ["doc"] }, [{ path: "login.html", added: [page("/b")], removed: [page("/a")] }], "risk", "document").kinds).toContain("doc");
   });
   it("repeats the failed kind and carries an untouched pass over", () => {
     const last = round({ results: { func: report({ verdict: "fail" }), ui: report({}) } });

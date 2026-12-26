@@ -230,7 +230,7 @@ export function headersIn(s: string, strict = false): Span[] {
     let to = line;
     const raw = !quote && (m.index === 0 || /[\r\n]|\\[rn]$/.test(s.slice(Math.max(0, m.index - 2), m.index)));
     // A line of a settings file or of a change to one: its own, though not at the beginning.
-    const setIn = !quote && !raw && /(?:^|[\r\n]|\\n)[-+ \t]+$/.test(s.slice(Math.max(0, m.index - 80), m.index));
+    const setIn = !quote && /(?:^|[\r\n]|\\n)[-+ \t]+$/.test(s.slice(Math.max(0, m.index - 80), m.index));
     if (quote) {
       for (let k = from; k < to; k++) {
         if (closed(s, k)) { k = closed(s, k) - 1; continue; }
@@ -267,10 +267,12 @@ export function headersIn(s: string, strict = false): Span[] {
     const value = s.slice(from, to);
     if (!value || HEADER_REFERENCE.test(value) || /^\$\{\w+(?::?\?[^}]*|[^\w:}?=+-][^}]*)?\}$/.test(value)) continue;
     if (/^(?:true|false|null|undefined|none)$/i.test(value)) continue;
+    // One long word that fills such a line; a program goes on after it, or names something of something.
+    const bare = setIn && /^(?=.*\d|.{12})[^\s.,;(){}[\]$<>]{8,}$/.test(value) && !s.slice(to, line).trim();
     // The name of something in a program, and no text.
     const given = /(?:\S|\\\s)$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
-    if (!quote && !raw && !scheme && !given && !(setIn && /^(?=[^(]*\d)[^(]+$/.test(value)) && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
-    if (strict && !scheme && !(cookie && /^[^\s=;,"']+\s*=\s*[^\s=]/.test(value)) && !(!cookie && /^(?=\S*\d)(?=\S*[A-Za-z])\S{6,}$/.test(value))) continue;
+    if (!quote && !raw && !scheme && !given && !bare && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
+    if (strict && !scheme && !bare && !(cookie && /^[^\s=;,"']+\s*=\s*[^\s=]/.test(value)) && !(!cookie && /^(?=\S*\d)(?=\S*[A-Za-z])\S{6,}$/.test(value))) continue;
     out.push({ from, to });
     HEADER_NAME.lastIndex = to;
   }

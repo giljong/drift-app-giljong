@@ -387,13 +387,28 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
       ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", was.head, "--", ...mine])
       : null;
     const parsed = diff === null ? null : parseDiffLines(diff);
+    // Renamed before the task: its older lines stand under the old name.
+    const left = was?.head ? Object.keys(was.files).filter((f) => was.files[f] === "gone").slice(0, 50) : [];
+    const older = async (f: string, text: string): Promise<string[]> => {
+      const now = new Set(text.split(/\r?\n/).map((l) => l.trim()));
+      for (const o of left) {
+        if (path.extname(o) !== path.extname(f)) continue;
+        const lines = ((await git(root, ["show", `${was!.head}:${o}`])) ?? "").slice(0, MAX_TEXT).split(/\r?\n/).filter((l) => l.trim());
+        const gone = lines.filter((l) => !now.has(l.trim()));
+        if (lines.length && gone.length * 2 <= lines.length) return gone;
+      }
+      return [];
+    };
     return Promise.all(
       mine.map(async (f): Promise<FileChange> => {
         const text = await textOf(f);
         const base: FileChange = { path: inside(repo, f), ...(text === undefined ? {} : { text }) };
         if (!parsed) return base;
         const d = parsed.get(f);
-        if (!clean.includes(f)) return d?.removed.length ? { ...base, gone: d.removed } : base;
+        if (!clean.includes(f)) {
+          const gone = d?.removed.length ? d.removed : left.length && text !== undefined ? await older(f, text) : [];
+          return gone.length ? { ...base, gone } : base;
+        }
         if (d) return d.binary ? base : { ...base, added: d.added, removed: d.removed };
         // Not in the diff: a new file git does not track yet.
         return text === undefined ? base : { ...base, added: text.split(/\r?\n/), removed: [] };
