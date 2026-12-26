@@ -14,12 +14,15 @@ export async function markWorktree(cwd: string, branch: string): Promise<void> {
 }
 
 /** Folders of earlier versions have no mark: those are known by the branch they are on. */
-export async function isOwnWorktree(cwd: string, branch: string): Promise<boolean> {
+export async function isOwnWorktree(cwd: string, branch: string, repo?: string): Promise<boolean> {
   if ((await lstat(cwd).catch(() => null))?.isDirectory() !== true) return false;
   // Asked in a plain folder, git answers for the one around it.
   if ((await gitOut(cwd, ["rev-parse", "--show-prefix"]))?.trim() !== "") return false;
   const data = await dataOf(cwd);
   if (!data) return false;
+  // The same branch name in another repository is another folder.
+  const common = async (dir: string): Promise<string> => (await gitOut(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))?.trim() ?? "";
+  if (repo && (await common(repo)) !== (await common(cwd))) return false;
   const mark = await readFile(path.join(data, MARK), "utf8").catch(() => "");
   return (mark || (await gitOut(cwd, ["branch", "--show-current"]))?.trim()) === branch;
 }

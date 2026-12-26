@@ -200,7 +200,9 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
     // Never the name of another container: this one is removed by it.
     const name = `drift-${o.name.replace(/[^\w.-]/g, "-")}-${randomBytes(4).toString("hex")}`;
     // Docker writes the container's id there once it has made it.
-    const made = path.join(home, `${name}.cid`);
+    // Beside its home, not in it: what runs in there must not be able to name another one.
+    const made = path.join(`${home}.run`, `${name}.cid`);
+    mkdirSync(`${home}.run`, { recursive: true });
     const args = dockerArgs({ image: rt.image, command, name, cidfile: made, cwd: o.cwd, readOnly: o.readOnly, write: [...(git && !o.readOnly ? [git] : []), ...(o.write ?? [])], read: [...(git && o.readOnly ? [git] : []), ...(o.read ?? [])], home, vars: { ...o.vars, ...(o.vars.DRIFT_TASK_URL ? { DRIFT_TASK_URL: seenFromBox(o.vars.DRIFT_TASK_URL) } : {}) } });
     return { file: docker, args, spawnCwd: o.cwd, env, host: dockerHost(), port: o.port, after: () => removeContainer(docker, made) };
   }

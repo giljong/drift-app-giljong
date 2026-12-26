@@ -164,4 +164,34 @@ describe.skipIf(process.platform === "win32")("links and what may be run", { tim
     git("commit", "-qm", "two");
     expect(await changedFiles(dir, after, await takeSnapshot(dir))).toEqual([]);
   });
+
+  it("takes what stands behind a link for none of the files that were in the folder", async () => {
+    const outside = mkdtempSync(path.join(os.tmpdir(), "drift-tree-out-"));
+    dirs.push(outside);
+    git("init", "-q");
+    put("sub/a.txt", "one\n");
+    git("add", "sub");
+    git("commit", "-qm", "sub");
+    const had = await takeSnapshot(dir);
+    rmSync(path.join(dir, "sub"), { recursive: true });
+    writeFileSync(path.join(outside, "a.txt"), "TOP SECRET");
+    symlinkSync(outside, path.join(dir, "sub"));
+    expect((await takeSnapshot(dir)).files["sub/a.txt"]).toBe("gone");
+    expect(JSON.stringify([await changeDetails(dir, had, ["sub/a.txt", "sub"]), await changesSince(dir, had)])).not.toContain("TOP SECRET");
+  });
+
+  it("sees that an edited file may be run now, also after it was committed", async () => {
+    git("init", "-q");
+    put("a", "x");
+    git("add", "-A");
+    git("commit", "-qm", "one");
+    put("run.sh", "echo hi\n");
+    const before = await takeSnapshot(dir);
+    chmodSync(path.join(dir, "run.sh"), 0o755);
+    git("add", "-A");
+    git("commit", "-qm", "two");
+    const after = await takeSnapshot(dir);
+    expect(await changedFiles(dir, before, after)).toEqual(["run.sh"]);
+    expect(await changedFiles(dir, { ...before, modes: undefined }, after)).toEqual([]);
+  });
 });

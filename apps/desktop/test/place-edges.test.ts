@@ -17,7 +17,7 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     rmSync(path.join(there(), ".git/refs/drift/done.lock"));
     put(local, "a.txt", "turned back\n");
     const same = createSshPlace({ session: { ...session, port: 2200 } as SavedSession, dir: remoteDir(undefined, "t1"), local, ssh });
-    expect(await same.pull()).toMatchObject({ ok: true });
+    expect(await same.pull({})).toMatchObject({ ok: true });
     expect(read(local, "a.txt")).toBe("turned back\n");
   });
 
@@ -47,6 +47,13 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     // Only a part of it was removed: what is missing was not deleted by the agent.
     renameSync(there(), `${there()}.${again.id}.del`);
     rmSync(path.join(`${there()}.${again.id}.del`, "a.txt"));
+    writeFileSync(`${there()}.${again.id}.at`, "");
+    // Somebody wrote into it since: that is not known here.
+    await new Promise((r) => setTimeout(r, 20));
+    put(`${there()}.${again.id}.del`, "only.txt", "mine");
+    expect(await place().remove({ id: again.id })).toMatchObject({ error: "unknown_state" });
+    expect(read(`${there()}.${again.id}.del`, "only.txt")).toBe("mine");
+    rmSync(path.join(`${there()}.${again.id}.del`, "only.txt"));
     expect(await place().remove({ id: again.id })).toEqual({ ok: true });
     expect(existsSync(`${there()}.${again.id}.del`)).toBe(false);
     expect(read(local, "a.txt")).toContain("one");
@@ -130,5 +137,33 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     expect(await p.pull()).toMatchObject({ ok: true });
     expect(git("ls-files", "module")).toBe("module");
     expect(git("status", "--porcelain")).toBe("");
+  });
+
+  it.each(["pull", "push"] as const)("keeps an ignored file that another spelling or a folder would replace (%s)", async (way) => {
+    const p = place();
+    await p.push();
+    const [from, to] = way === "pull" ? [there(), local] : [local, there()];
+    execFileSync("git", ["-C", there(), "config", "core.ignorecase", "true"]);
+    git("config", "core.ignorecase", "true");
+    put(to, "secret", "mine");
+    put(to, ".git/info/exclude", ".box/\n");
+    put(to, ".box/deep", "mine");
+    put(from, ".gitignore", "");
+    put(from, "SECRET", "other");
+    expect(await p[way]()).toMatchObject({ error: "both_changed" });
+    rmSync(path.join(from, "SECRET"));
+    put(from, ".box/deep/file", "other");
+    expect(await p[way]()).toMatchObject({ error: "both_changed" });
+    expect([read(to, "secret"), read(to, ".box/deep")]).toEqual(["mine", "mine"]);
+  });
+
+  it("does not take over another copy that stands in the place of the known one", async () => {
+    const p = place();
+    const { id } = (await p.push()) as { id: string };
+    writeFileSync(path.join(there(), ".git/drift-work"), "");
+    put(there(), "a.txt", "somebody's");
+    expect(await place().push({ known: { id } })).toMatchObject({ error: "not_ours" });
+    expect(await place().push({ known: undefined })).toMatchObject({ error: "not_ours" });
+    expect(read(there(), "a.txt")).toBe("somebody's");
   });
 });

@@ -159,6 +159,8 @@ const COLLECT = [
 const INNER = `{ GIT_INDEX_FILE=$i git diff-files --ignore-submodules=none | awk -F '\\t' '$1 ~ /^:160000/ { print $2 }'; [ -z "$p" ] || git diff-tree -r $p ${OUT} | awk -F '\\t' '$1 ~ /^:[0-9]+ 160000/ { print $2 }'; } | sort -u | sed 's/^/inner /'`;
 
 type Entries = Map<string, string>;
+/** A path, and whether a file is to stand there or only a folder on the way to it. */
+type Asked = [string, boolean];
 const EMPTY = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 export function createSshPlace(p: { session: SavedSession; dir: string; local: string; ssh?: string }) {
@@ -204,13 +206,15 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     }
   }
 
+  const foldHere = async (): Promise<boolean> => (await git(["config", "--bool", "core.ignorecase"])).out.trim() === "true";
+
   /** As COLLECT does over there: no mark hides a file, and names count as they are written. */
   async function seeAll(index: string): Promise<void> {
     const hidden = list((await git(["ls-files", "-v", "-z"], index)).out).filter((l) => /^[a-zS] /.test(l)).map((l) => ({ skip: /^s/i.test(l), file: l.slice(2) }));
     // Left out on purpose (a sparse checkout) is not removed; one that is there is looked at.
     const shown = hidden.filter((h) => !h.skip || lstatSync(path.join(p.local, h.file), { throwIfNoEntry: false })).map((h) => h.file);
     if (shown.length) for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) await git(["update-index", flag, "-z", "--stdin"], index, shown.join("\0") + "\0");
-    if ((await git(["config", "--bool", "core.ignorecase"])).out.trim() !== "true") return;
+    if (!(await foldHere())) return;
     const names = new Map<string, Set<string>>();
     const inDir = (dir: string): Set<string> => {
       let n = names.get(dir);
@@ -246,20 +250,25 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
    * A file git leaves out of its trees that stands where a new one is to go. git itself would write over ignored ones.
    * `others`: what is not in the tree on that side; a folder with nothing else in it ends in "/".
    */
-  async function inTheWay(from: string, to: string, others: string[], has: (files: string[]) => Promise<string>): Promise<string> {
+  async function inTheWay(from: string, to: string, others: string[], fold: boolean, has: (files: Asked[]) => Promise<string>): Promise<string> {
     const change = await added(from, to);
     if (!change) return "?";
     if (!change.added.length || !others.length) return "";
-    const files = new Set(others.filter((o) => !o.endsWith("/")));
-    const dirs = others.filter((o) => o.endsWith("/"));
-    const ask: string[] = [];
+    // On a disk that ignores case, another spelling is the same file.
+    const as = (f: string): string => (fold ? f.normalize("NFC").toLowerCase() : f);
+    const files = new Set(others.filter((o) => !o.endsWith("/")).map(as));
+    const dirs = others.filter((o) => o.endsWith("/")).map(as);
+    const all = others.map(as);
+    const ask = new Map<string, boolean>();
     for (const a of change.added) {
-      for (let f = a; f !== "."; f = path.posix.dirname(f)) if (files.has(f)) return f;
-      const below = others.find((o) => o.startsWith(`${a}/`));
-      if (below) return below;
-      if (dirs.some((d) => a.startsWith(d))) ask.push(a);
+      for (let f = a; f !== "."; f = path.posix.dirname(f)) if (files.has(as(f))) return f;
+      const at = all.findIndex((o) => o.startsWith(`${as(a)}/`));
+      if (at >= 0) return others[at]!;
+      const dir = dirs.find((d) => as(a).startsWith(d));
+      // What is in there is not listed one by one. Also a file or a link where a folder is needed is in the way.
+      if (dir) for (let f = a; as(f).length >= dir.length; f = path.posix.dirname(f)) ask.set(f, f === a || Boolean(ask.get(f)));
     }
-    return ask.length ? has(ask) : "";
+    return ask.size ? has([...ask]) : "";
   }
 
   /** Holds the note about a copy while the files are changed: when it cannot be written, nothing is changed. */
@@ -286,25 +295,26 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     });
   }
 
-  type Look = { state: string; id: string; cwd: string; done: string; out: string; turn: string; sent: string; have: string[]; inner: string[]; others: string[] };
-  /** What is over there. Finishes what an interrupted removal left, and gives copies of earlier versions what they lack. */
-  async function look(known: string): Promise<Look | Bad> {
+  type Look = { state: string; id: string; cwd: string; done: string; out: string; turn: string; sent: string; have: string[]; inner: string[]; others: string[]; fold: boolean };
+  /** What is over there. `any`: an earlier session worked there, but its copy had no name yet. Finishes what an interrupted removal left, and gives copies of earlier versions what they lack. */
+  async function look(known: string, any: boolean): Promise<Look | Bad> {
     const fresh = randomBytes(8).toString("hex");
-    const old = (await git(["for-each-ref", "--format=%(objectname) %(refname)", oldNotes])).out.split("\n").filter((l) => l && !/-(out|next)$/.test(l)).map((l) => l.split(" ")[0]!);
+    const old = (await git(["for-each-ref", "--format=%(objectname) %(refname)", path.posix.dirname(oldNotes) + "/" + path.posix.basename(p.dir), oldNotes])).out.split("\n").filter((l) => l && !/-(out|next)$/.test(l)).map((l) => l.split(" ")[0]!);
     const a = quote(at);
     const del = quote(`${at}.${known}.del`);
     const r = await say(
       [
         `if [ -L ${a} ]; then echo state other; exit 0; fi`,
-        `if [ ! -e ${a} ]; then if [ -f ${quote(`${at}.gone`)}/${MARK} ]; then mv ${quote(`${at}.gone`)} ${a} || exit 7; ${known ? `elif [ -d ${del} ]; then rm -rf ${del} || exit 7; echo state removed; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
+        `if [ ! -e ${a} ]; then if [ -f ${quote(`${at}.gone`)}/${MARK} ]; then mv ${quote(`${at}.gone`)} ${a} || exit 7; ${known ? `elif [ -d ${del} ]; then if [ -f ${quote(`${at}.${known}.at`)} ] && [ -z "$(cd ${del} && find . -path ./.git -prune -o ! -type d -newer ${quote(`../${path.posix.basename(p.dir)}.${known}.at`)} -print | head -n 1)" ]; then rm -rf ${del} && rm -f ${quote(`${at}.${known}.at`)} || exit 7; echo state removed; else echo state unknown; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
         `cd ${a} || exit 4`,
         `[ -f ${MARK} ] || { echo state other; exit 0; }`,
         `m=$(cat ${MARK})`,
-        ...(known ? [`case "$m" in ""|${known}) ;; *) echo state other; exit 0;; esac`] : []),
+        // Only the copy that is meant. One without a name is of an earlier version, and so is the session that asks for it.
+        ...(known ? [`[ "$m" = ${known} ] || { echo state other; exit 0; }`] : any ? [] : ["echo state other; exit 0"]),
         // Of an earlier version: what the folder was made equal to is the first commit of what it is on, and Drift's.
-        `if [ -z "$m" ]; then if ! ${REF} ${DONE} >/dev/null && ! ${REF} ${TURN} >/dev/null; then for b in HEAD refs/heads/drift; do for o in $(git rev-list --max-parents=0 $b 2>/dev/null); do if [ "$(git show -s --format=%cn $o)" = Drift ]; then git update-ref ${DONE} $o; break 2; fi; done; done; ${REF} ${DONE} >/dev/null || { echo state unknown; exit 0; }; fi; m=${known || fresh}; printf %s $m > ${MARK}.new && mv -f ${MARK}.new ${MARK} || exit 7; echo old; fi`,
+        `if [ -z "$m" ]; then if ! ${REF} ${DONE} >/dev/null && ! ${REF} ${TURN} >/dev/null; then for b in HEAD refs/heads/drift; do for o in $(git rev-list --max-parents=0 $b 2>/dev/null); do if [ "$(git show -s --format=%cn $o)" = Drift ]; then git update-ref ${DONE} $o; break 2; fi; done; done; ${REF} ${DONE} >/dev/null || { echo state unknown; exit 0; }; fi; m=${fresh}; printf %s $m > ${MARK}.new && mv -f ${MARK}.new ${MARK} || exit 7; echo old; fi`,
         `{ ${COLLECT}; }`,
-        `echo "id $m"; echo "cwd $(pwd -P)"; echo "done $(${REF} ${DONE})"; echo "turn $(${REF} ${TURN})"; echo "sent $(${REF} ${IN})"; echo "out $(git rev-parse ${OUT})"`,
+        `echo "id $m"; echo "cwd $(pwd -P)"; echo "done $(${REF} ${DONE})"; echo "turn $(${REF} ${TURN})"; echo "sent $(${REF} ${IN})"; echo "out $(git rev-parse ${OUT})"; echo "fold $(git config --bool core.ignorecase)"`,
         ...(old.length ? [`for c in ${old.join(" ")}; do git cat-file -e $c^{commit} 2>/dev/null && echo "have $(git show -s --format=%ct $c) $c"; done`] : []),
         INNER,
         `GIT_INDEX_FILE=$i git -c core.quotepath=off ls-files -o --directory -z | tr '\\0' '\\n' | sed 's/^/other /'`,
@@ -316,7 +326,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const lines = r.out.split("\n");
     const all = (key: string): string[] => lines.filter((l) => l.startsWith(`${key} `)).map((l) => l.slice(key.length + 1));
     const one = (key: string): string => all(key).at(-1) ?? "";
-    return { state: one("state"), id: one("id"), cwd: one("cwd"), done: one("done"), turn: one("turn"), sent: one("sent"), out: one("out"), have: lines.includes("old") || !(await id(noteOf(one("id")))) ? all("have") : [], inner: all("inner"), others: all("other") };
+    return { state: one("state"), id: one("id"), cwd: one("cwd"), done: one("done"), turn: one("turn"), sent: one("sent"), out: one("out"), have: lines.includes("old") || !(await id(noteOf(one("id")))) ? all("have") : [], inner: all("inner"), others: all("other"), fold: one("fold") === "true" };
   }
 
   /** On the other side: goes on only while the files are still those of `tree`. 9: something was written since. */
@@ -325,11 +335,22 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   const change = (tree: string, to: string): string =>
     `cd ${quote(at)} || exit 4; ${unchanged(tree)}; ${REF} ${TURN} >/dev/null || git update-ref ${TURN} ${OUT} || exit 7; e=$(LC_ALL=C GIT_INDEX_FILE=$i git read-tree -m -u ${OUT} ${to} 2>&1) || { echo "$e" >&2; exit 9; }; mv -f $i .git/index`;
   const settle = (to: string): string => `git symbolic-ref HEAD refs/heads/drift && git update-ref refs/heads/drift ${to} && git update-ref ${DONE} ${to} && git update-ref -d ${TURN}`;
-  const hasThere = async (files: string[]): Promise<string> => {
-    const r = await say(`cd ${quote(at)} || exit 4; for f in ${files.map(quote).join(" ")}; do if [ -e "$f" ] || [ -L "$f" ]; then echo "$f"; exit 0; fi; done`);
-    return r.ok ? r.out.trim() : "?";
+  const hasThere = async (asked: Asked[]): Promise<string> => {
+    for (let i = 0; i < asked.length; i += 400) {
+      const part = asked.slice(i, i + 400);
+      const names = (leaf: boolean): string => part.filter((x) => x[1] === leaf).map((x) => quote(x[0])).join(" ");
+      const r = await say(`cd ${quote(at)} || exit 4; for f in ${names(true)}; do if [ -e "$f" ] || [ -L "$f" ]; then echo "$f"; exit 0; fi; done; for f in ${names(false)}; do if [ -L "$f" ] || { [ -e "$f" ] && [ ! -d "$f" ]; }; then echo "$f"; exit 0; fi; done`);
+      if (!r.ok) return "?";
+      if (r.out.trim()) return r.out.trim();
+    }
+    return "";
   };
-  const hasHere = async (files: string[]): Promise<string> => files.find((f) => lstatSync(path.join(p.local, f), { throwIfNoEntry: false })) ?? "";
+  const hasHere = async (asked: Asked[]): Promise<string> =>
+    // From the top: below a file or a link nothing can be asked.
+    [...asked].sort((x, y) => x[0].length - y[0].length).find(([f, leaf]) => {
+      const st = lstatSync(path.join(p.local, f), { throwIfNoEntry: false });
+      return st && (leaf || !st.isDirectory());
+    })?.[0] ?? "";
 
   const entries = async (tree: string): Promise<Entries | null> => {
     const r = await git(["ls-tree", "-r", "-z", "--full-tree", tree]);
@@ -360,7 +381,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       const c = await sentBut(keep, now);
       const given = await sentBut(keep.filter((f) => was.get(f) !== aim.get(f)), was);
       if (!c || !given) return { error: "failed", text: "" };
-      const block = await inTheWay(l.out, c, l.others, hasThere);
+      const block = await inTheWay(l.out, c, l.others, l.fold, hasThere);
       if (block) return bad("both_changed", { err: block });
       const sent = await git(["push", "--quiet", "--no-verify", url, `+${c}:refs/drift/fix`, `+${given}:refs/drift/given`]);
       if (!sent.ok) return bad("failed", sent);
@@ -375,7 +396,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   /** `none`: there is no copy, and none is missed. */
   async function there(known: KnownCopy | undefined, again = 2): Promise<(Look & { base: string }) | "none" | Bad> {
     const want = /^[0-9a-f]{16}$/.test(known?.id ?? "") ? known!.id! : known ? "" : own;
-    const l = await look(want);
+    const l = await look(want, Boolean(known) && !want);
     if ("error" in l) return l;
     if (l.state === "removed") return "none";
     // About to be made when it was last heard of: nothing was sent to it.
@@ -395,8 +416,12 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     if (l.have.length) {
       // What an earlier version had brought back or given last. Taken over into the names of today.
       const at0 = Number((await git(["show", "-s", "--format=%ct", l.done])).out.trim() || 0);
-      const [when, last] = l.have.map((h) => h.split(" ") as [string, string]).sort((x, y) => Number(x[0]) - Number(y[0])).at(-1)!;
-      if (Number(when) >= at0 && last !== l.done) {
+      const had = l.have.map((h) => h.split(" ") as [string, string]).sort((x, y) => Number(x[0]) - Number(y[0]));
+      // What came back stands on what the folder was given. Only without that the clocks of two computers are compared.
+      let next: [string, string] | undefined;
+      for (const h of had) if ((await id(`${h[1]}^`)) === l.done) next = h;
+      const [when, last] = next ?? had.at(-1)!;
+      if ((next || Number(when) >= at0) && last !== l.done) {
         const took = await say(`cd ${quote(at)} && git update-ref ${DONE} ${last} ${l.done}`);
         if (!took.ok) return far(took);
         const kept = await git(["update-ref", note, last]);
@@ -412,7 +437,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
    * Brings back what the agent changed. Changes made here meanwhile are kept; the same lines changed on both sides stop it.
    * What the folder over there was given is asked there, never guessed: files that did not arrive are not files the agent deleted.
    */
-  async function pull(known?: KnownCopy): Promise<Synced & { others?: string[] }> {
+  async function pull(known?: KnownCopy): Promise<Synced & { others?: string[]; fold?: boolean }> {
     const l = await there(known);
     if (l === "none") return { ok: true, cwd: "", tree: "", id: "" };
     if ("error" in l) return l;
@@ -421,7 +446,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const theirs = await id(`${l.out}^{tree}`);
     const base = await id(`${l.base}^{tree}`);
     if (!base || !theirs) return { error: "failed", text: "" };
-    const fine = { ok: true as const, cwd: l.cwd, tree: theirs, id: l.id, others: l.others };
+    const fine = { ok: true as const, cwd: l.cwd, tree: theirs, id: l.id, others: l.others, fold: l.fold };
     if (theirs === base) return fine;
     return withTree<Synced>(async (here, index) => {
       let next = theirs;
@@ -430,7 +455,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
         if (!both.ok) return bad("both_changed", { err: both.out.split("\n").slice(1, 12).join("\n") || both.err });
         next = both.out.trim().split("\n")[0]!;
       }
-      const block = await inTheWay(here, next, list((await git(["ls-files", "-o", "--directory", "-z"], index)).out), hasHere);
+      const block = await inTheWay(here, next, list((await git(["ls-files", "-o", "--directory", "-z"], index)).out), await foldHere(), hasHere);
       if (block) return bad("both_changed", { err: block });
       // Refuses, and changes nothing, when a file moved on since the index was read.
       const { done, noted } = await noting(note, l.out, () => git(["read-tree", "-m", "-u", here, next], index));
@@ -468,7 +493,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       if (old && from === tree) return { ok: true, cwd, tree, id: copy };
       const sent = await git(["push", "--quiet", "--no-verify", url, `+${c}:${IN}`]);
       if (!sent.ok) return bad("failed", sent);
-      const block = await inTheWay(from, tree, others, hasThere);
+      const block = await inTheWay(from, tree, others, old?.fold ?? false, hasThere);
       if (block) return bad("both_changed", { err: block });
       // TURN stays when the files arrive only in part: the next look finishes it.
       const set = await say(`${change(from, c)} && ${settle(c)} || exit 7`, 5 * 60_000);
@@ -489,9 +514,9 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const back = await pull(known);
     if ("error" in back) return back;
     if (back.tree) {
-      const [a, gone, del] = [quote(at), quote(`${at}.gone`), quote(`${at}.${back.id}.del`)];
+      const [a, gone, del, stamp] = [quote(at), quote(`${at}.gone`), quote(`${at}.${back.id}.del`), quote(`${at}.${back.id}.at`)];
       // Out of the way first: whoever still writes to its path does not write into what is being removed. ".del": looked through, only to be removed.
-      const r = await say(`[ ! -e ${gone} ] || { echo "There is another folder: ${`${p.dir}.gone`.replace(/[^\w./-]/g, "?")}" >&2; exit 7; }; mv ${a} ${gone} || exit 7; h=$PWD; if (cd ${gone} || exit 4; ${unchanged(back.tree)}; [ "$(cat ${MARK})" = ${back.id} ] || exit 7); then cd "$h" && rm -rf ${del} && mv ${gone} ${del} && rm -rf ${del} || exit 7; else r=$?; cd "$h"; [ -e ${a} ] || mv ${gone} ${a}; exit $r; fi`, 5 * 60_000);
+      const r = await say(`for x in ${gone} ${del}; do [ ! -e "$x" ] || { echo "There is another folder: $x" >&2; exit 7; }; done; mv ${a} ${gone} || exit 7; h=$PWD; : > ${stamp} || exit 7; if (cd ${gone} || exit 4; ${unchanged(back.tree)}; [ "$(cat ${MARK})" = ${back.id} ] || exit 7); then cd "$h" && mv ${gone} ${del} || exit 7; if [ -n "$(cd ${del} && find . -path ./.git -prune -o ! -path . -newer ${quote(`../${path.posix.basename(p.dir)}.${back.id}.at`)} -print | head -n 1)" ]; then mv ${del} ${a} && rm -f ${stamp}; exit 9; fi; rm -rf ${del} && rm -f ${stamp} || exit 7; else r=$?; cd "$h"; rm -f ${stamp}; [ -e ${a} ] || mv ${gone} ${a}; exit $r; fi`, 5 * 60_000);
       if (!r.ok) return r.code === 9 && tries > 1 ? remove({ id: back.id }, tries - 1) : far(r, { 9: "busy" });
     }
     const copy = back.id || known?.id || own;
@@ -525,7 +550,7 @@ export function removeContainer(docker: string, cidfile: string): boolean {
   } catch {
     /* it was never made, so there is none to remove */
   }
-  if (!/^[0-9a-f]{12,64}$/.test(id)) return false;
+  if (!/^[0-9a-f]{64}$/.test(id)) return false;
   spawn(docker, ["rm", "-f", id], { stdio: "ignore", windowsHide: true, detached: true }).on("error", () => undefined).unref();
   return true;
 }

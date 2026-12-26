@@ -22,9 +22,20 @@ export async function gitRootOf(cwd: string): Promise<string | null> {
   return out ? path.resolve(out) : null;
 }
 
+/** Whether a link, or a file, stands where a folder of this path was: the file itself is gone then, whatever is behind the link. */
+async function cutOff(root: string, f: string): Promise<boolean> {
+  for (let d = path.dirname(f); d !== "." && d !== path.dirname(d); d = path.dirname(d)) {
+    const st = await lstat(path.join(root, d)).catch(() => null);
+    if (st && !st.isDirectory()) return true;
+  }
+  return false;
+}
+
 /** What a file says. A link is only where it points to: what is there may lie outside, and belongs to nobody here. */
-async function contentOf(file: string, max = Infinity): Promise<string | null> {
+async function contentOf(root: string, f: string, max = Infinity): Promise<string | null> {
+  const file = path.join(root, f);
   try {
+    if (await cutOff(root, f)) return null;
     const st = await lstat(file);
     if (st.isSymbolicLink()) return await readlink(file);
     return st.isFile() && st.size <= max ? await readFile(file, "utf8") : null;
@@ -83,9 +94,10 @@ export async function takeSnapshot(cwd: string): Promise<TreeSnapshot> {
   const present: string[] = [];
   const runs = new Set<string>();
   for (const f of list) {
-    const id = await statId(path.join(root, f));
+    const id = (await cutOff(root, f)) ? "gone" : await statId(path.join(root, f));
     if (id === "gone" || id.startsWith("link:")) files[f] = id;
     else present.push(f);
+    if (id === "gone") continue;
     const st = await lstat(path.join(root, f)).catch(() => null);
     if (process.platform !== "win32" && st?.isFile() && st.mode & 0o100) runs.add(f);
   }
@@ -96,7 +108,7 @@ export async function takeSnapshot(cwd: string): Promise<TreeSnapshot> {
   for (const [i, f] of present.entries()) {
     files[f] = `${ids && ids.length === present.length ? ids[i]!.trim() : await statId(path.join(root, f))}${runs.has(f) ? ":x" : ""}`;
   }
-  return { git: true, head, files };
+  return { git: true, head, files, ...(process.platform === "win32" ? {} : { modes: true }) };
 }
 
 /** Files that differ between two snapshots of the same folder, commits included. */
@@ -112,7 +124,7 @@ export async function changedFiles(cwd: string, from: TreeSnapshot, to: TreeSnap
       const [mode = "", , blob = ""] = (await git(root, ["ls-tree", to.head, "--", f]))?.trim().split(/\s+/) ?? [];
       const now = mode === "120000" ? `link:${await git(root, ["cat-file", "blob", blob])}` : `${blob}${mode === "100755" ? ":x" : ""}`;
       // Earlier versions did not note whether it can be run.
-      if (blob && (now === from.files[f] || blob === from.files[f])) out.delete(f);
+      if (blob && (now === from.files[f] || (!from.modes && blob === from.files[f]))) out.delete(f);
     }
   }
   return [...out].sort();
@@ -149,7 +161,7 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
   if (files.length > MAX_DETAIL_FILES) return files.map((path) => ({ path }));
   const root = from.git ? ((await gitRootOf(cwd)) ?? cwd) : cwd;
   const textOf = async (f: string): Promise<string | undefined> => {
-    const text = await contentOf(path.join(root, f), 4 * MAX_TEXT);
+    const text = await contentOf(root, f, 4 * MAX_TEXT);
     return text === null || text.includes("\0") ? undefined : text.slice(0, MAX_TEXT);
   };
   // Dirty before the task: git cannot tell its edits from the older ones.
@@ -230,13 +242,13 @@ export async function changesSince(cwd: string, from: TreeSnapshot, only?: strin
     }
   }
   const out = await Promise.all(files.map(async (f): Promise<TaskChange> => {
-    const size = await lstat(path.join(root, f)).then((s) => s.size, () => -1);
+    const size = (await cutOff(root, f)) ? -1 : await lstat(path.join(root, f)).then((s) => s.size, () => -1);
     const had = from.git ? inBase.has(f) || (from.files[f] !== undefined && from.files[f] !== "gone") : from.files[f] !== undefined;
     const c: TaskChange = { path: f, kind: size < 0 ? "gone" : had ? "changed" : "new", ...(from.git && from.files[f] ? { before: true } : {}) };
     const n = count.get(f);
     if (n) [c.added, c.removed] = n;
     else if (c.kind === "new" && size < MAX_DIFF) {
-      const text = (await contentOf(path.join(root, f))) ?? "\0";
+      const text = (await contentOf(root, f)) ?? "\0";
       if (!text.includes("\0")) [c.added, c.removed] = [text ? text.replace(/\n$/, "").split("\n").length : 0, 0];
     }
     return c;
@@ -252,7 +264,7 @@ export async function diffSince(cwd: string, from: TreeSnapshot, file: string): 
   if (known) return { diff: known.slice(0, MAX_DIFF), truncated: known.length > MAX_DIFF };
   // Without git there is nothing to compare with; a new file is all new.
   if (!from.git && from.files[file] !== undefined) return { error: "no_before" };
-  const text = await contentOf(path.join(root, file));
+  const text = await contentOf(root, file);
   if (text === null) return { error: "gone" };
   if (text.includes("\0")) return { error: "binary" };
   const lines = text.replace(/\n$/, "").split("\n");
