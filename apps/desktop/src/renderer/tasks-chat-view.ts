@@ -58,6 +58,8 @@ export function mountChat(deps: ChatDeps) {
     if (h.scrollHeight - h.scrollTop - h.clientHeight < 90) tops.delete(shownFor);
     else tops.set(shownFor, h.scrollTop);
   }, { passive: true });
+  // A narrower window makes the text longer: who was at the end stays there.
+  new ResizeObserver(() => { const h = deps.host; if (!tops.has(shownFor) && h.clientHeight && h.querySelector(":scope > .cv")) h.scrollTop = h.scrollHeight; }).observe(deps.host);
 
   function itemHtml(x: TaskView, i: ChatItem): string {
     const time = `<time title="${esc(clockTime(i.at))}">${esc(dayTime(i.at))}</time>`;
