@@ -42,10 +42,10 @@ const FLAG_RE = /(?<![\w-])(--?[\w-]+)(\\?["'][ \t]*,\s*|[ \t]+(?:\\\n[ \t]*)?)/
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces; what was cut off has no end. */
 const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;
 const BARE = /(?:[^\s"',;]|[,;](?=[^\s"'}\]])(?![\w-]+["']?\s*[=:]))+/y;
-const LITERAL = /^(?:null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
+const LITERAL = /^(?:v\d{1,2}|null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
 /** The next word of a sentence rather than a value: a few letters, or Korean, also after a number. */
 const SHORT_WORD = /^[A-Za-z]{1,5}[.,!?:;)}\]]*$/;
-const KOREAN_WORD = /^[A-Za-z]{0,2}\d*[\u3131-\uD79D]+[.,!?)]*$/;
+const KOREAN_WORD = /^\(?[A-Za-z]{0,2}\d*[\u3131-\uD79D][\u3131-\uD79D()]*[.,!?]*$/;
 /** The line up to an option starts with a program, not with a sentence. */
 const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-Za-z])[\w./~][^\s"']*(?<![\u3131-\uD79D])["']?\s(?!\s*[\u3131-\uD79D])/;
 
