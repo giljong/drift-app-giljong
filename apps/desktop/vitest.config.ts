@@ -13,6 +13,8 @@ const PROCESS_TESTS = [
   "test/git-changes.test.ts",
   "test/next-step-host.test.ts",
   "test/place.test.ts",
+  "test/place-edges.test.ts",
+  "test/place-recovery.test.ts",
   "test/task-git-tree.test.ts",
   "test/verify-runner.test.ts",
 ];

@@ -2,6 +2,7 @@
  * Working-tree changes for the Files tab's "Changes" view: what is staged and
  * what is not, stage/unstage, commit, and an AI-written commit message.
  */
+import { gitBin } from "./git-bin";
 import { execFile } from "node:child_process";
 import { gitOut } from "./git-worker";
 import fs from "node:fs";
@@ -280,7 +281,7 @@ export async function readChangeDiff(
 
 function gitAllowDiffExit(cwd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+    execFile(gitBin(), ["-C", cwd, ...args], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
       const code = (err as { code?: unknown } | null)?.code;
       resolve(!err || code === 1 ? String(out ?? "") : null);
     });

@@ -3,6 +3,7 @@
  * counts, the diff of one file, and the Claude Code conversation that made
  * the commit (found in ~/.claude/projects transcripts).
  */
+import { gitBin } from "./git-bin";
 import { execFile } from "node:child_process";
 import { createReadStream, existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
@@ -46,7 +47,7 @@ export type CommitSession = {
 
 function git(cwd: string, args: string[], maxBuffer = 16 * 1024 * 1024): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile("git", ["-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
+    execFile(gitBin(), ["-C", cwd, ...args], { windowsHide: true, maxBuffer }, (err, out) =>
       resolve(err ? null : String(out ?? ""))
     );
   });

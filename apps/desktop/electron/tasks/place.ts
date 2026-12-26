@@ -4,6 +4,7 @@
  * A container sees the task's own folder. Over SSH the agent works in a copy, and git carries the
  * files both ways: what is checked, reviewed and shown stays the folder on this computer.
  */
+import { gitBin } from "../git-bin";
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -75,7 +76,7 @@ export function seenFromBox(url: string, platform: NodeJS.Platform = process.pla
 
 /** The folder that holds a worktree's git data, when it is not inside the folder itself. */
 export async function gitDirOf(cwd: string): Promise<string | null> {
-  const out = (await run("git", ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out.trim();
+  const out = (await run(gitBin(), ["-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"])).out.trim();
   return out && path.relative(cwd, out).startsWith("..") ? out : null;
 }
 
@@ -211,7 +212,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   const gitEnv = (index?: string): NodeJS.ProcessEnv => ({ ...process.env, ...WHO, GIT_SSH_COMMAND: gitSsh, GIT_SSH_VARIANT: "ssh", GIT_TERMINAL_PROMPT: "0", ...(index ? { GIT_INDEX_FILE: index } : {}) });
   const git = (args: string[], index?: string, input?: string): Promise<Done> =>
     // No hooks of the user's repository: these are Drift's own copies, not their commits.
-    run("git", gitArgs(args), { ms: 10 * 60_000, env: gitEnv(index), ...(input === undefined ? {} : { input }) });
+    run(gitBin(), gitArgs(args), { ms: 10 * 60_000, env: gitEnv(index), ...(input === undefined ? {} : { input }) });
   const bad = (error: PlaceError, r: { err: string }): Bad => ({ error, text: maskSecrets(r.err).slice(-600) });
   const far = (r: Done, codes: Record<number, PlaceError> = {}): Bad => bad(codes[r.code ?? -1] ?? (r.code === 255 || r.code === undefined ? "unreachable" : "failed"), r);
   const id = async (ref: string): Promise<string> => (await git(["rev-parse", "--verify", "--quiet", ref])).out.trim();
@@ -324,7 +325,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   /** Holds the note about a copy while the files are changed: when it cannot be written, nothing is changed. */
   function noting(ref: string, to: string, change: () => Promise<Done>): Promise<{ done: Done; noted: boolean }> {
     return new Promise((resolve) => {
-      const child = spawn("git", gitArgs(["update-ref", "--stdin"]), { env: gitEnv(), windowsHide: true });
+      const child = spawn(gitBin(), gitArgs(["update-ref", "--stdin"]), { env: gitEnv(), windowsHide: true });
       let [out, err] = ["", ""];
       let result: Done | null = null;
       let asked = false;

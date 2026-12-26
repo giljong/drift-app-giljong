@@ -3,6 +3,7 @@
  * thread (100-300 ms with a virus scanner), so listing a few dozen folders from
  * the main process froze every terminal for seconds.
  */
+import { gitBin } from "./git-bin";
 import { Worker } from "node:worker_threads";
 
 const SOURCE = `
@@ -53,7 +54,7 @@ export function gitOut(cwd: string, args: string[], opts: { input?: string; maxB
     waiting.set(id, resolve);
     const w = getWorker();
     w.ref();
-    w.postMessage({ id, file: "git", args: ["-C", cwd, ...args], input: opts.input, maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024 });
+    w.postMessage({ id, file: gitBin(), args: ["-C", cwd, ...args], input: opts.input, maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024 });
   });
 }
 
