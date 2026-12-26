@@ -37,6 +37,7 @@ export function maskSecrets(s: string): string {
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]")
     .replace(/(\b[\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\w-]*["']?\s*[=:]\s*)(["']?)[^\s"',;]{6,}\2/gi, "$1[hidden]")
+    .replace(/(--?[\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\w-]*\s+)(?!-)(["']?)[^\s"',;]{6,}\2/gi, "$1[hidden]")
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }
 

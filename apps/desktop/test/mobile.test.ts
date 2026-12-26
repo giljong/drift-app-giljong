@@ -455,6 +455,10 @@ describe("new work and project notes from a phone", () => {
     const sections = () => createView(() => s).detail("T1", () => "")!.sections;
     expect(sections().map((k) => k.id).slice(0, 2)).toEqual(["checks", "result"]);
     expect(JSON.stringify(sections()[0])).toMatch(/Failed: typecheck.*1 not verified/);
+    const ok = { status: "passed", summary: "typecheck ✓ · …ck --token DEMO_TOKEN_987654 ✓ · test -f /Users/qa/.env ✓" } as const;
+    const said = JSON.stringify(createView(() => ({ ...s, tasks: [{ ...x, qa: [{ ...x.qa[0]!, verify: ok }] }] })).detail("T1", () => "")!.sections);
+    expect(said).toContain("typecheck");
+    expect(said).not.toMatch(/DEMO_TOKEN|Users/);
     // What the check printed stays on the computer.
     expect(JSON.stringify(createView(() => s).detail("T1", () => ""))).not.toMatch(/Users|abc|qa\.internal/);
     x.qaStale = true;
@@ -507,7 +511,7 @@ describe("new work and project notes from a phone", () => {
   });
 
   it("takes one word for no code unless it is one, and names no computer", () => {
-    expect(["buildhost", "env:production", "place:mybox", "attention:https://x", "qa_fail", "no_docker", "unknown_result"].map(bareReason)).toEqual(["on_pc", "env:on_pc", "place:on_pc", "attention:prompt", "qa_fail", "no_docker", "unknown_result"]);
+    expect(["memory_full", "team_account", "buildhost", "env:production", "place:mybox", "attention:https://x", "qa_fail", "no_docker", "unknown_result"].map(bareReason)).toEqual(["memory_full", "team_account", "on_pc", "env:on_pc", "place:on_pc", "attention:prompt", "qa_fail", "no_docker", "unknown_result"]);
     const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a", cwd: "/a", profileId: "far", agent: "acp", status: "blocked", session: "idle", sessions: [{ cardId: "c", agent: "acp", profileId: "far", startedAt: 1, remote: true, runtime: { kind: "ssh", hostId: "h" } }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,
       events: [{ type: "status:blocked", at: 1, text: "env:production 값이 필요합니다" }], report: { summary: "env:production 값이 필요합니다", changedFiles: [], artifacts: [], checks: [], unverified: [] }, statusReason: "env:production 값이 필요합니다", outbox: [] } as unknown as TaskView;
     const raw = { tasks: [x], settings: normalizeSettings({ profiles: [{ id: "far", label: "F", agent: "acp", command: "a", runtime: { kind: "ssh", hostId: "h" } }] }), decisions: decisionsOf({ tasks: [x] as never, approvals: [], handoverTo: () => [] }), live: { T1: { at: 1, tool: "Bash", what: "/opt/x/curl https://qa.internal", state: "fail" } }, agents: {}, signedOut: [], missing: [], hosts: [{ id: "h", name: "10.0.0.7", bare: true }], accounts: {}, services: {} } as unknown as TasksState;
@@ -565,7 +569,7 @@ describe("new work and project notes from a phone", () => {
     expect(d.actions.filter((a) => a.hint).map((a) => a.id)).toEqual(expect.arrayContaining(["worktree", "start"]));
     expect(d.actions.find((a) => a.id === "start")!.confirm).toContain("T1");
     expect(d.actions.find((a) => a.id === "worktree")!.confirm).toBe("");
-    const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test --host qa.internal", at: 5, state: "fail", out: "1 failed at /Users/me" }], plan: [], source: "log" });
+    const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test --host qa.internal", note: "Ask guest@qa.internal", at: 5, state: "fail", out: "1 failed at /Users/me" }], plan: [], source: "log" });
     expect(f!.items[0]).toMatchObject({ kind: "do", state: "fail", body: expect.stringContaining("computer") });
     // Why it failed is read on the computer: the words of a call may name others.
     expect(JSON.stringify(f)).not.toMatch(/qa\.internal|Users/);

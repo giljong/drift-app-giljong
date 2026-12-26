@@ -49,6 +49,8 @@ export type LinkDeps = {
   /** What a new connection starts with; later only the differences are sent. */
   snapshot: () => Snapshot;
   run: (cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
+  /** An answer with its reason in words, and only with reasons that may be told. */
+  said?: (r: Reply) => Reply;
   /** The web page the user connected to a task. */
   preview: (task: string) => string | undefined;
   now?: () => number;
@@ -58,6 +60,8 @@ export type Snapshot = { rows: Array<{ id: string }>; rest: Record<string, unkno
 
 const sha = (s: string): Buffer => createHash("sha256").update(s).digest();
 const clean = (v: unknown, max: number): string => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max) : "");
+
+const codeName = (err: unknown): string => String((err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : typeof err));
 
 /** An answer as it may be sent and kept: without what is still under way, and only with an error that is a code. Earlier versions kept whole messages. */
 export function plainReply(r: Reply): Reply {
@@ -76,11 +80,12 @@ export function createLink(deps: LinkDeps) {
   } catch { /* first use */ }
   // Of earlier versions: answers that were never finished, and errors with whole messages in them.
   let old = false;
+  const codeOf = (r: Reply): Reply => { const { say: _say, ...code } = plainReply(deps.said?.(r) ?? r) as Reply & { say?: unknown }; return code as Reply; };
   for (const d of Object.values(saved.done)) {
     const r = d.result as (Reply & { pending?: unknown; say?: unknown }) | null;
     if (!r) continue;
     const { say: _say, ...rest } = r;
-    const next = "pending" in r ? null : "error" in r ? plainReply(rest as Reply) : r;
+    const next = "pending" in r ? null : "error" in r ? codeOf(rest as Reply) : r;
     if (JSON.stringify(next) === JSON.stringify(r)) continue;
     d.result = next;
     old = true;
@@ -112,7 +117,8 @@ export function createLink(deps: LinkDeps) {
       writeFileSync(file(), text, { mode: 0o600 });
     }
   }
-  if (old) save();
+  // What cannot be written now is written with the next change.
+  if (old) try { save(); } catch (err) { console.warn("[mobile] could not be saved", codeName(err)); }
   const saveSoon = (): void => { saveTimer ??= setTimeout(save, 2000); };
 
   const preview = createPreview({
@@ -313,7 +319,10 @@ export function createLink(deps: LinkDeps) {
     const key = `${d.id}:${b.id}`;
     const past = saved.done[key];
     // Started before a restart and never finished: whether it ran is not known, so it is not run again.
-    if (past) return send(res, 200, running.has(key) ? await running.get(key) : plainReply((past.result ?? { error: "unknown_result" }) as Reply));
+    if (past) {
+      const r = running.has(key) ? await running.get(key)! : plainReply((past.result ?? { error: "unknown_result" }) as Reply);
+      return send(res, 200, deps.said?.(r) ?? r);
+    }
     saved.done[key] = { at: now(), result: null };
     save();
     const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => {
@@ -431,7 +440,8 @@ export function createLink(deps: LinkDeps) {
     pin = fingerprint(c.cert);
     const s = createServer({ ...c, minVersion: "TLSv1.2" }, (req, res) => {
       handle(req, res).catch((err: unknown) => {
-        console.warn("[mobile]", err);
+        // Its words may name files of this computer.
+        console.warn("[mobile] request failed", codeName(err));
         send(res, 500, { error: "failed" });
       });
     });

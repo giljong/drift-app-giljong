@@ -175,7 +175,14 @@ export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): Pr
 }
 
 /** Saves on top of what is stored now: other places may have changed other things. `was`: what the form was filled with. */
-export async function saveProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = [], was?: ProjectSettings): Promise<TaskSettings> {
+let saving: Promise<unknown> = Promise.resolve();
+/** One after the other: the first one makes the project that the next one changes. */
+export function saveProject(...a: Parameters<typeof keepProject>): Promise<TaskSettings> {
+  const p = saving.then(() => keepProject(...a));
+  saving = p.catch(() => undefined);
+  return p;
+}
+async function keepProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = [], was?: ProjectSettings): Promise<TaskSettings> {
   const { settings } = await api.state();
   const projects = { ...settings.projects };
   if (next) projects[dir] = next;

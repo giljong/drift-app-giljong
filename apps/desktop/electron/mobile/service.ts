@@ -166,6 +166,7 @@ export function createMobileService(deps: MobileDeps) {
   }
 
   const link = createLink({
+    said: (r) => { setLocale(deps.locale()); return said(r); },
     dir: () => path.join(deps.dataDir(), "mobile"),
     secrets: deps.secrets,
     hostName: deps.hostName,

@@ -378,7 +378,7 @@ export function createView(raw: () => TasksState) {
       facts.push([t("task.meta.time"), [taskClock(asTask(x)), x.startedAt ? t("task.meta.elapsed", { time: elapsed((x.finishedAt ?? Date.now()) - x.startedAt) }) : ""].filter(Boolean).join(" · ")]);
       add("details", t("task.sec.details"), [{ t: "facts", rows: facts }], false);
       add("activity", t("task.sec.activity"), ((): Block[] => {
-        const events = x.events.map((e) => ({ title: eventText(e), side: clockTime(e.at) })).filter((e) => e.title).reverse().slice(0, 60);
+        const events = x.events.map((e) => ({ title: eventText(e, x.report?.summary), side: clockTime(e.at) })).filter((e) => e.title).reverse().slice(0, 60);
         return events.length ? [{ t: "rows", items: events }] : [];
       })(), false);
 

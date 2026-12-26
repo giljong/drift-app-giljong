@@ -104,7 +104,8 @@ export const ON_PC = "on_pc";
  */
 const CODES: ReadonlySet<string> = new Set(
   // Without words of their own here: states of the engine, and answers that the phone's app has words for.
-  ("parent cancelled refused gone level code expired version file binary empty empty_goal ai_signed_out attachment_missing attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
+  ("memory_full team_unknown team_account account_disabled bad_invite bad_login email_taken not_drift not_running offline signed_out sso_failed team_unavailable too_large " +
+    "parent cancelled refused gone level code expired version file binary empty empty_goal ai_signed_out attachment_missing attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
     "no_key_store no_preview no_reset_time no_session not_failed not_found not_paused not_queued not_usable nothing_to_accept nothing_to_fix other_reason parent_finished review_closed terminal_only " +
     "too_big too_many_tries unknown_action unknown_device unknown_option unknown_result unknown_state submodule").split(" ")
 );
@@ -199,10 +200,10 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 }
 
 /** A line of a task's history; empty for what only the engine cares about. */
-export function eventText(e: { type: string; text: string }): string {
+export function eventText(e: { type: string; text: string }, said?: string): string {
   if (e.type.startsWith("status:")) {
     // A state alone does not say why it changed.
-    const why = e.text ? plain(whyText(e.text)).split("\n")[0]! : "";
+    const why = e.text ? plain(e.text === said ? e.text : whyText(e.text)).split("\n")[0]! : "";
     return `${t(`task.status.${e.type.slice(7)}`)}${why ? `: ${why}` : ""}`;
   }
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
@@ -225,7 +226,7 @@ export function eventText(e: { type: string; text: string }): string {
   }
   const key = `task.event.${e.type}`;
   // These carry a reason; in the others the words are somebody's own.
-  const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(errorLine(e.text)).split("\n")[0]! : e.text });
+  const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(e.type !== "folder:kept" && /^(env|place):/.test(e.text) ? whyText(e.text) : errorLine(e.text)).split("\n")[0]! : e.text });
   return s === key ? "" : s;
 }
 

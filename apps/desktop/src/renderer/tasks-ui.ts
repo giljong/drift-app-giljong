@@ -1070,6 +1070,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         renderList();
         if (view === "project" && setupOf === dir) d("[data-head] h2").textContent = t("project.settingsOf", { name: projectName(setupOf) });
         deps.onChange();
+      }).catch((err) => {
+        // Not kept: the next change takes it along.
+        if (view === "project" && setupOf === dir) formWas = was;
+        showToast(t("task.set.notKept"), "error", { detail: String(err instanceof Error ? err.message : err).slice(0, 300) });
       });
     }
   });
