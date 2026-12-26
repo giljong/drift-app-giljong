@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { SavedSession } from "@drift/core";
@@ -47,12 +47,15 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     // Only a part of it was removed: what is missing was not deleted by the agent.
     renameSync(there(), `${there()}.${again.id}.del`);
     rmSync(path.join(`${there()}.${again.id}.del`, "a.txt"));
-    writeFileSync(`${there()}.${again.id}.at`, "");
+    writeFileSync(path.join(`${there()}.${again.id}.del`, ".git/drift-at"), "");
     // Somebody wrote into it since: that is not known here.
     await new Promise((r) => setTimeout(r, 20));
     put(`${there()}.${again.id}.del`, "only.txt", "mine");
-    expect(await place().remove({ id: again.id })).toMatchObject({ error: "unknown_state" });
+    expect(await place().remove({ id: again.id })).toMatchObject({ error: "left_over", text: expect.stringContaining(".del") });
     expect(read(`${there()}.${again.id}.del`, "only.txt")).toBe("mine");
+    // Also when it is an old file that was moved there.
+    utimesSync(path.join(`${there()}.${again.id}.del`, "only.txt"), 1, 1);
+    expect(await place().remove({ id: again.id })).toMatchObject({ error: "left_over" });
     rmSync(path.join(`${there()}.${again.id}.del`, "only.txt"));
     expect(await place().remove({ id: again.id })).toEqual({ ok: true });
     expect(existsSync(`${there()}.${again.id}.del`)).toBe(false);
@@ -165,5 +168,35 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     expect(await place().push({ known: { id } })).toMatchObject({ error: "not_ours" });
     expect(await place().push({ known: undefined })).toMatchObject({ error: "not_ours" });
     expect(read(there(), "a.txt")).toBe("somebody's");
+  });
+
+  it("does not let two new files that differ only in case become one", async () => {
+    git("config", "core.ignorecase", "true");
+    const p = place();
+    await p.push();
+    put(local, "name.ts", "mine");
+    put(there(), "Name.ts", "other");
+    expect(await p.pull()).toMatchObject({ error: "both_changed", text: expect.stringContaining("↔") });
+    rmSync(path.join(there(), "Name.ts"));
+    put(local, "src", "mine");
+    put(there(), "SRC/index.ts", "other");
+    expect(await p.pull()).toMatchObject({ error: "both_changed" });
+    expect([read(local, "name.ts"), read(local, "src")]).toEqual(["mine", "mine"]);
+    // Named anew on one side only: nothing is lost.
+    rmSync(path.join(there(), "SRC"), { recursive: true });
+    renameSync(path.join(there(), "a.txt"), path.join(there(), "A.txt"));
+    expect(await p.pull()).toMatchObject({ ok: true });
+    expect(read(local, "A.txt")).toContain("one");
+  });
+
+  it("keeps an ignored file whose name has a line break", async () => {
+    const p = place();
+    put(local, ".gitignore", "*.env\n");
+    await p.push();
+    put(there(), "a\nb.env", "mine");
+    put(local, ".gitignore", "");
+    put(local, "a\nb.env", "other");
+    expect(await p.push()).toMatchObject({ error: "both_changed" });
+    expect(read(there(), "a\nb.env")).toBe("mine");
   });
 });
