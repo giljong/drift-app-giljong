@@ -76,7 +76,7 @@ describe("settings", () => {
 describe("output", () => {
   it("reads a long line of words that look like secrets in no time", () => {
     const from = performance.now();
-    for (const word of ["tokenizer-", "token_count_", "my-secret-", "abc-def_", "--x-token-"]) cleanOutput(`${word.repeat(2000)} x=1`);
+    for (const word of ["tokenizer-", "token_count_", "my-secret-", "abc-def_", "--x-token-", "token_type=word,", "tokenizer=", "--token 1개 ", "password:", 'token="', "a,", "token=a,"]) cleanOutput(`${word.repeat(12_000)} x=1`);
     expect(performance.now() - from).toBeLessThan(2000);
   });
 

@@ -47,6 +47,32 @@ function run(prompt = "", scenario = "", extra: Partial<AcpLaunch> = {}, answer:
 }
 
 describe("ACP 세션", () => {
+  it("줄에 넣은 메시지 번호는 누가 Enter를 눌러도 그 줄과 함께 가고, 지운 줄에서는 사라진다", async () => {
+    const r = run("첫 일", "", { ids: ["a"] });
+    expect(r.backend.unsent()).toEqual(["a"]);
+    r.write("\x1b[200~둘째\x1b[201~");
+    r.backend.name(["b"]);
+    expect(r.backend.unsent()).toEqual(["a", "b"]);
+    r.write("\r");
+    r.write("\r");
+    r.write("내가 쓴 말\r");
+    expect(r.backend.unsent()).toEqual(["a", "b"]);
+    await r.idle(3);
+    expect(r.backend.unsent()).toEqual([]);
+    r.write("\x1b[200~셋째\x1b[201~");
+    r.backend.name(["c"]);
+    r.write("\x03");
+    expect(r.backend.unsent()).toEqual([]);
+    // 쉬는 중에는 Enter를 누르는 순간 전달된다.
+    r.write("넷째");
+    r.backend.name(["d"]);
+    const at = r.states.length;
+    r.write("\r");
+    expect([r.states.slice(at), r.backend.unsent()]).toEqual([["working"], []]);
+    await r.idle(4);
+    expect(r.texts).toEqual(["첫 일", "둘째", "내가 쓴 말", "넷째"]);
+  });
+
   it("새 세션에 작업 폴더와 HTTP 도구를 전달하고 첫 메시지를 먼저 보낸다", async () => {
     const mcp = { name: "drift", url: "http://localhost:1234/mcp" };
     const r = run("요청 기록", "", { mcp });

@@ -213,8 +213,8 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
 const sessions = new Map<string, ReturnType<typeof createAcpBackend>>();
 /** The messages a session was given and has not asked its agent yet. null: there is no session (yet). */
 export const unsentOf = (cardId: string): string[] | null => sessions.get(cardId)?.unsent() ?? null;
-/** Said right before Enter: the messages that are in it. */
-export const nameNext = (cardId: string, ids: string[]): void => sessions.get(cardId)?.name(ids);
+/** The messages in what was just typed into its line. */
+export const nameTyped = (cardId: string, ids: string[]): void => sessions.get(cardId)?.name(ids);
 
 export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
   // One that was replaced has nothing to say about the card any more.

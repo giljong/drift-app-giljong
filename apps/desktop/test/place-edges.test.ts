@@ -275,4 +275,41 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     expect(await p.push()).toEqual({ error: "failed", text: "exit 8" });
     expect(read(there(), "own.env")).toBe("mine");
   });
+
+  /** The other side's tool, failing once when `when` is among its words. */
+  const fails = (tool: string, when: string, first = ""): void => {
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    const real = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
+    writeFileSync(path.join(bin, tool), `#!/bin/sh\ncase "$*" in *"${when}"*) if [ ! -e '${dir}/failed' ]; then : > '${dir}/failed'; ${first}exit 1; fi;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && PATH='${bin}':"$PATH" HOME='${far}' exec sh -c "$last"\n`);
+  };
+
+  it("does not take a list that could not be read for an empty one", async () => {
+    const p = place();
+    const { id } = await p.push() as { id: string };
+    const inner = path.join(there(), "inner");
+    execFileSync("git", ["init", "-q", inner]);
+    put(inner, "x.txt", "mine");
+    const own = (...a: string[]) => execFileSync("git", ["-C", inner, "-c", "user.name=a", "-c", "user.email=a@a", ...a]);
+    own("add", "-A");
+    own("commit", "-qm", "x");
+    fails("awk", "inner ");
+    expect(await p.remove({ id })).toMatchObject({ error: "failed" });
+    expect(await p.remove({ id })).toMatchObject({ error: "submodule" });
+    expect(read(inner, "x.txt")).toBe("mine");
+  });
+
+  it.each([["find", "-maxdepth 0 -cnewer"], ["sed", "s/^ *//"]])("loses nothing when %s fails once while a folder comes in", async (tool, when) => {
+    const p = place();
+    const { id } = await p.push() as { id: string };
+    put(dir, "own/draft", "mine");
+    utimesSync(path.join(dir, "own/draft"), 1, 1);
+    fails(tool, when, `mv '${dir}/own' ./incoming; `);
+    const first = await p.remove({ id });
+    expect(existsSync(path.join(dir, "failed"))).toBe(true);
+    expect([local, there(), `${there()}.${id}.del`].some((d) => existsSync(path.join(d, "incoming/draft")))).toBe(true);
+    // And it can be ended after all.
+    if ("error" in first) expect(await p.remove({ id })).toHaveProperty("ok");
+  });
 });

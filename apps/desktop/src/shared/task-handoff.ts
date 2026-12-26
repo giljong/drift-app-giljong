@@ -32,32 +32,69 @@ const list = (items: string[]): string =>
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
 const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_-]?key/i;
-/** Words with such a word in them that are none: what splits text into tokens, how many there are, which kind. */
-const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|token[_-]?(?:count|limit|budget|usage|size|length|type)|passwordless|secretar(?:y|ies|iat)/gi;
-/** A field whose name only looks like one of a secret, or that holds a number of tokens. */
-const plainField = (name: string, val: string): boolean => !SECRET_WORD.test(name.replace(PLAIN_WORD, " ")) || (/tokens["']?\s*[=:]\s*$/i.test(name) && /^\d{1,9}$/.test(val));
-/** For `replace` with a pattern of (name with its sign)(value). What stands in the value of a plain field may be a field too. */
-export const hideField = (re: RegExp) => function hide(_all: string, head: string, val: string): string {
-  return plainField(head, val) ? head + val.replace(re, hide) : `${head}[hidden]`;
-};
-const NAME = "(?:password|passwd|passphrase|secrets?|token|api[_-]?key|credentials?)";
-/** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces. */
-const value = (min: number, bare: string): string => `(?!\\[hidden\\])(?:"(?:[^"\\\\\\n]|\\\\.){${min},}"|'[^'\\n]{${min},}'|\\\\"[^"\\n]{${min},}"|${bare})`;
-const LONG = `[^\\s"',;]{6,}`;
-/** `--password x`, `--authToken x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`. A short word of letters is one of a sentence. */
-const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])[\\w-]*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(${value(1, `${LONG}|(?=[^\\s"',;]*[^\\sA-Za-z"',;.])[^\\s"',;]+`)})`, "gim");
-/** `password=x`, `"token": "x"`; a short one only when it is written as in a command. */
-const FIELD_RE = new RegExp(`(\\b[\\w-]{0,64}(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]{0,64}["']?\\s*[=:]\\s*)(${value(6, `${LONG}|(?<==)(?=[^\\s"',;]*\\d)(?=[^\\s"',;]*[A-Za-z])[\\x21-\\x7e]{2,5}(?=\\s|$)`)})`, "gi");
-/** Nothing but Korean after an option is the next word of a sentence. */
-const flagValue = (all: string, head: string, val: string): string => (/^[\u3131-\uD79D]+[.,!?]*$/.test(val) ? all : `${head}[hidden]`);
+/** Words with such a word in them that are none: what splits text into tokens, and what is said about a token. */
+const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|token[_-]?(?:count|limit|budget|usage|size|length|type|issuer|issued|expir(?:y|es|ed|ation)|ttl|lifetime|endpoint|ur[il]|audience|scope|version)|passwordless|secretar(?:y|ies|iat)/gi;
+export const isSecretName = (name: string): boolean => SECRET_WORD.test(name.replace(PLAIN_WORD, " "));
+const FLAG_WORD = /(?:password|passwd|pwd|passphrase|secrets?|token|credentials?|(?:api|access|secret)[_-]?key)$/i;
+/** Both start only where a name starts, and never look back into it: a long line takes no longer than its length. */
+const FIELD_RE = /(?<![\w-])([\w-]+)(\\?["']?\s*(?:=>|:=|[=:](?![=:]))\s*)/g;
+const FLAG_RE = /(?<![\w-])(--?[\w-]+)(\\?["'][ \t]*,\s*|[ \t]+(?:\\\n[ \t]*)?)/g;
+/** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces; what was cut off has no end. */
+const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;
+const BARE = /(?:[^\s"',;]|[,;](?=[^\s"'}\]])(?![\w-]+["']?\s*[=:]))+/y;
+const LITERAL = /^(?:null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
+/** The next word of a sentence rather than a value: a few letters, or Korean, also after a number. */
+const SHORT_WORD = /^[A-Za-z]{1,5}[.,!?:;)}\]]*$/;
+const KOREAN_WORD = /^[A-Za-z]{0,2}\d*[\u3131-\uD79D]+[.,!?)]*$/;
+/** The line up to an option starts with a program, not with a sentence. */
+const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-Za-z])[\w./~][^\s"']*(?<![\u3131-\uD79D])["']?\s(?!\s*[\u3131-\uD79D])/;
+
+const read = (re: RegExp, s: string, at: number): string => { re.lastIndex = at; return re.exec(s)?.[0] ?? ""; };
+
+/** Goes from name to name; `secret` says whether the value after it is hidden. What stands in a value that is not may be a name again. */
+function hideValues(s: string, names: RegExp, secret: (name: string, sign: string, value: string, quoted: boolean, at: number) => boolean): string {
+  let out = "";
+  let done = 0;
+  names.lastIndex = 0;
+  for (let m = names.exec(s); m; m = names.exec(s)) {
+    const from = names.lastIndex;
+    if (!isSecretName(m[1]!) || s.startsWith("[hidden]", from)) continue;
+    const quoted = read(QUOTED, s, from);
+    const value = quoted || read(BARE, s, from);
+    if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
+    out += `${s.slice(done, from)}[hidden]`;
+    done = names.lastIndex = from + value.length;
+  }
+  return out + s.slice(done);
+}
+
+/** `password=x`, `"token": "x"`. `all`: output of a program, where a short word is a value too. */
+const hideFields = (s: string, all: boolean): string => hideValues(s, FIELD_RE, (name, sign, value, quoted) => {
+  if (/tokens/i.test(name) && /^["']?\d{1,9}(?!\w|\.\w|[!@#$%^&*~+/=-])/.test(value)) return false;
+  if (/^-*(?:old)?pwd$/i.test(name) && /^["']?(?:[/~]|[A-Za-z]:\\)/.test(value)) return false;
+  // The quote ended a text that has the word in it; it does not begin a value.
+  if (quoted) return !(/^:/.test(sign) && /^["'][,}\]]/.test(value));
+  if (sign.includes("\n") && value.length < 6) return false;
+  return all || /^\\?["']?=$/.test(sign) || !(SHORT_WORD.test(value) || KOREAN_WORD.test(value));
+});
+
+/** `--password x`, `--authToken x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`. */
+function hideFlags(s: string): string {
+  let [line, next] = [0, s.indexOf("\n")];
+  return hideValues(s, FLAG_RE, (name, _sign, value, quoted, at) => {
+    if (!FLAG_WORD.test(name) || /^--?(?:max|min|num|total|no)[-_]/i.test(name)) return false;
+    if (quoted) return true;
+    if (/^-|^(?:[|&<>]+|\\)$/.test(value) || SHORT_WORD.test(value)) return false;
+    while (next >= 0 && next < at) [line, next] = [next + 1, s.indexOf("\n", next + 1)];
+    return !KOREAN_WORD.test(value) || PROGRAM.test(s.slice(line, Math.min(at, line + 300)));
+  });
+}
 
 /** Obvious secrets do not travel from one account's log to another service. */
-export function maskSecrets(s: string): string {
-  return s
+export function maskSecrets(s: string, output = false): string {
+  return hideFlags(hideFields(s
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]")
-    .replace(FIELD_RE, hideField(FIELD_RE))
-    .replace(FLAG_RE, flagValue)
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"), output))
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }
 

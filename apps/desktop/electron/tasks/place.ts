@@ -81,11 +81,14 @@ export async function gitDirOf(cwd: string): Promise<string | null> {
 
 // ── another computer ────────────────────────────────────────────────────
 
+/** A list of all files of a large project. */
+export const MAX_LIST = 256 * 1024 * 1024;
+
 type Done = { ok: boolean; out: string; err: string; code?: number };
 
 function run(file: string, args: string[], opts: { env?: NodeJS.ProcessEnv; ms?: number; input?: string } = {}): Promise<Done> {
   return new Promise((resolve) => {
-    const child = execFile(file, args, { timeout: opts.ms ?? 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, env: opts.env ?? process.env }, (err, out, stderr) =>
+    const child = execFile(file, args, { timeout: opts.ms ?? 60_000, maxBuffer: MAX_LIST, windowsHide: true, env: opts.env ?? process.env }, (err, out, stderr) =>
       // Not `err.message`: it holds the whole script.
       resolve({ ok: !err, ...(typeof err?.code === "number" ? { code: err.code } : {}), out: String(out), err: String(stderr).trim() || (!err ? "" : typeof err.code === "number" ? `exit ${err.code}` : err.killed ? "timeout" : err.code ?? "") })
     );
@@ -138,10 +141,11 @@ const MARK = ".git/drift-work";
 const SINCE = ".git/drift-at";
 /** What was written into the folder since then, in $x; also what was moved in, where the system can tell. Fails when it cannot be looked at. */
 const newer = (but: string): string =>
-  `if find . -maxdepth 0 -cnewer ${SINCE} >/dev/null 2>&1; then x=$(find . -path ./.git -prune -o ${but} '(' -newer ${SINCE} -o -cnewer ${SINCE} ')' -print); else x=$(find . -path ./.git -prune -o ${but} -newer ${SINCE} -print); fi`;
+  // Asked twice: failing once is not that this `find` does not know the word.
+  `c() { find . -maxdepth 0 -cnewer ${SINCE} >/dev/null 2>&1; }; if c || c; then x=$(find . -path ./.git -prune -o ${but} '(' -newer ${SINCE} -o -cnewer ${SINCE} ')' -print); else x=$(find . -path ./.git -prune -o ${but} -newer ${SINCE} -print); fi`;
 /** Everything that was in the folder when its removal began, each with its number on the disk: what is not in here was put there since. */
 const ALL = ".git/drift-all";
-const listTo = (file: string): string => `find . -path ./.git -prune -o ! -path . -exec ls -di {} + > ${file}.raw && sed 's/^ *//' ${file}.raw | LC_ALL=C sort > ${file}`;
+const listTo = (file: string): string => `find . -path ./.git -prune -o ! -path . -exec ls -di {} + > ${file}.raw && sed 's/^ *//' ${file}.raw > ${file}.new && LC_ALL=C sort ${file}.new > ${file}`;
 /**
  * Empties the folder, unless something came since: then it fails. Also after a removal that was cut off, when folders have
  * changed because their files are gone. What is removed is named before the last look at it, so that nothing newer is among it.
@@ -182,7 +186,7 @@ const COLLECT = [
 ].join("; ");
 
 /** Files of a repository within the folder are not in its tree: they would be left behind, and removed with it. */
-const INNER = `GIT_INDEX_FILE=$i git diff-files --ignore-submodules=none > .git/drift-raw || exit 8; : > .git/drift-list; [ -z "$p" ] || git diff-tree -r $p ${OUT} > .git/drift-list || exit 8; { awk -F '\\t' '$1 ~ /^:160000/ { print $2 }' .git/drift-raw; awk -F '\\t' '$1 ~ /^:[0-9]+ 160000/ { print $2 }' .git/drift-list; } | sort -u | sed 's/^/inner /'`;
+const INNER = `GIT_INDEX_FILE=$i git diff-files --ignore-submodules=none > .git/drift-raw || exit 8; : > .git/drift-list; [ -z "$p" ] || git diff-tree -r $p ${OUT} > .git/drift-list || exit 8; awk -F '\\t' '(FILENAME ~ /raw$/ ? $1 ~ /^:160000/ : $1 ~ /^:[0-9]+ 160000/) && !had[$2]++ { print "inner " $2 }' .git/drift-raw .git/drift-list || exit 8`;
 
 type Entries = Map<string, string>;
 /** A path, and whether a file is to stand there or only a folder on the way to it. */
@@ -351,10 +355,10 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const r = await say(
       [
         `if [ -L ${a} ]; then echo state other; exit 0; fi`,
-        `if [ ! -e ${a} ]; then if [ ! -L ${gone} ] && [ -f ${gone}/${MARK} ] && ${known || any ? `[ "$(cat ${gone}/${MARK})" = "${known}" ]` : "false"}; then mv ${gone} ${a} || exit 7; ${known ? `elif rmdir ${del} 2>/dev/null; then echo state removed; exit 0; elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && ${EMPTY_IT}); then rm -rf ${del}/.git && rmdir ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
+        `if [ ! -e ${a} ]; then if [ ! -L ${gone} ] && [ -f ${gone}/${MARK} ] && ${known || any ? `m=$(cat ${gone}/${MARK}) && [ "$m" = "${known}" ]` : "false"}; then mv ${gone} ${a} || exit 7; ${known ? `elif rmdir ${del} 2>/dev/null; then echo state removed; exit 0; elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && ${EMPTY_IT}); then rm -rf ${del}/.git && rmdir ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
         `cd ${a} || exit 4`,
         `[ -f ${MARK} ] || { echo state other; exit 0; }`,
-        `m=$(cat ${MARK})`,
+        `m=$(cat ${MARK}) || exit 7`,
         // Only the copy that is meant. One without a name is of an earlier version, and so is the session that asks for it.
         ...(known ? [`[ "$m" = ${known} ] || { echo state other; exit 0; }`] : any ? [] : ["echo state other; exit 0"]),
         // Of an earlier version: what the folder was made equal to is the first commit of what it is on, and Drift's.

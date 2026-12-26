@@ -14,7 +14,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { envVars, fillVars, normalizeEnvConfig, taskUrl, type EnvConfig, type TaskEnv } from "../../src/shared/task-env";
-import { hideField, maskSecrets } from "../../src/shared/task-handoff";
+import { isSecretName, maskSecrets } from "../../src/shared/task-handoff";
 import { parseListeners } from "./dev-servers";
 import { leadsTo } from "./real-path";
 
@@ -60,10 +60,8 @@ const within = (dir: string, file: string): boolean => {
 /* ---------- output ---------- */
 
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,4096}(?:\x07|\x1b\\)|[()#][0-9A-Za-z]|[=>78A-Z\\^_])/g;
-const SECRET_NAME = "(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)";
 const SECRET_VALUE = `(?!\\[hidden\\])("[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`;
-const SECRET_RE = new RegExp(`(\\b[\\w-]{0,64}${SECRET_NAME}[\\w-]{0,64}["']?[ \\t]*[=:][ \\t]*)${SECRET_VALUE}`, "gi");
-const KEY_RE = new RegExp(`(\\b[\\w-]{0,64}(?:key|auth)["']?=)${SECRET_VALUE}`, "gi");
+const KEY_RE = new RegExp(`((?<![\\w-])[\\w-]*(?:key|auth)["']?=)${SECRET_VALUE}`, "gi");
 
 /** Terminal output as plain text without what looks like a secret. */
 export function cleanOutput(raw: string, secrets: Iterable<string> = []): string {
@@ -75,10 +73,9 @@ export function cleanOutput(raw: string, secrets: Iterable<string> = []): string
     .join("\n")
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "");
   for (const v of secrets) s = s.split(v).join("[hidden]");
-  return maskSecrets(s)
+  return maskSecrets(s, true)
     .replace(/(\bauthorization["']?[ \t]*[=:][ \t]*)[^\n]+/gi, "$1[hidden]")
     .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,200}:)[^\s/@]+@/gi, "$1[hidden]@")
-    .replace(SECRET_RE, hideField(SECRET_RE))
     .replace(KEY_RE, "$1[hidden]");
 }
 
@@ -385,7 +382,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     if (disposed || over()) throw new Error("stopped");
     const log = slotOf(id).log;
     const vars = envVars(id, { port }, cfg, { data });
-    for (const [k, v] of Object.entries(vars)) if (v.length >= 6 && new RegExp(`${SECRET_NAME}|key$`, "i").test(k)) log.secrets.add(v);
+    for (const [k, v] of Object.entries(vars)) if (v.length >= 6 && (isSecretName(k) || /key$/i.test(k))) log.secrets.add(v);
     const env: Record<string, string | undefined> = { ...deps.shellEnv() };
     // With CI set, dev servers and installers behave as on a build machine.
     delete env.CI;

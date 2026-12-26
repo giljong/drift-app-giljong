@@ -442,7 +442,7 @@ function lineEditor(
       } else if (ch === "\x7f" || ch === "\b") input = input.replace(/.$/su, "");
       else if (ch === "\r" || ch === "\n") {
         echo("");
-        if (input.trim()) submit(input.replace(/\r\n?/g, "\n"));
+        submit(input.replace(/\r\n?/g, "\n"));
         input = "";
       } else if (ch >= " " || ch === "\t") input += ch;
     }
@@ -450,12 +450,13 @@ function lineEditor(
   };
 }
 
-export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what is entered next. */ name: (ids: string[]) => void } {
+export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what was just typed into its line. */ name: (ids: string[]) => void } {
   const ko = launch.locale === "ko";
   const screen = terminal();
   const exits = new Set<(info: Exit) => void>();
   const queue: Array<{ text: string; ids: string[] }> = launch.prompt?.trim() ? [{ text: launch.prompt, ids: launch.ids ?? [] }] : [];
-  let named: string[] = [];
+  /** The messages in the line that is being typed. */
+  let typed: string[] = [];
   const tools = new Map<string, AcpTool>();
   /** Calls of earlier turns: news about them is late. */
   const past = new Set<string>();
@@ -628,13 +629,16 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   }
 
   const write = lineEditor((text) => {
+    const ids = typed;
+    typed = [];
+    if (!text.trim()) return;
     // Stopped before it had begun: it still has to hear what it is about.
-    const all = [...(held && ready ? queue.splice(0) : []), { text, ids: named }];
-    named = [];
+    const all = [...(held && ready ? queue.splice(0) : []), { text, ids }];
     queue.push({ text: all.map((x) => x.text).join("\n\n---\n\n"), ids: all.flatMap((x) => x.ids) });
     held = false;
     void pump();
   }, (escape) => {
+    if (!escape) typed = [];
     const current = permissions.entries().next().value;
     if (escape && current) answer(current[0], current[1].options.find((o) => o.kind === "reject_once")?.id);
     else if (!ready) held = true;
@@ -754,8 +758,8 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
       exits.add(cb);
       return () => exits.delete(cb);
     },
-    unsent: () => (disposed || ended ? [] : queue.flatMap((x) => x.ids)),
-    name(ids) { named = ids; },
+    unsent: () => (disposed || ended ? [] : [...queue.flatMap((x) => x.ids), ...typed]),
+    name(ids) { typed.push(...ids); },
     write(data) { if (!disposed && !ended) write(data); },
     resize: screen.resize,
     async getCwd() { return launch.sessionCwd; },
