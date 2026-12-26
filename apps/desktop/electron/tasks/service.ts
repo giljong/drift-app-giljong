@@ -335,8 +335,9 @@ export function createTaskService(deps: Deps) {
    * Text that was pasted into a card and is entered in a moment. `sent`: the user pressed Enter first.
    * `asked`: the terminal asked something meanwhile. Which question is open then, and what an Enter
    * went to, cannot be told from outside, so ours waits for the end of the turn.
+   * `maybe`: the user pressed Enter then, for an answer or for this.
    */
-  const entering = new Map<string, { ids: string[]; texts: string[]; timer: NodeJS.Timeout; sent?: boolean; asked?: boolean }>();
+  const entering = new Map<string, { ids: string[]; timer: NodeJS.Timeout; sent?: boolean; asked?: boolean; maybe?: boolean }>();
   const forget = (cardId: string): void => {
     clearTimeout(entering.get(cardId)?.timer);
     entering.delete(cardId);
@@ -397,7 +398,6 @@ export function createTaskService(deps: Deps) {
       clearTimeout(before?.timer);
       entering.set(cardId, {
         ids: [...(before?.ids ?? []), ...ids],
-        texts: [...(before?.texts ?? []), text],
         timer: enterSoon(cardId),
       });
       return true;
@@ -877,16 +877,18 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
-    if (s.type === "working" && s.prompt) begun(cardId, (raw as { prompt?: unknown } | null | undefined)?.prompt);
+    if (s.type === "working" && s.prompt) begun(cardId, true);
     if (s.type === "attention") asking(cardId);
     engine.signal(cardId, s);
   }
 
-  /** A turn has begun. With what was pasted, if the user entered that or the tool says so. */
-  function begun(cardId: string, prompt?: unknown): void {
+  /**
+   * A turn has begun: with what was pasted, also when the user changed it, if they entered it. A hook
+   * tells of a new prompt, which no answer to a question starts; the terminal's state only that it works.
+   */
+  function begun(cardId: string, prompt = false): void {
     const e = entering.get(cardId);
-    const flat = (x: string): string => x.replace(/\s+/g, " ").trim();
-    if (e && (e.sent || (typeof prompt === "string" && e.texts.every((x) => flat(prompt).includes(flat(x)))))) forget(cardId);
+    if (e?.sent || (prompt && e?.maybe)) forget(cardId);
   }
   /** The terminal asks something. */
   function asking(cardId: string): void {
@@ -942,7 +944,10 @@ export function createTaskService(deps: Deps) {
     // and while the terminal asks something, Enter answers that. Only Codex says when nothing is asked any more.
     const pasted = entering.get(cardId);
     const t = engine.taskByCard(cardId);
-    if (pasted && t?.session !== "attention" && !(pasted.asked && t?.agent !== "codex") && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
+    if (pasted && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) {
+      if (t?.session === "attention" || (pasted.asked && t?.agent !== "codex")) pasted.maybe = true;
+      else pasted.sent = true;
+    }
     if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
