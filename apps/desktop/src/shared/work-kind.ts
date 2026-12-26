@@ -8,6 +8,8 @@ export const WORK_KINDS: readonly WorkKind[] = ["dev", "plan", "research", "docu
 
 const DEV_RE =
   /버그|코드|함수|컴포넌트|리팩|테스트\s*(코드|케이스)|배포|빌드|커밋|브랜치|화면.{0,6}(구현|수정|개발)|(기능|앱|웹|웹사이트|서버|프로그램|스크립트).{0,8}(구현|개발|추가|수정|만들)|\bAPI\b|\b(bug|refactor|implement|function|component|unit test|build|deploy|commit|endpoint|typescript|python|css|sql|repo)\b/i;
+/** A source file by its name. `Next.js` and the like are products. */
+const SOURCE_RE = /(?<![\w.])(?!(?:node|next|nuxt|vue|react|express|nest|three|d3|chart|electron|ember|backbone|discord)\.js\b)[\w./-]*\w\.(?:[cm]?[jt]sx?|py|kt|java|go|rs|rb|php|swift|cpp|cs|s?css|vue|svelte|sh|sql)(?![\w.-])/i;
 const RESEARCH_RE =
   /조사|분석|비교|리서치|시장|경쟁사|통계|추이|데이터|엑셀|스프레드시트|원인\s*파악|집계|\b(research|analy[sz]e|analysis|compare|comparison|survey|benchmark|market|dataset|spreadsheet|excel|csv)\b/i;
 const PLAN_RE =
@@ -23,7 +25,7 @@ export const isDocumentFile = (p: string): boolean => DOCUMENT_FILE_RE.test(p);
 /** `code`: the folder holds a git repository or a known project file. */
 export function detectKind(goal: string, ctx: { code: boolean; attachments?: string[] }): WorkKind {
   const files = ctx.attachments ?? [];
-  if (DEV_RE.test(goal)) return "dev";
+  if (DEV_RE.test(goal) || SOURCE_RE.test(goal)) return "dev";
   if (PLAN_RE.test(goal)) return "plan";
   if (RESEARCH_RE.test(goal) || (files.some((f) => DATA_FILE_RE.test(f)) && !DOCUMENT_RE.test(goal))) {
     // "Analyse why the login fails" in a repository is about its code.

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { contentId, registerVerifyIpc } from "../electron/verify-runner";
+import { detectKind } from "../src/shared/work-kind";
 import { timesOf } from "../src/shared/task-standing";
 import { world } from "./helpers/engine-world";
 
@@ -246,4 +247,9 @@ describe("the project's checks", () => {
     expect(await contentId(dir)).toBeNull();
     expect(await contentId(os.tmpdir())).toBeNull();
   });
+});
+
+it("takes a request that names a source file for development, wherever it is made", () => {
+  for (const goal of ["coupon.js에 할인을 넣어 줘", "shop/hello.js의 인사말을 바꿔 줘", "main.py 정리", "src/a.test.ts 고쳐 줘"]) expect(detectKind(goal, { code: false })).toBe("dev");
+  for (const goal of ["Next.js 소개 문서를 작성해 줘", "Node.js와 Deno 비교 보고서", "회의록 정리", "report.json.md 요약", "v1.go-live 공지"]) expect(detectKind(goal, { code: false })).not.toBe("dev");
 });

@@ -169,7 +169,7 @@ export type ProjectSettings = {
 export const DEFAULT_POLICY: TaskPolicy = {
   decisions: "recommend",
   confirmResult: false,
-  handoff: "ask",
+  handoff: "wait",
   qa: "auto",
   autoFix: true,
   maxFixRounds: 2,
