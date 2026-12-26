@@ -140,18 +140,22 @@ const newer = (but: string): string =>
   `if find . -maxdepth 0 -cnewer ${SINCE} >/dev/null 2>&1; then x=$(find . -path ./.git -prune -o ${but} '(' -newer ${SINCE} -o -cnewer ${SINCE} ')' -print); else x=$(find . -path ./.git -prune -o ${but} -newer ${SINCE} -print); fi`;
 /** Everything that was in the folder when its removal began, each with its number on the disk: what is not in here was put there since. */
 const ALL = ".git/drift-all";
-const LIST = "find . -path ./.git -prune -o ! -path . -exec ls -di {} + | sed 's/^ *//' | LC_ALL=C sort";
+const listTo = (file: string): string => `find . -path ./.git -prune -o ! -path . -exec ls -di {} + > ${file}.raw && sed 's/^ *//' ${file}.raw | LC_ALL=C sort > ${file}`;
 /**
  * Empties the folder, unless something came since: then it fails. Also after a removal that was cut off, when folders have
- * changed because their files are gone. Its own notes go last: as long as they are there, it is known whose folder this was.
+ * changed because their files are gone. What is removed is named before the last look at it, so that nothing newer is among it.
+ * Its own notes go last: as long as they are there, it is known whose folder this was.
  */
-const CLEAR = [
+const EMPTY_IT = [
   `[ -f ${SINCE} ] && [ ! -L ${SINCE} ] && [ ! -L ${ALL} ]`,
-  `{ [ -f ${ALL} ] || { { ${newer("! -path .")}; } && [ -z "$x" ] && ${LIST} > ${ALL}.new && mv ${ALL}.new ${ALL}; }; }`,
+  "find . -mindepth 1 -maxdepth 1 ! -name .git -print0 > .git/drift-top",
+  `{ [ -f ${ALL} ] || { ${listTo(".git/drift-new")} && { ${newer("! -path .")}; } && [ -z "$x" ] && mv .git/drift-new ${ALL}; }; }`,
   `{ ${newer("! -type d")}; } && [ -z "$x" ]`,
-  `[ -z "$(${LIST} | LC_ALL=C comm -23 - ${ALL})" ]`,
+  `${listTo(".git/drift-now")} && x=$(LC_ALL=C comm -23 .git/drift-now ${ALL}) && [ -z "$x" ]`,
+  "xargs -0 rm -rf < .git/drift-top",
+  `x=$(find . -mindepth 1 -maxdepth 1 ! -name .git) && [ -z "$x" ]`,
+  `find .git -mindepth 1 -maxdepth 1 ! -name drift-work ! -name drift-at ! -name drift-all -exec rm -rf {} +`,
 ].join(" && ");
-const EMPTY_IT = `find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && find .git -mindepth 1 -maxdepth 1 ! -name drift-work ! -name drift-at ! -name drift-all -exec rm -rf {} +`;
 const WHO = { GIT_AUTHOR_NAME: "Drift", GIT_AUTHOR_EMAIL: "drift@localhost", GIT_COMMITTER_NAME: "Drift", GIT_COMMITTER_EMAIL: "drift@localhost" };
 const WHO_SH = Object.entries(WHO).map(([k, v]) => `${k}=${v}`).join(" ");
 const REF = "git rev-parse -q --verify";
@@ -166,16 +170,18 @@ const COLLECT = [
   "rm -f $i",
   "cp -p .git/index $i 2>/dev/null",
   "export GIT_INDEX_FILE=$i",
-  "git ls-files -v | sed -n 's/^[a-zS] //p' > .git/drift-list",
+  // Never the end of a pipe: that a list could not be read is not that there is nothing in it.
+  "git ls-files -v > .git/drift-raw || exit 8",
+  "sed -n 's/^[a-zS] //p' .git/drift-raw > .git/drift-list || exit 8",
   "if [ -s .git/drift-list ]; then git update-index --no-assume-unchanged --stdin < .git/drift-list && git update-index --no-skip-worktree --stdin < .git/drift-list || exit 8; fi",
-  `if [ "$(git config --bool core.ignorecase)" = true ]; then git -c core.quotepath=off ls-files -s | grep -v '^160000' | cut -f2- | LC_ALL=C sort > .git/drift-list; find . -name .git -prune -o -name node_modules -prune -o ! -type d -print | sed 's|^\\./||' | LC_ALL=C sort | LC_ALL=C comm -23 .git/drift-list - | grep -v node_modules/ | while IFS= read -r f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\\n' "$f"; fi; done | git update-index --force-remove --stdin || exit 8; fi`,
+  `if [ "$(git config --bool core.ignorecase)" = true ]; then git -c core.quotepath=off ls-files -s > .git/drift-raw || exit 8; grep -v '^160000' .git/drift-raw | cut -f2- | LC_ALL=C sort > .git/drift-list; find . -name .git -prune -o -name node_modules -prune -o ! -type d -print | sed 's|^\\./||' | LC_ALL=C sort | LC_ALL=C comm -23 .git/drift-list - | grep -v node_modules/ | while IFS= read -r f; do if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\\n' "$f"; fi; done | git update-index --force-remove --stdin || exit 8; fi`,
   "git -c core.ignorecase=false add -A || exit 8",
   `t=$(git write-tree) && p=$(${REF} ${DONE} || :) && c=$(${WHO_SH} git commit-tree $t \${p:+-p $p} -m drift) && git update-ref ${OUT} $c || exit 8`,
   "unset GIT_INDEX_FILE",
 ].join("; ");
 
 /** Files of a repository within the folder are not in its tree: they would be left behind, and removed with it. */
-const INNER = `{ GIT_INDEX_FILE=$i git diff-files --ignore-submodules=none | awk -F '\\t' '$1 ~ /^:160000/ { print $2 }'; [ -z "$p" ] || git diff-tree -r $p ${OUT} | awk -F '\\t' '$1 ~ /^:[0-9]+ 160000/ { print $2 }'; } | sort -u | sed 's/^/inner /'`;
+const INNER = `GIT_INDEX_FILE=$i git diff-files --ignore-submodules=none > .git/drift-raw || exit 8; : > .git/drift-list; [ -z "$p" ] || git diff-tree -r $p ${OUT} > .git/drift-list || exit 8; { awk -F '\\t' '$1 ~ /^:160000/ { print $2 }' .git/drift-raw; awk -F '\\t' '$1 ~ /^:[0-9]+ 160000/ { print $2 }' .git/drift-list; } | sort -u | sed 's/^/inner /'`;
 
 type Entries = Map<string, string>;
 /** A path, and whether a file is to stand there or only a folder on the way to it. */
@@ -215,7 +221,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       if (!mine) return { error: "no_git", text: "" };
       // With its time: git looks into a file changed in the same second as the index only when it can see that.
       await copyFile(mine, index).then(async () => { const s = await stat(mine); await utimes(index, s.atime, s.mtime); }).catch(() => undefined);
-      await seeAll(index);
+      if (!(await seeAll(index))) return { error: "failed", text: "" };
       const added = await git(["-c", "core.ignorecase=false", "add", "-A"], index);
       const tree = (await git(["write-tree"], index)).out.trim();
       if (!added.ok || !tree) return { error: "no_git", text: added.err.slice(-600) };
@@ -228,12 +234,14 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   const foldHere = async (): Promise<boolean> => (await git(["config", "--bool", "core.ignorecase"])).out.trim() === "true";
 
   /** As COLLECT does over there: no mark hides a file, and names count as they are written. */
-  async function seeAll(index: string): Promise<void> {
-    const hidden = list((await git(["ls-files", "-v", "-z"], index)).out).filter((l) => /^[a-zS] /.test(l)).map((l) => ({ skip: /^s/i.test(l), file: l.slice(2) }));
+  async function seeAll(index: string): Promise<boolean> {
+    const [marks, staged] = [await git(["ls-files", "-v", "-z"], index), await git(["ls-files", "-s", "-z"], index)];
+    if (!marks.ok || !staged.ok) return false;
+    const hidden = list(marks.out).filter((l) => /^[a-zS] /.test(l)).map((l) => ({ skip: /^s/i.test(l), file: l.slice(2) }));
     // Left out on purpose (a sparse checkout) is not removed; one that is there is looked at.
     const shown = hidden.filter((h) => !h.skip || lstatSync(path.join(p.local, h.file), { throwIfNoEntry: false })).map((h) => h.file);
-    if (shown.length) for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) await git(["update-index", flag, "-z", "--stdin"], index, shown.join("\0") + "\0");
-    if (!(await foldHere())) return;
+    if (shown.length) for (const flag of ["--no-assume-unchanged", "--no-skip-worktree"]) if (!(await git(["update-index", flag, "-z", "--stdin"], index, shown.join("\0") + "\0")).ok) return false;
+    if (!(await foldHere())) return true;
     const names = new Map<string, Set<string>>();
     const inDir = (dir: string): Set<string> => {
       let n = names.get(dir);
@@ -252,8 +260,8 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
       return true;
     };
     // A submodule is a folder, and may be an empty one: it is not a file under another name.
-    const renamed = list((await git(["ls-files", "-s", "-z"], index)).out).filter((l) => !l.startsWith("160000")).map((l) => l.slice(l.indexOf("\t") + 1)).filter((f) => !asWritten(f) && lstatSync(path.join(p.local, f), { throwIfNoEntry: false }));
-    if (renamed.length) await git(["update-index", "--force-remove", "-z", "--stdin"], index, renamed.join("\0") + "\0");
+    const renamed = list(staged.out).filter((l) => !l.startsWith("160000")).map((l) => l.slice(l.indexOf("\t") + 1)).filter((f) => !asWritten(f) && lstatSync(path.join(p.local, f), { throwIfNoEntry: false }));
+    return !renamed.length || (await git(["update-index", "--force-remove", "-z", "--stdin"], index, renamed.join("\0") + "\0")).ok;
   }
 
   const commit = async (tree: string): Promise<string> => (await git(["commit-tree", tree, "-m", "drift"])).out.trim();
@@ -342,7 +350,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const r = await say(
       [
         `if [ -L ${a} ]; then echo state other; exit 0; fi`,
-        `if [ ! -e ${a} ]; then if [ ! -L ${gone} ] && [ -f ${gone}/${MARK} ] && ${known ? `[ "$(cat ${gone}/${MARK})" = ${known} ]` : String(any)}; then mv ${gone} ${a} || exit 7; ${known ? `elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && ${CLEAR} && { ${EMPTY_IT}; }); then rm -rf ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
+        `if [ ! -e ${a} ]; then if [ ! -L ${gone} ] && [ -f ${gone}/${MARK} ] && ${known || any ? `[ "$(cat ${gone}/${MARK})" = "${known}" ]` : "false"}; then mv ${gone} ${a} || exit 7; ${known ? `elif rmdir ${del} 2>/dev/null; then echo state removed; exit 0; elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && ${EMPTY_IT}); then rm -rf ${del}/.git && rmdir ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
         `cd ${a} || exit 4`,
         `[ -f ${MARK} ] || { echo state other; exit 0; }`,
         `m=$(cat ${MARK})`,
@@ -354,9 +362,10 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
         `echo "id $m"; echo "cwd $(pwd -P)"; echo "done $(${REF} ${DONE})"; echo "turn $(${REF} ${TURN})"; echo "sent $(${REF} ${IN})"; echo "out $(git rev-parse ${OUT})"; echo "fold $(git config --bool core.ignorecase)"`,
         ...(old.length ? [`for c in ${old.join(" ")}; do git cat-file -e $c^{commit} 2>/dev/null && echo "have $(git show -s --format=%ct $c) $c"; done`] : []),
         INNER,
+        `GIT_INDEX_FILE=$i git -c core.quotepath=off ls-files -o --directory -z > .git/drift-raw || exit 8`,
         "echo state here; echo others",
         // The last part, one a line: a line break in a name comes as the one sign that no name can hold.
-        `GIT_INDEX_FILE=$i git -c core.quotepath=off ls-files -o --directory -z | tr '\\0\\n' '\\n\\0'`,
+        `tr '\\0\\n' '\\n\\0' < .git/drift-raw`,
       ].join("; "),
       5 * 60_000
     );
@@ -496,7 +505,9 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
         if (!both.ok) return bad("both_changed", { err: both.out.split("\n").slice(1, 12).join("\n") || both.err });
         next = both.out.trim().split("\n")[0]!;
       }
-      const block = await inTheWay(here, next, list((await git(["ls-files", "-o", "--directory", "-z"], index)).out), await foldHere(), hasHere);
+      const others = await git(["ls-files", "-o", "--directory", "-z"], index);
+      if (!others.ok) return bad("failed", others);
+      const block = await inTheWay(here, next, list(others.out), await foldHere(), hasHere);
       if (block) return bad("both_changed", { err: block });
       // Refuses, and changes nothing, when a file moved on since the index was read.
       const { done, noted } = await noting(note, l.out, () => git(["read-tree", "-m", "-u", here, next], index));
@@ -564,8 +575,8 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
           `mv ${a} ${gone} || exit 7`,
           `if (cd ${gone} || exit 4; rm -f ${SINCE} ${ALL} && : > ${SINCE} || exit 7; ${unchanged(back.tree)}; [ "$(cat ${MARK})" = ${back.id} ] || exit 7); then :; else r=$?; [ -e ${a} ] || mv ${gone} ${a}; exit $r; fi`,
           `mv ${gone} ${del} || exit 7`,
-          `(cd ${del} && ${CLEAR}) || { [ -e ${a} ] || mv ${del} ${a}; exit 9; }`,
-          `(cd ${del} && { ${EMPTY_IT}; }) && rm -rf ${del} || exit 7`,
+          `(cd ${del} && ${EMPTY_IT}) || { [ -f ${del}/${ALL} ] && exit 7; [ -e ${a} ] || mv ${del} ${a}; exit 9; }`,
+          `rm -rf ${del}/.git && rmdir ${del} || exit 7`,
         ].join("; "),
         5 * 60_000
       );

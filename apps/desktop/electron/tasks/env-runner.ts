@@ -14,7 +14,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { envVars, fillVars, normalizeEnvConfig, taskUrl, type EnvConfig, type TaskEnv } from "../../src/shared/task-env";
-import { maskSecrets, NOT_SECRET } from "../../src/shared/task-handoff";
+import { hideField, maskSecrets } from "../../src/shared/task-handoff";
 import { parseListeners } from "./dev-servers";
 import { leadsTo } from "./real-path";
 
@@ -62,7 +62,7 @@ const within = (dir: string, file: string): boolean => {
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,4096}(?:\x07|\x1b\\)|[()#][0-9A-Za-z]|[=>78A-Z\\^_])/g;
 const SECRET_NAME = "(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)";
 const SECRET_VALUE = `(?!\\[hidden\\])("[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`;
-const SECRET_RE = new RegExp(`(\\b${NOT_SECRET}[\\w-]{0,64}${SECRET_NAME}[\\w-]{0,64}["']?[ \\t]*[=:][ \\t]*)${SECRET_VALUE}`, "gi");
+const SECRET_RE = new RegExp(`(\\b[\\w-]{0,64}${SECRET_NAME}[\\w-]{0,64}["']?[ \\t]*[=:][ \\t]*)${SECRET_VALUE}`, "gi");
 const KEY_RE = new RegExp(`(\\b[\\w-]{0,64}(?:key|auth)["']?=)${SECRET_VALUE}`, "gi");
 
 /** Terminal output as plain text without what looks like a secret. */
@@ -78,7 +78,7 @@ export function cleanOutput(raw: string, secrets: Iterable<string> = []): string
   return maskSecrets(s)
     .replace(/(\bauthorization["']?[ \t]*[=:][ \t]*)[^\n]+/gi, "$1[hidden]")
     .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,200}:)[^\s/@]+@/gi, "$1[hidden]@")
-    .replace(SECRET_RE, "$1[hidden]")
+    .replace(SECRET_RE, hideField(SECRET_RE))
     .replace(KEY_RE, "$1[hidden]");
 }
 

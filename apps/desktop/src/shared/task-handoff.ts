@@ -31,29 +31,32 @@ const list = (items: string[]): string =>
   items.length ? `${items.slice(0, MAX_LIST).map((x) => `- ${x}`).join("\n")}${items.length > MAX_LIST ? `\n- … ${items.length - MAX_LIST} more` : ""}` : "";
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
-/** Before a name: it only speaks of tokens (how many, which kind, what splits them). */
-export const NOT_SECRET = `(?![\\w-]*tokens["']?\\s*[=:]\\s*\\d{1,9}(?![\\w-]))(?![\\w-]*(?:token[_-]?(?:i[sz]|count|limit|budget|usage|size|length|type)|passwordless|secretar))`;
+const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_-]?key/i;
+/** Words with such a word in them that are none: what splits text into tokens, how many there are, which kind. */
+const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|token[_-]?(?:count|limit|budget|usage|size|length|type)|passwordless|secretar(?:y|ies|iat)/gi;
+/** A field whose name only looks like one of a secret, or that holds a number of tokens. */
+const plainField = (name: string, val: string): boolean => !SECRET_WORD.test(name.replace(PLAIN_WORD, " ")) || (/tokens["']?\s*[=:]\s*$/i.test(name) && /^\d{1,9}$/.test(val));
+/** For `replace` with a pattern of (name with its sign)(value). What stands in the value of a plain field may be a field too. */
+export const hideField = (re: RegExp) => function hide(_all: string, head: string, val: string): string {
+  return plainField(head, val) ? head + val.replace(re, hide) : `${head}[hidden]`;
+};
 const NAME = "(?:password|passwd|passphrase|secrets?|token|api[_-]?key|credentials?)";
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces. */
-const value = (min: number): string => `(?!\\[hidden\\])(?:"(?:[^"\\\\\\n]|\\\\.){${min},}"|'[^'\\n]{${min},}'|\\\\"[^"\\n]{${min},}"|[^\\s"',;]{6,})`;
-/** `--password x`, `--authToken x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`. */
-const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])[\\w-]*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(${value(1)})`, "gim");
-/** `password=x`, `"token": "x"`; a number of tokens is none. */
-const FIELD_RE = new RegExp(`(\\b${NOT_SECRET}[\\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]*["']?\\s*[=:]\\s*)${value(6)}`, "gi");
-const KOREAN = /[\u3131-\uD79D]/;
-/** A Korean word after an option, in a Korean sentence, is the next word of that sentence. */
-function flagValue(all: string, head: string, val: string, at: number, text: string): string {
-  if (/^["'\\]/.test(val) || !KOREAN.test(val)) return `${head}[hidden]`;
-  const line = text.slice(text.lastIndexOf("\n", at) + 1, at) + text.slice(at + all.length).split("\n")[0];
-  return KOREAN.test(line) ? all : `${head}[hidden]`;
-}
+const value = (min: number, bare: string): string => `(?!\\[hidden\\])(?:"(?:[^"\\\\\\n]|\\\\.){${min},}"|'[^'\\n]{${min},}'|\\\\"[^"\\n]{${min},}"|${bare})`;
+const LONG = `[^\\s"',;]{6,}`;
+/** `--password x`, `--authToken x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`. A short word of letters is one of a sentence. */
+const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])[\\w-]*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(${value(1, `${LONG}|(?=[^\\s"',;]*[^\\sA-Za-z"',;.])[^\\s"',;]+`)})`, "gim");
+/** `password=x`, `"token": "x"`; a short one only when it is written as in a command. */
+const FIELD_RE = new RegExp(`(\\b[\\w-]{0,64}(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]{0,64}["']?\\s*[=:]\\s*)(${value(6, `${LONG}|(?<==)(?=[^\\s"',;]*\\d)(?=[^\\s"',;]*[A-Za-z])[\\x21-\\x7e]{2,5}(?=\\s|$)`)})`, "gi");
+/** Nothing but Korean after an option is the next word of a sentence. */
+const flagValue = (all: string, head: string, val: string): string => (/^[\u3131-\uD79D]+[.,!?]*$/.test(val) ? all : `${head}[hidden]`);
 
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string): string {
   return s
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]")
-    .replace(FIELD_RE, "$1[hidden]")
+    .replace(FIELD_RE, hideField(FIELD_RE))
     .replace(FLAG_RE, flagValue)
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }

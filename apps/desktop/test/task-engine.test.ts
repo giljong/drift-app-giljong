@@ -1699,13 +1699,13 @@ describe("what the third review found", () => {
   });
 
   it("leaves a message with the agent that holds it, and says it again only when that one is gone", async () => {
-    let held = "";
-    const h = world({ deps: { unheard: () => held } });
+    let held: string[] = [];
+    const h = world({ deps: { unheard: (c) => h.e.taskByCard(c)!.outbox.filter((m) => held.includes(m.text)).map((m) => m.id) } });
     const said = (): number => h.w.sent.filter((x) => x.text.includes("추가 지시")).length + h.w.prompts.T1!.filter((x) => x.includes("추가 지시")).length;
     const a = await h.start();
     await h.work(a);
     h.e.pause(a);
-    held = "추가 지시";
+    held = ["추가 지시"];
     h.e.instruct(a, "추가 지시");
     await h.settle();
     h.e.pause(a);
@@ -1753,18 +1753,18 @@ describe("what the third review found", () => {
   });
 
   it("says after a restart what its agent had not begun with, and only that", async () => {
-    let held = "";
-    const h = world({ deps: { unheard: () => held } });
+    let held: string[] = [];
+    const h = world({ deps: { unheard: (c) => h.e.taskByCard(c)!.outbox.filter((m) => held.includes(m.text)).map((m) => m.id) } });
     const a = await h.start();
     await h.work(a);
     h.e.pause(a);
-    held = "[User] 첫째 지시\n\n---\n\n둘째 지시";
+    held = ["첫째 지시", "둘째 지시"];
     h.e.instruct(a, "첫째 지시");
     await h.settle();
     h.e.pause(a);
     h.e.instruct(a, "둘째 지시");
     await h.settle();
-    held = "둘째 지시";
+    held = ["둘째 지시"];
     await h.work(a);
     // The first one's result is not the end of the task.
     expect(await h.report(a)).toHaveProperty("error");
@@ -1777,13 +1777,48 @@ describe("what the third review found", () => {
     expect(again.t(a).outbox.find((m) => m.text === "첫째 지시")!.sentAt).toBeTruthy();
   });
 
+  it("tells two messages with the same words apart, and cancels an Enter that is still to come", async () => {
+    const ids: string[][] = [];
+    let held: string[] = [];
+    let wiped = false;
+    const h = world({ deps: {
+      send: (_c, _t, m) => { ids.push(m); held = [...held, ...m]; return true; },
+      unheard: () => held,
+      interrupt: () => { if (wiped) { held = held.slice(0, -1); return "wiped" as const; } },
+    } });
+    const a = await h.start();
+    await h.work(a);
+    h.e.pause(a);
+    h.e.instruct(a, "한 줄 추가");
+    await h.settle();
+    h.e.pause(a);
+    h.e.instruct(a, "한 줄 추가");
+    await h.settle();
+    const [one, two] = h.t(a).outbox.filter((m) => m.text === "한 줄 추가").map((m) => m.id);
+    expect(ids.flat()).toEqual(expect.arrayContaining([one, two]));
+    // The end of the turn before is told once more: it looks idle, and its Enter is still to come.
+    h.e.signal(h.w.cards[a]!, { type: "idle" });
+    wiped = true;
+    h.e.pause(a);
+    expect(h.t(a).status).toBe("paused");
+    expect(h.t(a).outbox.filter((m) => m.text === "한 줄 추가").map((m) => Boolean(m.sentAt))).toEqual([true, false]);
+    // The first one was begun with; only the other one is said again after the session is gone.
+    h.e.resume(a);
+    await h.settle();
+    held = held.filter((id) => id !== one);
+    await h.sig(a, "working");
+    expect(h.t(a).outbox.filter((m) => m.open).map((m) => m.id)).toEqual(held);
+    expect(held).toContain(two);
+    expect(await h.report(a)).toHaveProperty("error");
+  });
+
   it("takes no report that was made before the new message arrived", async () => {
-    let held = "";
-    const h = world({ settings: { policy: { qa: "off" } }, deps: { unheard: () => held } });
+    let held: string[] = [];
+    const h = world({ settings: { policy: { qa: "off" } }, deps: { unheard: (c) => h.e.taskByCard(c)!.outbox.filter((m) => held.includes(m.text)).map((m) => m.id) } });
     const a = await h.start();
     await h.work(a);
     await h.sig(a, "idle");
-    held = "[User] 하나 더";
+    held = ["하나 더"];
     h.e.instruct(a, "하나 더");
     await h.settle();
     expect(await h.report(a)).toHaveProperty("error");
@@ -1791,7 +1826,7 @@ describe("what the third review found", () => {
     // A sign of the turn before does not make it one about the new message.
     await h.work(a);
     expect(await h.report(a)).toHaveProperty("error");
-    held = "";
+    held = [];
     await h.work(a);
     expect(await h.report(a)).not.toHaveProperty("error");
     expect(h.t(a).status).toBe("done");
@@ -1835,7 +1870,7 @@ describe("what the third review found", () => {
   });
 
   it.each(["working", "idle"] as const)("does not take a reviewer's repeated verdict for one about the next version (%s)", async (then) => {
-    let held = (_c: string): string => "";
+    let held = (_c: string): string[] => [];
     const h = world({ settings: { policy: { qa: "always" } }, deps: { unheard: (c) => held(c) } });
     h.w.diffs = code;
     const a = await h.start("결제 로직 수정");
@@ -1847,7 +1882,7 @@ describe("what the third review found", () => {
     await h.pass(`${a}.Q1`);
     h.w.tree.files["src/pay.ts"] = "3";
     await h.sig(`${a}.Q1`, then);
-    held = (): string => h.t(`${a}.Q1`).outbox.map((m) => m.text).join("\n");
+    held = (): string[] => h.t(`${a}.Q1`).outbox.map((m) => m.id);
     h.e.recheck(a);
     await h.settle();
     expect(h.t(a).qa).toHaveLength(2);

@@ -21,6 +21,8 @@ export type AcpLaunch = {
   prompt?: string;
   /** Said instead of `prompt` when the conversation could not be continued. */
   freshPrompt?: string;
+  /** The messages in the prompt. */
+  ids?: string[];
   model?: string;
   readOnly?: boolean;
   cancelMs?: number;
@@ -448,11 +450,12 @@ function lineEditor(
   };
 }
 
-export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** What it was given and has not asked its agent yet. */ unsent: () => string } {
+export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what is entered next. */ name: (ids: string[]) => void } {
   const ko = launch.locale === "ko";
   const screen = terminal();
   const exits = new Set<(info: Exit) => void>();
-  const queue = launch.prompt?.trim() ? [launch.prompt] : [];
+  const queue: Array<{ text: string; ids: string[] }> = launch.prompt?.trim() ? [{ text: launch.prompt, ids: launch.ids ?? [] }] : [];
+  let named: string[] = [];
   const tools = new Map<string, AcpTool>();
   /** Calls of earlier turns: news about them is late. */
   const past = new Set<string>();
@@ -626,7 +629,9 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
 
   const write = lineEditor((text) => {
     // Stopped before it had begun: it still has to hear what it is about.
-    queue.push([...(held && ready ? queue.splice(0) : []), text].join("\n\n---\n\n"));
+    const all = [...(held && ready ? queue.splice(0) : []), { text, ids: named }];
+    named = [];
+    queue.push({ text: all.map((x) => x.text).join("\n\n---\n\n"), ids: all.flatMap((x) => x.ids) });
     held = false;
     void pump();
   }, (escape) => {
@@ -656,7 +661,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
   async function pump() {
     if (!ready || held || busy || disposed || ended || !queue.length) return;
     if (launch.wanted && !launch.wanted()) return void (held = true);
-    const text = queue.shift()!;
+    const { text } = queue.shift()!;
     busy = true;
     cancelling = false;
     screen.line(`› ${text}`, 32);
@@ -694,7 +699,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     if (existing && method === "session/new") {
       screen.line(ko ? "이어 열기를 지원하지 않아 새 세션을 엽니다." : "Cannot resume. Opening a new session.", 33);
       // It knows nothing of the task: "go on" would tell it nothing.
-      if (launch.freshPrompt && queue[0] === launch.prompt) queue[0] = launch.freshPrompt;
+      if (launch.freshPrompt && queue[0]?.text === launch.prompt) queue[0].text = launch.freshPrompt;
     }
     const session = await rpc.request(method, {
       cwd: launch.sessionCwd,
@@ -749,7 +754,8 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
       exits.add(cb);
       return () => exits.delete(cb);
     },
-    unsent: () => (disposed || ended ? "" : queue.join("\n")),
+    unsent: () => (disposed || ended ? [] : queue.flatMap((x) => x.ids)),
+    name(ids) { named = ids; },
     write(data) { if (!disposed && !ended) write(data); },
     resize: screen.resize,
     async getCwd() { return launch.sessionCwd; },

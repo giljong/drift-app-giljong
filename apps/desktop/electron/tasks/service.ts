@@ -37,7 +37,7 @@ import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
-import { openAcpSession, programFor, unsentOf, type AcpDeps } from "./acp-session";
+import { openAcpSession, nameNext, programFor, unsentOf, type AcpDeps } from "./acp-session";
 import { cleanOutput, createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
@@ -332,7 +332,7 @@ export function createTaskService(deps: Deps) {
   };
 
   /** Text that was pasted into a card and is entered in a moment. */
-  const entering = new Map<string, { text: string; timer: NodeJS.Timeout }>();
+  const entering = new Map<string, { ids: string[]; timer: NodeJS.Timeout }>();
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -364,13 +364,14 @@ export function createTaskService(deps: Deps) {
           opening.get(reqId)?.({ error: "The Drift window is not open." });
         }
       }),
-    send: (cardId, text) => {
+    send: (cardId, text, ids) => {
       if (!deps.writeToCard(cardId, pasteOf(text))) return false;
       const before = entering.get(cardId);
       clearTimeout(before?.timer);
       entering.set(cardId, {
-        text: `${before?.text ?? ""}${text}`,
+        ids: [...(before?.ids ?? []), ...ids],
         timer: setTimeout(() => {
+          nameNext(cardId, entering.get(cardId)!.ids);
           entering.delete(cardId);
           deps.writeToCard(cardId, "\r");
         }, 300),
@@ -389,8 +390,8 @@ export function createTaskService(deps: Deps) {
     },
     // An ACP session gets one request after the other: what waits for its turn is still held here.
     unheard: (cardId) => {
-      const held = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? unsentOf(cardId) : "";
-      return held === null ? null : `${held}\n${entering.get(cardId)?.text ?? ""}`;
+      const held = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? unsentOf(cardId) : [];
+      return held && [...held, ...(entering.get(cardId)?.ids ?? [])];
     },
     snapshot: takeSnapshot,
     close: deps.closeCard,
@@ -710,7 +711,9 @@ export function createTaskService(deps: Deps) {
     if (status === null) return { error: "unreadable" };
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
     // Git was told not to look at them, so it says nothing of their changes either.
-    const hidden = (await gitOut(cwd, ["ls-files", "-v", "-z"]))?.split("\0").filter((l) => /^[a-zS] /.test(l) && lstatSync(path.join(cwd, l.slice(2)), { throwIfNoEntry: false })) ?? [];
+    const marks = await gitOut(cwd, ["ls-files", "-v", "-z"]);
+    if (marks === null) return { error: "unreadable" };
+    const hidden = marks.split("\0").filter((l) => /^[a-zS] /.test(l) && lstatSync(path.join(cwd, l.slice(2)), { throwIfNoEntry: false }));
     if (hidden.length) return { error: `dirty:${hidden.length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
     if ("error" in cleaned) return cleaned;

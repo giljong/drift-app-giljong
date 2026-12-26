@@ -96,6 +96,8 @@ export type LaunchSpec = {
   prompt: string;
   /** The whole assignment, for an agent that turns out not to know the conversation any more. */
   freshPrompt?: string;
+  /** The messages in the prompt. */
+  ids?: string[];
   permission: TaskPolicy["permission"];
   /** Folders the session may use besides cwd. */
   addDirs: string[];
@@ -146,12 +148,12 @@ export type EngineDeps = {
   /** Open the session's card on the board (main → renderer). */
   open: (req: OpenRequest) => Promise<{ ok: true } | { error: string }>;
   /** Type a message into a session, submitted. False when there is no PTY. */
-  send: (cardId: string, text: string) => boolean;
+  send: (cardId: string, text: string, ids: string[]) => boolean;
   pressEnter: (cardId: string) => void;
   /** "wiped": the last message had not been entered yet, and never will be. */
   interrupt: (cardId: string) => "wiped" | void;
-  /** What was sent to the card and its AI has not been given yet: what it says now is not about that. null: not known. */
-  unheard?: (cardId: string) => string | null;
+  /** The messages that were sent to the card and its AI has not been given yet: what it says now is not about them. null: not known. */
+  unheard?: (cardId: string) => string[] | null;
   /** End a session for good: its process and everything it started. */
   close: (cardId: string) => void;
   /** Error that ended the last turn, for CLIs without a hook that says so. */
@@ -424,9 +426,8 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Sent, and still held on the way to its AI. */
   function onWay(t: Task): TaskMessage[] {
     const open = t.outbox.filter((m) => m.open);
-    const bare = (s: string): string => s.replace(/[\s\x1b]+/g, "");
-    const held = open.length && deps.unheard ? deps.unheard(cur(t)?.cardId ?? "") : "";
-    return held === null ? open : open.filter((m) => bare(held).includes(bare(m.text)));
+    const held = open.length && deps.unheard ? deps.unheard(cur(t)?.cardId ?? "") : [];
+    return held === null ? open : open.filter((m) => held.includes(m.id));
   }
   /** Its AI has begun: it knows everything but what is still on the way. */
   function heardOf(t: Task): void {
@@ -463,13 +464,14 @@ export function createTaskEngine(deps: EngineDeps) {
       const s = cur(t);
       // It could not go on with its conversation, and began one that knows nothing of the task.
       const start = s?.blank && s.sessionId ? startPrompt(t) : "";
+      const ids = t.outbox.filter((m) => !m.sentAt).map((m) => m.id);
       const words = takePending(t);
       const text = start ? [start, saidSince(t, words), words].filter(Boolean).join("\n\n---\n\n") : words;
       if (s && stuck.delete(s.cardId)) {
         // Same conversation, new process.
         t.session = "closed";
         deps.close(s.cardId);
-      } else if (s && deps.send(s.cardId, text)) {
+      } else if (s && deps.send(s.cardId, text, ids)) {
         // Pasted, not sent yet: they count as given once its turn begins.
         delete s.blank;
         t.nudges = 0;
@@ -723,6 +725,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     openings.delete(t.id);
     prepareLaunch(t, profile, resume, prompt, cardId);
+    launches.get(cardId)!.ids = t.outbox.filter((m) => m.open).map((m) => m.id);
     if (resume && prompt) launches.get(cardId)!.freshPrompt = anew();
     const token = launches.get(cardId)!.token;
     if (prompt) unread.add(t.id);
@@ -2339,7 +2342,8 @@ export function createTaskEngine(deps: EngineDeps) {
       if (x.id !== t.id && x.status === "queued") continue; // held by the paused root
       const s = cur(x);
       const first = unread.has(x.id);
-      const busy = first || ["working", "starting", "attention"].includes(x.session);
+      // Also when it only looks idle: a message may be about to be entered.
+      const busy = first || ["working", "starting", "attention"].includes(x.session) || onWay(x).length > 0;
       const wiped = s && busy && stopTurn(s.cardId) === "wiped";
       late.delete(x.id);
       if ((first || x.session === "starting") && !wiped) late.set(x.id, now() + (first ? START_TIMEOUT_MS : STOP_MS));

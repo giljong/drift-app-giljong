@@ -210,9 +210,11 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
   return here ? { ...here, host: "127.0.0.1", port: o.port } : { error: "no_cli" };
 }
 
-const sessions = new Map<string, { unsent: () => string }>();
-/** What a session was given and has not asked its agent yet. null: there is no session (yet). */
-export const unsentOf = (cardId: string): string | null => sessions.get(cardId)?.unsent() ?? null;
+const sessions = new Map<string, ReturnType<typeof createAcpBackend>>();
+/** The messages a session was given and has not asked its agent yet. null: there is no session (yet). */
+export const unsentOf = (cardId: string): string[] | null => sessions.get(cardId)?.unsent() ?? null;
+/** Said right before Enter: the messages that are in it. */
+export const nameNext = (cardId: string, ids: string[]): void => sessions.get(cardId)?.name(ids);
 
 export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
   // One that was replaced has nothing to say about the card any more.
@@ -263,6 +265,7 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
       sessionId: spec.sessionId || undefined,
       prompt: spec.prompt || undefined,
       freshPrompt: spec.freshPrompt,
+      ids: spec.ids,
       model: spec.profile.model,
       readOnly,
       wanted: deps.wanted,
@@ -271,8 +274,8 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
     events
   );
   sessions.set(cardId, backend);
-  backend.onExit(() => { if (sessions.get(cardId) === backend) sessions.delete(cardId); });
-  if (!run.after) return { ok: true, backend };
+  const over = (): void => { if (sessions.get(cardId) === backend) sessions.delete(cardId); };
+  backend.onExit(over);
   const { after } = run;
-  return { ok: true, backend: { ...backend, dispose: () => { const done = backend.dispose(); if (!after()) void Promise.resolve(done).then(after); return done; } } };
+  return { ok: true, backend: { ...backend, dispose: () => { over(); const done = backend.dispose(); if (after && !after()) void Promise.resolve(done).then(after); return done; } } };
 }

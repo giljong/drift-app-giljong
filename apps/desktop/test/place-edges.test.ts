@@ -207,7 +207,10 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     put(dir, "own/doc/draft", "mine");
     utimesSync(path.join(dir, "own/doc/draft"), 1, 1);
     // Cut off after a part of it was removed.
-    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && rm() { case "$*" in *.del*) return 1;; esac; command rm "$@"; }; HOME='${far}'; export HOME; eval "$(printf %s "$last" | sed "s/&& rm -rf /\\&\\& false \\&\\& rm -rf /g")"\n`);
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "xargs"), "#!/bin/sh\nrm -f a.txt\nexit 1\n", { mode: 0o755 });
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && PATH='${bin}':"$PATH" HOME='${far}' exec sh -c "$last"\n`);
     expect(await place().remove({ id })).toHaveProperty("error");
     const del = `${there()}.${id}.del`;
     expect(existsSync(del)).toBe(true);
@@ -244,5 +247,32 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     expect(await place().pull({ id: "0123456789abcdef" })).toMatchObject({ error: "lost" });
     expect([existsSync(there()), existsSync(`${there()}.gone`)]).toEqual([false, true]);
     expect(await place().pull({ id })).toMatchObject({ ok: true, id });
+  });
+
+  it("keeps a folder that comes in just as its removal begins", async () => {
+    const p = place();
+    const { id } = await p.push() as { id: string };
+    put(dir, "own/doc/draft", "mine");
+    utimesSync(path.join(dir, "own/doc/draft"), 1, 1);
+    const bin = path.join(dir, "bin");
+    mkdirSync(bin, { recursive: true });
+    // Right before the first list of what is there is made.
+    writeFileSync(path.join(bin, "find"), `#!/bin/sh\ncase "$*" in *"ls -di"*) [ ! -e '${dir}/own' ] || mv '${dir}/own' ./incoming;; esac\nexec /usr/bin/find "$@"\n`, { mode: 0o755 });
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && PATH='${bin}':"$PATH" HOME='${far}' exec sh -c "$last"\n`);
+    await p.remove({ id });
+    const kept = [local, there(), `${there()}.${id}.del`].filter((d) => existsSync(path.join(d, "incoming/doc/draft")));
+    expect(kept.length).toBeGreaterThan(0);
+  });
+
+  it("writes over nothing when the files that git leaves out cannot be listed", async () => {
+    const p = place();
+    put(local, ".gitignore", "*.env\n");
+    await p.push();
+    put(there(), "own.env", "mine");
+    put(local, ".gitignore", "");
+    put(local, "own.env", "other");
+    shim("ls-files -o", "exit 1");
+    expect(await p.push()).toHaveProperty("error");
+    expect(read(there(), "own.env")).toBe("mine");
   });
 });

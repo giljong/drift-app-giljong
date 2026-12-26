@@ -74,6 +74,12 @@ describe("settings", () => {
 });
 
 describe("output", () => {
+  it("reads a long line of words that look like secrets in no time", () => {
+    const from = performance.now();
+    for (const word of ["tokenizer-", "token_count_", "my-secret-", "abc-def_", "--x-token-"]) cleanOutput(`${word.repeat(2000)} x=1`);
+    expect(performance.now() - from).toBeLessThan(2000);
+  });
+
   it("hides what looks like a secret and drops colours", () => {
     const raw = [
       "\x1b[32mready\x1b[0m", "10%\r50%\rdone\r", "STRIPE_KEY=sk_1", "token: abc", '{"password":"p w"}', "Authorization: Basic dXNlcjpwYXNz",
