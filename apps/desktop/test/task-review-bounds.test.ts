@@ -1,6 +1,6 @@
 /** What a review covers, with real repositories: a change the report names is never passed over as "nothing changed". */
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -189,4 +189,47 @@ it.each([["app", "./../cache/lib/src/a.py"], ["app", "src/../../cache/lib/src/a.
   put(path.join(s.repo, "src/a.py"), "print(2)\n");
   await s.report(name);
   expect(s.t().qa[0]).toMatchObject({ files: ["cache/lib/src/a.py"] });
+});
+
+const T = "cache/a/b/lib/tests/test_value.py";
+/** Copied with an old time: git alone does not tell. */
+const copied = (file: string): void => { put(file, "assert 2 == 1\n"); utimesSync(file, new Date(2020, 0, 1), new Date(2020, 0, 1)); };
+it("does not let the checks of one repository vouch for another without any", async () => {
+  const s = await scene(undefined, { prepare: (r) => { put(path.join(r, "tests/test_value.py"), "assert 1 == 1\n"); commit(r); }, verify: async (dir) => (dir.endsWith("lib") ? { status: "skipped", summary: "" } : { status: "passed", summary: "ok" }) });
+  copied(path.join(s.repo, "tests/test_value.py"));
+  put(path.join(s.top, "tests/test_app.py"), "assert 1\n");
+  await s.report(T, "tests/test_app.py");
+  expect(s.t()).toMatchObject({ status: "checking", qa: [{ reason: "testsNotRun" }] });
+});
+it("does not keep a pass for tests that came later and that nobody ran", async () => {
+  const s = await scene(undefined, { prepare: (r) => { put(path.join(r, "tests/test_value.py"), "assert 1 == 1\n"); commit(r); }, verify: async () => ({ status: "skipped", summary: "" }) });
+  put(path.join(s.top, "app/start.py"), "print(2)\n");
+  await s.report("app/start.py");
+  await s.pass();
+  await s.h.endTurn(s.id);
+  s.h.e.instruct(s.id, "The library, too");
+  await s.h.settle(3000);
+  await s.h.work(s.id);
+  copied(path.join(s.repo, "tests/test_value.py"));
+  await s.report(T);
+  expect(s.t()).toMatchObject({ status: "checking" });
+});
+it("finds both files that the same path leads to", async () => {
+  const s = await scene("app/cache/a/b/lib", { cwd: "app", prepare: waits });
+  put(path.join(s.top, "app/start.py"), "print(3)\n");
+  forward(s.repo);
+  put(path.join(s.top, "cache/a/b/lib/src/a.py"), "print(9)\n");
+  git(s.top, "add", "-f", "cache/a/b/lib/src/a.py");
+  await s.report(path.join(s.top, "cache/a/b/lib/src/a.py"), "./cache/a/b/lib/src/a.py");
+  expect(s.t().qa[0]!.files).toEqual(expect.arrayContaining(["cache/a/b/lib/src/a.py", "app/cache/a/b/lib/src/a.py"]));
+});
+it("does not pass when a clean worktree next to it became a plain folder", async () => {
+  const side = path.join(base, "side");
+  const s = await scene(undefined, { prepare: () => git(path.join(base, "main"), "worktree", "add", "-qb", "side", side) });
+  put(path.join(s.top, "app/start.py"), "print(2)\n");
+  await s.report("app/start.py", "../side/app/start.py");
+  renameSync(side, path.join(base, "moved"));
+  put(path.join(side, "app/start.py"), "print(8)\n");
+  await s.pass();
+  expect(s.t()).toMatchObject({ status: "waiting", statusReason: "qa_moved" });
 });

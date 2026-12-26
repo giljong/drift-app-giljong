@@ -253,7 +253,7 @@ export function headersIn(s: string, strict = false): Span[] {
         }
         if (/[\s"'`\\,;)}\]]/.test(s[k]!)) {
           // The next cookie of the same line.
-          const more = cookie || digest ? /^(?:\s*\\?[;,](?:\\?\s)*[\w.-]+(?:\s*=\s*|(?=\s*\\?;|$))|\s+=\s*)/.exec(s.slice(k, Math.min(to, k + 200)))?.[0].length ?? (s[k - 1] === "=" ? /^\s+(?=")/.exec(s.slice(k, k + 20))?.[0].length : 0) : 0;
+          const more = cookie || digest ? /^(?:\s*\\?[;,](?:\\?\s)*(?:[^\s=;,"'\\]+\s*=\s*|[\w.-]+(?=\s*\\?;|$))|\s+=\s*)/.exec(s.slice(k, Math.min(to, k + 200)))?.[0].length ?? (s[k - 1] === "=" ? /^[ \t]+(?=["\w%+/-])/.exec(s.slice(k, k + 20))?.[0].length : 0) : 0;
           if (!more) break;
           k += more;
         } else k++;
@@ -265,9 +265,9 @@ export function headersIn(s: string, strict = false): Span[] {
     if (!value || HEADER_REFERENCE.test(value) || /^\$\{\w+(?::?\?[^}]*|[^\w:}?=+-][^}]*)?\}$/.test(value)) continue;
     if (/^(?:true|false|null|undefined|none)$/i.test(value)) continue;
     // The name of something in a program, and no text.
-    const given = !/\s$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
+    const given = /(?:\S|\\\s)$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
     if (!quote && !raw && !scheme && !given && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
-    if (strict && !scheme && !(cookie && /^[\w.-]+\s*=\s*[^\s=]/.test(value)) && !(!cookie && given && /^(?=\S*\d)(?=\S*[A-Za-z])\S{6,}$/.test(value))) continue;
+    if (strict && !scheme && !(cookie && /^[^\s=;,"']+\s*=\s*[^\s=]/.test(value)) && !(!cookie && /^(?=\S*\d)(?=\S*[A-Za-z])\S{6,}$/.test(value))) continue;
     out.push({ from, to });
     HEADER_NAME.lastIndex = to;
   }

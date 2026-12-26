@@ -91,9 +91,9 @@ function learnParts(v: string, values: Set<string>): void {
   values.add(v);
   for (const c of v.split(/;\s*/)) {
     const at = c.indexOf("=");
-    if (at > 0 && /^\s*[\w.-]+\s*$/.test(c.slice(0, at))) values.add(c.slice(at + 1).trim().replace(/^(\\*["'])(.*)\1$/, "$2"));
+    if (at > 0 && /^\s*[^\s"']+\s*$/.test(c.slice(0, at))) values.add(c.slice(at + 1).trim().replace(/^(\\*["'])(.*)\1$/, "$2"));
   }
-  for (const m of v.matchAll(/(?:^|[\s,])(?:response|c?nonce)\s*=\s*\\*"?([^\s"\\,]+)/g)) values.add(m[1]!);
+  for (const m of v.matchAll(/(?:^|[\s,])(?:response|c?nonce)\s*=\s*\\*"?([^\s"\\,]+)/gi)) values.add(m[1]!);
 }
 
 function find(words: Array<Word | null>, spans: Span[], values: Set<string>, depth: number): void {

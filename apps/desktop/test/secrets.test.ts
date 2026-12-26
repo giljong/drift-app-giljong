@@ -176,6 +176,13 @@ describe("the same secret, written another way", () => {
     String.raw`curl -H "Cookie: sid=\"Fake9876\"" host`,
     String.raw`curl -H Cookie:\ a=b\;\ sid=\"Fake9876\" host`,
     "curl https://jane.doe:Fake9876@x.test/",
+    String.raw`git -c http.extraHeader=Authorization:\ Fake9876 fetch`,
+    'curl -H "Authorization:Fake9876" host',
+    "Cookie: sid= Fake9876",
+    "Set-Cookie: sid= Fake9876; HttpOnly",
+    'curl -H "Cookie: theme=light; user[session]=Fake9876" host',
+    'curl -H "Cookie: theme=light; session%5Bid%5D=Fake9876" host',
+    `curl -H 'Authorization: Digest username="bob", Response="Fake9876"' host`,
   ])("%s", (command) => {
     const known = new KnownSecrets();
     known.learn(command);

@@ -1707,6 +1707,8 @@ export function createTaskEngine(deps: EngineDeps) {
       const since = before ? [...(await deps.changeDetails(root.projectDir, before, roundFiles.filter((f) => !late.includes(f)))).map((c) => inRepo(snap, c)), ...changes.filter((c) => late.includes(c.path))] : changes;
       if (stale()) return;
       ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work, work === "dev" || code));
+      // Tests nobody ran prove nothing, in this round as in the first.
+      if (!kinds.includes("func") && planQa({ policy: root.policy.qa, goal, work, code, changes: since, verify: verify.status }).reason === "testsNotRun") kinds = ["func", ...kinds];
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
       carried = carried.filter((k) => !kinds.includes(k));
     }
@@ -1798,8 +1800,10 @@ export function createTaskEngine(deps: EngineDeps) {
     for (const f of namedBy(root)) {
       // Named from the folder of the task, or from the top of its repository.
       const places = [...new Set([joined(dir, f), joined(top, f)])];
-      if (places.some((p) => known.has(p))) continue;
+      const sure = places.some((p) => known.has(p));
       for (const full of places) {
+        // The same path may lead to a file in both.
+        if (known.has(full) || (sure && !existsSync(full))) continue;
         if (own.some((d) => within(d, full))) continue;
         const open = unsure(full);
         if (open ? existsSync(full) || !(snap.cut && within(top, full)) : open === null && path.isAbsolute(f) && existsSync(full)) out.add(within(top, full) && full !== slashed(top) ? full.slice(slashed(top).length + 1) : full);
@@ -1816,7 +1820,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const all: Array<LocalVerify & { repo: string }> = [];
     for (const r of places.slice(0, 4)) all.push({ repo: r, ...(await deps.verify(r ? joined(top, r) : root.projectDir)) });
     if (all.length === 1) return { status: all[0]!.status, summary: all[0]!.summary, ...(all[0]!.detail ? { detail: all[0]!.detail } : {}) };
-    const worst = (["failed", "error", "passed", "skipped"] as const).find((s) => all.some((v) => v.status === s))!;
+    // One place that could not be checked is not vouched for by the others.
+    const worst = (["failed", "error", "skipped", "passed"] as const).find((s) => all.some((v) => v.status === s))!;
     const detail = all.flatMap((v) => (v.detail ? [`${v.repo || "."}\n${v.detail}`] : [])).join("\n\n");
     return { status: worst, summary: all.filter((v) => v.summary).map((v) => `${v.repo || "."}: ${v.summary}`).join(" / "), ...(detail ? { detail } : {}) };
   }
@@ -1981,7 +1986,7 @@ export function createTaskEngine(deps: EngineDeps) {
           return !was || name in was.files || is.head !== was.head || is.files[name] === "gone";
         });
       // A repository that was looked at is not there any more, or is none.
-      const missing = before ? [...new Set(root.qa.flatMap((r) => r.files).map((f) => repoOf(before, f)))].concat(root.repos ?? []).filter((r, i, all) => r && before.repos?.[r] && !snap.repos?.[r] && all.indexOf(r) === i) : [];
+      const missing = before ? [...new Set(root.qa.flatMap((r) => r.files).map((f) => repoOf(before, f)))].concat(root.repos ?? []).filter((r, i, all) => r && before.repos?.[r] && (!snap.repos?.[r] || (before.repos[r].head && !snap.repos[r].head)) && all.indexOf(r) === i) : [];
       if (root.status !== "checking" || round.verdict) return;
       if (missing.length) edited = [...(edited ?? []), ...missing];
       if (edited?.length) {
