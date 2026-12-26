@@ -313,7 +313,8 @@ type Run = {
   rest?: number[];
 };
 
-type Server = { stop: boolean; stopped: Promise<void>; halt: () => void; ready: Promise<Started>; gone: Promise<void> };
+/** `opened`: it answered at its address at least once. */
+type Server = { opened?: boolean; stop: boolean; stopped: Promise<void>; halt: () => void; ready: Promise<Started>; gone: Promise<void> };
 
 type Slot = { log: Log; server?: Server; prep?: Promise<Done>; cancel: boolean; closing?: Promise<Done> };
 
@@ -554,7 +555,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
   }
 
   /** Returns when the server is gone or no longer answers without its shell. */
-  async function watch(s: Server, r: Run, port: number): Promise<void> {
+  async function watch(s: Server, r: Run, port: number, cwd: string): Promise<void> {
     const { url } = deps.get(r.id)?.server ?? {};
     // The shell or a watcher goes on while nobody answers any more: said, until it is back.
     for (let misses = 0; !s.stop && !r.exited; ) {
@@ -565,7 +566,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       if (s.stop || r.exited) break;
       const phase = deps.get(r.id)?.server?.phase;
       if (misses === 2 && phase === "on") patchServer(r.id, { phase: "starting", url: undefined });
-      else if (open && phase === "starting") patchServer(r.id, { phase: "on", url });
+      else if (open && phase === "starting" && !(await isForeign(port, r.pid, cwd, r.mark)) && !s.stop && !r.exited) patchServer(r.id, { phase: "on", url });
     }
     if (!s.stop && alive(r)) await adopt(r);
     for (let misses = 0; !s.stop && alive(r) && misses < 3; ) {
@@ -601,8 +602,9 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         const url = taskUrl(id, opened.port);
         r.ports.add(opened.port);
         patchServer(id, { phase: "on", url });
+        s.opened = true;
         answer({ ok: true, url });
-        await watch(s, r, opened.port);
+        await watch(s, r, opened.port, p.cwd);
       }
       const byItself = r.exited;
       await end(r);
@@ -632,9 +634,12 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     const slot = slotOf(id);
     if (disposed || slot.closing) return Promise.resolve({ error: "stopped" });
     const before = slot.server;
-    if (before && !before.stop) return before.ready;
     const cfg = normalizeEnvConfig(p.cfg);
+    // It answered once and does not any more: whoever asks for it wants one that does.
+    const dead = Boolean(before?.opened && cfg?.dev && deps.get(id)?.server?.phase === "starting");
+    if (before && !before.stop && !dead) return before.ready;
     if (!cfg?.dev) return Promise.resolve({ error: "no_command" });
+    if (dead) before!.halt();
     let halt = (): void => undefined;
     let answer: (r: Started) => void = () => undefined;
     const s: Server = {
@@ -667,31 +672,35 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     if (!p) recovering.set(id, (p = doRecover(id).finally(() => recovering.delete(id))));
     return p;
   }
-  async function endLeft(id: string, x: { pid?: number; startMark?: string; run?: string }): Promise<void> {
+  /** False: this computer did not say what runs on it, so nothing is known, and it is looked at again next time. */
+  async function endLeft(id: string, x: { pid?: number; startMark?: string; run?: string }): Promise<boolean> {
     const [who, me, marked] = await Promise.all([x.pid ? identify(x.pid) : null, identify(process.pid), ofRun(x.run ?? "")]);
+    if (!me && !WIN) {
+      slotOf(id).log.note("[drift] could not look for processes of the last session; they may still run");
+      return false;
+    }
     const groups = new Set(marked.map((m) => m.pgid));
-    if (who && x.startMark && who.mark === x.startMark) groups.add(who.pgid);
+    if (who && x.startMark && who.mark === x.startMark && (!x.run || (await comesFrom(x.pid!, x.run)) !== false)) groups.add(who.pgid);
     for (const g of groups) if (g !== me?.pgid) await endGroup(g, () => signalGroup(g, 0));
     // Only its number is known, and that may be anybody's by now.
     if (who && !x.startMark && !groups.has(who.pgid) && who.pgid === x.pid) slotOf(id).log.note(`[drift] a process of the last session may still run (pid ${x.pid}); it was not ended`);
+    return true;
   }
   async function doRecover(id: string): Promise<void> {
     const env = deps.get(id);
     if (!env) return;
-    if (env.setup?.state === "running" && !slots.get(id)?.prep) {
-      await endLeft(id, env.setup);
-      patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped", pid: undefined, startMark: undefined, run: undefined } });
+    const over = { pid: undefined, startMark: undefined, run: undefined };
+    if ((env.setup?.state === "running" || env.setup?.run) && !slots.get(id)?.prep) {
+      const sure = await endLeft(id, env.setup);
+      patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped", ...(sure ? over : {}) } });
     }
-    if (env.cleaning && !slots.get(id)?.closing) {
-      await endLeft(id, env.cleaning);
-      patch(id, { cleaning: undefined });
-    }
+    if (env.cleaning && !slots.get(id)?.closing && (await endLeft(id, env.cleaning))) patch(id, { cleaning: undefined });
     const sv = env.server;
-    if (!sv || (sv.phase !== "on" && sv.phase !== "starting") || serving(id)) return;
-    await endLeft(id, sv);
+    if (!sv || (sv.phase !== "on" && sv.phase !== "starting" && !sv.run) || serving(id)) return;
+    const sure = await endLeft(id, sv);
     // Somebody else's by now.
     if (deps.get(id)?.server?.pid !== sv.pid) return;
-    patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, run: undefined, url: undefined });
+    patchServer(id, { phase: sv.phase === "failed" ? "failed" : "stopped", ...(sure ? over : {}), url: undefined });
   }
 
   /* ----- clean-up ----- */
@@ -788,7 +797,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
       for (const [id, slot] of slots) {
         slot.server?.halt();
         const env = deps.get(id);
-        if (slot.server && env?.server) patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, url: undefined });
+        if (slot.server && env?.server) patchServer(id, { phase: "stopped", pid: undefined, startMark: undefined, run: undefined, url: undefined });
         if (env?.setup?.state === "running") patch(id, { setup: { ...env.setup, state: "failed", code: null, error: "stopped" } });
       }
       disposed = true;
@@ -805,6 +814,15 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         for (const r of left) signalGroup(r.pid, "SIGTERM");
         for (const until = performance.now() + TERM_MS; living().length && performance.now() < until; ) spawnSync("sleep", ["0.05"]);
         for (const r of living()) signalGroup(r.pid, "SIGKILL");
+        // One that left the group and still answers at the task's port.
+        for (const r of left) for (const port of r.ports) {
+          const out = String(spawnSync("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"], { encoding: "utf8", timeout: 3000 }).stdout ?? "");
+          for (const pid of parseListeners(out).keys()) {
+            const line = String(spawnSync("ps", ["eww", "-o", "command=", "-p", String(pid)], { encoding: "utf8", timeout: 3000 }).stdout ?? "");
+            if (!line.includes(`${RUN_VAR}=${r.mark}`)) continue;
+            try { process.kill(pid, "SIGKILL"); } catch { /* gone */ }
+          }
+        }
       }
       for (const r of left) r.over = true;
     },

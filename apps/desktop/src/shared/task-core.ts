@@ -227,7 +227,7 @@ export type TaskHold = {
  * `id`: its name over there. `maybe`: about to be made, so it may not be there. `gone`: put away, or lost and the
  * user goes on without it.
  */
-export type SessionCopy = { hostId: string; dir: string; id?: string; maybe?: boolean; gone?: boolean };
+export type SessionCopy = { hostId: string; dir: string; id?: string; maybe?: boolean; gone?: boolean; missing?: boolean };
 
 export type TaskSession = {
   cardId: string;
@@ -505,6 +505,8 @@ export type TreeSnapshot = {
   git: boolean;
   head: string;
   files: Record<string, string>;
+  /** Files that can be run are marked (":x"); earlier versions did not. */
+  modes?: boolean;
 };
 
 // ── status ──────────────────────────────────────────────────────────────

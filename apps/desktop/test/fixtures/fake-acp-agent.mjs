@@ -129,6 +129,9 @@ function prompt(id, params) {
     case "여러 파일":
       send(event({ ...tool, kind: "edit", locations: [{ path: "/work/a" }], rawInput: { filePath: "/work/a", files: [{ path: "/etc/b" }], patchText: "*** Begin Patch\n*** Move to: ../c\n*** End Patch" } }));
       break;
+    case "경로 순서":
+      send(event({ ...tool, kind: "edit", locations: [{ path: "inside" }, { path: "sub/../inside" }], rawInput: { paths: ["b", "../c"] } }));
+      break;
     case "무응답":
       deaf = true;
       send(event(tool));

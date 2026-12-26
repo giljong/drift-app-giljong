@@ -4,7 +4,7 @@ import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
@@ -223,9 +223,11 @@ export function createTaskService(deps: Deps) {
   /** `base`: what the writer had read; only its own changes since then are taken over. */
   function saveSettings(raw: unknown, base?: unknown): TaskSettings {
     const asked = base ? mergeSettings(settings, base as TaskSettings, raw as TaskSettings) : (raw as TaskSettings);
-    settings = withHomes(base ? keepCommands(asked, normalizeSettings(asked), settings) : normalizeSettings(asked));
+    const next = withHomes(base ? keepCommands(asked, normalizeSettings(asked), settings) : normalizeSettings(asked));
+    // First written, then in force: what could not be kept must not come along with a later change.
+    writeJson(settingsFile(), next);
+    settings = next;
     gone.at = 0;
-    writeJson(settingsFile(), settings);
     void engine.tick();
     return settings;
   }
@@ -233,18 +235,21 @@ export function createTaskService(deps: Deps) {
   async function saveConnection(raw: unknown, key?: string): Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }> {
     const [c] = normalizeConnections([raw]);
     if (!c) return { error: "bad_address" };
-    if (key !== undefined && !(await deps.secrets.set(secretName(c.id), key.trim()))) return { error: "no_key_store" };
     const before = settings.connections.find((x) => x.id === c.id);
+    // The removal is the later word, also when it came while the key was being stored or checked.
+    const removed = (): boolean => Boolean(before) && !settings.connections.some((x) => x.id === c.id);
+    const over = (): { settings: TaskSettings; services: Record<string, ServiceInfo> } => {
+      void deps.secrets.set(secretName(c.id), "");
+      return { settings, services: services() };
+    };
+    if (key !== undefined && !(await deps.secrets.set(secretName(c.id), key.trim()))) return { error: "no_key_store" };
+    if (removed()) return over();
     // A stored key goes only where the user entered it for.
     if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && deps.secrets.has(secretName(c.id))) return { error: "key_again" };
     const ready = c.model && (c.auth === "none" || deps.secrets.has(secretName(c.id)));
     const check = ready ? await relay.check(c, deps.secrets.get(secretName(c.id))) : undefined;
     const next = check ? { ...c, check } : c;
-    // Removed while it was being checked: the removal is the later word.
-    if (before && !settings.connections.some((x) => x.id === c.id)) {
-      void deps.secrets.set(secretName(c.id), "");
-      return { settings, services: services() };
-    }
+    if (removed()) return over();
     saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
     return { settings, services: services() };
   }
@@ -291,6 +296,8 @@ export function createTaskService(deps: Deps) {
     return p;
   };
 
+  /** Text that was pasted into a card and is entered in a moment. */
+  const entering = new Map<string, NodeJS.Timeout>();
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -324,12 +331,21 @@ export function createTaskService(deps: Deps) {
       }),
     send: (cardId, text) => {
       if (!deps.writeToCard(cardId, pasteOf(text))) return false;
-      setTimeout(() => deps.writeToCard(cardId, "\r"), 300);
+      entering.set(cardId, setTimeout(() => {
+        entering.delete(cardId);
+        deps.writeToCard(cardId, "\r");
+      }, 300));
       return true;
     },
     pressEnter: (cardId) => void deps.writeToCard(cardId, "\r"),
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
-    interrupt: (cardId) => void deps.writeToCard(cardId, speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? "\x03" : "\x1b"),
+    interrupt: (cardId) => {
+      const h = entering.get(cardId);
+      clearTimeout(h);
+      // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
+      if (entering.delete(cardId)) return void deps.writeToCard(cardId, "\x03");
+      void deps.writeToCard(cardId, speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? "\x03" : "\x1b");
+    },
     snapshot: takeSnapshot,
     close: deps.closeCard,
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -381,13 +397,18 @@ export function createTaskService(deps: Deps) {
     shortOf: async (running) => shouldHold(await machineNow(), running),
     push: async (t, p, copy, began) => {
       const at = copyBy(t, p);
-      const place = at && placeAt(t, at);
-      if (!place) return { error: "place:no_host" };
+      if (!at) return { error: "place:no_host" };
+      if (!(await isOwnWorktree(t.worktree!.path, t.worktree!.branch, homeOf(rootOf(t))))) return { error: "place:other_folder" };
       // An AI that had this place before left its copy there, and what it did.
       const known = (copy ? [copy] : []).concat([...t.sessions].reverse().flatMap((s) => copyOf(t, s) ?? [])).filter((c) => c.hostId === at.hostId && samePlace(c.dir, at.dir));
       const last = known.find((c) => !c.gone);
-      const r = await place.push({ known: last, lostOk: !last && known.length > 0, made: (id, sure) => began({ ...at, id, ...(sure ? {} : { maybe: true }) }) });
-      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: { ...at, id: r.id } };
+      // It stays where it was made, also when the settings name another folder by now.
+      const to = last ? { hostId: last.hostId, dir: last.dir } : at;
+      const place = placeAt(t, to);
+      if (!place) return { error: "place:no_host" };
+      const r = await place.push({ known: last, lostOk: !last && known.length > 0, made: (id, sure) => began({ ...to, id, ...(sure ? {} : { maybe: true }) }) });
+      if ("error" in r && r.error === "lost" && last) markCopy(t, last, { missing: true });
+      return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: { ...to, id: r.id } };
     },
     pull: async (t, s) => {
       const at = copyOf(t, s);
@@ -395,7 +416,9 @@ export function createTaskService(deps: Deps) {
       if (at ? at.gone : !s.placeCwd) return { ok: true };
       const place = at && placeAt(t, at);
       if (!place) return { error: "place:no_host" };
+      if (!(await isOwnWorktree(t.worktree!.path, t.worktree!.branch, homeOf(rootOf(t))))) return { error: "place:other_folder" };
       const r = await place.pull(at);
+      if ("error" in r && r.error === "lost") markCopy(t, at, { missing: true });
       if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
       // Its lead merges the branch, and over there it has none to commit to.
       // The folder is this subtask's alone, so all of it belongs to the branch, also what another AI left before a handover.
@@ -472,6 +495,14 @@ export function createTaskService(deps: Deps) {
   };
   /** One is as the user wrote it, the other may be the whole path. */
   const samePlace = (a: string, b: string): boolean => a === b || path.posix.basename(a) === path.posix.basename(b);
+
+  /** Notes something about a copy in every session that worked in it. */
+  function markCopy(t: Task, c: Copy, what: Partial<Copy>): void {
+    for (const s of t.sessions) {
+      const own = copyOf(t, s);
+      if (own && (own === c || (own.hostId === c.hostId && (c.id ? own.id === c.id || (!own.id && samePlace(own.dir, c.dir)) : own.dir === c.dir)))) s.copy = { ...own, ...what };
+    }
+  }
 
   const places = new Map<string, SshPlace>();
   function placeAt(t: Task, copy: NonNullable<TaskSession["copy"]>): SshPlace | null {
@@ -574,14 +605,9 @@ export function createTaskService(deps: Deps) {
     }
     if (!existsSync(cwd)) return used.size ? { error: "folder_missing" } : { ok: true };
     // Removed is only the folder this task was given: another one may stand in its place.
-    if (!(await isOwnWorktree(cwd, t.worktree!.branch))) return { error: `not_ours|${cwd}` };
+    if (!(await isOwnWorktree(cwd, t.worktree!.branch, homeOf(rootOf(t))))) return { error: `not_ours|${cwd}` };
     const copies = new Map<string, { place: SshPlace; copy: Copy }>();
-    const putAway = (id: string | undefined, c: Copy): void => {
-      for (const s of t.sessions) {
-        const own = copyOf(t, s);
-        if (own && (own === c || (own.hostId === c.hostId && (id ? own.id === id || (!own.id && samePlace(own.dir, c.dir)) : own.dir === c.dir)))) s.copy = { ...own, gone: true };
-      }
-    };
+    const putAway = (id: string | undefined, c: Copy): void => markCopy(t, { ...c, ...(id ? { id } : {}) }, { gone: true });
     for (const copy of used.values()) {
       const place = placeAt(t, copy);
       if (!place) return { error: `place:no_host|${copy.dir}` };
@@ -597,7 +623,7 @@ export function createTaskService(deps: Deps) {
     if (status === null) return { error: "unreadable" };
     if (status.trim()) return { error: `dirty:${status.trim().split("\n").length}` };
     // Git was told not to look at them, so it says nothing of their changes either.
-    const hidden = (await gitOut(cwd, ["-c", "core.quotepath=off", "ls-files", "-v"]))?.split("\n").filter((l) => /^[a-zS] /.test(l) && existsSync(path.join(cwd, l.slice(2)))) ?? [];
+    const hidden = (await gitOut(cwd, ["ls-files", "-v", "-z"]))?.split("\0").filter((l) => /^[a-zS] /.test(l) && lstatSync(path.join(cwd, l.slice(2)), { throwIfNoEntry: false })) ?? [];
     if (hidden.length) return { error: `dirty:${hidden.length}` };
     const cleaned = await runner.cleanup(t.id, { cwd, cfg: envOf(t) });
     if ("error" in cleaned) return cleaned;
@@ -607,7 +633,7 @@ export function createTaskService(deps: Deps) {
       putAway(id, copy);
     }
     // What the clean-up command did to the folder counts too.
-    if (!(await isOwnWorktree(cwd, t.worktree!.branch))) return { error: `not_ours|${cwd}` };
+    if (!(await isOwnWorktree(cwd, t.worktree!.branch, homeOf(rootOf(t))))) return { error: `not_ours|${cwd}` };
     const gone = await removeWorktree(cwd);
     return "error" in gone ? { error: `failed|${gone.error}` } : { ok: true };
   }
@@ -731,7 +757,7 @@ export function createTaskService(deps: Deps) {
       /^sessionstart$/i.test(event)
         ? { type: "idle" }
         : status === "running"
-          ? { type: "working" }
+          ? { type: "working", ...(/prompt|^beforeagent$/i.test(event) ? {} : { during: true }) }
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };

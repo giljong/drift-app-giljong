@@ -284,6 +284,7 @@ function namedFiles(input: unknown, depth = 0): string[] {
   if (depth > 4 || !input || typeof input !== "object") return [];
   if (Array.isArray(input)) return input.slice(0, 500).flatMap((x) => namedFiles(x, depth + 1));
   return Object.entries(input as Row).flatMap(([k, v]) => {
+    if (Array.isArray(v) && /^(?:paths|files|file_?paths|targets)$/i.test(k)) return v.slice(0, 500).flatMap((x) => (typeof x === "string" ? [x] : namedFiles(x, depth + 1)));
     if (typeof v !== "string") return namedFiles(v, depth + 1);
     if (PATH_KEYS.test(k)) return [v];
     return /patch|diff/i.test(k) ? [...v.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/gm)].map((m) => m[1]!.trim()) : [];
@@ -304,6 +305,7 @@ function toolOf(call: Row, previous: AcpTool | undefined, cwd: string): AcpTool 
   const kind = clean(str(call.kind)) || previous?.kind || "other";
   // Done is done: what comes in later about it was only late.
   const status = previous && /^(completed|failed)$/.test(previous.status) && /^(pending|in_progress)$/.test(str(call.status)) ? previous.status : call.status;
+  // With ".." in it a path may lead elsewhere through a link: only the same words are the same file then.
   const full = (f: string): string => path.resolve(cwd, f);
   const said = [...paths, ...diffs].map(clean).filter(Boolean);
   const more = /^(edit|delete|move)$/.test(kind) ? namedFiles(input) : said.length ? [] : [str(raw.filePath) || str(raw.file_path) || str(raw.path)];
@@ -312,7 +314,7 @@ function toolOf(call: Row, previous: AcpTool | undefined, cwd: string): AcpTool 
     title: clean(str(call.title) || str(call.name)) || previous?.title || kind,
     status: status === "pending" || status === "in_progress" || status === "failed" || status === "completed"
       ? status : previous?.status ?? "pending",
-    paths: [...said, ...more.map(clean).filter(Boolean)].filter((f, i, all) => all.findIndex((x) => full(x) === full(f)) === i),
+    paths: [...said, ...more.map(clean).filter(Boolean)].filter((f, i, all) => all.findIndex((x) => x === f || (!/(^|[\\/])\.\.([\\/]|$)/.test(`${x}/${f}`) && full(x) === full(f))) === i),
     input,
     ...(diffs.length ? { diffs: content.filter((c) => c.type === "diff").map((c) => ({ path: clean(str(c.path)), before: str(c.oldText), after: str(c.newText) })) } : previous?.diffs ? { diffs: previous.diffs } : {}),
     output: output ? clean(output) : previous?.output,

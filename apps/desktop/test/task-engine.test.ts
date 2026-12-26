@@ -1368,6 +1368,10 @@ describe("fewer turns, fewer leftovers", () => {
     h.e.instruct(id, "Sort descending");
     await h.settle();
     h.w.tree = { ...h.w.tree, files: { "a.ts": "1" } };
+    // Said before it heard that: this is no result yet.
+    expect(await h.report(id)).toHaveProperty("error");
+    await h.endTurn(id);
+    await h.work(id);
     await h.report(id);
     expect(h.w.prompts["T1.Q1"]![0]).toContain("Sort descending");
   });
@@ -1604,6 +1608,7 @@ describe("what the third review found", () => {
     expect(h.w.closed).toContain(h.w.cards[q]);
     const late = () => h.e.callTool(old, "qa_report", { verdict: "pass", summary: "정상 ok", cases: [{ name: "main", result: "pass" }] });
     expect(await late()).toHaveProperty("error");
+    await h.endTurn(a);
     await h.work(a);
     h.w.tree.files["src/pay.ts"] = "3";
     await h.report(a);
@@ -1643,6 +1648,87 @@ describe("what the third review found", () => {
     expect(asked).toHaveLength(3);
     expect(asked.slice(0, 2).map((r) => h.e.launchFor(r.cardId))).toEqual([{ error: "stopped" }, { error: "stopped" }]);
     expect((h.e.launchFor(asked[2]!.cardId) as LaunchSpec).prompt).toContain("late window");
+  });
+
+  it("records nothing that was said before the user stopped it and told it something else", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((r) => { open = r; });
+    const h = world({ settings: { profiles: [far], defaultProfileId: "far", policy: { qa: "off" } }, deps: { ...carry, pull: async () => { await gate; return { ok: true as const }; } } });
+    const a = await h.start("far work");
+    await h.work(a);
+    const early = h.report(a);
+    await h.settle();
+    h.e.pause(a);
+    h.e.instruct(a, "다시 확인하세요");
+    await h.settle();
+    open();
+    expect(await early).toHaveProperty("error");
+    expect(h.t(a).report).toBeUndefined();
+    expect(h.w.sent.at(-1)!.text).toContain("다시 확인하세요");
+  });
+
+  it("stays stopped when a call of the stopped turn ends late", async () => {
+    const h = world();
+    const a = await h.start();
+    await h.work(a);
+    h.e.pause(a);
+    await h.settle(10_000);
+    h.e.signal(h.w.cards[a]!, { type: "working", during: true });
+    expect(h.t(a).status).toBe("paused");
+    // A new prompt is the user's own.
+    await h.sig(a, "working");
+    expect(h.t(a).status).toBe("running");
+  });
+
+  it("says again what was pasted but never entered", async () => {
+    const h = world();
+    const a = await h.start();
+    await h.work(a);
+    await h.sig(a, "idle");
+    h.e.instruct(a, "추가 지시");
+    await h.settle();
+    h.e.pause(a);
+    h.e.resume(a);
+    await h.settle();
+    expect(h.w.sent.filter((x) => x.text.includes("추가 지시"))).toHaveLength(2);
+    await h.sig(a, "working");
+    h.e.pause(a);
+    h.e.resume(a);
+    await h.settle();
+    expect(h.w.sent.filter((x) => x.text.includes("추가 지시"))).toHaveLength(2);
+  });
+
+  it("does not take a reviewer's repeated verdict for one about the next version", async () => {
+    const h = world({ settings: { policy: { qa: "always" } } });
+    h.w.diffs = code;
+    const a = await h.start("결제 로직 수정");
+    await h.work(a);
+    h.w.tree.files["src/pay.ts"] = "2";
+    await h.report(a);
+    await h.settle();
+    await h.work(`${a}.Q1`);
+    await h.pass(`${a}.Q1`);
+    h.w.tree.files["src/pay.ts"] = "3";
+    h.e.recheck(a);
+    await h.settle();
+    expect(h.t(a).qa).toHaveLength(2);
+    expect(await h.pass(`${a}.Q1`)).toHaveProperty("error");
+    expect(h.t(a).status).toBe("checking");
+  });
+
+  it("gives up only the copy that is gone", async () => {
+    const h = world({ settings: { ...onlyFar, profiles: [...onlyFar.profiles, { ...far, id: "far2", runtime: { kind: "ssh", hostId: "h2" } }] }, deps: { ...carry, push: async (_t: Task, p: { id: string }) => ({ ok: true as const, cwd: "/there", copy: { hostId: "h", dir: p.id, id: p.id } }), pull: async (_t: Task, s: { profileId?: string; copy?: { missing?: boolean } }) => (s.profileId === "far2" ? ((s.copy!.missing = true), { error: "place:lost|x" }) : { ok: true as const }) } as never });
+    const a = await h.start("far work");
+    await h.work(a);
+    await h.e.handoff(a, "far2");
+    await h.settle();
+    await h.work(a);
+    await h.e.handoff(a, "claude");
+    await h.settle();
+    expect(h.t(a).statusReason).toContain("place:lost");
+    await h.e.handoff(a, "claude");
+    await h.settle();
+    expect(h.t(a).sessions.map((s) => [s.copy?.dir, s.copy?.gone])).toEqual(expect.arrayContaining([["far", undefined], ["far2", true]]));
   });
 
   it("does not let a session go on that was opened just before the task was stopped", async () => {

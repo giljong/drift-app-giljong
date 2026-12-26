@@ -380,6 +380,11 @@ describe("세 번째 검수에서 나온 것", () => {
     await r.idle();
     expect(r.tools[0]!.paths).toEqual(["/work/a", "/etc/b", "../c"]);
   });
+  it("링크를 지나갈 수 있는 경로는 같은 파일로 합치지 않는다", async () => {
+    const r = run("경로 순서");
+    await r.idle();
+    expect(r.tools[0]!.paths).toEqual(["inside", "sub/../inside", "b", "../c"]);
+  });
   it("취소에 답하지 않는 에이전트를 끝낸다", async () => {
     const r = run("무응답", "", { cancelMs: 100 });
     await r.wait(() => r.tools.length > 0);

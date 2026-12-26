@@ -117,7 +117,8 @@ export type OpenRequest = {
 };
 
 export type SessionSignal =
-  | { type: "working" }
+  /** `during`: a turn that had begun before goes on; it does not say that a new one began. */
+  | { type: "working"; during?: boolean }
   | { type: "attention"; text?: string }
   | { type: "idle" }
   | { type: "closed" }
@@ -258,6 +259,8 @@ export function createTaskEngine(deps: EngineDeps) {
   const withdrawn = new Set<string>();
   /** When the user stopped a task: what its AI still says of that turn is no sign that it goes on. */
   const stoppedAt = new Map<string, number>();
+  /** How often the user stopped a task or told it something: a report from before that is not about it. */
+  const asks = new Map<string, number>();
   const stuck = new Set<string>();
   /** Permission prompts a CLI holds open for an answer, newest last. Gone after a restart, like the prompts. */
   const approvals = new Map<string, Approval & { cardId: string; call?: ToolCallRef; resolve: (a: ApprovalAnswer | null) => void }>();
@@ -447,7 +450,7 @@ export function createTaskEngine(deps: EngineDeps) {
         t.session = "closed";
         deps.close(s.cardId);
       } else if (s && deps.send(s.cardId, text)) {
-        carried.delete(t.id);
+        // Pasted, not sent yet: they count as given once its turn begins.
         delete s.blank;
         t.nudges = 0;
         markWorking(t);
@@ -906,7 +909,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (s.type === "working") {
       // Still on its way when the user stopped it.
-      if (t.status === "paused" && (stoppedAt.get(t.id) ?? 0) > now() - STOP_MS) return;
+      if (t.status === "paused" && (s.during || (stoppedAt.get(t.id) ?? 0) > now() - STOP_MS)) return;
+      carried.delete(t.id);
       clearTimer(`turn:${t.id}`);
       if (t.session === "working") return;
       t.session = "working";
@@ -950,6 +954,7 @@ export function createTaskEngine(deps: EngineDeps) {
     clearTimer(`turn:${t.id}`);
     if (t.session === "closed") return;
     markResting(t);
+    if (t.session === "starting" && !openings.has(t.id)) putBack(t);
     t.session = "closed";
     log(t, "session:closed");
     if (isQaRole(t.role) && !isSettled(t.status)) {
@@ -1161,7 +1166,8 @@ export function createTaskEngine(deps: EngineDeps) {
   /** The user goes on although a copy is gone: it is not asked for again. */
   function giveUp(t: Task, reason: string): void {
     if (!/^place:lost\b/.test(reason)) return;
-    for (const s of t.sessions) if (s.copy) s.copy.gone = true;
+    const gone = t.sessions.filter((s) => s.copy?.missing);
+    for (const s of gone.length ? gone : t.sessions.slice(-1)) if (s.copy) s.copy.gone = true;
   }
 
   /** Subtasks that only failed because this one did get another chance too. */
@@ -1816,8 +1822,13 @@ export function createTaskEngine(deps: EngineDeps) {
       if ("error" in r) return r;
       const lang = missedLanguage(rootOf(t).goal, r.summary);
       if (lang && sendBack(`${t.id}:${t.sessions.length}`)) return { error: `Not recorded: the user reads this. Send the same report again in ${lang}.` };
+      const more = (): boolean => t.outbox.some((m) => m.from === "user" && !m.sentAt);
+      const later = { error: "Not recorded: the user has just added something. End your turn now; it is your next message. Report when that is done too." };
+      if (more()) return later;
+      const heardSoFar = asks.get(t.id);
       const lost = await fetchBack(t);
       if (taskByToken(token) !== t || !["running", "waiting"].includes(get(t.id)?.status ?? "")) return { error: "Not recorded: the user stopped this task meanwhile. End your turn." };
+      if (asks.get(t.id) !== heardSoFar || more()) return later;
       if (lost) return { error: `Not recorded: your files could not be copied back to the user's computer (${lost.slice(0, 300)}). Try once more; if it fails again, end your turn.` };
       return acceptReport(t, r);
     }
@@ -1830,6 +1841,8 @@ export function createTaskEngine(deps: EngineDeps) {
       if (!round || round.verdict || !round.kinds.includes(kind) || root.status !== "checking") {
         return { error: "This review round is closed. End your turn." };
       }
+      // Said once more about the version before: this one it has not even been told of.
+      if (hasPending(t)) return { error: "Not recorded: the files have changed since. End your turn now; your next message says what to look at." };
       const r = parseQaReport(a, now());
       if ("error" in r) return r;
       const lang = missedLanguage(root.goal, r.summary);
@@ -2209,6 +2222,7 @@ export function createTaskEngine(deps: EngineDeps) {
       }
     }
     log(t, fromTeam ? "origin:told" : "user", fromTeam ? "" : text);
+    asks.set(t.id, (asks.get(t.id) ?? 0) + 1);
     t.addenda.push({ at: now(), text });
     if (t.addenda.length > 30) t.addenda.shift();
     delete t.autoFinish;
@@ -2278,6 +2292,9 @@ export function createTaskEngine(deps: EngineDeps) {
       const s = cur(x);
       if (s && ["working", "starting", "attention"].includes(x.session)) stopTurn(s.cardId);
       markResting(x);
+      asks.set(x.id, (asks.get(x.id) ?? 0) + 1);
+      // It was pasted, and its turn never began: it is said again.
+      if (x.session === "starting" && !openings.has(x.id)) putBack(x);
       if (live(x)) x.session = "idle";
       clearTimer(`start:${x.id}`);
       clearTimer(`turn:${x.id}`);

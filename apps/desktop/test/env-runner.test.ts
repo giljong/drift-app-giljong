@@ -238,6 +238,10 @@ describe("server", () => {
     expect(store.get("T1")!.server!.phase).toBe("on");
     writeFileSync(flag, "");
     await until(() => store.get("T1")!.server!.phase !== "on", 8000);
+    // Asked for again, it is one that answers.
+    rmSync(flag);
+    const url = ok(await runner.startServer("T1", { cwd, cfg: { dev } }));
+    expect(await fetchPort(portOf(url))).toBe("ok");
     await runner.stopServer("T1");
   });
 
@@ -348,6 +352,16 @@ describe("server", () => {
     expect(await runner.startServer("T1", { cwd, cfg: { dev: "drift-no-such-command" } })).toEqual({ error: "server_exited" });
     expect(await runner.startServer("T1", { cwd: path.join(cwd, "none"), cfg: { dev } })).toEqual({ error: "folder_missing" });
     expect(await runner.startServer("T1", { cwd, cfg: {} })).toEqual({ error: "no_command" });
+  });
+
+  it.skipIf(!posix)("ends at once also a server that left the group", async () => {
+    const { runner, cwd, script, store } = setup();
+    const dev = script("away.cjs", `const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(serve("process.env.PORT", "String(process.pid)"))}], { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000);`);
+    const pid = Number(await fetchPort(portOf(ok(await runner.startServer("T1", { cwd, cfg: { dev } })))));
+    expect(isAlive(pid)).toBe(true);
+    runner.dispose();
+    await until(() => !isAlive(pid), 2000);
+    expect(store.get("T1")!.server!.run).toBeUndefined();
   });
 
   it("ends everything at once when the app quits", async () => {
