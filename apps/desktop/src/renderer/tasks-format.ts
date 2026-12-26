@@ -291,7 +291,9 @@ export function decisionBody(d: Decision): string {
     const [first = "", ...rest] = whyText(d.text).split("\n");
     return first === d.text.split("\n")[0] ? d.text : rest.join("\n");
   }
-  return d.kind === "question" || d.kind === "origin" || d.kind === "qa" || (d.kind === "approval" && d.tool) ? d.text : "";
+  // What a check says is its own words, unless it could not run: then it is a code.
+  if (d.kind === "qa") return d.text.split("\n").map((l) => known(`task.reason.${l.trim()}`) || l).join("\n");
+  return d.kind === "question" || d.kind === "origin" || (d.kind === "approval" && d.tool) ? d.text : "";
 }
 
 export const decisionTitle = (d: Decision): string =>

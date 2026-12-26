@@ -82,7 +82,7 @@ import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountSupport, type SupportUi } from "./support-ui.js";
 import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
-import { mountProjectSwitch } from "./tasks-projects.js";
+import { mountProjectDock, mountProjectSwitch } from "./tasks-projects.js";
 import { agentName, whyText } from "./tasks-format.js";
 import { mountUpdateBar } from "./update-bar.js";
 import { createPotomonWindow } from "./potomon-float.js";
@@ -705,6 +705,7 @@ app.innerHTML = `
       ></div>
 
       <section class="main">
+        <div class="pj-dock hidden" id="project-dock"></div>
         <div class="main-stage" id="main-stage">
           <div class="editor-pane hidden" id="editor-pane"></div>
           <div class="main-split hidden" id="main-split" role="separator" aria-orientation="horizontal"></div>
@@ -3152,6 +3153,11 @@ subagentDeps = {
 
 let projectsRail: ProjectsRailController | null = null;
 let projectSwitch: ReturnType<typeof mountProjectSwitch> | null = null;
+let projectDock: ReturnType<typeof mountProjectDock> | null = null;
+function showProjects(): void {
+  projectSwitch?.render();
+  projectDock?.render();
+}
 
 // ── which project a card belongs to ─────────────────────────────────────
 // Card → project it was opened in. Folders change with every `cd`; this does not.
@@ -3168,7 +3174,8 @@ const cardOwners = ((): Record<string, string> => {
 function cardProject(c: BoardCard, depth = 0): string | null {
   const ofTask = tasksUi?.projectOfCard(c.id, c.kind === "task" ? c.taskId : undefined);
   if (ofTask) return ofTask;
-  if (cardOwners[c.id]) return cardOwners[c.id];
+  // The project it was opened in may be part of another one by now.
+  if (cardOwners[c.id]) return tasksUi?.projectOfPath(cardOwners[c.id]) ?? cardOwners[c.id];
   if ("sourceCardId" in c && c.sourceCardId && depth < 8) {
     const source = board.findCard(c.sourceCardId);
     if (source && source.id !== c.id) return cardProject(source, depth + 1);
@@ -4889,13 +4896,13 @@ tasksUi = mountTasksUi({
   },
   board,
   onProject: (dir) => {
-    projectSwitch?.render();
+    showProjects();
     if (dir) projectsRail?.setActiveCwd(dir);
     syncBoardScope();
   },
   sessions: (dir) => board.getCards().flatMap((c) => {
     if (c.kind !== "claude" && c.kind !== "terminal") return [];
-    if (cardProject(c) !== dir) return [];
+    if (dir !== null && cardProject(c) !== dir) return [];
     return [{ cardId: c.id, title: c.title, kind: c.kind, status: c.kind === "claude" ? (c.agentStatus ?? "idle") : "" }];
   }),
   openSession: (dir, kind) => {
@@ -4903,7 +4910,7 @@ tasksUi = mountTasksUi({
     else void ensureClaudeThen(() => openClaudeSession({ cwd: dir }));
   },
   onChange: () => {
-    projectSwitch?.render();
+    showProjects();
     syncBoardScope();
     board.refreshLinks();
     inboxPane?.refreshLinked();
@@ -4915,7 +4922,9 @@ tasksUi = mountTasksUi({
     ...(codexUsage?.windows ?? []).map((w) => ({ label: "Codex", left: 100 - w.usedPercent })),
   ],
 });
-projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, () => (workMode === "team" ? teamPane?.projects() : tasksUi?.projects()) ?? null);
+const projectsNow = () => (workMode === "team" ? teamPane?.projects() : tasksUi?.projects()) ?? null;
+projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, projectsNow);
+projectDock = mountProjectDock(document.getElementById("project-dock")!, projectsNow);
 window.addEventListener("keydown", (e) => {
   // ⌘⇧P / Ctrl+Shift+P: switch the project
   if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== "KeyP") return;
@@ -4971,7 +4980,7 @@ teamPane = mountTeamPane({
     tasksUi?.open(id);
   },
   onProject: () => {
-    projectSwitch?.render();
+    showProjects();
     syncBoardScope();
   },
 });
@@ -5304,7 +5313,7 @@ function setWorkMode(next: WorkMode): void {
     localStorage.setItem(MODE_KEY, next);
   } catch { /* 저장 못 해도 동작에는 영향 없음 */ }
   syncModeSwitch();
-  projectSwitch?.render();
+  showProjects();
   syncBoardScope();
   rail?.setMode(next);
   const nav = lastNavByMode.get(next) ?? (next === "personal" ? "tasks" : teamPane?.configured() || !inboxPane?.configured() ? "team" : "inbox");

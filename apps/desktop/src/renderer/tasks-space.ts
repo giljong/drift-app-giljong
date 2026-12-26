@@ -1,0 +1,161 @@
+/**
+ * The pages of a project beside its tasks: who is in session, what came out, what happened lately and what the
+ * computer has left. With no project chosen they show the same for all. Everything here is worked out from what
+ * the app already holds; no AI is asked for it.
+ */
+import type { TasksBridge } from "../../electron/preload";
+import type { ResourceView, TaskView } from "../../electron/tasks/service";
+import type { MemoryNote } from "../shared/memory.js";
+import { isFinished, isQaRole, projectOf, type Task } from "../shared/task-core.js";
+import { roundState, reviewNow } from "../shared/task-standing.js";
+import { getLocale, t } from "./i18n.js";
+import { icons } from "./icons.js";
+import type { SessionRow } from "./tasks-home.js";
+import { clockTime, esc, eventText, plain, roundStateText, shortPath, taskClock, verdictTone, versionLines, type Tone } from "./tasks-format.js";
+import { ago } from "./tasks-progress.js";
+
+export type SpaceDeps = {
+  api: TasksBridge;
+  roots: () => TaskView[];
+  family: (rootId: string) => TaskView[];
+  asTask: (x: TaskView) => Task;
+  who: (x: TaskView) => string;
+  status: (x: TaskView) => { text: string; tone: Tone; note: string };
+  live: (x: TaskView) => string;
+  /** `null`: those of every project and of none. */
+  sessions: (dir: string | null) => SessionRow[];
+  projectName: (dir: string) => string;
+  redraw: () => void;
+};
+
+const MAX_ROWS = 40;
+const AGAIN_MS = 15_000;
+
+export function mountSpace(deps: SpaceDeps) {
+  const mine = (dir: string): TaskView[] => deps.roots().filter((r) => !dir || projectOf(r) === dir);
+  const none = (s: string): string => `<p class="tv-none">${esc(s)}</p>`;
+  const sec = (title: string, n: number, html: string, side = ""): string => `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}${side}</h2>${html}</section>`;
+  const where = (r: TaskView, dir: string): string => (dir ? "" : deps.projectName(projectOf(r)));
+  const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; now?: string; side?: string; tip?: string }): string =>
+    `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? `<i class="tk-dot tk-${o.tone}"></i>` : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
+  const ul = (rows: string[]): string => `<ul class="tv-lines">${rows.join("")}</ul>`;
+  const roleName = (x: TaskView): string => (x.id === x.rootId ? t("task.team.lead") : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.id);
+
+  function sessions(dir: string): string {
+    const roots = mine(dir).filter((r) => !r.archived);
+    const all = roots.flatMap((r) => deps.family(r.id).map((x) => ({ x, r })));
+    const busy = all.filter(({ x }) => !isFinished(x.status) && x.session === "working");
+    // A page of a server that is off leads nowhere.
+    const pages = roots.filter((r) => r.preview && !(r.previewAuto && all.some(({ x }) => x.rootId === r.id && x.env?.server && x.env.server.phase !== "on")));
+    const servers = all.filter(({ x }) => x.env?.server && !["off", "stopped"].includes(x.env.server.phase));
+    const open = deps.sessions(dir || null);
+    const past = all
+      .filter(({ x }) => x.sessions.length && x.session !== "working")
+      .sort((p, q) => q.x.updatedAt - p.x.updatedAt)
+      .slice(0, MAX_ROWS);
+    const at = (x: TaskView, r: TaskView): string => (x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`);
+    return `<div class="tv-page"><div>
+      ${sec(t("space.sessions.now"), busy.length, busy.length
+        ? ul(busy.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), tone: "work", subs: [esc(where(r, dir)), esc(at(x, r)), esc(taskClock(deps.asTask(x)))], now: deps.live(x) })))
+        : none(t("space.sessions.none")))}
+      ${sec(t("space.sessions.open"), open.length, open.length
+        ? ul(open.slice(0, MAX_ROWS).map((c) => line({ data: `data-pj-do="card" data-arg="${esc(c.cardId)}"`, title: c.title, subs: [c.kind === "terminal" ? esc(t("project.terminal")) : esc(t(c.status === "running" ? "project.session.running" : c.status === "waiting" ? "project.session.waiting" : "project.session.idle"))], tone: c.kind === "terminal" ? undefined : c.status === "running" ? "work" : c.status === "waiting" ? "need" : "rest" })))
+        : none(t("space.sessions.noneOpen")))}
+      </div><div>
+      ${servers.length + pages.length ? sec(t("space.sessions.servers"), servers.length + pages.length, ul([
+        ...servers.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: x.env!.server!.url ?? t("task.env.server"), tone: x.env!.server!.phase === "on" ? "ok" : x.env!.server!.phase === "failed" ? "bad" : "work", subs: [esc(where(r, dir)), esc(r.title)] })),
+        ...pages.filter((r) => !servers.some(({ x }) => x.env!.server!.url === r.preview)).map((r) => line({ data: `data-pj-do="web" data-arg="${esc(r.id)}"`, title: r.preview!, subs: [esc(where(r, dir)), esc(r.title)] })),
+      ])) : ""}
+      ${past.length ? sec(t("space.sessions.past"), past.length, ul(past.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), subs: [esc(where(r, dir)), esc(at(x, r))], side: `<time title="${esc(clockTime(x.updatedAt))}">${esc(ago(x.updatedAt))}</time>` })))) : ""}
+      </div></div>`;
+  }
+
+  // ── results ───────────────────────────────────────────────────────────
+
+  const notes = new Map<string, { at: number; list: MemoryNote[] }>();
+  function notesOf(dir: string): MemoryNote[] {
+    const k = notes.get(dir);
+    if (!k || Date.now() - k.at > AGAIN_MS) {
+      notes.set(dir, { at: Date.now(), list: k?.list ?? [] });
+      void deps.api.memory(dir).then((list) => {
+        const same = JSON.stringify(list) === JSON.stringify(k?.list ?? []);
+        notes.set(dir, { at: Date.now(), list });
+        if (!same) deps.redraw();
+      }, () => undefined);
+    }
+    return notes.get(dir)!.list;
+  }
+
+  function results(dir: string, text: string): string {
+    const words = text.toLowerCase().trim();
+    const has = (...s: string[]): boolean => !words || s.join(" ").toLowerCase().includes(words);
+    const roots = mine(dir).sort((p, q) => (q.finishedAt ?? q.updatedAt) - (p.finishedAt ?? p.updatedAt));
+    const done = roots.filter((r) => r.report && has(r.title, r.report.summary));
+    const reviewed = roots.filter((r) => r.qa.some((k) => k.verdict && k.verdict !== "skipped") && has(r.title));
+    const seen = new Set<string>();
+    const files = roots
+      .flatMap((r) => (r.versions?.at(-1)?.files ?? []).map((f) => ({ f, r })))
+      .filter(({ f, r }) => has(f.name, r.title) && !seen.has(f.path) && seen.add(f.path));
+    const kept = dir ? notesOf(dir).filter((n) => has(n.text)) : [];
+    const review = (r: TaskView): string => {
+      const last = r.qa.filter((k) => k.verdict && k.verdict !== "skipped").at(-1)!;
+      const state = reviewNow(deps.asTask(r)) === last ? "" : roundStateText(roundState(deps.asTask(r), last));
+      return line({
+        data: `data-open="${esc(r.id)}"`, title: r.title, tone: verdictTone(last.verdict!),
+        subs: [esc(where(r, dir)), `<span class="tk-tone-${verdictTone(last.verdict!)}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${last.verdict!}`)}`)}</span>`, state ? `<span class="tk-tone-need">${esc(state)}</span>` : "", esc(versionLines(last)[0] ?? "")],
+        side: `<time title="${esc(clockTime(last.startedAt))}">${esc(ago(last.startedAt))}</time>`,
+      });
+    };
+    return `<div class="tv-page"><div>
+      ${sec(t("space.results.reports"), done.length, done.length
+        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: deps.status(r).tone, subs: [esc(where(r, dir)), esc(plain(r.report!.summary.split("\n").find((l) => l.trim()) ?? ""))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
+        : none(t("space.results.none")))}
+      </div><div>
+      ${sec(t("space.results.reviews"), reviewed.length, reviewed.length ? ul(reviewed.slice(0, MAX_ROWS).map(review)) : none(t("space.results.noReview")))}
+      ${files.length ? sec(t("space.results.outputs"), files.length, ul(files.slice(0, MAX_ROWS).map(({ f, r }) => line({ data: `data-pj-do="output" data-arg="${esc(`${r.id}|${f.path}`)}"`, title: f.name, tip: f.path, subs: [esc(where(r, dir)), esc(r.title)] })))) : ""}
+      ${dir ? sec(t("space.results.memory"), kept.length, `${kept.length ? `<ul class="pj-notes">${kept.slice(0, 12).map((n) => `<li><small>${esc(t(`task.mem.${n.kind}`))}</small> ${esc(plain(n.text))}</li>`).join("")}</ul>` : none(t("project.noNotes"))}<div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-do="memory" data-arg="">${esc(t("project.addNote"))}</button></div>`) : ""}
+      </div></div>`;
+  }
+
+  // ── lately, and the computer ──────────────────────────────────────────
+
+  /** The latest steps of all tasks here, newest first. */
+  function activity(dir: string, n = 8): string {
+    const rows = mine(dir)
+      .flatMap((r) => deps.family(r.id).flatMap((x) => x.events.slice(-n).map((e) => ({ e, x, r }))))
+      .sort((p, q) => q.e.at - p.e.at)
+      .map((k) => ({ ...k, text: eventText(k.e, k.x.report?.summary) }))
+      .filter((k) => k.text)
+      .slice(0, n);
+    return rows.length
+      ? `<ul class="tv-feed">${rows.map(({ e, x, r, text }) => `<li><button type="button" data-open="${esc(x.id)}"><time title="${esc(clockTime(e.at))}">${esc(ago(e.at))}</time><span>${esc(plain(text).slice(0, 160))}<small>${esc([where(r, dir), x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`].filter(Boolean).join(" · "))}</small></span></button></li>`).join("")}</ul>`
+      : none(t("space.activityNone"));
+  }
+
+  let machine: { at: number; view: ResourceView | null } = { at: 0, view: null };
+  function computer(): string {
+    if (Date.now() - machine.at > AGAIN_MS) {
+      machine = { ...machine, at: Date.now() };
+      void deps.api.resources().then((view) => { machine = { at: Date.now(), view }; deps.redraw(); }, () => undefined);
+    }
+    const v = machine.view;
+    if (!v) return "";
+    const gb = (mb: number): string => `${(mb / 1024).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { maximumFractionDigits: mb < 10_240 ? 1 : 0 })} GB`;
+    const use = Object.values(v.use).reduce((a, u) => ({ cpu: a.cpu + u.cpu, memMb: a.memMb + u.memMb }), { cpu: 0, memMb: 0 });
+    const m = v.machine;
+    const rows: Array<[string, string, boolean]> = [
+      [t("space.cpu"), `${Math.min(100, Math.round((m.load1 / m.cores) * 100))}%`, m.load1 > m.cores],
+      ...(m.freeMemMb === undefined ? [] : [[t("space.memory"), gb(m.freeMemMb), m.memory !== "ok"] as [string, string, boolean]]),
+      ...(m.diskFreeMb === undefined ? [] : [[t("space.disk"), gb(m.diskFreeMb), m.diskFreeMb < 5_120] as [string, string, boolean]]),
+      ...(use.memMb ? [[t("space.taskUse"), `CPU ${Math.round(use.cpu)}% · ${gb(use.memMb)}`, false] as [string, string, boolean]] : []),
+    ];
+    return `<section><h2>${esc(t("space.machine"))}</h2><dl class="tv-machine">${rows.map(([k, val, bad]) => `<dt>${esc(k)}</dt><dd${bad ? ' class="tk-tone-need"' : ""}>${esc(val)}</dd>`).join("")}</dl></section>`;
+  }
+
+  /** The project's name with what is started from it. */
+  const head = (dir: string): string => `<header class="pj-head"><div><h1>${esc(deps.projectName(dir))}</h1><small title="${esc(dir)}">${esc(shortPath(dir, 4))}</small></div>
+    <div class="pj-head-do">${([["new", icons.plus(13), "space.new"], ["session", icons.bot(13), "space.session"], ["terminal", icons.terminal(13), "space.terminal"], ["git", icons.gitBranch(13), "space.git"], ["settings", icons.settings(13), "space.settings"]] as const)
+      .map(([what, icon, label]) => `<button type="button" class="tk-btn ghost" data-pj-do="${what}" data-arg="">${icon}${esc(t(label))}</button>`).join("")}</div></header>`;
+
+  return { sessions, results, activity, computer, head };
+}

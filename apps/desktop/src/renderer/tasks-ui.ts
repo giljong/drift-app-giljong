@@ -51,7 +51,8 @@ import { mountProjectSide, type SessionRow } from "./tasks-home.js";
 import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
 import { envFacts, envHtml, placeLabel, projectEnvProblems } from "./tasks-env.js";
-import { alsoRow, folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
+import { mountSpace } from "./tasks-space.js";
+import { alsoRow, folderName, projectMark, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
 import type { Live } from "../shared/activity.js";
@@ -60,6 +61,8 @@ import { showToast } from "./toast.js";
 const FOLDER_KEY = "drift.tasks.folder";
 const WIDTH_KEY = "drift.tasks.drawerWidth";
 const PROJECT_KEY = "drift.tasks.project";
+/** Per project: the task that was open and the request being written. */
+const PLACE_KEY = "drift.tasks.places";
 const TABS = ["info", "flow", "changes", "qa"] as const;
 type Tab = (typeof TABS)[number];
 
@@ -127,7 +130,8 @@ export type TasksUiDeps = {
   onChange: () => void;
   /** The user went to another project ("" = all). */
   onProject: (dir: string) => void;
-  sessions: (dir: string) => SessionRow[];
+  /** `null`: all there are. */
+  sessions: (dir: string | null) => SessionRow[];
   openSession: (dir: string, kind: "terminal" | "session") => void;
   onOpenDrawer: () => void;
   limits: () => Array<{ label: string; left: number; reset?: string }>;
@@ -156,6 +160,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let project = "";
   /** What was open in each project. */
   const openIn = new Map<string, string | null>();
+  /** What was being written for a new task in each project. */
+  const goals = new Map<string, { text: string; files: Array<{ name: string; path: string }> }>();
   /** Folder chosen by hand while a project is selected. */
   let other: string | null = null;
   let leadPicked = false;
@@ -180,6 +186,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   try {
     folder = localStorage.getItem(FOLDER_KEY) ?? "";
     project = localStorage.getItem(PROJECT_KEY) ?? "";
+    const kept = JSON.parse(localStorage.getItem(PLACE_KEY) ?? "{}") as { open?: Record<string, string>; goals?: Record<string, string> };
+    for (const [dir, id] of Object.entries(kept.open ?? {})) if (typeof id === "string") openIn.set(dir, id);
+    for (const [dir, text] of Object.entries(kept.goals ?? {})) if (typeof text === "string") goals.set(dir, { text, files: [] });
   } catch {
     /* no storage */
   }
@@ -272,7 +281,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     goalEl.setAttribute("aria-label", t("task.new.placeholder"));
     const cwd = cwdNow();
     const f = q<HTMLButtonElement>("[data-folder]");
-    f.innerHTML = `${icons.folder(12)}<span>${esc(cwd ? shortPath(cwd) : t("task.new.autoFolder"))}</span>${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
+    f.innerHTML = `${icons.folder(12)}<span>${esc(cwd ? (allProjects().some((p) => p.dir === cwd) ? projectName(cwd) : shortPath(cwd)) : t("task.new.autoFolder"))}</span>${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
     f.title = cwd || t("task.new.autoFolderHint");
     const clip = q<HTMLButtonElement>("[data-attach]");
     clip.title = t("task.new.attach");
@@ -400,6 +409,60 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
   }
 
+  /** Where a new task goes: the projects first, as they are meant most of the time. */
+  let placePop: HTMLElement | null = null;
+  function pickPlace(anchor: HTMLElement): void {
+    if (placePop) return closePlace();
+    const now = cwdNow();
+    const list = [...allProjects()].sort((a, b) => Number(b.dir === project) - Number(a.dir === project)).slice(0, 12);
+    const pop = document.createElement("div");
+    placePop = pop;
+    pop.className = "pj-pop pj-place";
+    pop.setAttribute("role", "dialog");
+    pop.setAttribute("aria-label", t("space.pick"));
+    const row = (attr: string, icon: string, name: string, small: string, on: boolean): string => `<div class="pj-row"><button type="button" data-pj ${attr} aria-current="${on}">${icon}<span><b>${esc(name)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>${on ? icons.check(13) : ""}</button></div>`;
+    pop.innerHTML = `<div data-pj-list>${list.map((p) => row(`data-place="${esc(p.dir)}"`, projectMark(p.dir, projectName(p.dir)), projectName(p.dir), shortPath(p.dir, 3), p.dir === now)).join("")}</div>
+      ${row("data-place-other", icons.folderPlus(14), t("space.pick.other"), "", false)}${row("data-place-none", icons.plus(14), t("space.pick.none"), "", !now)}`;
+    const at = anchor.getBoundingClientRect();
+    pop.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - 340))}px`;
+    document.body.append(pop);
+    // Above the button when there is no room below it.
+    const h = pop.offsetHeight;
+    pop.style.top = `${at.bottom + 6 + h < window.innerHeight ? at.bottom + 6 : Math.max(8, at.top - h - 6)}px`;
+    const buttons = [...pop.querySelectorAll<HTMLElement>("button")];
+    (buttons.find((x) => x.getAttribute("aria-current") === "true") ?? buttons[0])?.focus();
+    pop.addEventListener("click", (e) => {
+      const el = (e.target as HTMLElement).closest<HTMLElement>("button");
+      if (!el) return;
+      closePlace();
+      if (el.matches("[data-place-other]")) return void pickFolder();
+      setFolder(el.dataset.place ?? "-");
+      renderComposer();
+      goalEl.focus();
+    });
+    pop.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closePlace();
+        q("[data-folder]").focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const i = buttons.indexOf(document.activeElement as HTMLElement);
+        buttons[(i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+      }
+    });
+    window.addEventListener("pointerdown", outsidePlace, true);
+  }
+  function outsidePlace(e: Event): void {
+    const el = e.target as Element;
+    if (!placePop?.contains(el) && !el.closest?.("[data-folder]")) closePlace();
+  }
+  function closePlace(): void {
+    window.removeEventListener("pointerdown", outsidePlace, true);
+    placePop?.remove();
+    placePop = null;
+  }
+
   let starting = false;
   async function start(takeOver = false): Promise<void> {
     const goal = goalEl.value.trim();
@@ -407,7 +470,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const cwd = cwdNow();
     starting = true;
     startEl.disabled = true;
-    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
+    const r = await api.create({ goal, ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
     starting = false;
     if ("error" in r) {
       startEl.disabled = false;
@@ -420,6 +483,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
     if (cwd && !project) setFolder(cwd);
+    goals.delete(project);
     other = null;
     leadPicked = false;
     files = [];
@@ -501,7 +565,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderComposer();
     } else if (el.matches("[data-decisions]")) showView("decisions");
     else if (el.matches("[data-memory]")) showView("memory");
-    else if (el.matches("[data-folder]")) void pickFolder();
+    else if (el.matches("[data-folder]")) pickPlace(el);
     else if (el.matches("[data-drop-origin]")) {
       origin = undefined;
       renderComposer();
@@ -1147,10 +1211,31 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (project && projectOf(tasks.get(x.rootId) ?? x) !== project) pickProject(projectOf(tasks.get(x.rootId) ?? x), true);
   }
 
+  function leavePlace(): void {
+    openIn.set(project, drawerOpen && view === "task" ? sel : null);
+    if (goalEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, files });
+    else goals.delete(project);
+    try {
+      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), goals: Object.fromEntries([...goals].filter(([, g]) => g.text).map(([dir, g]) => [dir, g.text.slice(0, 20_000)])) }));
+    } catch {
+      /* no storage */
+    }
+  }
+  window.addEventListener("pagehide", leavePlace);
+
   function pickProject(dir: string, keepOpen = false): void {
     if (dir === project) return;
-    openIn.set(project, drawerOpen && view === "task" ? sel : null);
+    leavePlace();
     if (sel && sayEl.value) drafts.set(sel, sayEl.value);
+    const left = goals.get(project);
+    // Written before the project was chosen, or for a team task: it goes along.
+    if (left && (origin || !project) && !goals.get(dir)?.text) {
+      goals.set(dir, left);
+      goals.delete(project);
+    }
+    goalEl.value = goals.get(dir)?.text ?? "";
+    files = goals.get(dir)?.files ?? [];
+    growGoal();
     project = dir;
     other = null;
     leadPicked = false;
@@ -1333,7 +1418,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     side: (dir) => side.html(dir),
     sideAction(what, arg) {
       if (what === "decisions" || what === "memory" || what === "usage") showView(what);
-      else if (what === "settings") setUp(project);
+      else if (what === "new") {
+        deps.show();
+        goalEl.focus();
+      } else if (what === "settings") setUp(project);
       else if (what === "git") deps.openGit(project);
       else if (what === "terminal" || what === "session") {
         views.show("board");
@@ -1349,6 +1437,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       }
     },
     usage: () => usageView.short(() => views.render()),
+    space: mountSpace({ api, roots, family, asTask, who: profileLabel, status: noted, live: liveOf, sessions: deps.sessions, projectName, redraw: () => views.render() }),
     live: liveOf,
     startBy: (x) => waitView(asTask(x), list_())?.how[0]?.id ?? "",
     selected: () => (drawerOpen && view === "task" ? sel : null),
@@ -1362,7 +1451,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       goalEl.setSelectionRange(goal.length, goal.length);
     },
   });
-  const side = mountProjectSide({ api, roots, family, settings: () => settings, sessions: deps.sessions, tokens: (dir) => usageView.tokensOfProject(dir), redraw: () => views.render() });
+  const side = mountProjectSide({ api, roots, family, settings: () => settings, tokens: (dir) => usageView.tokensOfProject(dir), redraw: () => views.render() });
   // Next to an open drawer the views stay readable instead of running under it.
   const fitViews = (): void => {
     const w = deps.stageHost.classList.contains("open") && !deps.stageHost.classList.contains("hidden") ? deps.stageHost.offsetWidth + 10 : 0;
@@ -1571,6 +1660,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       known.add(x.id);
     }
     owners = null;
+    if (!goalEl.value && !files.length) {
+      goalEl.value = goals.get(project)?.text ?? "";
+      growGoal();
+    }
     renderComposer();
     views.projectChanged();
     renderList();

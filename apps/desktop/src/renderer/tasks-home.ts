@@ -1,9 +1,9 @@
-/** What belongs to a project besides its tasks: git, sessions, web pages, files, notes, usage and how it runs. */
+/** What belongs to a project besides its tasks: git, notes, usage and how it runs. Sessions and results have pages of their own (tasks-space.ts). */
 import type { TasksBridge } from "../../electron/preload";
 import type { TaskView } from "../../electron/tasks/service";
 import type { GitChanges } from "../../electron/git-changes";
 import type { MemoryNote } from "../shared/memory.js";
-import { projectOf, settingsFor, type Task, type TaskSettings } from "../shared/task-core.js";
+import { isFinished, projectOf, settingsFor, type Task, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { esc, plain } from "./tasks-format.js";
@@ -15,7 +15,6 @@ export function mountProjectSide(deps: {
   roots: () => TaskView[];
   family: (rootId: string) => TaskView[];
   settings: () => TaskSettings | null;
-  sessions: (dir: string) => SessionRow[];
   tokens: (dir: string) => Promise<number | null>;
   redraw: () => void;
 }) {
@@ -47,24 +46,13 @@ export function mountProjectSide(deps: {
     const k = known.get(dir);
     const s = deps.settings();
     const roots = deps.roots().filter((r) => !r.archived && projectOf(r as Task) === dir);
-    const trees = roots.flatMap((r) => deps.family(r.id)).filter((x) => x.worktree);
-    const sessions = deps.sessions(dir);
-    const pages = roots.filter((r) => r.preview);
-    const seen = new Set<string>();
-    const files = roots
-      .flatMap((r) => (r.versions?.at(-1)?.files ?? []).map((f) => ({ f, r })))
-      .sort((p, q) => q.r.updatedAt - p.r.updatedAt)
-      .filter(({ f }) => !seen.has(f.path) && seen.add(f.path))
-      .slice(0, 6);
+    const trees = roots.flatMap((r) => deps.family(r.id)).filter((x) => x.worktree && !x.worktree.removed && (!isFinished(x.status) || x.status === "failed")).slice(0, 5);
     const e = s && settingsFor(s, dir);
     const who = e ? (e.roles.lead ?? e.defaultProfileId) : "";
     return [
       sec(t("project.git"), !k?.git ? hint("…") : k.git.repo
         ? `<p>${icons.gitBranch(12)} <b>${esc(k.git.branch ?? t("project.detached"))}</b></p>${hint(k.git.files.length ? t("project.dirty", { n: String(k.git.files.length) }) : t("project.clean"))}${trees.length ? `<ul class="tv-lines">${trees.map((x) => link("task", x.worktree!.branch, x.id, esc(`${t("task.meta.worktree")} · ${x.id}`))).join("")}</ul>` : ""}`
         : hint(t("project.noGit")), k?.git?.repo ? b("git", t("task.act.git")) : ""),
-      sec(t("project.sessions"), sessions.length ? `<ul class="tv-lines">${sessions.slice(0, 8).map((c) => link("card", c.title, c.cardId, c.kind === "terminal" ? esc(t("project.terminal")) : c.status === "running" || c.status === "waiting" ? `<span class="tk-tone-${c.status === "running" ? "work" : "need"}">${esc(t(`project.session.${c.status}`))}</span>` : esc(t("project.session.idle")))).join("")}</ul>` : hint(t("project.noSessions")), b("terminal", t("project.newTerminal"), "", icons.terminal(12)) + b("session", t("project.newSession"), "", icons.bot(12))),
-      pages.length ? sec(t("task.sec.preview"), `<ul class="tv-lines">${pages.map((r) => link("web", r.preview!, r.id, esc(r.title))).join("")}</ul>`) : "",
-      files.length ? sec(t("task.sec.outputs"), `<ul class="tv-lines">${files.map(({ f, r }) => link("output", f.name, `${r.id}|${f.path}`, esc(r.title))).join("")}</ul>`) : "",
       sec(t("task.mem.title"), k?.notes.length ? `<ul class="pj-notes">${[...k.notes].sort((p, q) => Number(q.pinned ?? false) - Number(p.pinned ?? false)).slice(0, 3).map((n) => `<li><small>${esc(t(`task.mem.${n.kind}`))}</small> ${esc(plain(n.text))}</li>`).join("")}</ul>` : hint(t("project.noNotes")), b("memory", k?.notes.length ? t("project.allNotes", { n: String(k.notes.length) }) : t("project.addNote"))),
       sec(t("task.usage"), hint(k?.tokens == null ? t("project.noUsage") : t("project.tokens", { n: compact(k.tokens) })), b("usage", t("project.usageMore"))),
       e ? sec(t("project.run"), hint([`${t("task.new.lead")} ${e.profiles.find((p) => p.id === who)?.label ?? t("task.set.autoPick")}`, `${t("task.opt.qa")} ${t(`task.opt.qa.${e.policy.qa}`)}`, `${t("task.opt.permission")} ${t(`task.opt.permission.${e.policy.permission}`)}`, s!.projects[dir]?.worktree ? t("project.byWorktree") : ""].filter(Boolean).join(" · ")), b("settings", t("project.settings"))) : "",

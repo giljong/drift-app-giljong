@@ -23,6 +23,86 @@ export type ProjectSource = {
 
 export const folderName = (dir: string): string => dir.split(/[\\/]/).filter(Boolean).pop() ?? dir;
 
+/** A project's own colour and letter: the same everywhere, worked out from where it is. */
+export function projectMark(id: string, name: string): string {
+  let h = 0;
+  for (const c of id) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return `<i class="pj-mark" style="--hue:${(h % 24) * 15}" aria-hidden="true">${esc([...name.trim()][0]?.toUpperCase() ?? "?")}</i>`;
+}
+
+const DOCK_KEY = "drift.projects.order";
+/**
+ * The projects as a row above the work, always in sight: one click goes into another one, and what waits or runs
+ * in the others shows without going there. New ones come last, so nothing moves under the pointer.
+ */
+export function mountProjectDock(host: HTMLElement, source: () => ProjectSource | null) {
+  let order: string[] = [];
+  let shown = "";
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(DOCK_KEY) ?? "[]");
+    if (Array.isArray(kept)) order = kept.filter((x): x is string => typeof x === "string");
+  } catch {
+    /* no storage */
+  }
+  host.setAttribute("role", "navigation");
+
+  function render(): void {
+    const s = source();
+    const rows = s?.rows() ?? [];
+    host.classList.toggle("hidden", !rows.length);
+    if (!s || !rows.length) return;
+    host.setAttribute("aria-label", t("space.dock"));
+    const news = rows.filter((r) => !order.includes(r.id)).map((r) => r.id);
+    if (news.length) {
+      order.push(...news);
+      try {
+        localStorage.setItem(DOCK_KEY, JSON.stringify(order.slice(-300)));
+      } catch {
+        /* no storage */
+      }
+    }
+    const now = s.current();
+    const sum = rows.reduce((a, r) => ({ need: a.need + r.need, live: a.live + r.live }), { need: 0, live: 0 });
+    const item = (id: string, name: string, tip: string, mark: string, n: { need: number; live: number }): string => {
+      const says = [n.need ? t("space.need", { name, n: String(n.need) }) : "", n.live ? t("space.live", { name, n: String(n.live) }) : ""].filter(Boolean);
+      return `<button type="button" data-dock="${esc(id)}" aria-current="${id === now}" aria-label="${esc(says.join(", ") || name)}" title="${esc([tip, ...says].join("\n"))}">${mark}<span>${esc(name)}</span>${n.need ? `<em class="is-need">${n.need}</em>` : ""}${n.live ? `<em class="is-live">${n.live}</em>` : ""}</button>`;
+    };
+    const html = `${item("", t("space.all"), t("space.allTitle"), icons.layers(13), sum)}<div class="pj-dock-list">${[...rows].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map((r) => item(r.id, r.name, r.path || r.name, projectMark(r.id, r.name), r)).join("")}</div>${s.add ? `<button type="button" data-dock-add title="${esc(t("space.add"))}" aria-label="${esc(t("space.add"))}">${icons.plus(13)}</button>` : ""}`;
+    if (html === shown) return;
+    const held = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-dock]");
+    const focus = held && host.contains(held) ? held.dataset.dock : undefined;
+    const left = host.querySelector(".pj-dock-list")?.scrollLeft ?? 0;
+    const moved = host.dataset.now !== now;
+    shown = html;
+    host.dataset.now = now;
+    host.innerHTML = html;
+    host.querySelector(".pj-dock-list")!.scrollLeft = left;
+    if (moved) host.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (focus !== undefined) host.querySelector<HTMLElement>(`[data-dock="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+  }
+  host.addEventListener("click", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("button");
+    const s = source();
+    if (!el || !s) return;
+    if (el.dataset.dock !== undefined) s.pick(el.dataset.dock);
+    else s.add?.();
+  });
+  host.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    const all = [...host.querySelectorAll<HTMLElement>("button")];
+    const i = all.indexOf(document.activeElement as HTMLElement);
+    if (i < 0) return;
+    e.preventDefault();
+    all[(i + step + all.length) % all.length]!.focus();
+  });
+  host.addEventListener("wheel", (e) => {
+    const list = host.querySelector(".pj-dock-list");
+    if (list && Math.abs(e.deltaY) > Math.abs(e.deltaX)) list.scrollLeft += e.deltaY;
+  }, { passive: true });
+  return { render };
+}
+
 export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSource | null) {
   let pop: HTMLElement | null = null;
   let find = "";

@@ -15,12 +15,22 @@ import { busyLine, familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-progress.js";
 import { getLocale } from "./i18n.js";
 
-export const VIEWS = ["home", "stages", "list", "time", "chain", "board"] as const;
+export const VIEWS = ["home", "work", "sessions", "results", "board"] as const;
 export type ViewId = (typeof VIEWS)[number];
+/** The tasks in different layouts: one place, so the project's pages stay few. */
+export const LAYOUTS = ["stages", "list", "time", "chain"] as const;
+export type LayoutId = (typeof LAYOUTS)[number];
 /** What was looked at last, per project; "" is the overview of all. */
 const KEY = "drift.tasks.views";
 const OLD_KEY = "drift.tasks.view";
-type Look = { view: ViewId; ended: boolean; hours: number };
+type Look = { view: ViewId; layout: LayoutId; ended: boolean; hours: number };
+/** Also what an earlier version kept: there every layout was a view of its own. */
+export function lookOf(raw: unknown): Look | null {
+  const l = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const layout = LAYOUTS.find((k) => k === l.view) ?? LAYOUTS.find((k) => k === l.layout);
+  const view = LAYOUTS.some((k) => k === l.view) ? "work" : VIEWS.find((k) => k === l.view);
+  return view ? { view, layout: layout ?? "stages", ended: Boolean(l.ended), hours: RANGES.includes(l.hours as number) ? (l.hours as number) : 24 } : null;
+}
 const HOUR = 3_600_000;
 const RANGES = [6, 24, 72, 168];
 
@@ -50,6 +60,7 @@ export type TaskViewsDeps = {
   sideAction: (what: string, arg: string) => void;
   /** Tokens of all projects lately, and what is left of the plans. */
   usage: () => string;
+  space: { sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; computer: () => string; head: (dir: string) => string };
   /** What its AI does right now, in one line; "" when nothing is known. */
   live: (x: TaskView) => string;
   /** The first thing that would get a held task going. */
@@ -66,6 +77,7 @@ const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : 
 
 export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   let view: ViewId = "home";
+  let layout: LayoutId = "stages";
   let active = false;
   let hours = 24;
   const filter: WorkFilter = { text: "", project: "", ended: false };
@@ -73,9 +85,9 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   const looks = new Map<string, Look>();
   const tops = new Map<string, number>();
   try {
-    for (const [dir, l] of Object.entries(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, Look>)) if (VIEWS.includes(l?.view)) looks.set(dir, { view: l.view, ended: Boolean(l.ended), hours: RANGES.includes(l.hours) ? l.hours : 24 });
-    const old = localStorage.getItem(OLD_KEY) as ViewId;
-    if (!looks.size && VIEWS.includes(old)) looks.set("", { view: old, ended: false, hours: 24 });
+    for (const [dir, l] of Object.entries(JSON.parse(localStorage.getItem(KEY) ?? "{}") as Record<string, unknown>)) { const look = lookOf(l); if (look) looks.set(dir, look); }
+    const old = lookOf({ view: localStorage.getItem(OLD_KEY) });
+    if (!looks.size && old) looks.set("", old);
   } catch {
     /* no storage */
   }
@@ -83,12 +95,13 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   function take(dir: string): void {
     const l = looks.get(dir);
     view = l?.view ?? "home";
+    layout = l?.layout ?? "stages";
     hours = l?.hours ?? 24;
     Object.assign(filter, { project: dir, ended: l?.ended ?? false, text: "" });
     shownFor = dir;
   }
   function keep(): void {
-    looks.set(shownFor, { view, ended: filter.ended, hours });
+    looks.set(shownFor, { view, layout, ended: filter.ended, hours });
     try {
       localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(looks)));
     } catch {
@@ -98,6 +111,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
 
   deps.bar.innerHTML = `
     <div class="ib-seg ib-seg-inline" role="tablist" data-tabs></div>
+    <div class="ib-seg ib-seg-inline tv-layouts" role="radiogroup" data-layouts></div>
     <div class="tv-filter" data-filter>
       <label class="tv-search">${icons.search(13)}<input type="search" data-text spellcheck="false" /></label>
       <label class="tk-check"><input type="checkbox" data-ended /><span data-ended-label></span></label>
@@ -142,6 +156,9 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const asked = new Set(asks.map((d) => d.rootId));
     const rest = list.filter((r) => !asked.has(r.id));
     const stopped = rest.filter((r) => stage(r) === "need");
+    const broke = (r: TaskView): boolean => ["failed", "blocked"].includes(speaker(r).status);
+    const stuck = stopped.filter(broke);
+    const waits = stopped.filter((r) => !broke(r));
     const paused = rest.filter((r) => r.status === "paused" && stage(r) !== "need");
     const halted = (r: TaskView): string => {
       const x = speaker(r);
@@ -157,6 +174,18 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const sec = (title: string, n: number, html: string): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}</h2>${html}</section>` : "");
     const ul = (rows: string[]): string => (rows.length ? `<ul class="tv-lines">${rows.join("")}</ul>` : "");
     const dir = deps.project();
+    const week = Date.now() - 7 * 24 * HOUR;
+    const stats = (): string => {
+      const n = (...s: Stage[]): number => list.filter((r) => s.includes(stage(r))).length;
+      const rows: Array<[string, number, Tone]> = [
+        ["need", asks.length ? new Set([...asked, ...waits.map((r) => r.id)]).size : waits.length, "need"],
+        ["live", n("working", "checking"), "work"],
+        ["stuck", list.filter((r) => broke(r) && stage(r) === "need").length, "bad"],
+        ["wait", n("waiting"), "rest"],
+        ["done", list.filter((r) => r.status === "done" && (r.finishedAt ?? 0) > week).length, "ok"],
+      ];
+      return list.length ? `<dl class="tv-stats">${rows.map(([k, v, tone]) => `<div${v ? "" : ' class="is-zero"'}><dt>${esc(t(`space.stat.${k}`))}</dt><dd class="tk-tone-${tone}">${v}</dd></div>`).join("")}</dl>` : "";
+    };
     /** Every project with what goes on there; choosing one goes into it. */
     const projects = (): string => {
       const cards = deps.projects().map((p) => {
@@ -185,19 +214,24 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       return `<li class="tv-ai"><b>${esc(p.label)}</b><small>${[p.out ? `<span class="tk-tone-need">${esc(t("ai.state.out"))}</span>` : doing ? `<span class="tk-tone-work">${esc(t("task.view.nDoing", { n: String(doing) }))}</span>` : esc(t("task.view.idle")), esc(p.use)].filter(Boolean).join(" · ")}</small></li>`;
     });
     return `<div class="tv-home"><div class="tv-main">
-        ${dir ? `<header class="pj-head"><h1>${esc(deps.projectName(dir))}</h1><small title="${esc(dir)}">${esc(shortPath(dir, 4))}</small></header>` : ""}
+        ${dir ? deps.space.head(dir) : ""}
+        ${stats()}
         ${others.length ? `<button type="button" class="pj-others" data-pj-do="decisions" data-arg="">${esc(t("project.elsewhere", { n: String(others.length) }))}<span>${esc(t("project.look"))}</span></button>` : ""}
-        <section><h2>${esc(t("task.view.asks"))}${asks.length + stopped.length ? `<em>${asks.length + stopped.length}</em>` : ""}</h2>
-          ${asks.map((d) => deps.decision(d)).join("")}
-          ${ul(stopped.map(halted))}
-          ${asks.length + stopped.length ? "" : empty(t("task.view.asksNone"))}</section>
+        <section><h2>${esc(t("task.view.asks"))}${asks.length + waits.length ? `<em>${asks.length + waits.length}</em>` : ""}</h2>
+          ${asks.slice(0, dir ? 5 : 2).map((d) => deps.decision(d)).join("")}
+          ${asks.length > (dir ? 5 : 2) ? `<button type="button" class="ghost tk-btn" data-pj-do="decisions" data-arg="">${esc(t("space.asksAll", { n: String(asks.length) }))}</button>` : ""}
+          ${ul(waits.map(halted))}
+          ${asks.length + waits.length ? "" : empty(t("task.view.asksNone"))}</section>
+        ${sec(t("space.stuck"), stuck.length, ul(stuck.map(halted)))}
         ${dir ? "" : projects()}
         ${sec(t("task.view.now"), busy.length, ul(busy.map(({ x, r }) => line(r, x.id === r.id ? r.title : `${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}`, [esc(place(r)), esc(deps.who(x)), x.id === r.id ? "" : esc(r.title), esc(deps.status(x).text)].filter(Boolean).join(" · "), `<time>${esc(taskClock(deps.asTask(x)))}</time>`, deps.status(x).tone, x.id, deps.live(x)))))}
         ${sec(t("task.view.paused"), paused.length, ul(paused.map(halted)))}
         ${sec(t("task.view.next"), next.length, ul(next.map((r) => line(r, r.title, at(r) + esc(deps.status(r).note || deps.status(r).text), quick(r), "rest"))))}
         ${sec(t("task.view.results"), 0, ul(ended.map((r) => line(r, r.title, at(r) + esc(plain(r.report?.summary.split("\n")[0] ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok"))))}
+        ${sec(t("space.activity"), 0, deps.space.activity(dir))}
       </div><aside class="tv-side">
         ${dir ? deps.side(dir) : ""}
+        ${dir ? "" : deps.space.computer()}
         ${sec(t("task.view.ais"), 0, ul(ais))}
         ${dir ? "" : deps.usage()}
       </aside></div>`;
@@ -346,15 +380,20 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   // ── drawing ─────────────────────────────────────────────────────────────
 
   function renderBar(): void {
-    b("[data-tabs]").innerHTML = VIEWS.map((v) => `<button type="button" role="tab" aria-selected="${v === view}" class="${v === view ? "on" : ""}" data-view="${v}">${esc(t(`task.view.${v}`))}</button>`).join("");
-    b("[data-filter]").classList.toggle("hidden", view === "board");
+    b("[data-tabs]").innerHTML = VIEWS.map((v) => `<button type="button" role="tab" aria-selected="${v === view}" class="${v === view ? "on" : ""}" data-view="${v}">${esc(t(`space.tab.${v}`))}</button>`).join("");
+    const forms = b("[data-layouts]");
+    forms.classList.toggle("hidden", view !== "work");
+    forms.setAttribute("aria-label", t("task.view.layout"));
+    forms.innerHTML = LAYOUTS.map((v) => `<button type="button" role="radio" aria-checked="${v === layout}" class="${v === layout ? "on" : ""}" data-layout="${v}">${esc(t(`task.view.${v}`))}</button>`).join("");
+    b("[data-filter]").classList.toggle("hidden", view === "board" || view === "sessions");
     const text = b<HTMLInputElement>("[data-text]");
-    text.placeholder = t("task.view.search");
-    text.setAttribute("aria-label", t("task.view.search"));
+    const find = t(view === "results" ? "space.find.results" : "task.view.search");
+    text.placeholder = find;
+    text.setAttribute("aria-label", find);
     b("[data-ended-label]").textContent = t("task.view.ended");
     b<HTMLInputElement>("[data-ended]").checked = filter.ended;
     // The overview always ends with the latest results.
-    b("[data-ended]").closest("label")!.classList.toggle("hidden", view === "home");
+    b("[data-ended]").closest("label")!.classList.toggle("hidden", view !== "work");
   }
 
   let queued = 0;
@@ -385,17 +424,23 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const none = !deps.project() && !deps.projects().length;
     deps.stage.innerHTML = none
       ? `<div class="tv-first"><h2>${esc(t("task.view.first"))}</h2><p>${esc(t("task.view.firstHint"))}</p>${["fix", "doc", "look"].map((k) => `<button type="button" class="ghost" data-example="${k}">${esc(t(`task.example.${k}`))}</button>`).join("")}</div>`
-      : view === "home" ? home(list) : view === "stages" ? stages(list) : view === "list" ? table(list) : view === "time" ? timeline(list) : chain(list);
+      : view === "home" ? home(list) : view === "sessions" ? deps.space.sessions(deps.project()) : view === "results" ? deps.space.results(deps.project(), filter.text) : layout === "stages" ? stages(list) : layout === "list" ? table(list) : layout === "time" ? timeline(list) : chain(list);
     deps.stage.scrollTop = top;
     if (deps.stage.firstElementChild) deps.stage.firstElementChild.scrollLeft = left;
     if (focus) deps.stage.querySelector<HTMLElement>(`[data-open="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
-    if (view === "list") fillTokens();
-    if (view === "chain") {
+    if (view === "work" && layout === "list") fillTokens();
+    if (view === "work" && layout === "chain") {
       deps.stage.querySelectorAll<HTMLElement>(".tv-chain").forEach((s) => { s.querySelector(".tv-flow")!.scrollLeft = flows.get(s.dataset.root) ?? 0; });
       drawWires();
     }
   }
 
+  function arrange(v: LayoutId): void {
+    layout = v;
+    keep();
+    draw();
+    b(`[data-layout="${v}"]`).focus();
+  }
   function show(v: ViewId): void {
     view = v;
     keep();
@@ -404,6 +449,8 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   }
 
   deps.bar.addEventListener("click", (e) => {
+    const form = (e.target as HTMLElement).closest<HTMLElement>("[data-layout]")?.dataset.layout;
+    if (form) return arrange(form as LayoutId);
     const v = (e.target as HTMLElement).closest<HTMLElement>("[data-view]")?.dataset.view;
     if (!v) return;
     show(v as ViewId);
@@ -411,6 +458,10 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   });
   deps.bar.addEventListener("keydown", (e) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (step && (e.target as HTMLElement).matches("[data-layout]")) {
+      e.preventDefault();
+      return arrange(LAYOUTS[(LAYOUTS.indexOf(layout) + step + LAYOUTS.length) % LAYOUTS.length]!);
+    }
     if (!step || !(e.target as HTMLElement).matches("[data-view]")) return;
     e.preventDefault();
     show(VIEWS[(VIEWS.indexOf(view) + step + VIEWS.length) % VIEWS.length]!);
@@ -447,7 +498,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       draw();
     } else if (d.example) deps.example(t(`task.example.${d.example}`));
   });
-  new ResizeObserver(() => { if (active && view === "chain") drawWires(); }).observe(deps.stage);
+  new ResizeObserver(() => { if (active && view === "work" && layout === "chain") drawWires(); }).observe(deps.stage);
   // Times on screen move on without any request to an AI.
   window.setInterval(() => { if (!document.hidden) render(); }, 15_000);
 

@@ -1129,7 +1129,7 @@ export function createTaskService(deps: Deps) {
       const chosen = typeof input.project === "string" && input.project ? input.project : "";
       const found = projectFor(at);
       input = { ...input, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
-    }
+    } else if (typeof input.project === "string" && input.project) input = { ...input, projectSet: true as const };
     // Somebody who has just signed in must not be told otherwise by an old answer.
     await checkSignIns(out.size ? 0 : 30_000);
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
