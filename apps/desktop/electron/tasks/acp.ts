@@ -450,13 +450,14 @@ function lineEditor(
   };
 }
 
-export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what was just typed into its line. */ name: (ids: string[]) => void } {
+export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what was just typed into its line. */ name: (ids: string[]) => void; /** Whether such a message still stands there. */ typing: () => boolean; /** Enter for that line alone, whatever is asked meanwhile. */ enter: () => void } {
   const ko = launch.locale === "ko";
   const screen = terminal();
   const exits = new Set<(info: Exit) => void>();
   const queue: Array<{ text: string; ids: string[] }> = launch.prompt?.trim() ? [{ text: launch.prompt, ids: launch.ids ?? [] }] : [];
   /** The messages in the line that is being typed. */
   let typed: string[] = [];
+  let entering = false;
   const tools = new Map<string, AcpTool>();
   /** Calls of earlier turns: news about them is late. */
   const past = new Set<string>();
@@ -644,6 +645,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     else if (!ready) held = true;
     else cancel();
   }, (keys) => {
+    if (entering) return false;
     const current = permissions.entries().next().value;
     if (!current) return false;
     if (!/^\d+[\r\n]?$/.test(keys) && !(digits && /^[\r\n]$/.test(keys))) {
@@ -760,6 +762,13 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     },
     unsent: () => (disposed || ended ? [] : [...queue.flatMap((x) => x.ids), ...typed]),
     name(ids) { typed.push(...ids); },
+    typing: () => !disposed && !ended && typed.length > 0,
+    enter() {
+      if (disposed || ended || !typed.length) return;
+      entering = true;
+      write("\r");
+      entering = false;
+    },
     write(data) { if (!disposed && !ended) write(data); },
     resize: screen.resize,
     async getCwd() { return launch.sessionCwd; },

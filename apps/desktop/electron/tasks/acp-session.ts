@@ -215,6 +215,8 @@ const sessions = new Map<string, ReturnType<typeof createAcpBackend>>();
 export const unsentOf = (cardId: string): string[] | null => sessions.get(cardId)?.unsent() ?? null;
 /** The messages in what was just typed into its line. */
 export const nameTyped = (cardId: string, ids: string[]): void => sessions.get(cardId)?.name(ids);
+export const isTyping = (cardId: string): boolean => sessions.get(cardId)?.typing() ?? false;
+export const enterTyped = (cardId: string): void => sessions.get(cardId)?.enter();
 
 export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
   // One that was replaced has nothing to say about the card any more.

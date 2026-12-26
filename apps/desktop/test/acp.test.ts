@@ -47,6 +47,20 @@ function run(prompt = "", scenario = "", extra: Partial<AcpLaunch> = {}, answer:
 }
 
 describe("ACP 세션", () => {
+  it("우리가 누르는 Enter는 넣어 둔 줄에만 쓰이고, 답하던 권한 번호를 확정하지 않는다", async () => {
+    let done: (v: null) => void = () => undefined;
+    const r = run("승인", "many", {}, () => new Promise((ok) => { done = ok; }));
+    await r.wait(() => r.permissions.length === 1);
+    r.write("\x1b[200~둘째\x1b[201~");
+    r.backend.name(["b"]);
+    r.write("1");
+    r.backend.enter();
+    expect([r.backend.typing(), r.backend.unsent()]).toEqual([false, ["b"]]);
+    r.backend.enter();
+    expect(r.states).toEqual(["working", "attention"]);
+    done(null);
+  });
+
   it("줄에 넣은 메시지 번호는 누가 Enter를 눌러도 그 줄과 함께 가고, 지운 줄에서는 사라진다", async () => {
     const r = run("첫 일", "", { ids: ["a"] });
     expect(r.backend.unsent()).toEqual(["a"]);

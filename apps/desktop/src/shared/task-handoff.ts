@@ -32,9 +32,13 @@ const list = (items: string[]): string =>
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
 const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_-]?key/i;
-/** Words with such a word in them that are none: what splits text into tokens, and what is said about a token. */
-const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|token[_-]?(?:count|limit|budget|usage|size|length|type|issuer|issued|expir(?:y|es|ed|ation)|ttl|lifetime|endpoint|ur[il]|audience|scope|version)|passwordless|secretar(?:y|ies|iat)/gi;
-export const isSecretName = (name: string): boolean => SECRET_WORD.test(name.replace(PLAIN_WORD, " "));
+/** Names with such a word in them that are none: what splits text into tokens, and what is said about a token or a password. */
+const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|passwordless|secretar(?:y|ies|iat)|(?:password|passwd|passphrase|secret|token|credential|key)s?[_-]?(?:min(?:imum)?|max(?:imum)?)?[_-]?(?:length|len|size|count|limit|budget|usage|type|name|issuer|issued|expiry|expires|expired|expiration|ttl|lifetime|age|endpoint|ur[il]|audience|scope|version|policy|rule|strength|attempt|required|enabled)s?(?![a-z])/g;
+export function isSecretName(name: string): boolean {
+  const words = name.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase();
+  // `passWord` is one word after all.
+  return SECRET_WORD.test(SECRET_WORD.test(words) ? words.replace(PLAIN_WORD, " ") : name);
+}
 const FLAG_WORD = /(?:password|passwd|pwd|passphrase|secrets?|token|credentials?|(?:api|access|secret)[_-]?key)$/i;
 /** Both start only where a name starts, and never look back into it: a long line takes no longer than its length. */
 const FIELD_RE = /(?<![\w-])([\w-]+)(\\?["']?\s*(?:=>|:=|[=:](?![=:]))\s*)/g;
@@ -44,7 +48,7 @@ const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;
 const BARE = /(?:[^\s"',;]|[,;](?=[^\s"'}\]])(?![\w-]+["']?\s*[=:]))+/y;
 const LITERAL = /^(?:v\d{1,2}|null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
 /** The next word of a sentence rather than a value: a few letters, or Korean, also after a number. */
-const SHORT_WORD = /^[A-Za-z]{1,5}[.,!?:;)}\]]*$/;
+const SHORT_WORD = /^[A-Za-z]{1,5}[.,:;)}\]]*$/;
 const KOREAN_WORD = /^\(?[A-Za-z]{0,2}\d*[\u3131-\uD79D][\u3131-\uD79D()]*[.,!?]*$/;
 /** The line up to an option starts with a program, not with a sentence. */
 const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-Za-z])[\w./~][^\s"']*(?<![\u3131-\uD79D])["']?\s(?!\s*[\u3131-\uD79D])/;
@@ -70,6 +74,8 @@ function hideValues(s: string, names: RegExp, secret: (name: string, sign: strin
 
 /** `password=x`, `"token": "x"`. `all`: output of a program, where a short word is a value too. */
 const hideFields = (s: string, all: boolean): string => hideValues(s, FIELD_RE, (name, sign, value, quoted) => {
+  // `token => token.text` is a function; `'token' => 'x'` a pair.
+  if (sign.includes("=>") && !quoted && !/^\\?["']/.test(sign)) return false;
   if (/tokens/i.test(name) && /^["']?\d{1,9}(?!\w|\.\w|[!@#$%^&*~+/=-])/.test(value)) return false;
   if (/^-*(?:old)?pwd$/i.test(name) && /^["']?(?:[/~]|[A-Za-z]:\\)/.test(value)) return false;
   // The quote ended a text that has the word in it; it does not begin a value.

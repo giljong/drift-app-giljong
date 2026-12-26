@@ -37,7 +37,7 @@ import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
-import { openAcpSession, nameTyped, programFor, unsentOf, type AcpDeps } from "./acp-session";
+import { openAcpSession, enterTyped, isTyping, nameTyped, programFor, unsentOf, type AcpDeps } from "./acp-session";
 import { cleanOutput, createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, MAX_LIST, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
@@ -332,7 +332,12 @@ export function createTaskService(deps: Deps) {
   };
 
   /** Text that was pasted into a card and is entered in a moment. */
-  const entering = new Map<string, { ids: string[]; timer: NodeJS.Timeout }>();
+  const entering = new Map<string, { ids: string[]; timer: NodeJS.Timeout; /** The user pressed Enter first. */ sent?: boolean }>();
+  /** Enter for what was pasted. In an ACP session never for the question that may be open there. */
+  const enter = (cardId: string): void => {
+    if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) enterTyped(cardId);
+    else void deps.writeToCard(cardId, "\r");
+  };
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -372,19 +377,21 @@ export function createTaskService(deps: Deps) {
       entering.set(cardId, {
         ids: [...(before?.ids ?? []), ...ids],
         timer: setTimeout(() => {
+          const sent = entering.get(cardId)?.sent;
           entering.delete(cardId);
-          deps.writeToCard(cardId, "\r");
+          if (!sent) enter(cardId);
         }, 300),
       });
       return true;
     },
-    pressEnter: (cardId) => void deps.writeToCard(cardId, "\r"),
+    pressEnter: (cardId) => enter(cardId),
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
     interrupt: (cardId) => {
       const acp = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude");
       clearTimeout(entering.get(cardId)?.timer);
       // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
-      const wiped = entering.delete(cardId);
+      const wiped = acp ? isTyping(cardId) : entering.has(cardId) && !entering.get(cardId)!.sent;
+      entering.delete(cardId);
       void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
       if (wiped) return "wiped";
     },
@@ -850,6 +857,11 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
+    // It has begun with what the user entered for us.
+    if (s.type === "working" && s.prompt && entering.get(cardId)?.sent) {
+      clearTimeout(entering.get(cardId)!.timer);
+      entering.delete(cardId);
+    }
     engine.signal(cardId, s);
   }
 
@@ -894,13 +906,11 @@ export function createTaskService(deps: Deps) {
 
   /** Keys that answer or leave a prompt in the session's own terminal. */
   const typed = (cardId: string, data: string): void => {
-    // The user was faster than our own Enter: what was pasted is on its way.
-    if (/[\r\n]$/.test(data) && !data.startsWith("\x1b[")) {
-      clearTimeout(entering.get(cardId)?.timer);
-      entering.delete(cardId);
-    }
-    // ACP says itself which question was answered (answered).
+    // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
+    // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line.
+    const pasted = entering.get(cardId);
+    if (pasted && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
     if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
