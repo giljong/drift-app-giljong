@@ -74,6 +74,8 @@ data class Block(
 
 @Serializable data class Section(val id: String, val title: String = "", val open: Boolean = true, val blocks: List<Block> = emptyList())
 
+@Serializable data class Review(val line: String = "", val act: String = "")
+
 /** What a task waits for, when that is not the user, and the tasks in its way. */
 @Serializable data class Wait(val line: String = "", val hint: String = "", val by: List<Blocker> = emptyList())
 @Serializable data class Blocker(val id: String, val title: String = "", val sub: String = "", val pill: Pill = Pill())
@@ -86,6 +88,8 @@ data class TaskDetail(
     val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
     /** How it is worked on, and what can be chosen instead. */
     val mode: String = "", val modes: List<Choice> = emptyList(),
+    /** An AI should look (again) at the result; said with the button for it. */
+    val review: Review? = null,
     val wait: Wait? = null, val live: String = "", val plan: String = "", val crew: List<Blocker> = emptyList(),
 )
 

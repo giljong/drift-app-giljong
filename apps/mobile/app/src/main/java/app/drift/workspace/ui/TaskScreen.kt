@@ -1,6 +1,17 @@
 package app.drift.workspace.ui
 
 import android.net.Uri
+import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -86,7 +97,13 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
-private fun minutes(ms: Long): String = (ms / 60_000).let { if (it >= 60) "${it / 60}:${(it % 60).toString().padStart(2, '0')}h" else "${it}m" }
+@Composable
+private fun minutes(ms: Long): String = (ms / 60_000).toInt().let { if (it >= 60) stringResource(R.string.hours_minutes, it / 60, it % 60) else stringResource(R.string.minutes, it) }
+
+/** What the bar at the top calls a place, once it is known. The latest look at a task stays, so that coming back to it shows it at once. */
+val titles = mutableStateMapOf<String, String>()
+private val seen = object : LinkedHashMap<String, TaskDetail>(16, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, TaskDetail>) = size > 12 }
+private val seenFlow = object : LinkedHashMap<String, Flow>(16, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, Flow>) = size > 4 }
 
 /** Ways to start a task that waits; they stand with the reason it waits. */
 private val STARTS = setOf("start", "worktree", "over", "first")
@@ -96,7 +113,8 @@ private val STARTS = setOf("start", "worktree", "over", "first")
 fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    var x by remember(p.pc.id, id) { mutableStateOf<TaskDetail?>(null) }
+    val place = "task/${p.pc.id}/$id"
+    var x by remember(p.pc.id, id) { mutableStateOf(seen[place]) }
     var failed by remember(p.pc.id, id) { mutableStateOf<Throwable?>(null) }
     var tries by remember { mutableIntStateOf(0) }
     val snap = p.state.snapshot
@@ -104,7 +122,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     // Loaded again whenever the computer says that this task or its decisions changed.
     val mark = snap.rows.find { it.id == root } to snap.decisions.filter { it.rootId == root }.map { it.id }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tries) {
-        if (p.state.conn == Conn.Online) try { x = p.link.task(id); failed = null } catch (e: java.io.IOException) { failed = e }
+        if (p.state.conn == Conn.Online) try { x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }; failed = null } catch (e: java.io.IOException) { failed = e }
     }
     val d = x
     if (d == null) {
@@ -135,13 +153,17 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
     val tab = chosen.takeIf { it in tabs } ?: "chat"
     var naming by remember { mutableStateOf(false) }
+    // One AI is looked at over the page it was picked on; back closes it, and the place stays.
+    var peek by rememberSaveable(p.pc.id, id) { mutableStateOf("") }
+    val look: (String) -> Unit = { if (it == id) peek = "" else peek = it }
     // Read again with everything an AI of it does: the row's `pulse` moves then. Nothing is asked for in between.
-    var flow by remember(p.pc.id, id) { mutableStateOf<Flow?>(null) }
+    var flow by remember(p.pc.id, id) { mutableStateOf(seenFlow[place]) }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries) {
         if (tab != "chat" || p.state.conn != Conn.Online) return@LaunchedEffect
         if (flow != null) delay(600)
-        try { flow = p.link.log(id) } catch (_: java.io.IOException) { }
+        try { flow = p.link.log(id).also { seenFlow[place] = it } } catch (_: java.io.IOException) { }
     }
+    val again = d.actions.find { it.id == "recheck" }.takeIf { d.review != null }
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             // Each AI at work by itself, and its own record behind it.
@@ -177,9 +199,9 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     if (w.hint.isNotEmpty()) Hint(w.hint)
                 }
             }
-            if (d.need.isNotEmpty()) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
+            if (d.need.isNotEmpty() && d.need != d.status.text) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (a in d.actions.filter { (d.wait == null || it.id !in STARTS) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }) {
+                for (a in d.actions.filter { (d.wait == null || it.id !in STARTS) && (it != again) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }) {
                     val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
                     val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
                     if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
@@ -188,10 +210,17 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             }
         }
     }
+    val reviewCard: @Composable () -> Unit = {
+        if (d.review != null && again != null) Panel {
+            Text(d.review.line, style = MaterialTheme.typography.bodyMedium)
+            FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
+        }
+    }
     val sections: @Composable (Section) -> Unit = { s ->
         Panel {
             Fold(s.title, s.open, "$id-${s.id}") {
-                Blocks(s.blocks, p.link, scope, { open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")
+                Blocks(s.blocks, p.link, scope, { if (s.id in TEAM) look(it) else open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")
+                if (s.id == "checks" && d.review != null && again != null) FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
             }
         }
     }
@@ -200,14 +229,11 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(4.dp)) {
             StaleNote(p)
             d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(d.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename)) }
-            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 PillView(d.status)
                 val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
-                Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "), lines = 1)
+                Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f), lines = 1)
+                if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 tabs.forEachIndexed { i, k -> SegmentedButton(tab == k, { chosen = k }, SegmentedButtonDefaults.itemShape(i, tabs.size), icon = {}) { Text(stringResource(when (k) { "chat" -> R.string.tab_chat; "team" -> R.string.tab_together; else -> R.string.tab_info }), maxLines = 1) } }
@@ -215,13 +241,18 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         }
         when (tab) {
             // The latest stands at the bottom, where the answer is written.
-            "chat" -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                item("now") { now() }
+            "chat" -> Box(Modifier.weight(1f).fillMaxWidth()) {
+              val at = rememberLazyListState()
+              LazyColumn(Modifier.fillMaxSize(), at, reverseLayout = true, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item("now") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { reviewCard(); now() } }
                 items(d.decisions.reversed(), { "d-${it.id}" }) { DecisionCard(p, it, openTask = null) }
                 val chat = flow?.chat
                 if (flow == null) item("loading") { if (online) Loading() }
                 else if (chat == null) items(flow!!.lines) { FlowLine(id, it) }
                 else items(chat.reversed(), { it.key }) { ChatLine(id, it) }
+              }
+              val away by remember { derivedStateOf { at.firstVisibleItemIndex > 1 } }
+              if (away) SmallFloatingActionButton({ scope.launch { at.animateScrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.to_latest)) }
             }
             else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (tab == "info") item("now") { now() }
@@ -238,19 +269,49 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 items(if (tab == "team") team else d.sections.filter { it.id !in TEAM && it.id != "activity" }, { "s-${it.id}" }) { sections(it) }
             }
         }
-        if (d.modes.isNotEmpty() && tab == "chat" && full) Row(Modifier.padding(horizontal = 12.dp)) {
+        val mode: (@Composable () -> Unit)? = if (d.modes.isEmpty() || !full) null else ({
             Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy) { run("edit", "mode" to JsonPrimitive(it)) }
-        }
-        if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("$id-say", d.say, online) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
+        })
+        if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("$id-say", d.say, online, above = mode) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
     }
     if (naming) {
         var title by rememberSaveable { mutableStateOf(d.title) }
         AlertDialog({ naming = false }, title = { Text(stringResource(R.string.rename)) }, text = { OutlinedTextField(title, { title = it.take(200) }, Modifier.fillMaxWidth()) },
             confirmButton = { TextButton({ naming = false; run("edit", "title" to JsonPrimitive(title.trim())) }, enabled = title.isNotBlank()) { Text(stringResource(R.string.save)) } }, dismissButton = { TextButton({ naming = false }) { Text(stringResource(R.string.cancel)) } })
     }
+    if (peek.isNotEmpty()) PeekSheet(p, peek, snap.rows.find { it.id == root }?.updatedAt ?: 0, { peek = "" }, look) { val to = peek; peek = ""; open("task/${p.pc.id}/$to") }
     ask?.let { a -> Confirm(a.label, a.confirm, a.label, a.tone == "danger", { ask = null }) { act(a) } }
     sharing?.let { b -> ShareDialog(b, { sharing = null }) { text, files -> run("share", "text" to JsonPrimitive(text), "files" to JsonArray(files.map(::JsonPrimitive))) } }
 }
+
+/** One AI of a task, over the page: how it stands, what it was given and handed in, and what went between it and the others. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PeekSheet(p: PcView, id: String, mark: Long, close: () -> Unit, look: (String) -> Unit, whole: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val place = "task/${p.pc.id}/$id"
+    var x by remember(id) { mutableStateOf(seen[place]) }
+    var failed by remember(id) { mutableStateOf<Throwable?>(null) }
+    LaunchedEffect(id, mark, p.state.conn) { if (p.state.conn == Conn.Online) try { x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }; failed = null } catch (e: java.io.IOException) { failed = e } }
+    ModalBottomSheet(close) {
+        val d = x
+        LazyColumn(Modifier.fillMaxWidth(), key(id) { rememberLazyListState() }, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (d == null) { item { failed?.let { Text(stringResource(errorText(it))) } ?: if (p.state.conn == Conn.Online) Loading() else Hint(stringResource(R.string.needs_connection)) }; return@LazyColumn }
+            item("head") {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(d.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { PillView(d.status); Hint(listOf(d.who, d.session).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f), lines = 1) }
+                    if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium)
+                    d.wait?.let { Text(it.line, style = MaterialTheme.typography.bodyMedium) }
+                    if ((d.need.isNotEmpty() && d.need != d.status.text) || d.decisions.isNotEmpty()) Text(d.need.ifEmpty { d.decisions.first().line }, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(whole) { Text(stringResource(R.string.open_whole)) }
+                }
+            }
+            items(d.sections.filter { it.id in PEEK }, { "k-$id-${it.id}" }) { s -> Panel { Fold(s.title, s.open, "peek-$id-${s.id}") { Blocks(s.blocks, p.link, scope, look) } } }
+        }
+    }
+}
+private val PEEK = setOf("stand", "result", "qa", "goal", "moves", "questions")
 
 /** What belongs to working together: who does what, what went between them, and the reviews. */
 private val TEAM = setOf("team", "collab", "qa")
@@ -308,19 +369,22 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
 
 /** The text stays until it has arrived. */
 @Composable
-fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, send: suspend (String, List<File>) -> Unit) {
+fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, send: suspend (String, List<File>) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(key) { mutableStateOf("") }
     var files by remember(key) { mutableStateOf(emptyList<File>()) }
     var busy by remember { mutableStateOf(false) }
+    var used by remember(key) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(8.dp)) {
+            // Matters once something is being written; until then the conversation has the room.
+            if (above != null && (used || text.isNotEmpty() || files.isNotEmpty())) Box(Modifier.padding(horizontal = 4.dp)) { above() }
             FileChips(files) { files = files - it }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (attach) AttachButton { uris: List<Uri> -> scope.attempt(c) { files = files + takeIn(c, uris) } }
-                OutlinedTextField(text, { text = it }, Modifier.weight(1f), placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = { MicButton { text = joinText(text, it) } }, maxLines = 5)
-                IconButton({ busy = true; scope.attempt(c, { busy = false }) { send(text.trim(), files); text = ""; files = emptyList() } }, enabled = online && !busy && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+                OutlinedTextField(text, { text = it }, Modifier.weight(1f).onFocusChanged { if (it.isFocused) used = true }, placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = { MicButton { text = joinText(text, it) } }, maxLines = 5)
+                IconButton({ busy = true; scope.attempt(c, { busy = false }) { send(text.trim(), files); text = ""; files = emptyList(); used = false } }, enabled = online && !busy && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
             }
         }
     }

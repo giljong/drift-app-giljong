@@ -28,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
@@ -136,10 +137,14 @@ fun CoroutineScope.attempt(c: Context, done: () -> Unit = {}, work: suspend () -
     }
 }
 
+/** The time alone today, the day with it this year, and the year only when it is another one. */
 fun clock(at: Long): String {
-    val day = DateFormat.getDateInstance(DateFormat.SHORT)
-    val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
-    return if (day.format(Date(at)) == day.format(Date())) time else "${day.format(Date(at))} $time"
+    val now = java.util.Calendar.getInstance()
+    val then = java.util.Calendar.getInstance().apply { timeInMillis = at }
+    val sameYear = now[java.util.Calendar.YEAR] == then[java.util.Calendar.YEAR]
+    if (sameYear && now[java.util.Calendar.DAY_OF_YEAR] == then[java.util.Calendar.DAY_OF_YEAR]) return DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+    val l = java.util.Locale.getDefault()
+    return java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(l, if (sameYear) "Mdjm" else "yMdjm"), l).format(Date(at))
 }
 
 @Composable
@@ -261,10 +266,17 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
         "rows" -> {
             val rows = b.itemsAs<RowItem>()
             rows.forEachIndexed { i, r ->
-                Row(Modifier.fillMaxWidth().then(if (r.open.isEmpty()) Modifier else Modifier.clickable { open(r.open) }).padding(vertical = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(r.title, style = MaterialTheme.typography.bodyMedium); if (r.sub.isNotEmpty()) Hint(r.sub, lines = 3) }
-                    if (r.side.isNotEmpty()) Hint(r.side)
+                Row(Modifier.fillMaxWidth().then(if (r.open.isEmpty()) Modifier else Modifier.clickable { open(r.open) }.heightIn(min = 48.dp)).padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    // A time beside a long text leaves neither enough room.
+                    val under = r.side.length > 5 && r.sub.isNotEmpty()
+                    Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+                        Text(r.title, style = MaterialTheme.typography.bodyMedium)
+                        if (r.sub.isNotEmpty()) Hint(r.sub, lines = 3)
+                        if (under) Hint(r.side)
+                    }
+                    if (r.side.isNotEmpty() && !under) Hint(r.side)
                     r.pill?.let { PillView(it) }
+                    if (r.open.isNotEmpty()) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.outline)
                 }
                 if (i < rows.lastIndex) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }

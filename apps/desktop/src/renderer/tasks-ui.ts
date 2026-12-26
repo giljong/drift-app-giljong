@@ -1077,7 +1077,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <i class="tk-dot tk-${shownStatus(x).tone}"></i>
         <span class="tk-member-main">
           <b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>
-          <small>${esc([isQaRole(x.role) ? "" : t(`task.role.${x.role}`), profileLabel(x), x.dependsOn.length ? t("task.meta.after", { ids: x.dependsOn.join(", ") }) : ""].filter(Boolean).join(" · "))}</small>
+          <small>${esc([isQaRole(x.role) ? "" : t(`task.role.${x.role}`), profileLabel(x), x.dependsOn.length ? t("task.meta.after", { ids: x.dependsOn.map((id) => tasks.get(id)?.title ?? id).join(", ") }) : ""].filter(Boolean).join(" · "))}</small>
           ${note(x)}
         </span>
         <span class="tk-member-side"><span class="tk-tone-${shownStatus(x).tone}">${esc(shownStatus(x).text)}</span><small>${esc(crew.ended.includes(k) && x.finishedAt ? ago(x.finishedAt) : taskClock(asTask(x)))}</small></span>

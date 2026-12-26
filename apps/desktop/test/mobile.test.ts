@@ -481,6 +481,28 @@ describe("new work and project notes from a phone", () => {
     expect(JSON.stringify(sections()[0])).toContain("Passed, but no longer valid");
   });
 
+  it("tells who should look again, what went between two AIs, and which of two folders it is", () => {
+    const base = { rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/a/demo/shop", cwd: "/a/demo/shop", profileId: "claude", agent: "claude", status: "done", session: "idle", sessions: [], dependsOn: [], scope: [], events: [], questions: [], proposals: [], handoffs: [], addenda: [], outbox: [], doneCriteria: [], activeMs: 0, createdAt: 1, updatedAt: 1, qa: [], report: { at: 5, summary: "Done", changedFiles: [], artifacts: [], checks: [], unverified: [] } };
+    const lead = { ...base, id: "T1", qaStale: true, qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", files: [], verdict: "pass", startedAt: 1, results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } } }] };
+    const part = (id: string, title: string, dependsOn: string[] = []) => ({ ...base, id, role: "implement", title, dependsOn });
+    const other = { ...base, id: "T2", rootId: "T2", projectDir: "/b/check/shop", cwd: "/b/check/shop" };
+    const s = { tasks: [lead, part("T1.1", "Rules"), part("T1.2", "Page", ["T1.1"]), other], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
+    const v = createView(() => s);
+    const d = v.detail("T1", () => "")!;
+    expect(d.review).toMatchObject({ act: "Have AI review again", line: expect.stringContaining("another AI can review") });
+    const team = JSON.stringify(d.sections.find((k) => k.id === "team"));
+    expect(team).toContain("after Rules");
+    expect(team).not.toContain("after T1.1");
+    const sub = v.detail("T1.2", () => "")!;
+    expect(sub.review).toBeNull();
+    const moves = sub.sections.find((k) => k.id === "moves")!;
+    expect(JSON.stringify(moves)).toContain("Page");
+    // The lead is the page it was opened from: no way in circles.
+    expect(JSON.stringify(moves)).not.toContain('"open":"T1"');
+    expect(sub.sections.some((k) => k.id === "goal")).toBe(false);
+    expect(v.projects(s).map((p) => p.name).sort()).toEqual(["shop · check", "shop · demo"]);
+  });
+
   it("sends reasons as words and codes, never folders or names of other computers", () => {
     const secret = ["me@box.example", "/Users/me", "/srv/x"];
     const x = { id: "T1", rootId: "T1", role: "lead", title: "One", goal: "", projectDir: "/p/a", cwd: "/p/a", profileId: "claude", agent: "claude", status: "failed", session: "none", sessions: [{ agent: "opencode", place: "opencode acp@ssh:h1", runtime: { kind: "ssh", hostId: "h1" }, startedAt: 1 }], dependsOn: [], scope: [], qa: [], questions: [], proposals: [], handoffs: [], addenda: [], doneCriteria: [], policy: {}, activeMs: 0, createdAt: 1, updatedAt: 1,

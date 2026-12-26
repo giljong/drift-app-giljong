@@ -243,7 +243,6 @@
     <string name="projects">프로젝트</string>
     <string name="switch_project">프로젝트 전환</string>
     <string name="more_n">%1$d개 더 보기</string>
-    <string name="need_elsewhere">다른 프로젝트에서 확인 필요 %1$d건</string>
     <string name="working_n">진행 %1$d</string>
     <string name="queued_n">대기 %1$d</string>
     <string name="now">지금 하는 일</string>
@@ -267,4 +266,8 @@
     <string name="tab_info">정보</string>
     <string name="save">저장</string>
     <string name="tab_together">협업</string>
+    <string name="minutes">%1$d분</string>
+    <string name="hours_minutes">%1$d시간 %2$d분</string>
+    <string name="to_latest">최신 내용으로</string>
+    <string name="open_whole">전체 화면으로 열기</string>
 </resources>

@@ -1504,6 +1504,7 @@ async function applyLocale(next: AppLocale): Promise<void> {
   setLocale(next);
   await api.setLocale(next);
   applyUiLocale();
+  renderCodexStrip();
 }
 
 const SSH_FOLDERS_KEY = "drift.sshFolders";

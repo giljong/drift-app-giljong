@@ -1,3 +1,4 @@
+import { tellApart } from "../../src/renderer/tasks-projects.js";
 import type { IpcMain } from "electron";
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
@@ -90,8 +91,12 @@ export function createMobileService(deps: MobileDeps) {
     return all.filter((x) => x.rootId === root);
   };
   /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
-  const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> =>
-    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(deps.tasks.state().settings.projects).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])])].slice(0, 60).map((p) => ({ path: p, name: deps.tasks.state().settings.projects[p]?.name || path.basename(p) }));
+  const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> => {
+    const own = deps.tasks.state().settings.projects;
+    const all = [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(own).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])])].slice(0, 60).map((dir) => ({ dir, name: own[dir]?.name || path.basename(dir) }));
+    const apart = tellApart(all);
+    return all.map((p) => ({ path: p.dir, name: apart.get(p.dir) ?? p.name }));
+  };
 
   const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
   const memoryOf = (folder: string): Reply => ({

@@ -2,6 +2,10 @@ package app.drift.workspace
 
 import android.content.Intent
 import android.net.Uri
+import app.drift.workspace.ui.titles
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.SaveableStateHolder
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -96,6 +100,8 @@ class MainActivity : FragmentActivity() {
     private var pairLink by mutableStateOf("")
     private var locked by mutableStateOf(false)
     private var leftAt = 0L
+    private lateinit var places: SaveableStateHolder
+    private val visited = mutableSetOf<String>()
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -175,6 +181,7 @@ class MainActivity : FragmentActivity() {
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Shell() {
+        places = rememberSaveableStateHolder()
         val pcs by app.pcs.collectAsStateWithLifecycle()
         val team by app.team.state.collectAsStateWithLifecycle()
         val place = stack.lastOrNull() ?: "tasks"
@@ -185,6 +192,8 @@ class MainActivity : FragmentActivity() {
         val waiting = pcs.sumOf { it.state.snapshot.decisions.size }
         val news = team.notices.count { !it.read }
         BackHandler(stack.size > 1 || place != "tasks") { if (stack.size > 1) stack.removeAt(stack.lastIndex) else go("tasks") }
+        // Coming back finds the tab, the text and the place in a list as they were; what was closed is forgotten.
+        LaunchedEffect(stack.toList()) { visited.filter { it !in stack && it !in TABS }.forEach { places.removeState(it); visited -= it }; visited += stack }
         val bar = remember { SnackbarHostState() }
         LaunchedEffect(Unit) { messages.collectLatest { bar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long) } }
         val icon: @Composable (String) -> Unit = { t ->
@@ -195,7 +204,7 @@ class MainActivity : FragmentActivity() {
         Row(Modifier.fillMaxSize()) {
             if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) }
             Scaffold(
-                topBar = { TopAppBar({ Text(title(if (split) tab else place)) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
+                topBar = { TopAppBar({ val name = titles[place].takeIf { !split }; Text(name ?: title(if (split) tab else place), style = if (name != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
                 bottomBar = { if (!wide && stack.size == 1) NavigationBar { for (t in TABS) NavigationBarItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) } },
                 snackbarHost = { SnackbarHost(bar) },
                 floatingActionButton = { if (place == "tasks" && pcs.isNotEmpty()) ExtendedFloatingActionButton({ Text(stringResource(R.string.new_task)) }, { Icon(Icons.Default.Add, stringResource(R.string.new_task)) }, { go("new") }) },
@@ -212,7 +221,7 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable
-    private fun Place(at: String, pcs: List<PcView>, selected: String, open: (String) -> Unit) = key(at) {
+    private fun Place(at: String, pcs: List<PcView>, selected: String, open: (String) -> Unit) = places.SaveableStateProvider(at) {
         val p = at.split("/")
         val pc = pcs.find { it.pc.id == p.getOrNull(1) }
         when (p[0]) {

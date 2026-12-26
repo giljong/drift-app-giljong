@@ -1,6 +1,10 @@
 package app.drift.workspace.ui
 
 import android.net.Uri
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -107,12 +111,13 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     val saved by app.saved.collectAsStateWithLifecycle()
     var only by rememberSaveable { mutableStateOf("") }
     var words by rememberSaveable { mutableStateOf("") }
+    var finding by rememberSaveable { mutableStateOf(false) }
     var archived by rememberSaveable { mutableStateOf(false) }
     var allProjects by rememberSaveable { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf("work") }
     val every = pcs.flatMap { p -> p.state.snapshot.allProjects.map { p to it } }
     val project = every.find { (p, x) -> p.pc.id == saved.settings.projectPc && x.dir == saved.settings.projectDir }
-    fun pick(x: Pair<PcView, ProjectRow>?) { words = ""; archived = false; app.settings { it.copy(projectPc = x?.first?.pc?.id.orEmpty(), projectDir = x?.second?.dir.orEmpty()) } }
+    fun pick(x: Pair<PcView, ProjectRow>?) { words = ""; finding = false; archived = false; app.settings { it.copy(projectPc = x?.first?.pc?.id.orEmpty(), projectDir = x?.second?.dir.orEmpty()) } }
     val shown = if (project != null) listOf(project.first) else pcs.filter { only.isEmpty() || it.pc.id == only }.ifEmpty { pcs }
     val mine = shown.flatMap { p -> p.state.snapshot.rows.filter { project == null || it.folder == project.second.dir }.map { p to it } }.sortedByDescending { it.second.updatedAt }
     val rows = mine.filter { it.second.matches(words) }
@@ -130,7 +135,12 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     BackHandler(project != null && selected == "tasks") { pick(null) }
     LazyColumn(Modifier.fillMaxSize(), at, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("project") { ProjectBar(every, project, pcs.size > 1, open, ::pick) }
-        item("page") { Pages(page) { page = it } }
+        item("page") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Pages(page) { page = it } }
+                if (page == "work" && mine.size > 6) IconButton({ finding = !finding; if (!finding) words = "" }) { Icon(if (finding) Icons.Default.Clear else Icons.Default.Search, stringResource(if (finding) R.string.clear else R.string.search_tasks)) }
+            }
+        }
         if (page != "work") {
             for (p in shown) {
                 if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
@@ -145,10 +155,10 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
             }
         }
         for (p in shown) if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
-        // Worth its place only once there is something to look through.
-        if (mine.size > 6) item("search") {
-            OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth(), placeholder = { Text(stringResource(R.string.search_tasks)) }, singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (words.isNotEmpty()) IconButton({ words = "" }) { Icon(Icons.Default.Clear, stringResource(R.string.clear)) } })
+        if (finding) item("search") {
+            val here = remember { FocusRequester() }
+            LaunchedEffect(Unit) { if (words.isEmpty()) here.requestFocus() }
+            OutlinedTextField(words, { words = it }, Modifier.fillMaxWidth().focusRequester(here), placeholder = { Text(stringResource(R.string.search_tasks)) }, singleLine = true, leadingIcon = { Icon(Icons.Default.Search, null) })
         }
         if (mine.isEmpty()) item("empty") { Hint(stringResource(R.string.no_tasks), Modifier.padding(vertical = 24.dp)) }
         else if (rows.isEmpty()) item("nothing") { Hint(stringResource(R.string.no_match), Modifier.padding(vertical = 24.dp)) }
@@ -227,15 +237,12 @@ private fun ProjectBar(every: List<Pair<PcView, ProjectRow>>, now: Pair<PcView, 
                     trailingIcon = if (r.need > 0) ({ PillView(Pill(r.need.toString(), "need")) }) else if (r.working > 0) ({ PillView(Pill(r.working.toString(), "work")) }) else null)
             }
         }
-        if (now != null) Hint(listOf(if (withPc) now.first.pc.name else "", now.second.path).filter { it.isNotEmpty() }.joinToString(" · "))
-        if (now != null) {
+        // What waits in other projects stands on their chips and on the tab below.
+        if (now != null) Row(verticalAlignment = Alignment.CenterVertically) {
             val (p, x) = now
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton({ open("notes/${p.pc.id}/${Uri.encode(x.dir)}") }) { Text(stringResource(R.string.notes)) }
-                FilledTonalButton({ open("usage/${p.pc.id}/${Uri.encode(x.dir)}") }) { Text(stringResource(R.string.usage)) }
-            }
-            val away = every.sumOf { it.second.need } - x.need
-            if (away > 0) TextButton({ open("decisions") }) { Text(stringResource(R.string.need_elsewhere, away), color = toneColor("need")) }
+            Hint(listOf(if (withPc) p.pc.name else "", x.path).filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f), lines = 1)
+            TextButton({ open("notes/${p.pc.id}/${Uri.encode(x.dir)}") }) { Text(stringResource(R.string.notes)) }
+            TextButton({ open("usage/${p.pc.id}/${Uri.encode(x.dir)}") }) { Text(stringResource(R.string.usage)) }
         }
     }
     if (choosing) ModalBottomSheet({ choosing = false }) {
@@ -335,11 +342,19 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
         if (d.risks.isNotEmpty()) Text(d.risks, color = toneColor("bad"), style = MaterialTheme.typography.bodySmall)
         for (f in d.facts) Column { Hint(f.getOrElse(0) { "" }); Text(f.getOrElse(1) { "" }, style = MaterialTheme.typography.bodySmall) }
         if (d.consent.isNotEmpty()) Text(d.consent, color = toneColor("need"), style = MaterialTheme.typography.bodySmall)
+        // Answers that need a word of explanation are read before they are picked.
+        val told = d.options.any { it.detail.isNotEmpty() }
+        if (told) for (o in d.options) OutlinedCard({ answer(o.id) }, Modifier.fillMaxWidth(), enabled = may, border = BorderStroke(1.dp, if (o.recommended) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+            Column(Modifier.padding(14.dp, 10.dp), Arrangement.spacedBy(2.dp)) {
+                Text(if (o.recommended) stringResource(R.string.recommended, o.label) else o.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = if (o.tone == "danger") MaterialTheme.colorScheme.error else Color.Unspecified)
+                if (o.detail.isNotEmpty()) Hint(o.detail)
+            }
+        }
         if (d.write.isNotEmpty()) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth(), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val main = d.options.find { it.tone == "primary" } ?: d.options.find { it.recommended }
-            for (o in d.options) {
-                val text = @Composable { Text(o.label + if (o.recommended) " ★" else "") }
+            if (!told) for (o in d.options) {
+                val text = @Composable { Text(o.label + if (o.recommended && d.options.size > 1) " ★" else "") }
                 val m = if (o.recommended) stringResource(R.string.recommended, o.label).let { s -> Modifier.semantics { contentDescription = s } } else Modifier
                 if (o === main) Button({ answer(o.id) }, m, enabled = may) { text() }
                 else if (o.tone == "danger") OutlinedButton({ answer(o.id) }, m, enabled = may) { Text(o.label, color = if (may) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
@@ -347,7 +362,6 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
             }
             if (words.isNotBlank() && d.kind != "approval") Button({ answer(null) }, enabled = may) { Text(stringResource(R.string.send)) }
         }
-        for (o in d.options) if (o.detail.isNotEmpty()) Hint("${o.label}: ${o.detail}")
         if (d.note.isNotEmpty()) Hint(d.note)
         if (p.state.conn != Conn.Online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level == "view") Hint(stringResource(R.string.err_level))
     }

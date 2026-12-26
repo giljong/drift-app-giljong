@@ -93,7 +93,7 @@ fun Markdown(text: String) {
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             for (p in parts) when (p) {
-                is Md.Heading -> Text(inline(p.text, accent), style = if (p.level <= 2) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 4.dp))
+                is Md.Heading -> Text(inline(p.text, accent), style = if (p.level == 1) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
                 is Md.Item -> Row(Modifier.padding(start = (p.depth.coerceAtMost(4) * 14).dp), Arrangement.spacedBy(8.dp)) { Text(p.mark, style = MaterialTheme.typography.bodyMedium); Text(inline(p.text, accent), style = MaterialTheme.typography.bodyMedium) }
                 is Md.CodeBlock -> CodeText(p.text)
                 is Md.Para -> Text(inline(p.text, accent), style = MaterialTheme.typography.bodyMedium)

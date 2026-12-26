@@ -107,6 +107,16 @@ export function stepsText(items: readonly FlowItem[]): string {
   return [...n].map(([k, c]) => `${t(`task.tool.${k}`)} ${c}`).join(" · ");
 }
 
+/** Parts given out one after another, as one. */
+export function movesTogether(list: readonly Move[]): Array<{ move: Move; more?: Move[] }> {
+  return list.reduce<Array<{ move: Move; more?: Move[] }>>((all, m) => {
+    const p = all.at(-1);
+    if (p && m.kind === "delegate" && p.move.kind === "delegate" && m.from === p.move.from) (p.more ??= []).push(m);
+    else all.push({ move: m });
+    return all;
+  }, []);
+}
+
 /** A row of the conversation: several parts given out at once are told together. */
 export function movesText(i: { move: Move; more?: Move[] }, nameOf: (id: string) => string): { title: string; body: string; tone: string } {
   if (!i.more?.length) return moveText(i.move, nameOf);

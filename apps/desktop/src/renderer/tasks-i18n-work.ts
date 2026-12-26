@@ -168,7 +168,7 @@ export const workEn: Record<string, string> = {
   "task.review.onlyEarlier": "Only the earlier result was reviewed",
   "task.review.fail": "Defects found",
   "task.review.user.now": "Needed now",
-  "task.review.user.some": "Recommended: {n} points AI could not check",
+  "task.review.user.some": "Recommended: open points AI could not check ({n})",
   "task.review.user.no": "Not needed",
   "task.review.next.stalePass": "Files changed after the AI review passed, so the pass does not cover the current files. You need not look through the changes yourself: another AI can review them again.",
   "task.review.next.staleSkip": "This task was not reviewed by AI, and files changed after it ended. You need not look through the changes yourself: another AI can review them.",
