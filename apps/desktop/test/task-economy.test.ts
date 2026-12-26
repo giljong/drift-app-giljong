@@ -157,6 +157,18 @@ describe("reviews", () => {
   });
 });
 
+it("runs the checks of a repository within the folder, as the review does", async () => {
+  vi.useFakeTimers();
+  const calls: string[] = [];
+  const h = world({ deps: { topOf: async () => "/p", verify: async (cwd) => { calls.push(cwd); return cwd === "/p/lib" ? { status: "passed", summary: "npm test" } : { status: "skipped", summary: "" }; }, changedFiles: async () => ["lib/a.js"] } });
+  h.w.tree = { git: false, head: "", files: {}, repos: { lib: { git: true, head: "h", files: {} } } };
+  const id = await h.start();
+  await h.work(id);
+  expect(await h.call(id, "project_checks", {})).toMatchObject({ text: expect.stringContaining("passed") });
+  expect(calls).toEqual(["/p/lib"]);
+  vi.useRealTimers();
+});
+
 describe("the project's checks", () => {
   let dir = "";
   const git = (...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "pipe" }).toString();

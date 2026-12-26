@@ -1978,6 +1978,16 @@ export function createTaskEngine(deps: EngineDeps) {
     return true;
   }
 
+  /** What the gate would run now: the checks of each repository that changed, or those of the folder. */
+  async function checksOf(t: Task): Promise<LocalVerify> {
+    const snap = await look(t);
+    const base = t.baseline ?? snap;
+    const { files } = await mineOf(t, base, snap);
+    const changes = files.length ? (await deps.changeDetails(t.projectDir, base, files)).map((c) => inRepo(snap, c)) : [];
+    const r = await verifyAll(t, snap, changes, false);
+    return r.status === "skipped" ? deps.verify(t.projectDir) : r;
+  }
+
   /** The project's checks a lead asked for, while they run. */
   const checking = new Map<string, Promise<LocalVerify>>();
   /** Something is different from when the task began; unsure counts as no. */
@@ -2299,7 +2309,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (t.mode === "chat") return { error: "This is a conversation: run them yourself if they are wanted." };
       let run = checking.get(t.id);
       if (!run) {
-        run = deps.verify(t.projectDir).catch((err): LocalVerify => ({ status: "error", summary: err instanceof Error ? err.message : String(err) }));
+        run = checksOf(t).catch((err): LocalVerify => ({ status: "error", summary: err instanceof Error ? err.message : String(err) }));
         checking.set(t.id, run);
         void run.then(() => checking.delete(t.id));
       }
