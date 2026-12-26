@@ -15,7 +15,7 @@
 import type { IpcMain } from "electron";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { localShellEnv } from "@drift/host-local";
@@ -259,7 +259,13 @@ export async function contentId(root: string, dir = root): Promise<string | null
     const [index, objects] = [await at("index"), await at("objects")];
     const env = { GIT_INDEX_FILE: path.join(tmp, "index"), GIT_OBJECT_DIRECTORY: path.join(tmp, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
     await mkdir(env.GIT_OBJECT_DIRECTORY);
-    if (existsSync(index)) await copyFile(index, env.GIT_INDEX_FILE);
+    if (existsSync(index)) {
+      // Git distrusts entries as young as its index. A copy that looks younger would hide an edit of the same second.
+      const { mtimeMs } = await stat(index);
+      await copyFile(index, env.GIT_INDEX_FILE);
+      const second = Math.floor(mtimeMs / 1000);
+      await utimes(env.GIT_INDEX_FILE, second, second);
+    }
     await git(["add", "-A", "."], env);
     if (/^160000 /m.test(await git(["ls-files", "-s"], env))) return null;
     const tree = await git(["write-tree"], env);

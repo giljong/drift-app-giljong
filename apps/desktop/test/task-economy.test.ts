@@ -212,6 +212,16 @@ describe("the project's checks", () => {
     expect(bad.runs()).toBe(4);
   });
 
+  it("tells an edit of the same second and size", async () => {
+    for (let i = 0; i < 8; i++) {
+      writeFileSync(path.join(dir, "a.js"), `${i}\n`);
+      git("add", "-A");
+      const one = await contentId(dir);
+      writeFileSync(path.join(dir, "a.js"), `${i + 1}\n`);
+      expect(await contentId(dir)).not.toBe(one);
+    }
+  });
+
   it("names the files without touching the repository, and does not vouch for repositories within", async () => {
     writeFileSync(path.join(dir, "new.js"), "1\n");
     const before = [git("status", "--porcelain"), git("count-objects")];

@@ -16,6 +16,7 @@ const PROCESS_TESTS = [
   "test/place-edges.test.ts",
   "test/place-recovery.test.ts",
   "test/task-git-tree.test.ts",
+  "test/task-economy.test.ts",
   "test/verify-runner.test.ts",
 ];
 
