@@ -85,7 +85,7 @@ describe("who works, and how often", () => {
   });
   it("tells work from waiting, and does not guess what was not recorded", () => {
     const x = task({ status: "waiting", startedAt: 100, activeMs: 40, spent: { queued: 20, running: 50, delegated: 30 }, statusAt: 180 });
-    expect(timesOf(x, 200)).toEqual({ worked: 40, whole: 100, parts: { given: 30, user: 20, queue: 20, checking: 0, rested: 0 } });
+    expect(timesOf(x, 200)).toEqual({ worked: 40, whole: 100, parts: { given: 30, user: 20, limit: 0, queue: 20, checking: 0, rested: 0 } });
     expect(timesOf(task({ startedAt: 100, finishedAt: 150, activeMs: 10, status: "done" }), 900)).toEqual({ worked: 10, whole: 50 });
   });
 });

@@ -46,7 +46,7 @@ const TASK_DELEGATE: ToolDef = {
             title: str(),
             goal: str("Self-contained; the AI sees nothing else"),
             done_criteria: strs(),
-            role: { type: "string", enum: ["implement", "research", "review"] },
+            role: { type: "string", enum: ["implement", "research", "review"], description: "review: of something that was there before. Your own result is reviewed by Drift after task_report" },
             scope: strs("Files/folders it may change. Overlapping scopes run one after another."),
             materials: strs("Paths to read first"),
             depends_on: strs("Keys or task ids that must finish first"),
@@ -105,6 +105,11 @@ const DOC_VIEW: ToolDef = {
   description: "Picture of a page of a PDF, HTML, Word or PowerPoint file. Word and PowerPoint are shown simplified: contents and order are right, exact layout is not.",
   inputSchema: obj({ path: str(), page: { type: "number" } }, ["path"]),
 };
+const PROJECT_CHECKS: ToolDef = {
+  name: "project_checks",
+  description: "Run the project's own checks (types, tests, lint) as Drift does after your report, and get the result. Files that passed are not checked twice.",
+  inputSchema: obj({}),
+};
 const TASK_PROPOSE: ToolDef = {
   name: "task_propose",
   description: "Suggest separate work for later. The user decides; do not start it.",
@@ -161,12 +166,12 @@ const WEB_TOOLS: ToolDef[] = [
 ];
 
 /** Every tool a session can be given. */
-export const TOOL_NAMES: ReadonlySet<string> = new Set([TASK_DELEGATE, TASK_REPORT, TASK_ASK, TASK_MESSAGE, TASK_PROPOSE, TASK_GET, MEMORY_SAVE, QA_REPORT, DEV_SERVER, DOC_READ, DOC_MAKE, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
+export const TOOL_NAMES: ReadonlySet<string> = new Set([TASK_DELEGATE, TASK_REPORT, TASK_ASK, TASK_MESSAGE, TASK_PROPOSE, TASK_GET, MEMORY_SAVE, PROJECT_CHECKS, QA_REPORT, DEV_SERVER, DOC_READ, DOC_MAKE, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
 
 /** Those of the roles that only look. */
 export const REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set([QA_REPORT, TASK_ASK, TASK_GET, DEV_SERVER, DOC_READ, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
 
-export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean; server?: boolean }): ToolDef[] {
+export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolean; memory?: boolean; server?: boolean; checks?: boolean }): ToolDef[] {
   const { delegation } = o;
   const server = o.server ? [DEV_SERVER] : [];
   if (role === "qa-ui") return [QA_REPORT, TASK_ASK, TASK_GET, ...server, ...WEB_TOOLS];
@@ -174,7 +179,8 @@ export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolea
   if (isQaRole(role)) return [QA_REPORT, TASK_ASK, TASK_GET, ...server];
   const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET, ...(o.memory ? [MEMORY_SAVE] : []), ...(o.docs ? [DOC_READ, DOC_MAKE, DOC_VIEW] : []), ...server];
   if (role !== "lead") return [...base, TASK_MESSAGE];
-  return delegation ? [TASK_DELEGATE, ...base, TASK_MESSAGE] : base;
+  const lead = [...base, ...(o.checks ? [PROJECT_CHECKS] : [])];
+  return delegation ? [TASK_DELEGATE, ...lead, TASK_MESSAGE] : lead;
 }
 
 export type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };

@@ -34,7 +34,10 @@ import {
   MAX_TEAM_ASK,
   tooLong,
   decideStarts,
+  againText,
   defectsText,
+  followUps,
+  REVIEW_AGAIN,
   fingerprintOf,
   isFinished,
   isQaRole,
@@ -86,6 +89,7 @@ import {
   envOwner,
   homeOf,
   projectOf,
+  normGoal,
   placeOf,
   settingsFor,
   placeWorks,
@@ -93,6 +97,7 @@ import {
 } from "../../src/shared/task-core";
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
+import { spentOn } from "../../src/shared/task-standing";
 import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
@@ -189,7 +194,7 @@ export type EngineDeps = {
   testedFiles: (cwd: string, files: string[]) => Promise<string[]>;
   /** Those git keeps track of. */
   trackedOf?: (cwd: string, files: string[]) => Promise<string[]>;
-  verify: (cwd: string) => Promise<LocalVerify>;
+  verify: (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
   /** The folder is a git repository's own root, so a task can get a worktree of it. */
   canSplit?: (dir: string) => Promise<boolean>;
   addWorktree: (repo: string, branch: string) => Promise<{ path: string } | { error: string }>;
@@ -245,6 +250,10 @@ const MAX_TRANSIENT = 2;
 const MAX_FINISHED_ROOTS = 200;
 /** How often a computer that was short of something is looked at again, while work waits for it. */
 const SHORT_CHECK_MS = 15_000;
+/** A tool call waits this long for the project's checks. */
+const CHECKS_WAIT_MS = 240_000;
+/** Suggestions kept with a task. */
+const MAX_PROPOSALS = 30;
 
 /** Git names folders without links in their path; what a task was given may have one. */
 const realDir = (dir: string): string => {
@@ -259,6 +268,10 @@ function realAt(p: string): string | null {
   return at === null ? null : path.join(at, path.basename(p));
 }
 /** The whole list of files was kept here before, half a megabyte per round. */
+/** How many lines changed; undefined when one of the files is not known line by line. */
+const linesOf = (changes: FileChange[], files: number): number | undefined =>
+  changes.length === files && files > 0 && changes.every((c) => c.added && c.removed) ? changes.reduce((n, c) => n + c.added!.length + c.removed!.length, 0) : undefined;
+
 const hashOf = (fingerprint: string): string => (/^[0-9a-f]{64}$/.test(fingerprint) ? fingerprint : createHash("sha256").update(fingerprint).digest("hex"));
 
 /** Time in each state, from a history that is still complete. */
@@ -417,7 +430,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!canMove(t.status, to)) return false;
     const from = t.status;
     if (from !== to) {
-      if (t.spent && t.statusAt) t.spent[from] = (t.spent[from] ?? 0) + Math.max(0, now() - t.statusAt);
+      const on = spentOn(t);
+      if (t.spent && t.statusAt) t.spent[on] = (t.spent[on] ?? 0) + Math.max(0, now() - t.statusAt);
       t.statusAt = now();
     }
     t.status = to;
@@ -1677,7 +1691,7 @@ export function createTaskEngine(deps: EngineDeps) {
       code = snap.git || files.some((f) => repoOf(snap, f));
       if (stale()) return;
       // Free of tokens, so it runs whenever code changed — even with QA off.
-      if (code || work === "dev") verify = await verifyAll(root, snap, changes);
+      if (code || work === "dev") verify = await verifyAll(root, snap, changes, force === "recheck");
       if (stale()) return;
       // Only looked up when the answer decides.
       const ask = { policy: root.policy.qa, changes, verify: verify.status, goal, work, code };
@@ -1697,6 +1711,7 @@ export function createTaskEngine(deps: EngineDeps) {
     let kinds = plan.kinds;
     let carried: QaKind[] = [];
     let roundFiles = files;
+    let sinceLast = changes;
     if (recheck && root.policy.qa !== "off") {
       const before = root.reviewed;
       roundFiles =
@@ -1707,6 +1722,7 @@ export function createTaskEngine(deps: EngineDeps) {
       roundFiles = [...new Set([...roundFiles, ...late])];
       const since = before ? [...(await deps.changeDetails(root.projectDir, before, roundFiles.filter((f) => !late.includes(f)))).map((c) => inRepo(snap, c)), ...changes.filter((c) => late.includes(c.path))] : changes;
       if (stale()) return;
+      sinceLast = since;
       ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work, work === "dev" || code));
       // Tests nobody ran prove nothing, in this round as in the first.
       if (!kinds.includes("func") && planQa({ policy: root.policy.qa, goal, work, code, changes: since, verify: verify.status }).reason === "testsNotRun") kinds = ["func", ...kinds];
@@ -1715,6 +1731,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     // The user wants somebody to look, whatever the rules make of the change.
     else if (force === "recheck" && !kinds.length) kinds = [work === "dev" ? "func" : "doc"];
+    const inRound = new Set(roundFiles);
+    const lines = linesOf(sinceLast.filter((c) => inRound.has(c.path)), roundFiles.length);
     const round: QaRound = {
       n: root.qa.length + 1,
       kinds,
@@ -1724,6 +1742,7 @@ export function createTaskEngine(deps: EngineDeps) {
       target: versionsOf(snap, files),
       ...(left.length ? { left } : {}),
       ...(plan.risks.length ? { risks: plan.risks } : {}),
+      ...(lines === undefined ? {} : { lines }),
       verify,
       results: Object.fromEntries(carried.flatMap((k) => (prev?.results[k] ? [[k, prev.results[k]!]] : []))),
       startedAt: now(),
@@ -1816,12 +1835,12 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** The project's own checks, in each repository that changed. */
-  async function verifyAll(root: Task, snap: TreeSnapshot, changes: FileChange[]): Promise<LocalVerify> {
+  async function verifyAll(root: Task, snap: TreeSnapshot, changes: FileChange[], fresh: boolean): Promise<LocalVerify> {
     const places = [...new Set(changes.map((c) => repoOf(snap, c.path)))].filter((r) => needsChecks(changes.filter((c) => repoOf(snap, c.path) === r)));
     if (!places.length) return { status: "skipped", summary: "" };
     const top = places.some(Boolean) ? ((await deps.topOf?.(root.projectDir)) ?? root.projectDir) : root.projectDir;
     const all: Array<LocalVerify & { repo: string }> = [];
-    for (const r of places.slice(0, 4)) all.push({ repo: r, ...(await deps.verify(r ? joined(top, r) : root.projectDir)) });
+    for (const r of places.slice(0, 4)) all.push({ repo: r, ...(await deps.verify(r ? joined(top, r) : root.projectDir, { fresh })) });
     if (all.length === 1) return { status: all[0]!.status, summary: all[0]!.summary, ...(all[0]!.detail ? { detail: all[0]!.detail } : {}) };
     // One place that could not be checked is not vouched for by the others.
     const worst = (["failed", "error", "skipped", "passed"] as const).find((s) => all.some((v) => v.status === s))!;
@@ -1873,9 +1892,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (old) evidence.delete(old.id);
     if (old && cur(old)?.sessionId && again(old)) {
       old.report = undefined;
-      delete old.finishedAt;
-      old.status = "running";
-      old.statusReason = undefined;
+      move(old, "running");
       post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind], root.addenda.filter((a) => a.at > (prev?.startedAt ?? 0)).map((a) => a.text)));
       return;
     }
@@ -1890,6 +1907,7 @@ export function createTaskEngine(deps: EngineDeps) {
       doneCriteria: root.doneCriteria,
       addenda: root.addenda.slice(-TOLD_ADDENDA).map((a) => a.text),
       risks: round.risks,
+      lines: round.lines,
       report: root.report!,
       files: round.files,
       target: round.target,
@@ -1909,9 +1927,8 @@ export function createTaskEngine(deps: EngineDeps) {
         assign(old, pick.profile);
         logPick(old, pick);
       }
-      Object.assign(old, { goal, status: "queued", statusReason: undefined, report: undefined, nudges: 0, policy: root.policy });
-      delete old.finishedAt;
-      log(old, "status:queued");
+      move(old, "queued");
+      Object.assign(old, { goal, report: undefined, nudges: 0, policy: root.policy });
       if (pick.none && !fits) reviewerFailed(old, "no_auto_profile");
       return;
     }
@@ -1961,6 +1978,18 @@ export function createTaskEngine(deps: EngineDeps) {
     return true;
   }
 
+  /** The project's checks a lead asked for, while they run. */
+  const checking = new Map<string, Promise<LocalVerify>>();
+  /** Something is different from when the task began; unsure counts as no. */
+  async function hasChanged(t: Task): Promise<boolean> {
+    if (!t.baseline) return false;
+    try {
+      return (await mineOf(t, t.baseline, await look(t))).files.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
   const evidence = new Map<string, string[]>();
   const evidenceOf = (t: Task): string[] => evidence.get(t.id) ?? [];
 
@@ -2006,6 +2035,7 @@ export function createTaskEngine(deps: EngineDeps) {
     log(root, `qa:${verdict}`, round.verify?.status === "failed" || round.verify?.status === "error" ? round.verify.status : "");
     void tick();
     if (verdict === "pass") {
+      suggest(root, round);
       finish(root);
       settledRoot(root);
       return;
@@ -2024,6 +2054,17 @@ export function createTaskEngine(deps: EngineDeps) {
       move(root, "waiting", "qa_limit", "decision");
     } else {
       sendDefects(root, round);
+    }
+  }
+
+  /** What a passed review leaves to do is offered as work of its own instead of making this one longer. */
+  function suggest(root: Task, round: QaRound): void {
+    const known = new Set(root.proposals.map((p) => normGoal(p.title)));
+    for (const f of followUps(round)) {
+      if (root.proposals.length >= MAX_PROPOSALS) return;
+      if (known.has(normGoal(f.title))) continue;
+      known.add(normGoal(f.title));
+      root.proposals.push({ id: deps.newId(), ...f, at: now() });
     }
   }
 
@@ -2096,6 +2137,11 @@ export function createTaskEngine(deps: EngineDeps) {
       if (bad) return { error: `Unknown profile "${bad.profileId}". Use one of: ${open.map((p) => p.id).join(", ")}` };
       const other = parsed.items.find((i) => !i.profileId && i.agent && !open.some((p) => p.agent === i.agent));
       if (other) return { error: `The user has not allowed "${other.agent}" for work that Drift hands out. Leave the agent out, or use one of: ${[...new Set(open.map((p) => p.agent))].join(", ")}` };
+      if (parsed.items.some((i) => i.role === "review") && t.policy.qa !== "off" && !sentBack.has(`review:${t.id}:${saidAt(t)}`) && (await hasChanged(t))) {
+        if (taskByToken(token) !== t || t.status !== "running") return { error: "The user stopped this task meanwhile. End your turn." };
+        sendBack(`review:${t.id}:${saidAt(t)}`);
+        return { error: "Nothing was created. This task has changed files, and Drift has the whole result reviewed independently after your task_report; a review now would be paid for twice. Finish and report. Only if the user named who shall review, or it is about something else than your own changes, send the same call once more." };
+      }
       const ids = new Map<string, string>();
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
@@ -2241,9 +2287,28 @@ export function createTaskEngine(deps: EngineDeps) {
         : `[Drift] Message from ${t.id} "${t.title}":`;
       const foot = ask ? `\n\nReply with task_message to:"${t.id}".` : "";
       // The lead asking a finished subtask for more reopens it (its context is still there).
+      const again = p.role === "review" && t.role === "lead" && (isFinished(p.status) || p.status === "blocked");
+      const looks = again ? p.events.filter((e) => e.type === "reported" && e.at > saidAt(rootOf(t))).length : 0;
       if (isFinished(p.status) || p.status === "blocked") reopen(p);
-      post(p, t.id, ask ? "question" : "answer", `${head}\n${text}${foot}`);
-      return { text: ask ? "Sent. End your turn; the reply arrives as a message." : "Sent." };
+      post(p, t.id, ask ? "question" : "answer", `${head}\n${text}${again ? `\n\n${REVIEW_AGAIN}` : ""}${foot}`);
+      return { text: `${ask ? "Sent. End your turn; the reply arrives as a message." : "Sent."}${againText(p.id, looks)}` };
+    }
+
+    if (name === "project_checks") {
+      if (t.role !== "lead") return { error: "Only the lead runs the project's checks." };
+      if (t.mode === "chat") return { error: "This is a conversation: run them yourself if they are wanted." };
+      let run = checking.get(t.id);
+      if (!run) {
+        run = deps.verify(t.projectDir).catch((err): LocalVerify => ({ status: "error", summary: err instanceof Error ? err.message : String(err) }));
+        checking.set(t.id, run);
+        void run.then(() => checking.delete(t.id));
+      }
+      // Some CLIs give up on a tool that is silent for long.
+      const r = await Promise.race([run, new Promise<null>((done) => setTimer(`checks:${t.id}`, CHECKS_WAIT_MS, () => done(null)))]);
+      if (!r) return { text: "Still running. Call project_checks again to wait for the result." };
+      clearTimer(`checks:${t.id}`);
+      if (r.status === "skipped") return { text: "Drift knows no checks for this project. Run what fits yourself." };
+      return { text: `${r.status}: ${r.summary}${r.detail ? `\n${r.detail}` : ""}${r.status === "passed" ? "\nDrift takes this over as long as the files stay as they are." : ""}` };
     }
 
     if (name === "memory_save") {
@@ -2261,7 +2326,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const title = cleanText(a.title, 120);
       if (!title) return { error: "title is required" };
       const root = rootOf(t);
-      if (root.proposals.length >= 10) return { error: "Enough proposals for this task." };
+      if (root.proposals.filter((p) => !p.taken).length >= 10) return { error: "Enough proposals for this task." };
       root.proposals.push({ id: deps.newId(), title, reason: cleanText(a.reason, 600), at: now() });
       log(root, "proposal", title);
       return { text: "Noted for the user. Do not work on it." };
@@ -2646,9 +2711,7 @@ export function createTaskEngine(deps: EngineDeps) {
     gates.set(root.id, (gates.get(root.id) ?? 0) + 1);
     for (const q of family(root.id).filter((x) => isQaRole(x.role) && !isSettled(x.status))) {
       putAway(q);
-      q.status = "cancelled";
-      q.finishedAt = now();
-      log(q, "status:cancelled");
+      move(q, "cancelled");
     }
     const round = root.qa.at(-1);
     if (round && !round.verdict) {

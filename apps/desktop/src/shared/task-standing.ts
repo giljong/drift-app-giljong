@@ -154,23 +154,26 @@ export type Times = {
   /** From the first start until it ended, or now. */
   whole: number;
   /** Known only when every state was recorded from the beginning. */
-  parts?: { given: number; user: number; queue: number; checking: number; rested: number };
+  parts?: { given: number; user: number; limit: number; queue: number; checking: number; rested: number };
 };
-const NONE = { given: 0, user: 0, queue: 0, checking: 0, rested: 0 };
+const NONE = { given: 0, user: 0, limit: 0, queue: 0, checking: 0, rested: 0 };
 const WHERE: Partial<Record<TaskStatus, keyof typeof NONE>> = { delegated: "given", waiting: "user", blocked: "user", paused: "user", queued: "queue", checking: "checking", done: "rested", failed: "rested", cancelled: "rested" };
 
-export function timesOf(x: Pick<Task, "activeMs" | "workingSince" | "startedAt" | "createdAt" | "finishedAt" | "spent" | "statusAt" | "status">, now: number): Times {
+/** Waiting for an account to be free again is nobody's decision that is missing. */
+export const spentOn = (x: Pick<Task, "status"> & Partial<Pick<Task, "waitingFor">>): TaskStatus | "limit" => (x.status === "waiting" && x.waitingFor === "limit" ? "limit" : x.status);
+
+export function timesOf(x: Pick<Task, "activeMs" | "workingSince" | "startedAt" | "createdAt" | "finishedAt" | "spent" | "statusAt" | "status"> & Partial<Pick<Task, "waitingFor">>, now: number): Times {
   const worked = x.activeMs + (x.workingSince ? Math.max(0, now - x.workingSince) : 0);
   const end = x.finishedAt ?? now;
   const whole = x.startedAt === undefined ? 0 : Math.max(0, end - x.startedAt);
   if (!x.spent || !x.statusAt) return { worked, whole };
   const parts = { ...NONE };
-  const add = (s: TaskStatus, ms: number): void => {
-    const k = WHERE[s];
+  const add = (s: TaskStatus | "limit", ms: number): void => {
+    const k = s === "limit" ? s : WHERE[s];
     if (k) parts[k] += Math.max(0, ms);
   };
-  for (const [s, ms] of Object.entries(x.spent)) add(s as TaskStatus, ms);
+  for (const [s, ms] of Object.entries(x.spent)) add(s as TaskStatus | "limit", ms);
   // After the end nothing more is spent on it.
-  if (x.finishedAt === undefined) add(x.status, now - x.statusAt);
+  if (x.finishedAt === undefined) add(spentOn(x), now - x.statusAt);
   return { worked, whole, parts };
 }

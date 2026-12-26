@@ -314,6 +314,8 @@ export type QaRound = {
   reason: string;
   files: string[];
   risks?: RiskArea[];
+  /** Lines this round is about, when all of them are known. */
+  lines?: number;
   verify?: LocalVerify;
   results: Partial<Record<QaKind, QaReport>>;
   verdict?: QaVerdict | "skipped";
@@ -519,8 +521,8 @@ export type Task = {
   events: TaskEvent[];
   /** Time an AI was actually working (session state `working`). */
   activeMs: number;
-  /** Time spent in each state so far; the current one counts from `statusAt`. Missing: not known. */
-  spent?: Partial<Record<TaskStatus, number>>;
+  /** Time spent in each state so far; the current one counts from `statusAt`. Missing: not known. `limit`: waiting for an account, not for a decision. */
+  spent?: Partial<Record<TaskStatus | "limit", number>>;
   statusAt?: number;
   workingSince?: number;
   /** Root only: tree at the start, to tell this task's changes from older ones. */
@@ -660,7 +662,7 @@ export type DelegateItem = {
   workspace: "shared" | "worktree";
 };
 
-const normGoal = (s: string): string => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
+export const normGoal = (s: string): string => s.toLowerCase().replace(/[\s\p{P}]+/gu, "");
 
 /**
  * Check a lead's delegation as a whole: all subtasks or none, so a half-created
@@ -865,10 +867,17 @@ export function roundDefects(round: Pick<QaRound, "results">): Array<QaDefect & 
   );
 }
 
-/** The fix changed nothing about the defects: another round would only repeat it. */
+/** Those that keep the work from being done. A reviewer that insists on a fail over low ones alone means them. */
+export function blockingDefects(round: Pick<QaRound, "results">): ReturnType<typeof roundDefects> {
+  const all = roundDefects(round);
+  const heavy = all.filter((d) => d.severity !== "low");
+  return heavy.length ? heavy : all;
+}
+
+/** The fix changed nothing about the defects: another round would only repeat it. Remarks may differ. */
 export function sameDefects(a: QaRound, b: QaRound): boolean {
   const key = (r: QaRound) =>
-    roundDefects(r)
+    blockingDefects(r)
       .map((d) => normGoal(d.title))
       .sort()
       .join("|");
@@ -1289,6 +1298,10 @@ export function languageRule(userText: string): string {
   return lang ? `Write ${what} in ${lang}: the user reads them.` : `Write ${what} in the language the user wrote the goal in.`;
 }
 
+/** What a reviewer may hold work up for; the same for Drift's own and for one the lead asked. */
+const SEVERITY_RULE =
+  "Tell what blocks from what can follow. high and medium block: what was asked does not work, data or work is lost, something secret or not allowed gets out, or something that worked before is broken. low is everything real that can be done later, also what was already so before this change.";
+
 const COMMON_RULES = [
   "A command may have to wait for the user's permission, and that costs more time than anything else. Write files with your file tools, never through the shell; run checks as short single commands, and put test code in a file instead of on the command line.",
   "Stay inside this goal. Found something unrelated worth doing? Call task_propose; do not do it.",
@@ -1348,7 +1361,7 @@ function leadRules(t: Task, ctx: BriefContext): string {
     ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
     ...(ctx.remote ? REMOTE_RULES : []),
     ...delegation,
-    `Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it.${work === "dev" ? " Do run the project's own quick checks, unless the user said not to." : " Do read your result once through as its reader."}`,
+    `Do not start separate QA sessions, review subtasks or subagents for your own work, and no other AI from the shell: after your report Drift has it reviewed independently when the change needs it, also when the user asked for an independent review.${work === "dev" ? ` While you work run only the tests you need. ${ctx.remote ? "" : " When finished, call project_checks once instead of running the whole suite yourself: Drift takes that result over and does not run it again."}` : " Do read your result once through as its reader."}`,
     `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
     CONSENT_RULE,
     "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
@@ -1404,6 +1417,7 @@ ${bullets([
     ? [`You work in your own git worktree on branch ${t.worktree.branch}. Commit your result there; do not merge.`]
     : []),
   ...(ctx.kind && ctx.kind !== "dev" ? DOC_RULES : []),
+  ...(t.role === "review" ? [`${SEVERITY_RULE} Give each finding its severity, blocking ones first.`] : []),
   "Unclear and you cannot decide safely? task_ask (to:\"lead\" or to:\"user\"), then end your turn.",
   CONSENT_RULE,
   "Finish with task_report: a short summary the lead can use without reading your session, changed files, checks you ran.",
@@ -1419,6 +1433,7 @@ export type QaBriefInput = {
   /** What the user asked for after the start. */
   addenda?: string[];
   risks?: RiskArea[];
+  lines?: number;
   report: TaskReport;
   files: string[];
   target?: Version[];
@@ -1445,6 +1460,13 @@ const RISK_WORDS: Record<RiskArea, string> = {
 const versionText = (v: Version[] | undefined): string =>
   v?.length ? section("Version to check (changes may be committed already: compare with git, a clean working tree is not \"no change\")", v.map((x) => `${x.repo || "."}: ${x.branch || "detached"} at ${x.head.slice(0, 12) || "no commit"}${x.dirty ? `, ${x.dirty} uncommitted files` : ""}`)) : "";
 
+/** A look as deep as the change: said only when everything about it is known and nothing in it is risky. */
+const SMALL_LINES = 40;
+const sizeText = (q: Pick<QaBriefInput, "lines" | "files" | "risks" | "verify">): string =>
+  q.lines !== undefined && q.lines <= SMALL_LINES && q.files.length <= 5 && !q.risks?.length && q.verify?.status !== "failed" && q.verify?.status !== "error"
+    ? `\n\nThis is a small change: ${q.lines} changed lines, nothing risky recognised. Start from the difference and execute the few cases that can tell whether it is right; go further only if something looks wrong.`
+    : "";
+
 export function qaBrief(id: string, q: QaBriefInput): string {
   const ui = q.kind === "ui";
   const doc = q.kind === "doc";
@@ -1458,7 +1480,7 @@ ${q.report.summary}${section("Delivered", q.artifacts ?? [])}${versionText(q.tar
     q.verify && q.verify.status !== "skipped"
       ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
       : ""
-  }${q.risks?.length ? `\n\nThis change touches: ${q.risks.map((r) => RISK_WORDS[r]).join(", ")}. Look there first.` : ""}
+  }${q.risks?.length ? `\n\nThis change touches: ${q.risks.map((r) => RISK_WORDS[r]).join(", ")}. Look there first.` : ""}${doc ? "" : sizeText(q)}
 
 ## Your job
 ${bullets(
@@ -1489,7 +1511,7 @@ ${bullets([
   `Another reviewer may be running at the same time. If you start a server use port ${q.port}, use your own test data, and stop what you started.`,
   "Finish with qa_report: verdict pass / fail / unverified / error, the cases you executed with evidence, and for each defect steps, expected, actual, evidence and likely cause.",
   "pass needs executed cases. Could not test something: list it in unverified. Tooling broke: verdict error.",
-  "Tell what blocks from what can follow. high and medium block: what was asked does not work, data or work is lost, something secret or not allowed gets out, or something that worked before is broken. low is everything real that can be done later, also what was already so before this change. Low ones alone pass; style opinions and wishes are no defects.",
+  `${SEVERITY_RULE} Low ones alone pass; style opinions and wishes are no defects.`,
   "Stay with what was asked and what this change can affect. The rest of the product is not under review.",
   languageRule(q.goal),
 ])}`;
@@ -1525,18 +1547,38 @@ export function combinedReport(children: Task[], now: number): TaskReport {
 }
 
 export function defectsText(round: QaRound): string {
-  const items = roundDefects(round)
+  const all = blockingDefects(round);
+  const later = roundDefects(round).filter((d) => !all.includes(d) && !all.some((x) => x.title === d.title && x.kind === d.kind));
+  const items = all
     .map(
       (d, i) =>
         `${i + 1}. [${d.kind === "ui" ? "screen" : d.kind === "doc" ? "content" : "functional"}, ${d.severity}] ${d.title}\n   Steps: ${d.steps || "-"}\n   Expected: ${d.expected || "-"}\n   Actual: ${d.actual || "-"}${d.evidence ? `\n   Evidence: ${d.evidence}` : ""}${d.cause ? `\n   Likely cause: ${d.cause}` : ""}`
     )
     .join("\n");
-  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}\n\nFix them, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the result.`;
+  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}${later.length ? `\n\nNot blocking, kept by Drift as suggestions for the user. Leave them, unless one of them is part of a fix above:\n${bullets(later.map((d) => d.title))}` : ""}\n\nFix ${later.length ? "the numbered ones" : "them"}, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the result.`;
+}
+
+const NARROW_RULE = "Do not widen the review: something new that lies elsewhere is low, unless data is lost or something secret gets out.";
+
+/** Goes with the lead's words when it asks a reviewer to look again. */
+export const REVIEW_AGAIN = `Look only at your blocking findings and at what their fix can affect. ${NARROW_RULE}`;
+
+/** What the lead is told when it has asked the same reviewer `n` times since the user last spoke. */
+export function againText(id: string, n: number): string {
+  if (n < 2) return "";
+  return ` This is look ${n + 1} of ${id} at the same work. Go on only for what blocks; the rest goes into task_propose. If every look finds another case of the same kind, one more case will not end it: change the approach, or write the limit into your report.`;
 }
 
 export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined, addenda: string[] = []): string {
   const defects = (prev?.defects ?? []).map((d) => d.title);
-  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${versionText(round.target)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect; what you passed before and this change cannot reach stays passed. Do not widen the review: something new that lies elsewhere is low, unless data is lost or something secret gets out. Then call qa_report with the full verdict.`;
+  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${versionText(round.target)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect; what you passed before and this change cannot reach stays passed. ${NARROW_RULE} List earlier low defects again only if they are still there. Then call qa_report with the full verdict.`;
+}
+
+/** Low defects of a review that passed, as suggestions nobody has to dig out of the report. */
+export function followUps(round: Pick<QaRound, "results">): Array<Pick<TaskProposal, "title" | "reason">> {
+  return roundDefects(round)
+    .filter((d) => d.severity === "low")
+    .map((d) => ({ title: d.title.slice(0, 120), reason: [d.steps, d.expected && `→ ${d.expected}`, d.actual && `≠ ${d.actual}`].filter(Boolean).join("\n").slice(0, 600) }));
 }
 
 export const NUDGE_TEXT =

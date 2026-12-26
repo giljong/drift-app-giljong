@@ -15,7 +15,8 @@
 import type { IpcMain } from "electron";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { localShellEnv } from "@drift/host-local";
 import {
@@ -238,7 +239,42 @@ async function runCommands(
 }
 
 /** The project's checks for one folder, for callers in the main process. */
-export type ProjectChecks = (cwd: string) => Promise<LocalVerify>;
+/** `fresh`: run them, whatever is known already. */
+export type ProjectChecks = (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
+
+/** How long a passed run speaks for the same files: what lies outside of them changes, too. */
+const REUSE_MS = 30 * 60_000;
+
+/**
+ * Name of everything git would commit of a folder right now, the same before and after a commit. Built in an index
+ * and an object store of its own: nothing is written into the repository. Null: it cannot be told (no git, or
+ * repositories within it, whose files are not part of it).
+ */
+export async function contentId(root: string, dir = root): Promise<string | null> {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "drift-tree-"));
+  const git = (args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> =>
+    new Promise((resolve, reject) => execFile("git", ["-C", root, ...args], { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 20_000, env: { ...process.env, ...env } }, (err, out) => (err ? reject(err) : resolve(String(out).trim()))));
+  try {
+    const at = async (what: string): Promise<string> => path.resolve(root, await git(["rev-parse", "--git-path", what]));
+    const [index, objects] = [await at("index"), await at("objects")];
+    const env = { GIT_INDEX_FILE: path.join(tmp, "index"), GIT_OBJECT_DIRECTORY: path.join(tmp, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+    await mkdir(env.GIT_OBJECT_DIRECTORY);
+    if (existsSync(index)) await copyFile(index, env.GIT_INDEX_FILE);
+    await git(["add", "-A", "."], env);
+    if (/^160000 /m.test(await git(["ls-files", "-s"], env))) return null;
+    const tree = await git(["write-tree"], env);
+    // Git leaves these out, but the checks read them.
+    const beside = await Promise.all([...new Set([root, dir])].map(async (d) => {
+      const names = [...(await readdir(d)).filter((f) => f.startsWith(".env")).sort(), "node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.yarn-state.yml"];
+      return JSON.stringify(await fingerprint(d, names), names);
+    }));
+    return [tree, ...beside].join("\n");
+  } catch {
+    return null;
+  } finally {
+    await rm(tmp, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
 
 export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runChecks: ProjectChecks } {
   const configFile = () => path.join(deps.dataDir(), "verify-config.json");
@@ -452,21 +488,32 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runCh
     }
   );
 
+  /** Checks that passed: folder and commands → the files they passed on. */
+  const passed = new Map<string, { id: string; at: number; result: LocalVerify }>();
+
   return {
     // Same commands, config and per-repo queue as the card's verify gate.
-    async runChecks(cwd) {
+    async runChecks(cwd, o = {}) {
       const root = (await resolveGitRoot(cwd)) || null;
       const view = await configView(cwd);
       if (!view.effective.length) return { status: "skipped", summary: "" };
       const dir = view.configured !== null ? (root ?? cwd) : (await detectedCommandsFor(cwd, root)).dir;
       return enqueue(keyFor(root || cwd), async () => {
         try {
+          const key = JSON.stringify([keyFor(dir), view.effective]);
+          const id = root ? await contentId(root, dir) : null;
+          const known = passed.get(key);
+          if (!o.fresh && id && known?.id === id && Date.now() - known.at < REUSE_MS) return { ...known.result };
           const { results, failed } = await runCommands(view.effective, dir);
-          return {
+          const result: LocalVerify = {
             status: failed ? "failed" : "passed",
             summary: buildVerifySummary(results),
             ...(failed ? { detail: extractErrorSummary(failed.output) } : {}),
           };
+          // Files that were changed meanwhile were not all checked. A failure is always looked at again.
+          if (!failed && id && (await contentId(root!, dir)) === id) passed.set(key, { id, at: Date.now(), result });
+          else passed.delete(key);
+          return result;
         } catch (err) {
           return { status: "error", summary: err instanceof Error ? err.message : String(err) };
         }

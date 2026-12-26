@@ -277,7 +277,7 @@ export function timeRows(x: Task, now: number): Array<[string, string]> {
   const s = timesOf(x, now);
   const p = s.parts;
   const rows: Array<[string, number]> = [
-    ["worked", s.worked], ["given", p?.given ?? 0], ["checking", p?.checking ?? 0], ["user", p?.user ?? 0], ["queue", p?.queue ?? 0], ["rested", p?.rested ?? 0],
+    ["worked", s.worked], ["given", p?.given ?? 0], ["checking", p?.checking ?? 0], ["user", p?.user ?? 0], ["limit", p?.limit ?? 0], ["queue", p?.queue ?? 0], ["rested", p?.rested ?? 0],
     [x.finishedAt === undefined ? "sofar" : "whole", s.whole],
   ];
   return rows.filter(([k, ms]) => ms >= 1000 && (k !== "queue" || ms >= 60_000)).map(([k, ms]) => [t(`task.time.${k}`), elapsed(ms)]);

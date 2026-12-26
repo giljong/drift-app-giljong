@@ -117,7 +117,7 @@ type Deps = {
   writeToCard: (cardId: string, data: string) => boolean;
   /** End a card's terminal with everything that runs in it. */
   closeCard: (cardId: string) => void;
-  verify: (cwd: string) => Promise<LocalVerify>;
+  verify: (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
   agentInstalled: (agent: TaskAgent) => boolean;
   /** Environment of the user's terminal, without what a surrounding AI session left in it. */
@@ -462,8 +462,8 @@ export function createTaskService(deps: Deps) {
     testedFiles,
     trackedOf,
     // Kept with the task: what a check printed may hold what it was given.
-    verify: async (cwd) => {
-      const r = await deps.verify(cwd);
+    verify: async (cwd, o) => {
+      const r = await deps.verify(cwd, o);
       return { ...r, summary: cleanOutput(r.summary), ...(r.detail ? { detail: cleanOutput(r.detail) } : {}) };
     },
     canSplit: async (dir) => {
@@ -996,6 +996,7 @@ export function createTaskService(deps: Deps) {
         memory: settings.memory,
         // The server runs here, with files that come back from another computer only at the end of a turn.
         server: Boolean(envOf(t)?.dev) && !t.sessions.at(-1)?.remote,
+        checks: (rootOf(t).kind ?? "dev") === "dev" && !t.sessions.at(-1)?.remote,
       }) : null,
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.
