@@ -464,12 +464,7 @@ function ensureClaudeHost(): ClaudeHost {
     runIsOver: (run) => taskService?.runIsOver(run) ?? false,
     askPermission: (cardId, raw) => taskService?.askPermission(cardId, raw) ?? Promise.resolve(null),
     taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
-    writeToTab: (tabId, data) => {
-      const tab = tabs.get(tabId);
-      if (!tab?.backend) return false;
-      tab.backend.write(data);
-      return true;
-    },
+    writeToTab,
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
     onSessionSend: (fromCardId, toCardId) => {
@@ -1427,6 +1422,15 @@ function consumeOsc7(tab: Tab, chunk: string): void {
     const cardId = claudeTabToCard.get(tab.id);
     if (cardId) taskService?.signal(cardId, { type: "closed" });
   }
+}
+
+/** What the user types, or what the app enters for them, except for the messages of a task itself: the task service has to know of those keys. */
+function writeToTab(tabId: string, data: string): boolean {
+  const tab = tabs.get(tabId);
+  if (!tab?.backend) return false;
+  tab.backend.write(data);
+  for (const [cardId, s] of claudeSessions) if (s.tabId === tabId) taskService?.typed(cardId, data);
+  return true;
 }
 
 /** Codex task cards: follow the state Codex itself reports in the terminal. */
@@ -2967,10 +2971,7 @@ function registerIpc(): void {
     (_e, payload: { tabId?: string; data?: string }) => {
       if (!payload || typeof payload.tabId !== "string") return;
       if (typeof payload.data !== "string" || !payload.data) return;
-      const tab = tabs.get(payload.tabId);
-      if (!tab?.backend) return;
-      tab.backend.write(payload.data);
-      for (const [cardId, s] of claudeSessions) if (s.tabId === payload.tabId) taskService?.typed(cardId, payload.data);
+      if (!writeToTab(payload.tabId, payload.data)) return;
       // After Enter / cd, refresh local cwd quickly.
       if (payload.data.includes("\n") || payload.data.includes("\r")) {
         setTimeout(() => void pollTabCwd(payload.tabId!), 120);
@@ -4119,23 +4120,13 @@ app.whenReady().then(async () => {
     listClaudeSessions: () => [...claudeSessions.values()],
     onEntries: (list) => taskService?.syncOrigins(list),
     isReviewer: (cardId) => taskService?.isReviewer(cardId) ?? false,
-    writeToTab: (tabId, data) => {
-      const tab = tabs.get(tabId);
-      if (!tab?.backend) return false;
-      tab.backend.write(data);
-      return true;
-    },
+    writeToTab,
   });
   registerInboxIpc(ipcMain, inboxService);
   registerHandoffIpc(ipcMain, {
     dataDir,
     listClaudeSessions: () => [...claudeSessions.values()],
-    writeToTab: (tabId, data) => {
-      const tab = tabs.get(tabId);
-      if (!tab?.backend) return false;
-      tab.backend.write(data);
-      return true;
-    },
+    writeToTab,
   });
   registerSubagentIpc(ipcMain, {
     listClaudeSessions: () => [...claudeSessions.values()],

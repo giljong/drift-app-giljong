@@ -944,7 +944,7 @@ export function createTaskService(deps: Deps) {
     // and while the terminal asks something, Enter answers that. Only Codex says when nothing is asked any more.
     const pasted = entering.get(cardId);
     const t = engine.taskByCard(cardId);
-    if (pasted && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) {
+    if (pasted && /(?<!\x1b)[\r\n]$/.test(data)) {
       if (t?.session === "attention" || (pasted.asked && t?.agent !== "codex")) pasted.maybe = true;
       else pasted.sent = true;
     }
