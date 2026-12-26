@@ -23,7 +23,7 @@ describe("projects", () => {
 });
 
 describe("what a list says", () => {
-  const round = (o: object) => ({ status: "done", qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa" | "status">;
+  const round = (o: object) => ({ status: "done", addenda: [], qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa" | "status" | "addenda" | "statusReason">;
   it("a pass does not hide failing project checks, open points or later changes", () => {
     expect(qaShort(round({}))).toEqual({ text: "검수 통과", tone: "ok" });
     const bad = round({ verify: { status: "failed", summary: "typecheck ✗" } });
@@ -33,7 +33,7 @@ describe("what a list says", () => {
     const open = round({});
     open.qa[0]!.results.func!.unverified = ["a", "b"];
     expect(qaShort(open)?.text).toContain("미확인 2개");
-    expect(qaShort({ status: "done", qa: [] })).toBeNull();
+    expect(qaShort({ status: "done", addenda: [], qa: [] })).toBeNull();
     // A new check has begun: what was found before is not today's result.
     const again = { ...bad, status: "checking" as const };
     expect(preparing(again)).toBe(true);

@@ -27,18 +27,20 @@ import { AUTO_PROFILE,
   type TaskOrigin,
   type TaskPolicy,
   type ProjectSettings, type TaskSettings,
-  homeOf,
+  projectOf, ownProjects,
   settingsFor,
   canRunProfile,
   canTakeOver,
 } from "../shared/task-core.js";
+import { crewOf, roundState, runsOf, standingOf } from "../shared/task-standing.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, eventText, foundText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, eventText, foundText, plain, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictTone, versionLines, type Tone } from "./tasks-format.js";
+import { ago } from "./tasks-progress.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -49,7 +51,7 @@ import { mountProjectSide, type SessionRow } from "./tasks-home.js";
 import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
 import { envFacts, envHtml, placeLabel, projectEnvProblems } from "./tasks-env.js";
-import { folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
+import { alsoRow, folderName, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
 import type { Live } from "../shared/activity.js";
@@ -196,14 +198,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     settings?.profiles.find((p) => p.id === w.profileId)?.label ?? agentName(w.agent);
   const profileLabel = (x: TaskView): string => labelOf(x);
   const list_ = (): Task[] => [...tasks.values()] as Task[];
-  const inProject = (root: TaskView): boolean => !project || homeOf(root) === project;
-  const allProjects = () => projectsOf(roots() as Task[], Object.keys(settings?.projects ?? {}));
+  const inProject = (root: TaskView): boolean => !project || projectOf(root) === project;
+  const allProjects = () => projectsOf(roots() as Task[], ownProjects(settings?.projects ?? {}));
   const projectName = (dir: string): string => settings?.projects[dir]?.name || folderName(dir);
   /** Status with the task that is in the way named, where one is. */
   const noted = (x: TaskView) => {
     const s = statusOf(asTask(x), tasks.get(x.rootId));
     const w = waitOf(asTask(x), list_());
-    return w ? { ...s, note: waitLine(w) } : s;
+    if (w) return { ...s, note: waitLine(w) };
+    // "In progress" alone does not say why it is not done yet.
+    const st = x.id === x.rootId && ["running", "delegated", "checking"].includes(x.status) ? standOf(x) : null;
+    return st ? { ...s, note: st.line } : s;
   };
   const liveOf = (x: TaskView): string => liveLine(x as Task, live.get(x.id));
 
@@ -442,7 +447,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <span class="tk-row-sub">
           <span class="tk-tone-${statusTone(asTask(shown))}">${esc(statusText(asTask(shown)))}</span>
           ${kids.length ? `<span>${esc(t("task.list.subs", { done: String(p.done), total: String(p.total) }))}</span>` : ""}
-          ${project ? "" : `<span class="tk-row-path" title="${esc(homeOf(root))}">${esc(projectName(homeOf(root)))}</span>`}
+          ${project ? "" : `<span class="tk-row-path" title="${esc(projectOf(root))}">${esc(projectName(projectOf(root)))}</span>`}
         </span>
         ${isFinished(root.status) && qaShort(root) && (qaShort(root)!.tone !== "ok" || qaNotes(root)) ? `<span class="tk-row-why tk-tone-${qaShort(root)!.tone}">${esc(qaShort(root)!.text)}</span>` : ""}
         ${doing && !asked ? `<span class="tk-row-why tk-row-live">${esc(doing)}</span>` : ""}
@@ -452,7 +457,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   const here = (d: Decision): boolean => {
     const r = tasks.get(d.rootId);
-    return !project || !r || homeOf(r) === project;
+    return !project || !r || projectOf(r) === project;
   };
 
   function renderList(): void {
@@ -548,7 +553,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** A redraw would close a list under the user's hand or drop the text they are marking. */
   const held = (): boolean => {
     const marked = window.getSelection();
-    return Boolean(document.activeElement?.matches("[data-handoff], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && bodyEl.contains(marked.anchorNode)));
+    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && bodyEl.contains(marked.anchorNode)));
   };
 
   const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])]);
@@ -625,20 +630,52 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </div>`;
   }
 
+  const standOf = (x: TaskView) => standingText(standingOf(asTask(x), family(x.rootId).map(asTask)), (k) => (isQaRole(k.role) ? `${t(`task.role.${k.role}`)} (${profileLabel(k as TaskView)})` : `${k.id} ${k.title}`));
+
+  /** Why a task has not ended and what will end it: the first thing its details say. */
+  function standHtml(x: TaskView): string {
+    if (x.id !== x.rootId || isFinished(x.status)) return "";
+    const s = standOf(x);
+    if (!s) return "";
+    const st = standingOf(asTask(x), family(x.id).map(asTask));
+    const facts = [st.total ? t("task.stand.progress", { done: String(st.done), total: String(st.total) }) : "", st.asks ? t("task.stand.asks", { n: String(st.asks) }) : ""].filter(Boolean);
+    const stuck = st.code === "parts_stuck" ? st.by.map((k) => `<button type="button" class="ghost tk-btn" data-act="resume" data-for="${esc(k.id)}">${esc(`${k.id} ${t("task.act.resume")}`)}</button>`).join("") : "";
+    return `<section class="tk-stand is-${st.code}" role="status"><b>${esc(s.line)}</b><p>${esc(s.then)}</p>${facts.length ? `<small>${esc(facts.join(" · "))}</small>` : ""}${stuck ? `<div class="tk-actions">${stuck}</div>` : ""}</section>`;
+  }
+
+  /** Every time a part was given work, with what came of it. */
+  function runsHtml(x: TaskView): string {
+    const runs = runsOf(asTask(x));
+    if (runs.length < 2) return "";
+    return `<ol class="tk-runs">${[...runs].reverse().map((r) => `<li><b>${esc(t("task.team.go", { n: String(r.n) }))}</b><small>${esc([clockTime(r.from), r.to === undefined ? t("task.team.go.open") : elapsed(r.to - r.from)].join(" · "))}</small><p>${esc(r.to === undefined ? liveOf(x) : plain(r.said.split("\n")[0] ?? "") || t("task.team.go.nothing"))}</p></li>`).join("")}</ol>`;
+  }
+
+  /** Who is at it now, who waits and for what; what has ended is folded away as history. */
   function teamHtml(root: TaskView): string {
-    const kids = children(root.id);
-    if (!kids.length) return "";
-    const line = (x: TaskView): string => `
+    const crew = crewOf(asTask(root), family(root.id).map(asTask));
+    const all = [...crew.active, ...crew.waiting, ...crew.ended];
+    if (!all.length) return "";
+    const note = (x: TaskView): string => {
+      const runs = runsOf(asTask(x));
+      const w = waitOf(asTask(x), list_());
+      const why = crew.waiting.includes(x as Task) ? (w ? waitLine(w) : plain(shownStatus(x).note.split("\n")[0] ?? "")) : "";
+      return [liveOf(x) ? `<small class="tv-live">${esc(liveOf(x))}</small>` : why ? `<small>${esc(why)}</small>` : "", crew.ended.includes(x as Task) && !isQaRole(x.role) && x.report ? `<small class="tk-said">${esc(plain(x.report.summary.split("\n").find((l) => l.trim()) ?? ""))}</small>` : "", runs.length > 1 ? `<small>${esc(t("task.team.goes", { n: String(runs.length) }))}</small>` : ""].join("");
+    };
+    const line = (k: Task): string => { const x = tasks.get(k.id)!; return `
       <button type="button" class="tk-member" data-open="${esc(x.id)}">
         <i class="tk-dot tk-${shownStatus(x).tone}"></i>
         <span class="tk-member-main">
           <b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>
           <small>${esc([isQaRole(x.role) ? "" : t(`task.role.${x.role}`), profileLabel(x), x.dependsOn.length ? t("task.meta.after", { ids: x.dependsOn.join(", ") }) : ""].filter(Boolean).join(" · "))}</small>
-          ${liveOf(x) ? `<small class="tv-live">${esc(liveOf(x))}</small>` : ""}
+          ${note(x)}
         </span>
-        <span class="tk-member-side"><span class="tk-tone-${shownStatus(x).tone}">${esc(shownStatus(x).text)}</span><small>${esc(taskClock(asTask(x)))}</small></span>
-      </button>`;
-    return `<div class="tk-members">${kids.map(line).join("")}</div>`;
+        <span class="tk-member-side"><span class="tk-tone-${shownStatus(x).tone}">${esc(shownStatus(x).text)}</span><small>${esc(crew.ended.includes(k) && x.finishedAt ? ago(x.finishedAt) : taskClock(asTask(x)))}</small></span>
+      </button>`; };
+    const group = (label: string, list: Task[]): string => (list.length ? `<h4>${esc(label)}</h4><div class="tk-members">${list.map(line).join("")}</div>` : "");
+    const key = `ended:${root.id}`;
+    // Of a task that has ended, the few parts are its story; of one that goes on they are in the way.
+    const open = toggled.get(key) ?? (isFinished(root.status) && crew.ended.length <= 4);
+    return `${group(t("task.team.active"), crew.active)}${group(t("task.team.waiting"), crew.waiting)}${!crew.active.length && !crew.waiting.length && !isFinished(root.status) ? `<p class="tk-hint">${esc(t("task.team.none"))}</p>` : ""}${crew.ended.length ? `<details class="tk-more tk-past" data-key="${esc(key)}"${open ? " open" : ""}><summary>${esc(t("task.team.ended", { n: String(crew.ended.length) }))}</summary><div class="tk-members">${crew.ended.map(line).join("")}</div></details>` : ""}`;
   }
 
   /** Who worked, from when to when, why it changed, and how far each one got. */
@@ -696,9 +733,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         </div>`;
     };
     const kinds = [...r.carried, ...r.kinds];
+    const state = roundState(asTask(root), r);
+    const said = roundStateText(state);
+    const next = root.qa.find((k) => k.n === r.n + 1);
+    const lines = versionLines(r);
     return `
-      <div class="tk-round">
-        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small></div>
+      <div class="tk-round is-${state}">
+        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</div>
+        ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
+        ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
+        ${next && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
         ${r.verify && r.verify.status !== "skipped" ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(t(r.verify.status === "passed" ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), r.verify.status === "passed" ? "ok" : "bad")}</div><p>${esc(r.verify.summary)}</p>${r.verify.detail && r.verify.status !== "passed" ? `<pre>${esc(r.verify.detail)}</pre>` : ""}</div>` : ""}
         ${kinds.map(kind).join("")}
       </div>`;
@@ -709,6 +753,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const [last, ...older] = [...root.qa].reverse();
     return `
       ${root.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}
+      ${!preparing(root) && roundState(asTask(root), last!) === "earlier" ? `<p class="tk-hint tk-warn">${esc(t("task.qa.earlierNote"))}</p>` : ""}
       ${preparing(root) ? `<p class="tk-hint">${esc(t("task.qa.preparing"))}</p>` : ""}
       ${roundHtml(root, last!, true)}
       ${older.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${older.map((r) => esc(t("task.qa.round", { n: String(r.n) }))).join(", ")}</summary>${older.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}`;
@@ -789,8 +834,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `
       ${needHtml(x)}
       ${isRoot ? family(x.id).filter((c) => c.id !== x.id && (decisionsFor(c.id).length > 0 || (c.status === "waiting" && c.waitingFor !== "peer")) && !isFinished(x.status)).map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(c.id)} ${esc(c.title)}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("") : ""}
+      ${standHtml(x)}
       ${progress.nowHtml(x)}
       ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
+      ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), resultHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
@@ -809,7 +856,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           ${x.worktree ? `<dt>${esc(t("task.meta.worktree"))}</dt><dd>${esc(x.worktree.branch)}</dd>` : ""}
           ${x.scope.length ? `<dt>${esc(t("task.meta.scope"))}</dt><dd>${esc(x.scope.join(", "))}</dd>` : ""}
           ${x.relatedIds.length ? `<dt>${esc(t("task.meta.related"))}</dt><dd>${x.relatedIds.map((id) => `<button type="button" class="tk-link" data-open="${esc(id)}">${esc(id)}</button>`).join(" ")}</dd>` : ""}
-          <dt>${esc(t("task.meta.time"))}</dt><dd>${esc(taskClock(asTask(x)))}${x.startedAt ? ` · ${esc(t("task.meta.elapsed", { time: elapsed((x.finishedAt ?? Date.now()) - x.startedAt) }))}` : ""}</dd>
+          ${isRoot ? `<dt>${esc(t("task.meta.project"))}</dt><dd><select data-set-project="${esc(x.id)}" title="${esc(t("task.meta.projectHint"))}">${[...new Set([projectOf(x), ...allProjects().map((p) => p.dir)])].map((d) => `<option value="${esc(d)}"${d === projectOf(x) ? " selected" : ""}>${esc(projectName(d))}</option>`).join("")}</select></dd>` : ""}
+          ${timeRows(asTask(x), Date.now()).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}
           <dt>${esc(t("task.usage"))}</dt><dd data-usage-of="${esc(x.id)}">…</dd>
           ${usd > 0 ? `<dt>${esc(t("task.use.estimate"))}</dt><dd>${esc(t("task.meta.estimate", { usd: usd.toFixed(2) }))}</dd>` : ""}
         </dl>`,
@@ -822,7 +870,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const placeText = (x: TaskView): string => placeLabel(x, settings?.profiles ?? [], hosts);
   const envSection = (x: TaskView): string => {
     const root = tasks.get(x.rootId) ?? x;
-    return envHtml(envFacts(x, family(x.rootId), settings?.projects[homeOf(root)]?.env, placeText(x)), btn, x.id === x.rootId ? resources?.use[x.id] : undefined, envLogs.get(x.id), x.id);
+    return envHtml(envFacts(x, family(x.rootId), settings?.projects[projectOf(root)]?.env, placeText(x)), btn, x.id === x.rootId ? resources?.use[x.id] : undefined, envLogs.get(x.id), x.id);
   };
   let measuring = false;
   async function measure(x: TaskView): Promise<void> {
@@ -843,7 +891,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   window.setInterval(() => {
     const x = active && drawerOpen && view === "task" && sel ? tasks.get(sel) : undefined;
     if (!x || tabOf(x) !== "info") return;
-    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
+    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
   }, 5000);
 
   const seeQa = (): string => `<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
@@ -855,6 +903,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function qaLine(x: TaskView): string {
     const r = x.qa.at(-1)!;
     const s = qaShort(x);
+    if (!s && roundState(asTask(x), r) === "earlier") return `<p class="tk-hint">${esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict!}`)} · ${t("task.qa.state.earlier")}`)}</p><p class="tk-hint">${esc(t("task.qa.earlierNote"))}</p>${seeQa()}`;
     return `<p>${s ? tone(s.text, s.tone) : tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${s ? `<ul class="tk-checks">${checksOf(x).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>` : ""}${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}${seeQa()}`;
   }
 
@@ -904,14 +953,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         const groups = new Map<string, Decision[]>();
         for (const d of [...decisions].sort((a, b) => Number(here(b)) - Number(here(a)))) {
           const r = tasks.get(d.rootId);
-          const dir = r ? homeOf(r) : "";
+          const dir = r ? projectOf(r) : "";
           groups.set(dir, [...(groups.get(dir) ?? []), d]);
         }
         bodyEl.innerHTML = decisions.length ? [...groups].map(([dir, ds]) => `${groups.size > 1 && dir ? `<h4 class="pj-group">${esc(projectName(dir))}</h4>` : ""}${cards(ds)}`).join("") : `<p class="tk-hint">${esc(t("task.dec.empty"))}</p>`;
         bodyEl.scrollTop = top;
       } else if (reset || drawnFor !== view) {
         if (view === "usage") usageView.render(bodyEl);
-        else if (view === "project") (form = { was: settings?.projects[setupOf] }, bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "");
+        else if (view === "project") (form = { was: settings?.projects[setupOf] }, bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0), joinable(setupOf)) : "");
         else memoryView.render(bodyEl, cwdNow() || undefined);
       }
       drawnFor = view;
@@ -1060,7 +1109,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   deps.stageHost.addEventListener("change", (e) => {
     const el = e.target as HTMLSelectElement;
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
-    else if (view === "project" && el.closest("[data-body]")) {
+    else if (el.dataset.setProject) {
+      const id = el.dataset.setProject;
+      void api.setProject(id, el.value).then((r) => {
+        if ("error" in r) showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
+      });
+    } else if (el.matches("[data-pj-join]")) {
+      if (el.value) joinFolder(el.value);
+    } else if (view === "project" && el.closest("[data-body]")) {
       const dir = setupOf;
       const mine = form;
       const now = readProjectForm(bodyEl, mine.was);
@@ -1088,7 +1144,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   /** Something of another project is put on the board: go there, so that it can be seen. */
   function goTo(x: TaskView): void {
-    if (project && homeOf(tasks.get(x.rootId) ?? x) !== project) pickProject(homeOf(tasks.get(x.rootId) ?? x), true);
+    if (project && projectOf(tasks.get(x.rootId) ?? x) !== project) pickProject(projectOf(tasks.get(x.rootId) ?? x), true);
   }
 
   function pickProject(dir: string, keepOpen = false): void {
@@ -1124,6 +1180,24 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     pickProject(dir);
   }
 
+  /** Projects that can become part of this one: those that have no other folders themselves. */
+  const joinable = (dir: string) => allProjects().filter((p) => p.dir !== dir && !settings?.projects[p.dir]?.also?.length).map((p) => ({ dir: p.dir, name: projectName(p.dir) }));
+
+  /** Puts a folder into the open form; saving it is the form's own way. */
+  function joinFolder(dir: string): void {
+    const list = d<HTMLElement>("[data-pj-also]");
+    if (!list) return;
+    const has = [...list.querySelectorAll<HTMLInputElement>("[data-pj-folder]")].some((el) => el.value === dir);
+    const other = allProjects().find((p) => p.dir !== setupOf && settings?.projects[p.dir]?.also?.includes(dir));
+    if (dir === setupOf || has) return;
+    if (other || settings?.projects[dir]?.also?.length) return showToast(t("space.alsoTaken", { name: projectName(other?.dir ?? dir) }), "error");
+    list.insertAdjacentHTML("beforeend", alsoRow(dir));
+    list.querySelector("li:last-child input")!.dispatchEvent(new Event("change", { bubbles: true }));
+    bodyEl.querySelector(`[data-pj-join] option[value="${CSS.escape(dir)}"]`)?.remove();
+    const pick = bodyEl.querySelector<HTMLSelectElement>("[data-pj-join]");
+    if (pick) pick.value = "";
+  }
+
   function setUp(dir: string): void {
     setupOf = dir;
     drawnFor = "";
@@ -1151,7 +1225,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderDrawer(true);
       d<HTMLElement>(`[data-head] [data-tab="${el.dataset.tab}"]`)?.focus();
     } else if (el.matches("[data-parallel]")) deps.openSettings();
-    else if (el.matches("[data-pj-remove]")) void saveProject(api, setupOf, null).then((s) => {
+    else if (el.matches("[data-pj-also-add]")) void deps.pickFolder(setupOf || undefined).then((dir) => { if (dir && view === "project") joinFolder(dir); });
+    else if (el.matches("[data-pj-drop]")) {
+      const list = el.closest("[data-pj-also]")!;
+      el.closest("li")!.remove();
+      list.dispatchEvent(new Event("change", { bubbles: true }));
+    } else if (el.matches("[data-pj-remove]")) void saveProject(api, setupOf, null).then((s) => {
       settings = s;
       if (project === setupOf) pickProject("");
       else close();
@@ -1404,7 +1483,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     usageView.invalidate();
     renderList();
     // A redraw would close the list of AIs under the user's hand.
-    if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-out-compare]")) return deps.onChange();
+    if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare]")) return deps.onChange();
     // Nor may it take the field away someone is writing an answer in.
     const writing = document.activeElement?.closest<HTMLElement>("[data-dec-say]") ? document.activeElement.closest<HTMLElement>("[data-decision]")?.dataset.decision : undefined;
     renderDrawer();
@@ -1486,7 +1565,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     decisions = s.decisions;
     live.clear();
     for (const [id, l] of Object.entries(s.live)) live.set(id, l);
-    if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], Object.keys(s.settings.projects)).some((p) => p.dir === project)) project = "";
+    if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], ownProjects(s.settings.projects)).some((p) => p.dir === project)) project = "";
     for (const x of s.tasks) {
       tasks.set(x.id, x);
       known.add(x.id);
@@ -1505,15 +1584,17 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (owners) return owners;
     const cards = new Map<string, string>();
     const entries = new Map<string, string>();
-    const dirs: Array<[string, string]> = allProjects().map((p) => [p.dir, p.dir]);
+    const dirs: Array<[string, string]> = allProjects().flatMap((p) => [p.dir, ...(settings?.projects[p.dir]?.also ?? [])].map((d): [string, string] => [d, p.dir]));
     for (const x of tasks.values()) {
       const root = tasks.get(x.rootId) ?? x;
-      const dir = homeOf(root);
+      const dir = projectOf(root);
       for (const s of x.sessions) {
         cards.set(s.cardId, dir);
         entries.set(s.cardId, root.origin?.entryId ?? "");
       }
       if (x.worktree) dirs.push([x.worktree.path, dir]);
+      // Joined to a project from another folder, which no other project has.
+      else if (x.id === x.rootId && x.project && !x.projectSet) dirs.push([x.projectDir, dir]);
     }
     // The deepest folder wins: a project may lie inside another one.
     owners = { cards, entries, dirs: dirs.sort((a, b) => b[0].length - a[0].length) };
@@ -1569,7 +1650,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     },
     linkedTo(entryId) {
       const x = roots().find((r) => r.origin?.entryId === entryId && r.status !== "cancelled");
-      return x ? { id: x.id, status: statusText(asTask(x)), dir: homeOf(x) } : null;
+      return x ? { id: x.id, status: statusText(asTask(x)), dir: projectOf(x) } : null;
     },
     projects: () => ({
       rows: () => allProjects().map((p) => {
@@ -1583,13 +1664,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }),
     projectOfCard(cardId, taskId) {
       const x = taskId ? tasks.get(taskId) : undefined;
-      return x ? homeOf(tasks.get(x.rootId) ?? x) : (ownersNow().cards.get(cardId) ?? null);
+      return x ? projectOf(tasks.get(x.rootId) ?? x) : (ownersNow().cards.get(cardId) ?? null);
     },
     entryOfCard(cardId, taskId) {
       const x = taskId ? tasks.get(taskId) : undefined;
       return x ? ((tasks.get(x.rootId) ?? x).origin?.entryId ?? "") : (ownersNow().entries.get(cardId) ?? null);
     },
-    linkedDirs: () => roots().flatMap((x) => (x.origin?.entryId ? [{ entry: x.origin.entryId, dir: homeOf(x) }] : [])),
+    linkedDirs: () => roots().flatMap((x) => (x.origin?.entryId ? [{ entry: x.origin.entryId, dir: projectOf(x) }] : [])),
     projectOfPath: (dir) => ownersNow().dirs.find(([p]) => dir === p || dir.startsWith(`${p}/`) || dir.startsWith(`${p}\\`))?.[1] ?? null,
     settings: () => settings,
     relabel() {

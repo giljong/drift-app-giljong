@@ -75,6 +75,7 @@ import {
   untangled,
   envOwner,
   homeOf,
+  projectOf,
   placeOf,
   settingsFor,
   placeWorks,
@@ -265,6 +266,9 @@ export type CreateInput = {
   goal: string;
   title?: string;
   cwd: string;
+  /** The project, when that is not the folder. `projectSet`: the user chose it. */
+  project?: string;
+  projectSet?: true;
   doneCriteria?: string[];
   profileId?: string;
   policy?: Partial<TaskPolicy>;
@@ -548,8 +552,8 @@ export function createTaskEngine(deps: EngineDeps) {
 
   function startPrompt(t: Task): string {
     const root = rootOf(t);
-    const settings = settingsFor(deps.settings(), homeOf(root));
-    const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(homeOf(root), `${root.goal}\n${t.goal}`) ?? []) : [];
+    const settings = settingsFor(deps.settings(), projectOf(root));
+    const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(projectOf(root), `${root.goal}\n${t.goal}`) ?? []) : [];
     const files = root.attachments ?? [];
     if (t.role === "lead") {
       const team =
@@ -611,7 +615,7 @@ export function createTaskEngine(deps: EngineDeps) {
       busy[key] = (busy[key] ?? 0) + 1;
     }
     const history = [...tasks.values()]
-      .filter((t) => t.id === t.rootId && homeOf(t) === project && (t.status === "done" || t.status === "failed"))
+      .filter((t) => t.id === t.rootId && projectOf(t) === project && (t.status === "done" || t.status === "failed"))
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((t) => ({ profileId: t.profileId, kind: t.kind ?? ("dev" as const), ok: t.status === "done" && t.qa.at(-1)?.verdict !== "fail" }));
     const best = chooseProfile(
@@ -1726,7 +1730,7 @@ export function createTaskEngine(deps: EngineDeps) {
   async function startReviewer(root: Task, kind: QaKind, round: QaRound, prev: QaRound | undefined, stale: () => boolean): Promise<void> {
     const old = qaTask(root, kind);
     const role = qaRole(kind);
-    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, homeOf(root), { own: profileOf(root) });
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, projectOf(root), { own: profileOf(root) });
     /** The one it had may look again: it can, and the user lets Drift choose it, or chose it. */
     const again = (q: Task): boolean => {
       const p = profileOf(q);
@@ -1957,7 +1961,7 @@ export function createTaskEngine(deps: EngineDeps) {
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
       for (const it of parsed.items) {
-        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, homeOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) });
+        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) });
         const child = newTask(
           {
             id: ids.get(it.key)!,
@@ -2099,7 +2103,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const text = cleanText(a.text, 500);
       if (!text) return { error: "text is required" };
       if (!deps.settings().memory || !deps.remember) return { text: "Project notes are turned off. Go on." };
-      const r = deps.remember(homeOf(rootOf(t)), a.kind, text, t.rootId);
+      const r = deps.remember(projectOf(rootOf(t)), a.kind, text, t.rootId);
       if ("error" in r) return r;
       log(t, "remembered", text);
       return { text: "Noted for later tasks." };
@@ -2344,13 +2348,13 @@ export function createTaskEngine(deps: EngineDeps) {
   function create(input: CreateInput): Result<{ id: string }> {
     const goal = cleanText(input.goal, 20_000);
     if (!goal) return { error: "empty_goal" };
-    const settings = settingsFor(deps.settings(), input.cwd);
+    const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
     const policy = normalizePolicy(input.policy, settings.policy);
     const files = input.attachments ?? [];
     const kind =
       WORK_KINDS.find((k) => k === input.kind) ??
       detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
-    const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.cwd, { profileId: input.profileId });
+    const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.project ?? input.cwd, { profileId: input.profileId });
     if (pick.none) return { error: "no_auto_profile" };
     const t = newTask(
       {
@@ -2363,6 +2367,7 @@ export function createTaskEngine(deps: EngineDeps) {
         goal,
         doneCriteria: input.doneCriteria ?? [],
         cwd: input.cwd,
+        ...(input.project && input.project !== input.cwd ? { project: input.project, ...(input.projectSet ? { projectSet: true as const } : {}) } : {}),
         policy,
         relatedIds: (input.relatedIds ?? []).filter((id) => tasks.has(id)),
         ...(input.worktree ? { workspace: "worktree" as const } : {}),
@@ -2661,6 +2666,21 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  /** Counted to another project from now on. It goes on where it is: folder, branch and sessions stay. */
+  function setProject(id: string, project: string, byUser = true): Result {
+    const root = get(id);
+    if (!root || root.role !== "lead") return { error: "not_found" };
+    const was = projectOf(root);
+    if (project === homeOf(root)) delete root.project;
+    else root.project = project;
+    if (byUser) root.projectSet = true;
+    if (projectOf(root) !== was) {
+      if (byUser) log(root, "project", project);
+      else touch(root);
+    }
+    return { ok: true };
+  }
+
   function archive(id: string, on: boolean): Result {
     const root = get(id);
     if (!root || root.role !== "lead") return { error: "not_found" };
@@ -2733,6 +2753,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const r = create({
       goal: p.reason ? `${p.title}\n\n${p.reason}` : p.title,
       cwd: root.projectDir,
+      project: projectOf(root),
+      ...(root.projectSet ? { projectSet: true as const } : {}),
       policy: root.policy,
       relatedIds: [root.id],
     });
@@ -2864,6 +2886,7 @@ export function createTaskEngine(deps: EngineDeps) {
     finishToolCall,
     dropApprovals,
     archive,
+    setProject,
     tidy,
     isTidying: (rootId: string): boolean => tidying.has(rootId),
     setEnv,

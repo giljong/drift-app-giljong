@@ -2,7 +2,7 @@
  * What a task waits for, which tasks that is about, and what would really get it going.
  * Worked out from what the engine recorded; the window and the phone show the same.
  */
-import { homeOf, type Task } from "./task-core";
+import { projectOf, type Task } from "./task-core";
 
 /** Ways to start a queued task that is held back. Each lifts exactly one limit. */
 export const START_HOW = ["worktree", "first", "over", "start"] as const;
@@ -56,7 +56,7 @@ export function projectsOf(roots: readonly Task[], added: readonly string[]): Pr
   const out = new Map<string, ProjectView>(added.map((dir) => [dir, { dir, roots: [], lastAt: 0 }]));
   for (const r of roots) {
     if (r.archived) continue;
-    const dir = homeOf(r);
+    const dir = projectOf(r);
     const p = out.get(dir) ?? { dir, roots: [], lastAt: 0 };
     p.roots.push(r);
     p.lastAt = Math.max(p.lastAt, r.updatedAt);

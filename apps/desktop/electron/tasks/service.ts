@@ -25,6 +25,8 @@ import {
   envOwner,
   isFinished,
   homeOf,
+  projectOf,
+  projectKey,
   speaksAcp,
   placeWorks,
   commandKnown,
@@ -32,7 +34,7 @@ import {
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree, removeWorktree } from "../claude-projects";
-import { isOwnWorktree, markWorktree } from "./worktree";
+import { isOwnWorktree, mainWorktree, markWorktree } from "./worktree";
 import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
@@ -247,6 +249,7 @@ export function createTaskService(deps: Deps) {
     // First written, then in force: what could not be kept must not come along with a later change.
     writeJson(settingsFile(), next);
     settings = next;
+    sortProjects();
     gone.at = 0;
     void engine.tick();
     return settings;
@@ -321,6 +324,16 @@ export function createTaskService(deps: Deps) {
 
   const files = createTaskFiles({ filesDir: () => path.join(dir(), "files"), docs: deps.docs });
   const memory = createMemoryStore(() => path.join(dir(), "memory"));
+  /** A project of several folders remembers what was noted in any of them. */
+  const notes = {
+    dirs: (d: string): string[] => [d, ...(settings.projects[d]?.also ?? [])],
+    list: (d: string) => notes.dirs(d).flatMap((x) => memory.list(x)),
+    recall: (d: string, request: string): string[] => [...new Set(notes.dirs(d).flatMap((x) => memory.recall(x, request)))],
+    edit: (d: string, id: string, change: Parameters<typeof memory.edit>[2]) => {
+      memory.edit(notes.dirs(d).find((x) => memory.list(x).some((n) => n.id === id)) ?? d, id, change);
+      return notes.list(d);
+    },
+  };
   const opening = new Map<string, (r: { ok: true } | { error: string }) => void>();
   const usage = createUsageReader();
 
@@ -543,7 +556,7 @@ export function createTaskService(deps: Deps) {
       return { paid: Boolean(c && paysPerCall(c)), ...(c?.check && c.check.images !== null ? { images: c.check.images } : {}) };
     },
     notify: deps.notify,
-    recall: memory.recall,
+    recall: (d, request) => notes.recall(d, request),
     remember: memory.add,
     keepOutputs: files.keepOutputs,
     isCode: isCodeFolder,
@@ -553,7 +566,7 @@ export function createTaskService(deps: Deps) {
   // ── folders, servers and places of tasks ──────────────────────────────
 
   const envDir = (id: string): string => path.join(dir(), "env", id.replace(/[^\w.-]/g, "_"));
-  const envOf = (t: Task): EnvConfig | undefined => settings.projects[homeOf(rootOf(t))]?.env;
+  const envOf = (t: Task): EnvConfig | undefined => settings.projects[homeOf(rootOf(t))]?.env ?? settings.projects[projectOf(rootOf(t))]?.env;
   const runner = createEnvRunner({
     shellEnv: deps.shellEnv,
     get: (id) => engine.get(id)?.env,
@@ -1087,8 +1100,36 @@ export function createTaskService(deps: Deps) {
     return engine.create({ ...input, cwd: path.resolve(cwd), attachments });
   }
 
+  /** Folder → the repository it is another worktree of, as far as it was looked up. */
+  const mains = new Map<string, string>();
+  async function lookUp(folder: string): Promise<void> {
+    if (!mains.has(folder)) mains.set(folder, (await mainWorktree(folder).catch(() => null)) ?? folder);
+  }
+  /**
+   * The project of a folder: the one it was joined to, else the one of the repository's main folder. A folder the
+   * user added as a project of its own stays one.
+   */
+  function projectFor(folder: string): string {
+    const direct = projectKey(settings.projects, folder);
+    if (direct !== folder || settings.projects[folder]) return direct;
+    return projectKey(settings.projects, mains.get(folder) ?? folder);
+  }
+  /** After folders were joined or taken apart: the tasks follow, except where the user chose the project of one. */
+  function sortProjects(): void {
+    for (const t of engine.list()) if (t.role === "lead" && !t.projectSet) engine.setProject(t.id, projectFor(homeOf(t)), false);
+  }
+  void Promise.all([...new Set(engine.list().filter((t) => t.role === "lead").map(homeOf))].map(lookUp)).then(sortProjects);
+
   /** A new task; one made from a team task first tells the team who takes it. */
   async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
+    if (typeof input.cwd === "string" && input.cwd.trim()) {
+      const at = path.resolve(input.cwd.trim());
+      await lookUp(at);
+      // The project on screen counts, also when the task works in another folder.
+      const chosen = typeof input.project === "string" && input.project ? input.project : "";
+      const found = projectFor(at);
+      input = { ...input, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
+    }
     // Somebody who has just signed in must not be told otherwise by an old answer.
     await checkSignIns(out.size ? 0 : 30_000);
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
@@ -1254,11 +1295,11 @@ export function createTaskService(deps: Deps) {
       const t = engine.get(String(p?.id ?? ""));
       return t ? files.versionText(t, Number(p.n), String(p.name)).catch(() => null) : null;
     });
-    ipc.handle("tasks:memory", (_e, d: string) => memory.list(String(d)));
+    ipc.handle("tasks:memory", (_e, d: string) => notes.list(String(d)));
     ipc.handle("tasks:memory-edit", (_e, p: { dir: string; id: string | null; change: { text?: string; kind?: string; pinned?: boolean } }) => {
-      if (p.id) return memory.edit(String(p.dir), p.id, p.change ?? {});
+      if (p.id) return notes.edit(String(p.dir), p.id, p.change ?? {});
       memory.add(String(p.dir), p.change?.kind, String(p.change?.text ?? ""), "user");
-      return memory.list(String(p.dir));
+      return notes.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
     ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[] }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files)));
@@ -1273,6 +1314,7 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
+    ipc.handle("tasks:set-project", (_e, p: { id: string; project: string }) => engine.setProject(String(p?.id ?? ""), String(p?.project ?? "")));
     ipc.handle("tasks:settings", (_e, raw, base?: unknown): TaskSettings => saveSettings(raw, base));
     ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
     ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
@@ -1316,7 +1358,7 @@ export function createTaskService(deps: Deps) {
     /** A file of the task by the name its AI gave it; nothing else of this computer. */
     file: evidencePath,
     usage: (): Promise<TaskUsage> => usage.collect(engine.list()),
-    memory: { list: memory.list, add: memory.add, edit: memory.edit },
+    memory: { list: notes.list, add: memory.add, edit: notes.edit },
     activity: activity.log,
     changes,
     changeDiff,

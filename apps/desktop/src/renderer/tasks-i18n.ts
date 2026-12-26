@@ -1,10 +1,11 @@
 /** Strings of the personal AI workspace (merged into i18n.ts). */
 import { workEn, workKo } from "./tasks-i18n-work.js";
 import { envEn, envKo } from "./tasks-i18n-env.js";
+import { spaceEn, spaceKo } from "./tasks-i18n-space.js";
 
 export const tasksEn: Record<string, string> = {
   ...workEn,
-  ...envEn,
+  ...envEn, ...spaceEn,
   "task.wait.limit": "Usage limit reached",
   "task.set.strength": "Suited to",
   "task.set.strength.auto": "Judge by model",
@@ -578,7 +579,7 @@ export const tasksEn: Record<string, string> = {
 
 export const tasksKo: Record<string, string> = {
   ...workKo,
-  ...envKo,
+  ...envKo, ...spaceKo,
   "task.wait.limit": "사용 한도 도달",
   "task.set.strength": "맞는 일",
   "task.set.strength.auto": "모델 이름으로 판단",

@@ -7,7 +7,8 @@ import type { Decision } from "../../src/shared/decisions";
 import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
   type AgentProfile, type QaKind, type QaRound, type Task,
-  homeOf,
+  projectOf,
+  ownProjects,
   canRunProfile,
   canTakeOver,
 } from "../../src/shared/task-core";
@@ -165,7 +166,7 @@ export function createView(raw: () => TasksState) {
   const placeOf = (s: TasksState, x: TaskView): string => placeLabel(x, s.settings.profiles, s.hosts);
   const envOf = (s: TasksState, x: TaskView): EnvFacts => {
     const all = family(s, x.rootId);
-    return isQaRole(x.role) ? { rows: [], server: null, tidy: false } : envFacts(x, all, s.settings.projects[homeOf(all.find((k) => k.id === x.rootId) ?? x)]?.env, placeOf(s, x));
+    return isQaRole(x.role) ? { rows: [], server: null, tidy: false } : envFacts(x, all, s.settings.projects[projectOf(all.find((k) => k.id === x.rootId) ?? x)]?.env, placeOf(s, x));
   };
 
   function row(s: TasksState, x: TaskView): TaskRow {
@@ -179,7 +180,7 @@ export function createView(raw: () => TasksState) {
     const qa = qaShort(asTask(x));
     return {
       id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify(all.map((k) => s.live[k.id] ?? null))), who: profile(s, x),
-      folder: homeOf(x), project: nameOfProject(s, homeOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
+      folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
       finished: isFinished(x.status), archived: Boolean(x.archived), team: x.origin?.kind === "team" ? x.origin.channel : "",
@@ -256,7 +257,7 @@ export function createView(raw: () => TasksState) {
 
   return {
     projects: (s: TasksState): ProjectRow[] =>
-      projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), Object.keys(s.settings.projects)).slice(0, 100).map((p) => {
+      projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), ownProjects(s.settings.projects)).slice(0, 100).map((p) => {
         const rs = p.roots as TaskView[];
         const at = rs.map((r) => stageOf(asTask(r), family(s, r.id).map(asTask)));
         const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working" && !isFinished(x.status));

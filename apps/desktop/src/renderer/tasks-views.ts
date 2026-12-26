@@ -5,7 +5,7 @@
  */
 import type { TaskAction, TaskView } from "../../electron/tasks/service";
 import type { Decision } from "../shared/decisions.js";
-import { homeOf, isFinished, isQaRole, needsUser, type Task } from "../shared/task-core.js";
+import { projectOf, isFinished, isQaRole, needsUser, type Task } from "../shared/task-core.js";
 import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter } from "../shared/task-views.js";
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
@@ -116,7 +116,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   };
   const outputs = (r: TaskView): number => r.versions?.at(-1)?.files.length ?? r.report?.artifacts.length ?? 0;
   /** Named only where tasks of several projects stand together. */
-  const place = (r: TaskView): string => (deps.project() ? "" : deps.projectName(homeOf(r)));
+  const place = (r: TaskView): string => (deps.project() ? "" : deps.projectName(projectOf(r)));
   /** The part that explains the state: whoever waits for the user speaks for the whole. */
   const speaker = (r: TaskView): TaskView => (isFinished(r.status) && r.status !== "failed" ? r : (deps.family(r.id).find((x) => needsUser(x)) ?? r));
   const workers = (r: TaskView): string => [...new Set(deps.family(r.id).filter((x) => x.sessions.length || x.id === r.id).map(deps.who))].join(", ");
@@ -178,7 +178,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       });
       return `<section><h2>${esc(t("task.view.projects"))}<em>${cards.length}</em></h2><ul class="pj-cards">${cards.join("")}<li><button type="button" class="pj-card is-add" data-add-project>${icons.folderPlus(14)}<b>${esc(t("project.add"))}</b></button></li></ul></section>`;
     };
-    const others = dir ? deps.decisions().filter((d) => !roots.has(d.rootId) && homeOf(deps.roots().find((r) => r.id === d.rootId) ?? ({ projectDir: dir } as TaskView)) !== dir) : [];
+    const others = dir ? deps.decisions().filter((d) => !roots.has(d.rootId) && projectOf(deps.roots().find((r) => r.id === d.rootId) ?? ({ projectDir: dir } as TaskView)) !== dir) : [];
     const all = deps.roots().filter((r) => !r.archived).flatMap((r) => deps.family(r.id));
     const ais = deps.ais().map((p) => {
       const doing = all.filter((x) => x.profileId === p.id && x.session === "working" && !isFinished(x.status)).length;

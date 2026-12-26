@@ -1068,6 +1068,8 @@ export type TasksBridge = {
   checkAgent: (profileId: string) => Promise<AgentCheck>;
   takeProposal: (id: string, proposalId: string) => Promise<{ ok: true; id: string } | { error: string }>;
   /** `base`: the settings that were read before the change; only what differs from them is written. */
+  /** Counts a task to another project; where it works stays. */
+  setProject: (id: string, project: string) => Promise<{ ok: true } | { error: string }>;
   saveSettings: (settings: TaskSettings, base?: TaskSettings) => Promise<TaskSettings>;
   /** `key` goes one way: it is stored encrypted and never comes back. */
   saveConnection: (connection: Connection, key?: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }>;
@@ -1766,6 +1768,7 @@ const api: DesktopApi = {
     resources: () => ipcRenderer.invoke("tasks:resources"),
     checkAgent: (id) => ipcRenderer.invoke("tasks:check-agent", id),
     takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
+    setProject: (id, project) => ipcRenderer.invoke("tasks:set-project", { id, project }),
     saveSettings: (settings, base) => ipcRenderer.invoke("tasks:settings", settings, base),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
     removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),

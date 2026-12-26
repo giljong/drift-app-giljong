@@ -3,7 +3,7 @@
  * Everything here is worked out from what the engine recorded: no progress is
  * estimated and nothing is drawn beyond now.
  */
-import { homeOf, isFinished, isQaRole, needsUser, type Task } from "./task-core";
+import { projectOf, isFinished, isQaRole, needsUser, type Task } from "./task-core";
 
 export const STAGES = ["need", "waiting", "working", "checking", "finished"] as const;
 export type Stage = (typeof STAGES)[number];
@@ -13,7 +13,8 @@ type Fam = Task[];
 /** Where a piece of work stands for the person who asked for it. What needs them comes before everything else. */
 export function stageOf(root: Task, family: Fam): Stage {
   if (isFinished(root.status) && root.status !== "failed") return "finished";
-  if (family.some((x) => needsUser(x))) return "need";
+  // A part that failed is its lead's to deal with, as long as that is at it.
+  if (family.some((x) => needsUser(x) && (x.id === root.id || x.status === "waiting" || (root.session !== "working" && !isFinished(x.status))))) return "need";
   if (root.status === "checking") return "checking";
   // `waiting` is left for another AI or a limit that ends by itself.
   if (root.status === "queued" || root.status === "paused" || root.hold?.auto) return "waiting";
@@ -25,7 +26,7 @@ export type WorkFilter = { text: string; project: string; ended: boolean };
 export function matches(root: Task, family: Fam, f: WorkFilter): boolean {
   if (root.archived) return false;
   if (!f.ended && isFinished(root.status) && root.status !== "failed") return false;
-  if (f.project && homeOf(root) !== f.project) return false;
+  if (f.project && projectOf(root) !== f.project) return false;
   const words = f.text.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return true;
   const all = family.map((x) => `${x.id} ${x.title} ${x.goal} ${x.worktree?.branch ?? ""}`).join(" ").toLowerCase();

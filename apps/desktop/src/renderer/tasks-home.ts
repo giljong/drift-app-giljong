@@ -3,7 +3,7 @@ import type { TasksBridge } from "../../electron/preload";
 import type { TaskView } from "../../electron/tasks/service";
 import type { GitChanges } from "../../electron/git-changes";
 import type { MemoryNote } from "../shared/memory.js";
-import { homeOf, settingsFor, type Task, type TaskSettings } from "../shared/task-core.js";
+import { projectOf, settingsFor, type Task, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { esc, plain } from "./tasks-format.js";
@@ -46,7 +46,7 @@ export function mountProjectSide(deps: {
     void load(dir);
     const k = known.get(dir);
     const s = deps.settings();
-    const roots = deps.roots().filter((r) => !r.archived && homeOf(r as Task) === dir);
+    const roots = deps.roots().filter((r) => !r.archived && projectOf(r as Task) === dir);
     const trees = roots.flatMap((r) => deps.family(r.id)).filter((x) => x.worktree);
     const sessions = deps.sessions(dir);
     const pages = roots.filter((r) => r.preview);

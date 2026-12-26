@@ -132,7 +132,11 @@ export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSourc
 const CHOICES = { decisions: ["ask", "recommend", "auto"], qa: ["auto", "always", "off"], delegation: ["auto", "off"], handoff: [...HANDOFF_MODES], permission: ["cli", "ask", "edits", "auto"] } as const;
 type Choice = keyof typeof CHOICES;
 
-export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean): string {
+/** One of the project's other folders. The field is what is read back when the form is saved. */
+export const alsoRow = (d: string): string =>
+  `<li><input type="hidden" data-pj-folder value="${esc(d)}"/><span title="${esc(d)}">${esc(shortPath(d, 4))}</span><button type="button" class="icon ghost" data-pj-drop title="${esc(t("space.alsoDrop", { name: folderName(d) }))}" aria-label="${esc(t("space.alsoDrop", { name: folderName(d) }))}">${icons.close(11)}</button></li>`;
+
+export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean, others: Array<{ dir: string; name: string }> = []): string {
   const p = s.projects[dir] ?? {};
   const opts = (rows: Array<[string, string]>, now: string): string => rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
   const general = (what: string): string => t("project.general", { what });
@@ -149,6 +153,8 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean)
     <section class="tk-sec"><h3>${esc(t("project.policy"))}</h3><p class="tk-hint">${esc(t("project.policyHint"))}</p><div class="tk-grid">${(Object.keys(CHOICES) as Choice[]).map(choice).join("")}
       ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
       ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
+    <section class="tk-sec"><h3>${esc(t("space.also"))}</h3><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
+      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button>${others.length && !p.also?.includes(dir) ? `<select class="tk-btn" data-pj-join aria-label="${esc(t("space.alsoProject"))}"><option value="">${esc(t("space.alsoProject"))}</option>${others.map((o) => `<option value="${esc(o.dir)}">${esc(`${o.name} · ${shortPath(o.dir, 2)}`)}</option>`).join("")}</select>` : ""}</div></section>
     ${projectEnvHtml(p.env)}
     ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
 }
@@ -168,6 +174,8 @@ export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): Pr
     if (key === "worktree" || key === "memory") out[key] = on;
     else Object.assign(policy, { [key]: on });
   });
+  const also = [...host.querySelectorAll<HTMLInputElement>("[data-pj-folder]")].map((el) => el.value);
+  if (also.length) out.also = also;
   if (Object.keys(policy).length) out.policy = policy;
   const env = readProjectEnv(host, stored?.env);
   if (env) out.env = env;

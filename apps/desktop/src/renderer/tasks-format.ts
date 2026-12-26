@@ -1,6 +1,7 @@
 /** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
 import type { Decision, DecisionOption } from "../shared/decisions.js";
 import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
+import { roundState, timesOf, type RoundState, type Standing } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 
 export const esc = (s: string): string =>
@@ -47,14 +48,16 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 
 type Said = { text: string; tone: Tone };
 const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
-type Checked = Pick<Task, "status" | "qa" | "qaStale">;
+type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReason">;
+/** The last review is about a result that is being changed again. */
+const outdated = (x: Checked): boolean => Boolean(x.qa.length) && roundState(x, x.qa.at(-1)!) === "earlier";
 /** Checking has begun and there is no new round yet: the last verdict is about older work. */
 export const preparing = (x: Pick<Task, "status" | "qa">): boolean => x.status === "checking" && (!x.qa.length || Boolean(x.qa.at(-1)!.verdict));
 /** Every check of the current round by itself: the project's own, and each reviewer's. */
 export function checksOf(x: Checked): Array<Said & { name: string }> {
   if (preparing(x)) return [{ name: t("task.qa.verify"), text: t("task.verdict.running"), tone: "review" }];
   const r = x.qa.at(-1);
-  if (!r || r.verdict === "skipped") return [];
+  if (!r || r.verdict === "skipped" || outdated(x)) return [];
   const v = r.verify;
   return [
     ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
@@ -66,7 +69,7 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
 }
 /** What a verdict alone would hide: small defects and what nobody could check. */
 export function qaNotes(x: Checked): string {
-  if (preparing(x)) return "";
+  if (preparing(x) || outdated(x)) return "";
   const all = Object.values(x.qa.at(-1)?.results ?? {});
   const found = all.flatMap((k) => k?.defects ?? []);
   const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
@@ -79,7 +82,8 @@ export function qaNotes(x: Checked): string {
 export function qaShort(x: Checked): Said | null {
   if (preparing(x)) return { text: `${t("task.sec.qa")} ${t("task.verdict.running")}`, tone: "review" };
   const r = x.qa.at(-1);
-  if (!r || r.verdict === "skipped") return null;
+  if (r?.verdict === "skipped" && x.qaStale && !outdated(x)) return { text: t("task.qa.again"), tone: "need" };
+  if (!r || r.verdict === "skipped" || outdated(x)) return null;
   if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "need" };
   const v = r.verdict ?? "running";
   const bad = verifyFailed(r);
@@ -87,6 +91,19 @@ export function qaShort(x: Checked): Said | null {
     text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "", qaNotes(x)].filter(Boolean).join(" · "),
     tone: bad && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
   };
+}
+
+/** Which result a review is about, when that is not the one the task has now. */
+export const roundStateText = (s: RoundState): string => (s === "now" || s === "running" ? "" : t(`task.qa.state.${s}`));
+/** The commits a review was made of. */
+export const versionLines = (r: Pick<QaRound, "target">): string[] =>
+  (r.target ?? []).map((v) => [v.repo, v.branch, v.head ? v.head.slice(0, 7) : t("task.qa.noCommit"), v.dirty ? t("task.qa.dirty", { n: String(v.dirty) }) : ""].filter(Boolean).join(" · "));
+
+/** Why it has not ended, in one line, and what ends it. Nothing for what the state alone says. */
+export function standingText(s: Standing, nameOf: (x: Task) => string): { line: string; then: string } | null {
+  const key = `task.stand.${s.code}`;
+  const line = t(key, { who: s.by.length ? `${nameOf(s.by[0]!)}${s.by.length > 1 ? ` ${t("task.stand.more", { n: String(s.by.length - 1) })}` : ""}` : "" });
+  return line === key ? null : { line: line.replace(/: $/, ""), then: t(`${key}.then`) };
 }
 
 export function verdictTone(v: string): Tone {
@@ -181,6 +198,17 @@ export function elapsed(ms: number): string {
 export function taskClock(x: Pick<Task, "activeMs" | "workingSince">, now = Date.now()): string {
   const ms = x.activeMs + (x.workingSince ? now - x.workingSince : 0);
   return ms > 0 ? elapsed(ms) : "";
+}
+
+/** Where the time went, each number with what it means. */
+export function timeRows(x: Task, now: number): Array<[string, string]> {
+  const s = timesOf(x, now);
+  const p = s.parts;
+  const rows: Array<[string, number]> = [
+    ["worked", s.worked], ["given", p?.given ?? 0], ["checking", p?.checking ?? 0], ["user", p?.user ?? 0], ["queue", p?.queue ?? 0], ["rested", p?.rested ?? 0],
+    [x.finishedAt === undefined ? "sofar" : "whole", s.whole],
+  ];
+  return rows.filter(([k, ms]) => ms >= 1000 && (k !== "queue" || ms >= 60_000)).map(([k, ms]) => [t(`task.time.${k}`), elapsed(ms)]);
 }
 
 export function shortPath(p: string, parts = 2): string {

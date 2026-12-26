@@ -160,6 +160,8 @@ export type ProjectSettings = {
   memory?: boolean;
   /** Commands, files and variables a task needs to run the project. */
   env?: EnvConfig;
+  /** Other folders of the same project: where it was before, a second copy, a part of it. */
+  also?: string[];
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
@@ -443,6 +445,12 @@ export type Task = {
   projectDir: string;
   /** The user's folder, when the task got a worktree of its own instead. */
   home?: string;
+  /**
+   * Root only: the project it belongs to, when that is not the folder it was given: a worktree the user made,
+   * a second folder of the project, or the user's own choice (`projectSet`). Where it works stays as it is.
+   */
+  project?: string;
+  projectSet?: true;
   /** The web page this task works on (shared/preview.ts); set by the user. */
   preview?: string;
   /** Put there by the task's own server; false: the user chose it. */
@@ -536,7 +544,9 @@ export type TreeSnapshot = {
 export const isFinished = (s: TaskStatus): boolean =>
   s === "done" || s === "failed" || s === "cancelled";
 
-/** The project a task belongs to for the user: a worktree is not a project of its own. */
+/** The project a task belongs to: what it is listed, counted and set up under. Not always where it works (`homeOf`). */
+export const projectOf = (t: Pick<Task, "projectDir" | "home" | "project">): string => t.project ?? t.home ?? t.projectDir;
+/** The user's own folder behind a task: a worktree Drift made for it is not one. */
 export const homeOf = (t: Pick<Task, "projectDir" | "home">): string => t.home ?? t.projectDir;
 /** The task whose port, variables and server count for `t`: its own when it has a folder of its own. */
 export const envOwner = <T extends Pick<Task, "id" | "rootId" | "worktree" | "role">>(t: T, root: T | undefined): T => (!root || (t.worktree && !isQaRole(t.role)) ? t : root);
@@ -1061,10 +1071,24 @@ function normalizeProjects(raw: unknown, has: (id: unknown) => id is string): Ta
     if (typeof x.memory === "boolean") p.memory = x.memory;
     const env = normalizeEnvConfig(x.env);
     if (env) p.env = env;
+    const also = (Array.isArray(x.also) ? x.also : []).filter((d): d is string => typeof d === "string" && d.trim() !== "" && d.length <= 1000 && d !== dir).slice(0, 30);
+    if (also.length) p.also = [...new Set(also)];
     out[dir] = p;
+  }
+  // A folder belongs to one project, and one that is itself part of another has no parts.
+  const taken = new Set<string>();
+  for (const p of Object.values(out)) {
+    p.also = p.also?.filter((d) => !taken.has(d) && !out[d]?.also?.length && taken.add(d));
+    if (!p.also?.length) delete p.also;
   }
   return out;
 }
+
+/** The project a folder is counted to: its own, or the one it was joined to. */
+export const projectKey = (projects: TaskSettings["projects"], dir: string): string =>
+  Object.entries(projects).find(([, p]) => p.also?.includes(dir))?.[0] ?? dir;
+/** Projects the user added or set up, without those that were joined to another one. */
+export const ownProjects = (projects: TaskSettings["projects"]): string[] => Object.keys(projects).filter((d) => projectKey(projects, d) === d);
 
 /** The settings that count in a project: the general ones with what the project sets itself. */
 export function settingsFor(s: TaskSettings, dir: string): TaskSettings {
