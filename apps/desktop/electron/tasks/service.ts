@@ -331,23 +331,33 @@ export function createTaskService(deps: Deps) {
     return p;
   };
 
-  /** Text that was pasted into a card and is entered in a moment. */
-  const entering = new Map<string, { ids: string[]; timer: NodeJS.Timeout; /** The user pressed Enter first. */ sent?: boolean }>();
+  /**
+   * Text that was pasted into a card and is entered in a moment. `sent`: the user pressed Enter first.
+   * `asked`: the terminal asked something meanwhile. Which question is open then, and what an Enter
+   * went to, cannot be told from outside, so ours waits for the end of the turn.
+   */
+  const entering = new Map<string, { ids: string[]; texts: string[]; timer: NodeJS.Timeout; sent?: boolean; asked?: boolean }>();
+  const forget = (cardId: string): void => {
+    clearTimeout(entering.get(cardId)?.timer);
+    entering.delete(cardId);
+  };
   /** Enter for what was pasted. In an ACP session never for the question that may be open there. */
   const enter = (cardId: string): void => {
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) enterTyped(cardId);
     else void deps.writeToCard(cardId, "\r");
   };
-  /** Enters it in a moment. While the terminal asks something, Enter would answer that: it waits. */
   const enterSoon = (cardId: string): NodeJS.Timeout => setTimeout(() => {
     const t = engine.taskByCard(cardId);
     const e = entering.get(cardId);
-    if (e && t?.session === "attention" && !speaksAcp(t.agent)) {
-      e.timer = enterSoon(cardId);
-      return;
+    if (t && e && !e.sent && !speaksAcp(t.agent)) {
+      if (t.session === "attention") e.asked = true;
+      if (e.asked && t.session !== "idle") {
+        e.timer = enterSoon(cardId);
+        return;
+      }
     }
     entering.delete(cardId);
-    if (!e?.sent && t?.session !== "closed") enter(cardId);
+    if (t && !e?.sent) enter(cardId);
   }, 300);
   const engine = createTaskEngine({
     settings: () => settings,
@@ -387,6 +397,7 @@ export function createTaskService(deps: Deps) {
       clearTimeout(before?.timer);
       entering.set(cardId, {
         ids: [...(before?.ids ?? []), ...ids],
+        texts: [...(before?.texts ?? []), text],
         timer: enterSoon(cardId),
       });
       return true;
@@ -395,10 +406,9 @@ export function createTaskService(deps: Deps) {
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
     interrupt: (cardId) => {
       const acp = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude");
-      clearTimeout(entering.get(cardId)?.timer);
       // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
       const wiped = acp ? isTyping(cardId) : entering.has(cardId) && !entering.get(cardId)!.sent;
-      entering.delete(cardId);
+      forget(cardId);
       void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
       if (wiped) return "wiped";
     },
@@ -407,7 +417,10 @@ export function createTaskService(deps: Deps) {
       return speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? unsentOf(cardId) : entering.get(cardId)?.ids ?? [];
     },
     snapshot: takeSnapshot,
-    close: deps.closeCard,
+    close: (cardId) => {
+      forget(cardId);
+      deps.closeCard(cardId);
+    },
     // Claude says it in a hook (onHook); Codex only in its log.
     turnError: async (s) => {
       if (s.agent !== "codex") return null;
@@ -864,16 +877,21 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
-    if (s.type === "working" && s.prompt) begun(cardId, engine.taskByCard(cardId)?.session === "attention");
+    if (s.type === "working" && s.prompt) begun(cardId, (raw as { prompt?: unknown } | null | undefined)?.prompt);
+    if (s.type === "attention") asking(cardId);
     engine.signal(cardId, s);
   }
 
-  /** A turn has begun with what the user entered for us. `sure`: also when that Enter was not seen as one. */
-  function begun(cardId: string, sure = false): void {
-    if (!sure && !entering.get(cardId)?.sent) return;
-    if (!entering.has(cardId)) return;
-    clearTimeout(entering.get(cardId)!.timer);
-    entering.delete(cardId);
+  /** A turn has begun. With what was pasted, if the user entered that or the tool says so. */
+  function begun(cardId: string, prompt?: unknown): void {
+    const e = entering.get(cardId);
+    const flat = (x: string): string => x.replace(/\s+/g, " ").trim();
+    if (e && (e.sent || (typeof prompt === "string" && e.texts.every((x) => flat(prompt).includes(flat(x)))))) forget(cardId);
+  }
+  /** The terminal asks something. */
+  function asking(cardId: string): void {
+    const e = entering.get(cardId);
+    if (e) e.asked = true;
   }
 
   /**
@@ -898,6 +916,7 @@ export function createTaskService(deps: Deps) {
       const options = (Array.isArray(q.options) ? q.options : []) as Array<Record<string, unknown>>;
       question = { text: asked, options: options.map((x) => ({ label: String(x.label ?? ""), ...(x.description ? { detail: String(x.description) } : {}) })).filter((x) => x.label) };
     }
+    asking(cardId);
     const answer = await engine.askApproval(cardId, {
       tool: mark.tool,
       detail: mark.detail,
@@ -920,9 +939,10 @@ export function createTaskService(deps: Deps) {
     // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
     // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line,
-    // and while the terminal asks something, Enter answers that.
+    // and while the terminal asks something, Enter answers that. Only Codex says when nothing is asked any more.
     const pasted = entering.get(cardId);
-    if (pasted && engine.taskByCard(cardId)?.session !== "attention" && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
+    const t = engine.taskByCard(cardId);
+    if (pasted && t?.session !== "attention" && !(pasted.asked && t?.agent !== "codex") && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
     if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
@@ -1311,7 +1331,9 @@ export function createTaskService(deps: Deps) {
     /** What the terminal shows. Codex says there, and only there, that it works. */
     signal(cardId: string, s: SessionSignal): void {
       if (s.type === "working") begun(cardId);
+      if (s.type === "attention") asking(cardId);
       engine.signal(cardId, s);
+      if (s.type === "closed") forget(cardId);
     },
     syncOrigins: engine.syncOrigins,
     noteCost: engine.noteCost,
@@ -1341,6 +1363,7 @@ export function createTaskService(deps: Deps) {
     sessionOf: (cardId: string) => engine.taskByCard(cardId)?.session,
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {
+      for (const id of [...entering.keys()]) forget(id);
       activity.dispose();
       runner.dispose();
       engine.dispose();

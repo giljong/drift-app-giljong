@@ -99,7 +99,8 @@ function hideFlags(s: string): string {
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string, output = false): string {
   return hideFlags(hideFields(s
-    .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`]{0,200}:)[^\s/@"'`]+@/gi, "$1[hidden]@")
+    // What stands after a port (`:3000?to=me@x`) is none.
+    .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`]{0,200}:)(?!\d{2,5}[^\w@!$%^*+~.=-])[^\s/@"'`]+@/gi, "$1[hidden]@")
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"), output))
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
