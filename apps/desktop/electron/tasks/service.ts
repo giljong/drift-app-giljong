@@ -338,6 +338,17 @@ export function createTaskService(deps: Deps) {
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) enterTyped(cardId);
     else void deps.writeToCard(cardId, "\r");
   };
+  /** Enters it in a moment. While the terminal asks something, Enter would answer that: it waits. */
+  const enterSoon = (cardId: string): NodeJS.Timeout => setTimeout(() => {
+    const t = engine.taskByCard(cardId);
+    const e = entering.get(cardId);
+    if (e && t?.session === "attention" && !speaksAcp(t.agent)) {
+      e.timer = enterSoon(cardId);
+      return;
+    }
+    entering.delete(cardId);
+    if (!e?.sent && t?.session !== "closed") enter(cardId);
+  }, 300);
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -376,11 +387,7 @@ export function createTaskService(deps: Deps) {
       clearTimeout(before?.timer);
       entering.set(cardId, {
         ids: [...(before?.ids ?? []), ...ids],
-        timer: setTimeout(() => {
-          const sent = entering.get(cardId)?.sent;
-          entering.delete(cardId);
-          if (!sent) enter(cardId);
-        }, 300),
+        timer: enterSoon(cardId),
       });
       return true;
     },
@@ -857,13 +864,14 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
-    if (s.type === "working" && s.prompt) begun(cardId);
+    if (s.type === "working" && s.prompt) begun(cardId, engine.taskByCard(cardId)?.session === "attention");
     engine.signal(cardId, s);
   }
 
-  /** A turn has begun with what the user entered for us. */
-  function begun(cardId: string): void {
-    if (!entering.get(cardId)?.sent) return;
+  /** A turn has begun with what the user entered for us. `sure`: also when that Enter was not seen as one. */
+  function begun(cardId: string, sure = false): void {
+    if (!sure && !entering.get(cardId)?.sent) return;
+    if (!entering.has(cardId)) return;
     clearTimeout(entering.get(cardId)!.timer);
     entering.delete(cardId);
   }
@@ -911,9 +919,10 @@ export function createTaskService(deps: Deps) {
   const typed = (cardId: string, data: string): void => {
     // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
-    // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line.
+    // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line,
+    // and while the terminal asks something, Enter answers that.
     const pasted = entering.get(cardId);
-    if (pasted && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
+    if (pasted && engine.taskByCard(cardId)?.session !== "attention" && /[\r\n]$/.test(data) && !data.startsWith("\x1b")) pasted.sent = true;
     if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
