@@ -1169,7 +1169,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
       more ? `<button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button>` : "",
     ].join("");
-    return `<div class="tk-review"><dl>${r.rows.map((k) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}"><i class="tk-dot tk-${k.tone}"></i>${esc(k.text)}</dd></div>`).join("")}</dl>
+    return `<div class="tk-checkup"><dl>${r.rows.map((k) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}"><i class="tk-dot tk-${k.tone}"></i>${esc(k.text)}</dd></div>`).join("")}</dl>
       ${r.next ? `<p>${esc(r.next)}</p>` : ""}
       ${r.open.length ? `<p class="tk-hint">${esc(t("task.review.open", { list: r.open.slice(0, 3).map((k) => plain(k).slice(0, 120)).join(" / ") }))}${r.open.length > 3 ? ` ${esc(t("task.stand.more", { n: String(r.open.length - 3) }))}` : ""}</p>` : ""}
       ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: files.slice(0, 3).join(", ") }))}${files.length > 3 ? ` ${esc(t("task.stand.more", { n: String(files.length - 3) }))}` : ""}</p>` : ""}

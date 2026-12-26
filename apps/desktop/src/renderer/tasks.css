@@ -1091,20 +1091,21 @@ body .xterm .xterm-viewport { background-color: transparent; }
 @media (max-width: 1080px) { .is-wide .tk-peek { position: absolute; z-index: 5; inset: 0 0 0 auto; width: min(440px, 100%); box-shadow: -12px 0 32px rgba(0, 0, 0, 0.4); } }
 
 /* ── who has checked what ── */
-.tk-review { display: grid; gap: 10px; margin-bottom: 20px; }
-.tk-review dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 0; }
-.tk-review dl > div { display: grid; align-content: start; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); }
-.tk-review dt { color: var(--text-2); font-size: 12px; line-height: 18px; }
-.tk-review dd { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; }
-.tk-review dd .tk-dot { flex: none; }
-.tk-review > p { margin: 0; line-height: 20px; }
+.tk-checkup { display: grid; gap: 10px; margin-bottom: 20px; }
+.tk-checkup dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 0; }
+.tk-checkup dl > div { display: grid; align-content: start; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--panel-2); }
+.tk-checkup dt { color: var(--text-2); font-size: 12px; line-height: 18px; }
+.tk-checkup dd { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 12px; font-weight: 600; line-height: 18px; }
+.tk-checkup dd .tk-dot { flex: none; }
+.tk-checkup > p { margin: 0; line-height: 20px; }
 .tk-h { margin: 0 0 8px; font-size: 12px; font-weight: 700; }
 
 /* ── how AIs work together (tasks-collab.ts) ── */
 .cb-intro { margin: 0 0 16px !important; color: var(--text-2); }
 .cb-map { position: relative; display: grid; gap: 20px; }
 .cb-map > svg { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
-.cb-step h4 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0 0 8px; color: var(--text); font-size: 12px; font-weight: 600; line-height: 18px; }
+/* What the lines are drawn behind. */
+.cb-step h4 { position: relative; z-index: 2; width: fit-content; max-width: 100%; background: var(--chrome); display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0 0 8px; color: var(--text); font-size: 12px; font-weight: 600; line-height: 18px; }
 .cb-step h4 em { padding: 0 6px; border-radius: 8px; background: var(--hover); color: var(--text-2); font-size: 10px; font-style: normal; line-height: 16px; }
 .cb-step h4 small { color: var(--text-2); font-size: 12px; font-weight: 400; }
 .cb-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); gap: 10px; }

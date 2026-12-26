@@ -966,7 +966,7 @@ describe("restart", () => {
     b.w.tree = a.w.tree;
     await b.settle(60_000);
     expect(b.w.opened).toHaveLength(0);
-    expect(b.t(id)).toMatchObject({ status: "paused", statusReason: "restart", qa: [{ verdict: "unverified" }] });
+    expect(b.t(id)).toMatchObject({ status: "paused", statusReason: "restart", qa: [{ verdict: "unverified", stopped: true }] });
     b.e.resume(id);
     await b.settle();
     expect(b.t(id).status).toBe("checking");

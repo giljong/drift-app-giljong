@@ -62,6 +62,12 @@ describe("who has checked a task", () => {
     expect(reviewOf(x, true)!.rows[2]).toMatchObject({ text: "지금 필요", tone: "need" });
     expect(reviewOf(task({ status: "waiting", waitingFor: "decision", hold: { auto: true } as never, qa: [round({})] }))!.rows[2]!.tone).not.toBe("need");
   });
+  it("a review broken off by a pause or a new instruction is nobody's judgement", () => {
+    const cut = round({ verdict: "unverified", stopped: true, results: {} });
+    expect(qaShort(task({ status: "paused", qa: [cut] }))).toEqual({ text: "검수 끝나지 않음", tone: "rest" });
+    expect(reviewOf(task({ status: "running", qa: [cut], addenda: [{ at: 999, text: "more" }] as never }))!.rows[1]).toMatchObject({ text: "끝나지 않음", tone: "rest" });
+    expect(qaShort(task({ status: "waiting", waitingFor: "decision", qa: [round({ verdict: "unverified", results: {} })] }))!.text).toContain("판단 보류");
+  });
   it("a reviewer that was stopped is not at work any more", () => {
     const open = round({ verdict: undefined, finishedAt: undefined, results: {} });
     for (const status of ["paused", "cancelled"] as const) {

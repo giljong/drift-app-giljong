@@ -5,6 +5,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
@@ -92,7 +93,9 @@ import app.drift.workspace.link.FlowItem
 import app.drift.workspace.link.Pill
 import app.drift.workspace.link.TaskDetail
 import java.io.File
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
@@ -103,7 +106,15 @@ private fun minutes(ms: Long): String = (ms / 60_000).toInt().let { if (it >= 60
 /** A computer that has given this phone up, or is gone from it, leaves nothing here. */
 fun forgetExcept(pcs: Set<String>) {
     fun mine(place: String) = place.split("/").getOrNull(1) in pcs
-    seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
+    unsent.keys.removeAll { !mine(it) }; seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
+}
+
+/** Written and not sent yet, by place: looking something up elsewhere does not cost it. */
+val unsent = HashMap<String, Pair<String, List<File>>>()
+
+@Composable
+fun KeepUnsent(key: String, now: () -> Pair<String, List<File>>) = LaunchedEffect(key) {
+    snapshotFlow(now).collect { if (it.first.isEmpty() && it.second.isEmpty()) unsent.remove(key) else unsent[key] = it }
 }
 
 /** What the bar at the top calls a place, once it is known. The latest look at a task stays, so that coming back to it shows it at once. */
@@ -278,7 +289,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         val mode: (@Composable () -> Unit)? = if (d.modes.isEmpty() || !full) null else ({
             Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy) { run("edit", "mode" to JsonPrimitive(it)) }
         })
-        if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("$id-say", d.say, online, above = mode) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
+        if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("say/${p.pc.id}/$id", d.say, online, above = mode) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
     }
     if (naming) {
         var title by rememberSaveable { mutableStateOf(d.title) }
@@ -378,8 +389,9 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
 fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, send: suspend (String, List<File>) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
-    var text by rememberSaveable(key) { mutableStateOf("") }
-    var files by remember(key) { mutableStateOf(emptyList<File>()) }
+    var text by rememberSaveable(key) { mutableStateOf(unsent[key]?.first.orEmpty()) }
+    var files by remember(key) { mutableStateOf(unsent[key]?.second.orEmpty()) }
+    if (key.startsWith("say/")) KeepUnsent(key) { text to files }
     var busy by remember { mutableStateOf(false) }
     var used by remember(key) { mutableStateOf(false) }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -390,7 +402,7 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (attach) AttachButton { uris: List<Uri> -> scope.attempt(c) { files = files + takeIn(c, uris) } }
                 OutlinedTextField(text, { text = it }, Modifier.weight(1f).onFocusChanged { if (it.isFocused) used = true }, placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = { MicButton { text = joinText(text, it) } }, maxLines = 5)
-                IconButton({ busy = true; scope.attempt(c, { busy = false }) { send(text.trim(), files); text = ""; files = emptyList(); used = false } }, enabled = online && !busy && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+                IconButton({ busy = true; scope.attempt(c, { busy = false }) { withContext(NonCancellable) { send(text.trim(), files); unsent.remove(key) }; text = ""; files = emptyList(); used = false } }, enabled = online && !busy && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
             }
         }
     }

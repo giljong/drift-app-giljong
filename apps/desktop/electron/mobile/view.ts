@@ -143,9 +143,16 @@ const programOf = (line: string): string => {
 };
 /** Of a call that went well its words stay; where the files lie, on which computer and as whom does not. */
 const placeless = (line: string): string => line
+  .replace(/\bfile:\/\/(?:[^\s/]*\/)+/g, "…/")
+  .replace(/\b(?:scp|rsync|smb|afp|nfs|ftps?):\/\/\S+/g, "…")
+  .replace(/(^|[\s"'`=:(,;&|<>[{「『〈《【（“‘])\\\\[^\s\\]+\\(?:[^\s\\]+\\)*/g, "$1…\\")
   .replace(/\b(?:ssh|sftp|git\+ssh):\/\/\S+/g, "…")
   .replace(/(^|[\s"'=(])[\w.-]+@[\w.-]+(?::[^\s"')]*)?/g, "$1…")
-  .replace(/(^|[\s"'`=:(,;&|<>[{])(?:~|[A-Za-z]:)?[\\/](?:[^\s"'`\\/:;,|&)]+[\\/])+(?=([^\s"'`\\/;,|&)]*))/g, "$1…/");
+  .replace(/(^|[\s"'`=:(,;&|<>[{「『〈《【（“‘])(?:~|[A-Za-z]:)?[\\/](?:[^\s"'`\\/:;,|&)]+[\\/])+(?=([^\s"'`\\/;,|&)]*))/g, "$1…/");
+/** In a title there is no command to read: a folder whose name has spaces is taken as one, where its next word looks like a name. */
+const HOME_WITH_SPACES = /(^|[\s"'`=:(,;&|<>[{「『〈《【（“‘])(?:~|(?:[A-Za-z]:)?[\\/](?:Users|home|Volumes|mnt|media)|[A-Za-z]:)[\\/](?:(?:[^\s\\/]+\s){0,3}[A-Z0-9가-힣(][^\s\\/]*[\\/]|[^\s\\/]+[\\/])*/g;
+/** Without a title of its own a part is called by the first line it was given: that may name folders, and more. The user's own words stay but for passwords. */
+export const titleForPhone = (title: string, part: boolean): string => maskSecrets(part ? placeless(title.replace(HOME_WITH_SPACES, "$1…/")) : title);
 const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}), ...(k.out ? { out: toolGroup(k.tool) === "edit" ? k.out.replace(/^@@ .*$/gm, placeless) : placeless(k.out) } : {}) } : k);
 
 /** What an AI does right now, without folders, addresses and passwords. */
@@ -161,8 +168,7 @@ export function forPhone(s: TasksState): TasksState {
     const why = (r: string): string => (own.has(r) || r === "answered" ? r : bareReason(r));
     return {
       ...x,
-      // Without a title of its own a part is called by the first line it was given, and that may name a folder.
-      ...(x.id === x.rootId ? {} : { title: placeless(x.title) }),
+      title: titleForPhone(x.title, x.id !== x.rootId),
       ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
       ...(x.hold ? { hold: { ...x.hold, text: t(`task.reason.${ON_PC}`) } } : {}),
       ...(x.env ? { env: {
@@ -186,7 +192,7 @@ export function forPhone(s: TasksState): TasksState {
     live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l && nearby(l, s.tasks.find((x) => x.id === id)?.cwd ?? "")])),
     decisions: s.decisions.map((o) => {
       const x = tasks.find((k) => k.id === o.taskId);
-      const d = o.taskId === o.rootId ? o : { ...o, taskTitle: placeless(o.taskTitle) };
+      const d = { ...o, taskTitle: titleForPhone(o.taskTitle, o.taskId !== o.rootId) };
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
       if (d.kind === "stuck") return { ...d, text: x?.report?.summary ?? bareReason(d.text) };
       if (d.kind !== "qa") return d;
@@ -579,7 +585,7 @@ export function createView(raw: () => TasksState) {
       const outs = roots.filter((r) => r.versions?.at(-1)?.files.length).slice(0, 10);
       return [
         ...page_("reports", t("space.results.reports"), roots.filter((r) => r.report).map((r) => ({ title: r.title, sub: sub(where(r), plain(r.report!.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 200)), pill: pillOf(r), side: dayTime(r.finishedAt ?? r.updatedAt), open: r.id })), t("space.results.none")),
-        ...page_("reviews", t("space.results.reviews"), reviewed.map(({ r, q }) => ({ title: r.title, sub: sub(where(r), t("task.qa.round", { n: String(q.n) }), reviewNow(asTask(r)) === q && !r.qaStale ? "" : roundStateText(roundState(asTask(r), q)), versionLines(q)[0] ?? ""), pill: { text: t(`task.verdict.${q.verdict!}`), tone: verdictTone(q.verdict!) }, side: dayTime(q.startedAt), open: r.id })), t("space.results.noReview")),
+        ...page_("reviews", t("space.results.reviews"), reviewed.map(({ r, q }) => ({ title: r.title, sub: sub(where(r), t("task.qa.round", { n: String(q.n) }), reviewNow(asTask(r)) === q && !r.qaStale ? "" : roundStateText(roundState(asTask(r), q)), versionLines(q)[0] ?? ""), pill: ((v) => ({ text: t(`task.verdict.${v}`), tone: (r.qaStale ? "review" : reviewNow(asTask(r)) !== q ? "rest" : verdictTone(v)) as Tone }))(verdictOf(asTask(r), q)), side: dayTime(q.startedAt), open: r.id })), t("space.results.noReview")),
         ...(outs.length ? [{ id: "outputs", title: t("space.results.outputs"), open: true, blocks: outs.flatMap((r): Block[] => [{ t: "h", text: r.title }, { t: "files", task: r.id, items: r.versions!.at(-1)!.files.slice(0, 6).map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]) }] : []),
       ];
     },

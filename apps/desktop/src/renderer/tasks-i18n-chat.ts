@@ -168,7 +168,7 @@ export const chatKo: Record<string, string> = {
   "task.move.question.user": "{from}의 질문",
   "task.move.answer": "답변 · {from} → {to}",
   "task.err.mode_later": "지금 방식으로 진행 중인 작업이 있습니다. 끝난 뒤 직접 채팅으로 바꿀 수 있습니다.",
-  "task.move.answer.auto": "{to}가 추천안으로 직접 결정",
+  "task.move.answer.auto": "추천안으로 직접 결정 · {to}",
   "task.move.answer.user": "내 답변",
   "task.move.message": "메시지 · {from} → {to}",
   "task.move.result": "‘{from}’ 결과 제출",

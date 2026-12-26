@@ -317,6 +317,8 @@ export type QaRound = {
   verify?: LocalVerify;
   results: Partial<Record<QaKind, QaReport>>;
   verdict?: QaVerdict | "skipped";
+  /** Broken off, by a pause or a new instruction: its verdict is nobody's judgement. */
+  stopped?: true;
   startedAt: number;
   finishedAt?: number;
   /** Working tree the verdict is about, as a hash. */
@@ -1565,7 +1567,7 @@ function resultText(root: Task): string {
   if (r?.changedFiles.length) lines.push("", "## 변경 파일", ...r.changedFiles.map((f) => `- ${f}`));
   if (r?.artifacts.length) lines.push("", "## 산출물", ...r.artifacts.map((f) => `- ${f}`));
   if (last?.verdict) {
-    const label = { pass: "통과", fail: "실패", unverified: "미검증", error: "검수 오류", skipped: "생략" }[last.verdict];
+    const label = last.stopped ? "중단됨" : { pass: "통과", fail: "실패", unverified: "미검증", error: "검수 오류", skipped: "생략" }[last.verdict];
     lines.push("", "## 검수", `- 결과: ${label}${root.qaStale ? " (검수 뒤에 파일이 더 바뀌어 다시 확인이 필요합니다)" : ""}`);
     for (const k of QA_KINDS) {
       const q = last.results[k];

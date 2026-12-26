@@ -16,7 +16,7 @@ import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
 import { createLink, type Reply, type Upload } from "./server";
-import { createView, forPhone, ONLY_HERE } from "./view";
+import { createView, forPhone, ONLY_HERE, titleForPhone } from "./view";
 
 /**
  * The phone's side of the task service. Every command ends in the same function as a click in the
@@ -264,8 +264,8 @@ export function createMobileService(deps: MobileDeps) {
   // What was already waiting when Drift started is not news.
   let waiting: Set<string> | null = null;
   let liveTimer: NodeJS.Timeout | null = null;
-  function alert(x: Pick<Task, "id" | "title" | "projectDir">, kind: AlertKind, text: string): void {
-    link.alert({ kind, taskId: x.id, title: x.title, text, folder: x.projectDir });
+  function alert(x: Pick<Task, "id" | "title" | "projectDir">, kind: AlertKind, text: string, part: boolean): void {
+    link.alert({ kind, taskId: x.id, title: titleForPhone(x.title, part), text, folder: x.projectDir });
   }
 
   const apply = (): void => deps.settings(link.settings());
@@ -283,7 +283,7 @@ export function createMobileService(deps: MobileDeps) {
         setLocale(deps.locale());
         for (const d of s.decisions) {
           const root = s.tasks.find((x) => x.id === d.rootId);
-          if (!before.has(d.id) && root) alert({ ...root, id: d.taskId, title: d.taskTitle }, DECISION_ALERT[d.kind], decisionTitle(d));
+          if (!before.has(d.id) && root) alert({ ...root, id: d.taskId, title: d.taskTitle }, DECISION_ALERT[d.kind], decisionTitle(d), d.taskId !== d.rootId);
         }
       }
       link.push();
@@ -298,7 +298,7 @@ export function createMobileService(deps: MobileDeps) {
     notice(x: Task, kind: TaskNotice): void {
       if (kind === "needsUser" || kind === "origin" || (kind === "failed" && !isFinished(x.status))) return;
       setLocale(deps.locale());
-      alert(x, kind, t(`phone.alert.${kind === "done" && x.statusReason === "answered" ? "answered" : kind}`));
+      alert(x, kind, t(`phone.alert.${kind === "done" && x.statusReason === "answered" ? "answered" : kind}`), x.id !== x.rootId);
     },
     registerIpc(ipc: Pick<IpcMain, "handle">): void {
       ipc.handle("mobile:state", () => link.view());

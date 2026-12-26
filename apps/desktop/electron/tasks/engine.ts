@@ -2653,6 +2653,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const round = root.qa.at(-1);
     if (round && !round.verdict) {
       round.verdict = "unverified";
+      round.stopped = true;
       round.finishedAt = now();
     }
   }
@@ -2680,6 +2681,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const round = t.role === "lead" ? t.qa.at(-1) : undefined;
     if (round && !round.verdict) {
       round.verdict = "unverified";
+      round.stopped = true;
       round.finishedAt = now();
     }
     for (const x of targets) {
@@ -3156,6 +3158,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const round = t.role === "lead" ? t.qa.at(-1) : undefined;
     if (round && !round.verdict) {
       round.verdict = "unverified";
+      round.stopped = true;
       round.finishedAt = now();
     }
   }

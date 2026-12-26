@@ -11,7 +11,7 @@ import { roundState, reviewNow } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import type { SessionRow } from "./tasks-home.js";
-import { clockTime, esc, eventText, plain, roundStateText, shortPath, taskClock, verdictTone, versionLines, type Tone } from "./tasks-format.js";
+import { clockTime, esc, eventText, plain, roundStateText, shortPath, taskClock, verdictOf, verdictTone, versionLines, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 
 export type SpaceDeps = {
@@ -104,9 +104,12 @@ export function mountSpace(deps: SpaceDeps) {
       const last = r.qa.filter((k) => k.verdict && k.verdict !== "skipped").at(-1)!;
       // Files that changed since are said also when the check of them was stopped.
       const state = reviewNow(deps.asTask(r)) === last && !r.qaStale ? "" : roundStateText(roundState(deps.asTask(r), last));
+      const verdict = verdictOf(deps.asTask(r), last);
+      // It no longer says anything about the files as they are; the user has nothing to do about that.
+      const tone = state ? (r.qaStale ? "review" : "rest") : verdictTone(verdict);
       return line({
-        data: `data-open="${esc(r.id)}"`, title: r.title, tone: verdictTone(last.verdict!),
-        subs: [esc(where(r, dir)), `<span class="tk-tone-${verdictTone(last.verdict!)}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${last.verdict!}`)}`)}</span>`, state ? `<span class="tk-tone-need">${esc(state)}</span>` : "", esc(versionLines(last)[0] ?? "")],
+        data: `data-open="${esc(r.id)}"`, title: r.title, tone,
+        subs: [esc(where(r, dir)), `<span class="tk-tone-${tone}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${verdict}`)}`)}</span>`, state ? `<span class="tk-tone-${tone}">${esc(state)}</span>` : "", esc(versionLines(last)[0] ?? "")],
         side: `<time title="${esc(clockTime(last.startedAt))}">${esc(ago(last.startedAt))}</time>`,
       });
     };

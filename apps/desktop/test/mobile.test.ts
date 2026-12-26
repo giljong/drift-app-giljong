@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fingerprint, makeCertificate } from "../electron/mobile/cert";
 import { createLink, plainReply, type Link, type LinkDeps } from "../electron/mobile/server";
 import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
-import { createView, decisionView, forPhone } from "../electron/mobile/view";
+import { createView, titleForPhone, decisionView, forPhone } from "../electron/mobile/view";
 import { normalizeSettings } from "../src/shared/task-core";
 import { isOwnNetwork, isPrivateNet, mayDo, pairingLink } from "../src/shared/mobile";
 import { pageOf } from "../src/shared/task-env";
@@ -411,7 +411,7 @@ describe("new work and project notes from a phone", () => {
     const notes: Array<{ dir: string; text: string }> = [];
     const began: Array<Record<string, unknown>> = [];
     const ipc = new Map<string, (e: unknown, p?: unknown) => unknown>();
-    const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], missing: [], hosts: [], accounts: {}, decisions: [] } as unknown as TasksState;
+    const state = { tasks: [], settings: normalizeSettings({}), services: {}, agents: { claude: true, codex: true, gemini: false, cursor: false }, signedOut: [], missing: [], hosts: [], accounts: {}, decisions: [], live: {} } as unknown as TasksState;
     link.dispose();
     const service = createMobileService({
       dataDir: () => dir, secrets: { ready: async () => undefined, has: (n: string) => keys.has(n), get: (n: string) => keys.get(n) ?? "", set: async (n: string, v: string) => { keys.set(n, v); return true; } } as never,
@@ -440,8 +440,30 @@ describe("new work and project notes from a phone", () => {
     // Refused, not cut: its end may say what must not be done.
     expect(await cmd("create", { goal: "x".repeat(20_001), folder: opened })).toMatchObject({ error: "too_long" });
     expect(began).toEqual([{ goal: "g", cwd: opened, policy: { qa: "always" }, worktree: true }]);
+    // A notice is on the phone's screen for everybody: no folders and passwords of a part's title in it either.
+    const heard = await listen(token);
+    const bad = { id: "T1.2", rootId: "T1", projectDir: "/a", status: "failed", title: "/Users/hong/secretco/shop password=hunter2 check" } as unknown as TaskView;
+    service.notice(bad, "failed");
+    await until(() => heard.events.some((e) => JSON.stringify(e.data).includes("T1.2")));
+    expect(JSON.stringify(heard.events)).toContain("…/shop");
+    expect(JSON.stringify(heard.events)).not.toMatch(/secretco|hunter2/);
+    heard.close();
     await ask("mobile:folder", { remove: opened });
     expect((await call("GET", `/memory?folder=${encodeURIComponent(opened)}`, { token })).body).toEqual({ error: "no_folder" });
+  });
+
+  it("shortens folders in a part's title however they are written, and nothing else of it", () => {
+    const of = (title: string): string => titleForPhone(title, true);
+    expect(of("file:///Users/hong/secretco/shop/a.ts 보기")).toBe("…/a.ts 보기");
+    expect(of("폴더 「/Users/hong/secretco/shop」 정리")).toBe("폴더 「…/shop」 정리");
+    expect(of("\\\\nas01\\secretco\\shop 정리")).toBe("…\\shop 정리");
+    expect(of("/Users/hong/My Work/secretco/shop 정리")).toBe("…/shop 정리");
+    expect(of("scp://hong@secretco.host/x 확인")).toBe("… 확인");
+    expect(of("C:\\Users\\hong\\secretco\\shop 정리")).toBe("…/shop 정리");
+    for (const plain of ["주문/결제 화면 정리", "src/cart/coupon.ts 수정", "https://example.com/a/b 확인", "and/or 처리"]) expect(of(plain)).toBe(plain);
+    expect(of("/Users/hong/shop 정리하고 src/b.ts 수정")).toBe("…/shop 정리하고 src/b.ts 수정");
+    // The user's own title keeps its words, but no password.
+    expect(titleForPhone("/Users/hong/shop password=hunter2", false)).toMatch(/^\/Users\/hong\/shop (?!.*hunter2)/);
   });
 
   it("puts a task whose part waits for the user first and says what it waits for", () => {

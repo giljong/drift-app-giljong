@@ -385,6 +385,9 @@ describe("changes that are easy to miss", { timeout: 30_000 }, () => {
     const from = await takeSnapshot(dir);
     put("page.ts", "export function run() {\n  load();\n  render();\n}\n");
     expect((await changeDetails(dir, from, ["page.ts"]))[0]!.gone).toEqual(["  checkPermission();"]);
+    // Edited so that it is now more like the other one.
+    put("page.ts", "export function run() {\n  load();\n  render();\n  track();\n}\n");
+    expect((await changeDetails(dir, from, ["page.ts"]))[0]!.gone).toContain("  checkPermission();");
     // As much of the one as of the other: what either has lost is looked at.
     put("page.ts", "export function run() {\n  render();\n}\n");
     expect((await changeDetails(dir, from, ["page.ts"]))[0]!.gone).toContain("  checkPermission();");

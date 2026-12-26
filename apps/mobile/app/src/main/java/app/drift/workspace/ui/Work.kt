@@ -319,7 +319,9 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember(d.id) { mutableStateOf(false) }
-    var words by rememberSaveable(d.id) { mutableStateOf("") }
+    val draft = "say/${p.pc.id}/decision-${d.id}"
+    var words by rememberSaveable(d.id) { mutableStateOf(unsent[draft]?.first.orEmpty()) }
+    KeepUnsent(draft) { words to emptyList() }
     val may = p.state.conn == Conn.Online && p.pc.level != "view" && !busy
     fun answer(option: String?) {
         busy = true
@@ -329,6 +331,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
                 if (option != null) put("option", JsonPrimitive(option))
                 if (words.isNotBlank()) put("text", JsonPrimitive(words.trim()))
             })
+            words = ""
         }
     }
     Panel {

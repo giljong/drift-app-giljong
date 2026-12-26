@@ -56,9 +56,9 @@ const outdated = (x: Checked): boolean => Boolean(x.qa.length) && roundState(x, 
 /** Checking has begun and there is no new round yet: the last verdict is about older work. */
 export const preparing = (x: Pick<Task, "status" | "qa">): boolean => x.status === "checking" && (!x.qa.length || Boolean(x.qa.at(-1)!.verdict));
 /** What a review came to. One without a verdict goes on only while its task does, and no later one has begun. */
-export const verdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound): string => r.verdict ?? (isFinished(x.status) || x.status === "paused" || r.n !== x.qa.at(-1)?.n ? "stopped" : "running");
+export const verdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound): string => (r.stopped ? "stopped" : r.verdict) ?? (isFinished(x.status) || x.status === "paused" || r.n !== x.qa.at(-1)?.n ? "stopped" : "running");
 /** The same for one of its reviewers. */
-export const kindVerdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string => (r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict ? "unverified" : verdictOf(x, r))));
+export const kindVerdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string => (r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict && !r.stopped ? "unverified" : verdictOf(x, r))));
 /** Every check of the current round by itself: the project's own, and each reviewer's. */
 export function checksOf(x: Checked): Array<Said & { name: string }> {
   if (preparing(x)) return [{ name: t("task.qa.verify"), text: t("task.verdict.running"), tone: "review" }];
@@ -136,11 +136,11 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const ai = ((): Said => {
     if (running) return { text: preparing(x) ? t("task.status.queued") : t("task.verdict.running"), tone: "review" };
     if (!seen || v === "skipped") return { text: t("task.review.notDone"), tone: "rest" };
+    // Stopped or given up in the middle of it: there is no result, not even an older one.
+    if (verdictOf(x, r!) === "stopped") return { text: t("task.review.stopped"), tone: "rest" };
     if (old) return { text: t("task.review.onlyEarlier"), tone: "rest" };
     if (stale) return v === "pass" ? { text: t("task.review.void"), tone: "review" } : { text: t("task.review.old", { text: t(`task.verdict.${v}`) }), tone: "rest" };
-    // Stopped or given up in the middle of it.
-    if (!v) return { text: t("task.review.stopped"), tone: "rest" };
-    return v === "fail" ? { text: t("task.review.fail"), tone: "bad" } : { text: t(`task.verdict.${v}`), tone: verdictTone(v) };
+    return v === "fail" ? { text: t("task.review.fail"), tone: "bad" } : { text: t(`task.verdict.${v!}`), tone: verdictTone(v!) };
   })();
   const asks = !isFinished(x.status) && x.status !== "paused" && (asked || (x.status === "waiting" && x.waitingFor !== "peer" && !x.hold?.auto));
   const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
