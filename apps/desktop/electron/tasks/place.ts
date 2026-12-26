@@ -138,8 +138,20 @@ const SINCE = ".git/drift-at";
 /** What was written into the folder since then, in $x; also what was moved in, where the system can tell. Fails when it cannot be looked at. */
 const newer = (but: string): string =>
   `if find . -maxdepth 0 -cnewer ${SINCE} >/dev/null 2>&1; then x=$(find . -path ./.git -prune -o ${but} '(' -newer ${SINCE} -o -cnewer ${SINCE} ')' -print); else x=$(find . -path ./.git -prune -o ${but} -newer ${SINCE} -print); fi`;
-/** Its own notes go last: as long as they are there, it is known whose folder this was. */
-const EMPTY_IT = `find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && find .git -mindepth 1 -maxdepth 1 ! -name drift-work ! -name drift-at -exec rm -rf {} +`;
+/** Everything that was in the folder when its removal began, each with its number on the disk: what is not in here was put there since. */
+const ALL = ".git/drift-all";
+const LIST = "find . -path ./.git -prune -o ! -path . -exec ls -di {} + | sed 's/^ *//' | LC_ALL=C sort";
+/**
+ * Empties the folder, unless something came since: then it fails. Also after a removal that was cut off, when folders have
+ * changed because their files are gone. Its own notes go last: as long as they are there, it is known whose folder this was.
+ */
+const CLEAR = [
+  `[ -f ${SINCE} ] && [ ! -L ${SINCE} ] && [ ! -L ${ALL} ]`,
+  `{ [ -f ${ALL} ] || { { ${newer("! -path .")}; } && [ -z "$x" ] && ${LIST} > ${ALL}.new && mv ${ALL}.new ${ALL}; }; }`,
+  `{ ${newer("! -type d")}; } && [ -z "$x" ]`,
+  `[ -z "$(${LIST} | LC_ALL=C comm -23 - ${ALL})" ]`,
+].join(" && ");
+const EMPTY_IT = `find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} + && find .git -mindepth 1 -maxdepth 1 ! -name drift-work ! -name drift-at ! -name drift-all -exec rm -rf {} +`;
 const WHO = { GIT_AUTHOR_NAME: "Drift", GIT_AUTHOR_EMAIL: "drift@localhost", GIT_COMMITTER_NAME: "Drift", GIT_COMMITTER_EMAIL: "drift@localhost" };
 const WHO_SH = Object.entries(WHO).map(([k, v]) => `${k}=${v}`).join(" ");
 const REF = "git rev-parse -q --verify";
@@ -326,11 +338,11 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     const fresh = randomBytes(8).toString("hex");
     const old = (await git(["for-each-ref", "--format=%(objectname) %(refname)", path.posix.dirname(oldNotes) + "/" + path.posix.basename(p.dir), oldNotes])).out.split("\n").filter((l) => l && !/-(out|next)$/.test(l)).map((l) => l.split(" ")[0]!);
     const a = quote(at);
-    const del = quote(`${at}.${known}.del`);
+    const [gone, del] = [quote(`${at}.gone`), quote(`${at}.${known}.del`)];
     const r = await say(
       [
         `if [ -L ${a} ]; then echo state other; exit 0; fi`,
-        `if [ ! -e ${a} ]; then if [ -f ${quote(`${at}.gone`)}/${MARK} ]; then mv ${quote(`${at}.gone`)} ${a} || exit 7; ${known ? `elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && [ -f ${SINCE} ] && { ${newer("! -type d")}; } && [ -z "$x" ] && { ${EMPTY_IT}; }); then rm -rf ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
+        `if [ ! -e ${a} ]; then if [ ! -L ${gone} ] && [ -f ${gone}/${MARK} ] && ${known ? `[ "$(cat ${gone}/${MARK})" = ${known} ]` : String(any)}; then mv ${gone} ${a} || exit 7; ${known ? `elif [ -e ${del} ] || [ -L ${del} ]; then if [ ! -L ${del} ] && (cd ${del} && [ "$(cat ${MARK})" = ${known} ] && ${CLEAR} && { ${EMPTY_IT}; }); then rm -rf ${del} || exit 7; echo state removed; else echo state left; fi; exit 0; ` : ""}else echo state none; exit 0; fi; fi`,
         `cd ${a} || exit 4`,
         `[ -f ${MARK} ] || { echo state other; exit 0; }`,
         `m=$(cat ${MARK})`,
@@ -342,16 +354,19 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
         `echo "id $m"; echo "cwd $(pwd -P)"; echo "done $(${REF} ${DONE})"; echo "turn $(${REF} ${TURN})"; echo "sent $(${REF} ${IN})"; echo "out $(git rev-parse ${OUT})"; echo "fold $(git config --bool core.ignorecase)"`,
         ...(old.length ? [`for c in ${old.join(" ")}; do git cat-file -e $c^{commit} 2>/dev/null && echo "have $(git show -s --format=%ct $c) $c"; done`] : []),
         INNER,
-        `GIT_INDEX_FILE=$i git -c core.quotepath=off ls-files -o --directory -z | tr '\\0\\n' '\\n\\001' | sed 's/^/other /'`,
-        "echo state here",
+        "echo state here; echo others",
+        // The last part, one a line: a line break in a name comes as the one sign that no name can hold.
+        `GIT_INDEX_FILE=$i git -c core.quotepath=off ls-files -o --directory -z | tr '\\0\\n' '\\n\\0'`,
       ].join("; "),
       5 * 60_000
     );
     if (!r.ok) return far(r);
-    const lines = r.out.split("\n");
+    const end = r.out.indexOf("\nothers\n");
+    const lines = (end < 0 ? r.out : r.out.slice(0, end)).split("\n");
+    const others = end < 0 ? [] : r.out.slice(end + 8).split("\n").filter(Boolean).map((f) => f.replaceAll("\0", "\n"));
     const all = (key: string): string[] => lines.filter((l) => l.startsWith(`${key} `)).map((l) => l.slice(key.length + 1));
     const one = (key: string): string => all(key).at(-1) ?? "";
-    return { state: one("state"), id: one("id"), cwd: one("cwd"), done: one("done"), turn: one("turn"), sent: one("sent"), out: one("out"), have: lines.includes("old") || !(await id(noteOf(one("id")))) ? all("have") : [], inner: all("inner"), others: all("other").map((f) => f.replace(/\x01/g, "\n")), fold: one("fold") === "true" };
+    return { state: one("state"), id: one("id"), cwd: one("cwd"), done: one("done"), turn: one("turn"), sent: one("sent"), out: one("out"), have: lines.includes("old") || !(await id(noteOf(one("id")))) ? all("have") : [], inner: all("inner"), others, fold: one("fold") === "true" };
   }
 
   /** On the other side: goes on only while the files are still those of `tree`. 9: something was written since. */
@@ -547,9 +562,9 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
         [
           `for x in ${gone} ${del}; do if [ -e "$x" ] || [ -L "$x" ]; then echo "There is another folder: $x" >&2; exit 7; fi; done`,
           `mv ${a} ${gone} || exit 7`,
-          `if (cd ${gone} || exit 4; rm -f ${SINCE} && : > ${SINCE} || exit 7; ${unchanged(back.tree)}; [ "$(cat ${MARK})" = ${back.id} ] || exit 7); then :; else r=$?; [ -e ${a} ] || mv ${gone} ${a}; exit $r; fi`,
+          `if (cd ${gone} || exit 4; rm -f ${SINCE} ${ALL} && : > ${SINCE} || exit 7; ${unchanged(back.tree)}; [ "$(cat ${MARK})" = ${back.id} ] || exit 7); then :; else r=$?; [ -e ${a} ] || mv ${gone} ${a}; exit $r; fi`,
           `mv ${gone} ${del} || exit 7`,
-          `(cd ${del} && { ${newer("! -path .")}; } && [ -z "$x" ]) || { [ -e ${a} ] || mv ${del} ${a}; exit 9; }`,
+          `(cd ${del} && ${CLEAR}) || { [ -e ${a} ] || mv ${del} ${a}; exit 9; }`,
           `(cd ${del} && { ${EMPTY_IT}; }) && rm -rf ${del} || exit 7`,
         ].join("; "),
         5 * 60_000
@@ -562,6 +577,12 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
     return { ok: true };
   }
 
+  /** Whether the copy that was about to be made is there. Changes nothing; null: nobody could be asked. */
+  async function holds(copy: string): Promise<boolean | null> {
+    const r = await say(`for x in ${[at, `${at}.gone`, `${at}.${copy}.del`].map(quote).join(" ")}; do if [ ! -L "$x" ] && [ "$(cat "$x"/${MARK} 2>/dev/null)" = ${quote(copy)} ]; then echo yes; exit 0; fi; done; echo no`);
+    return r.ok ? r.out.trim() === "yes" : null;
+  }
+
   let queue: Promise<unknown> = Promise.resolve();
   const inTurn = <T>(fn: () => Promise<T>): Promise<T> => {
     const r = queue.then(fn);
@@ -570,6 +591,7 @@ export function createSshPlace(p: { session: SavedSession; dir: string; local: s
   };
   return {
     where: url,
+    holds: (copy: string) => inTurn(() => holds(copy)),
     pull: (known?: KnownCopy): Promise<Synced> => inTurn(() => pull(known)),
     push: (o?: { known?: KnownCopy; lostOk?: boolean; made?: Made }): Promise<Synced> => inTurn(() => push(o)),
     remove: (known?: KnownCopy) => inTurn(() => remove(known)),

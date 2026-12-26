@@ -135,7 +135,7 @@ describe("심볼릭 링크가 있는 업무 폴더", () => {
     { name: "호출 ID가 없을 때", event: "PostToolUse", first: undefined, second: undefined, pathA: `.${path.sep}a.js` },
   ])("같은 문구의 승인 중 완료된 요청만 닫는다 ($name)", async ({ event, first, second, pathA }) => {
     const data = mkdtempSync(path.join(dir, "state-"));
-    const task = { id: "T1", rootId: "T1", role: "lead", status: "paused", cwd, sessions: [{ cardId: "card" }], events: [] };
+    const task = { id: "T1", rootId: "T1", role: "lead", status: "paused", cwd, sessions: [{ cardId: "card" }], events: [], outbox: [] };
     mkdirSync(path.join(data, "tasks"));
     writeFileSync(path.join(data, "tasks", "state.json"), JSON.stringify({ seq: 1, tasks: [task] }));
     const service = createTaskService({

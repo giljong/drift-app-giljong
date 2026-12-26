@@ -210,6 +210,10 @@ export async function programFor(deps: AcpDeps, p: AgentProfile, o: { name: stri
   return here ? { ...here, host: "127.0.0.1", port: o.port } : { error: "no_cli" };
 }
 
+const sessions = new Map<string, { unsent: () => string }>();
+/** What a session was given and has not asked its agent yet. null: there is no session (yet). */
+export const unsentOf = (cardId: string): string | null => sessions.get(cardId)?.unsent() ?? null;
+
 export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
   // One that was replaced has nothing to say about the card any more.
   const deps: AcpDeps = { ...all, signal: (id, s) => { if (all.current?.() ?? true) all.signal(id, s); } };
@@ -266,6 +270,8 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
     },
     events
   );
+  sessions.set(cardId, backend);
+  backend.onExit(() => { if (sessions.get(cardId) === backend) sessions.delete(cardId); });
   if (!run.after) return { ok: true, backend };
   const { after } = run;
   return { ok: true, backend: { ...backend, dispose: () => { const done = backend.dispose(); if (!after()) void Promise.resolve(done).then(after); return done; } } };

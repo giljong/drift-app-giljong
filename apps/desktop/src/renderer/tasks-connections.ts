@@ -128,6 +128,9 @@ export function mountConnections(host: HTMLElement, api: TasksBridge, onSaved: (
         state = r;
         draw();
         onSaved(r);
+      }).catch(() => {
+        note = t("task.ai.error.not_saved");
+        draw();
       });
       return;
     } else return;
@@ -153,7 +156,7 @@ export function mountConnections(host: HTMLElement, api: TasksBridge, onSaved: (
     busy = true;
     note = "";
     draw();
-    void api.saveConnection(edit, key || undefined).then((r) => {
+    void api.saveConnection(edit, key || undefined).catch(() => ({ error: "not_saved" as const })).then((r) => {
       busy = false;
       if ("error" in r) note = t(`task.ai.error.${r.error}`);
       else {

@@ -37,7 +37,7 @@ import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
-import { openAcpSession, programFor, type AcpDeps } from "./acp-session";
+import { openAcpSession, programFor, unsentOf, type AcpDeps } from "./acp-session";
 import { cleanOutput, createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
@@ -198,14 +198,23 @@ export function createTaskService(deps: Deps) {
 
   const serviceDir = (id: string): string => path.join(dir(), "services", id);
   const secretName = (id: string): string => `ai-${id}`;
-  /** The address its key was entered for: with another one the key is not sent, whatever could not be saved in between. */
-  const addressName = (id: string): string => `ai-${id}-for`;
-  const fits = (c: Connection): boolean => !deps.secrets.has(addressName(c.id)) || [new URL(c.baseUrl).origin, ""].includes(deps.secrets.get(addressName(c.id)));
+  /** Which key was entered for which address, one a line: no other pair is used, whatever could not be saved in between. None: a key of an earlier version. */
+  const pairName = (id: string): string => `ai-${id}-for`;
+  const pairOf = (c: Connection, key: string): string => `${createHash("sha256").update(key).digest("hex")} ${new URL(c.baseUrl).origin}`;
+  const fits = (c: Connection): boolean => !deps.secrets.has(pairName(c.id)) || deps.secrets.get(pairName(c.id)).split("\n").includes(pairOf(c, deps.secrets.get(secretName(c.id))));
+  const keep = async (name: string, value: string): Promise<boolean> => {
+    try {
+      return await deps.secrets.set(name, value);
+    } catch (err) {
+      console.warn("[tasks] a key could not be saved", codeOf(err));
+      return false;
+    }
+  };
   const keyOf = (c: Connection | undefined): string => (c && fits(c) ? deps.secrets.get(secretName(c.id)) : "");
   const hasKey = (c: Connection): boolean => deps.secrets.has(secretName(c.id)) && fits(c);
-  const dropKey = (id: string): void => {
-    void deps.secrets.set(secretName(id), "");
-    void deps.secrets.set(addressName(id), "");
+  const dropKey = async (id: string): Promise<void> => {
+    // In this order: a key alone would pass for one of an earlier version.
+    if (await keep(secretName(id), "")) await keep(pairName(id), "");
   };
   const relay = createAiRelay({
     dir: () => path.join(dir(), "services"),
@@ -250,7 +259,7 @@ export function createTaskService(deps: Deps) {
     // The removal is the later word, also when it came while the key was being stored or checked.
     const removed = (): boolean => Boolean(before) && !settings.connections.some((x) => x.id === c.id);
     const over = (): { settings: TaskSettings; services: Record<string, ServiceInfo> } => {
-      dropKey(c.id);
+      void dropKey(c.id);
       return { settings, services: services() };
     };
     // A stored key goes only where the user entered it for.
@@ -260,22 +269,20 @@ export function createTaskService(deps: Deps) {
     const check = ready ? await relay.check(c, given ?? keyOf(c)) : undefined;
     const next = check ? { ...c, check } : c;
     if (removed()) return over();
-    const old = { key: before ? keyOf(before) : "", origin: before ? new URL(before.baseUrl).origin : "" };
-    if (given === "") dropKey(c.id);
+    const old = before ? keyOf(before) : "";
+    if (given === "") await dropKey(c.id);
     else if (given) {
-      // The address first: from here on the key fits only once the settings name it too.
-      if (!(await deps.secrets.set(addressName(c.id), new URL(c.baseUrl).origin))) return { error: "no_key_store" };
-      if (!(await deps.secrets.set(secretName(c.id), given))) return { error: "no_key_store" };
+      // Both pairs first: at every moment until the settings are written, the stored key fits its own address and no other.
+      if (!(await keep(pairName(c.id), [...(before && old ? [pairOf(before, old)] : []), pairOf(c, given)].join("\n")))) return { error: "no_key_store" };
+      if (!(await keep(secretName(c.id), given))) return { error: "no_key_store" };
       if (removed()) return over();
     }
     try {
       saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
     } catch (err) {
       console.warn("[tasks] connection could not be saved", codeOf(err));
-      if (given && old.key) {
-        await deps.secrets.set(addressName(c.id), old.origin);
-        await deps.secrets.set(secretName(c.id), old.key);
-      } else if (given && !before) dropKey(c.id);
+      if (given && old) await keep(secretName(c.id), old);
+      else if (given) await dropKey(c.id);
       return { error: "not_saved" };
     }
     return { settings, services: services() };
@@ -283,7 +290,7 @@ export function createTaskService(deps: Deps) {
   function removeConnection(id: string): { settings: TaskSettings; services: Record<string, ServiceInfo> } {
     // First the settings: when they cannot be written, the connection stays, with its key.
     saveSettings({ ...settings, connections: settings.connections.filter((c) => c.id !== id), profiles: settings.profiles.filter((p) => p.connection !== id) });
-    dropKey(id);
+    void dropKey(id);
     relay.forget(id);
     return { settings, services: services() };
   }
@@ -325,7 +332,7 @@ export function createTaskService(deps: Deps) {
   };
 
   /** Text that was pasted into a card and is entered in a moment. */
-  const entering = new Map<string, NodeJS.Timeout>();
+  const entering = new Map<string, { text: string; timer: NodeJS.Timeout }>();
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -359,25 +366,32 @@ export function createTaskService(deps: Deps) {
       }),
     send: (cardId, text) => {
       if (!deps.writeToCard(cardId, pasteOf(text))) return false;
-      entering.set(cardId, setTimeout(() => {
-        entering.delete(cardId);
-        deps.writeToCard(cardId, "\r");
-      }, 300));
+      const before = entering.get(cardId);
+      clearTimeout(before?.timer);
+      entering.set(cardId, {
+        text: `${before?.text ?? ""}${text}`,
+        timer: setTimeout(() => {
+          entering.delete(cardId);
+          deps.writeToCard(cardId, "\r");
+        }, 300),
+      });
       return true;
     },
     pressEnter: (cardId) => void deps.writeToCard(cardId, "\r"),
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
     interrupt: (cardId) => {
-      const h = entering.get(cardId);
-      clearTimeout(h);
-      // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
-      if (entering.delete(cardId)) return void deps.writeToCard(cardId, "\x03");
       const acp = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude");
-      void deps.writeToCard(cardId, acp ? "\x03" : "\x1b");
-      // It holds what it was sent until its turn is over, and tells when it begins with it.
-      if (acp) return "kept";
+      clearTimeout(entering.get(cardId)?.timer);
+      // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
+      const wiped = entering.delete(cardId);
+      void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
+      if (wiped) return "wiped";
     },
-    unheard: (cardId) => entering.has(cardId) || speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude"),
+    // An ACP session gets one request after the other: what waits for its turn is still held here.
+    unheard: (cardId) => {
+      const held = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? unsentOf(cardId) : "";
+      return held === null ? null : `${held}\n${entering.get(cardId)?.text ?? ""}`;
+    },
     snapshot: takeSnapshot,
     close: deps.closeCard,
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -433,13 +447,29 @@ export function createTaskService(deps: Deps) {
       if (!(await isOwnWorktree(t.worktree!.path, t.worktree!.branch, homeOf(rootOf(t))))) return { error: "place:other_folder" };
       // An AI that had this place before left its copy there, and what it did.
       const known = (copy ? [copy] : []).concat(worked(t).reverse().flatMap((s) => copyOf(t, s) ?? [])).filter((c) => c.hostId === at.hostId && samePlace(c.dir, at.dir));
-      // One that was only about to be made does not stand before one that was.
-      const last = known.find((c) => !c.gone && !c.maybe) ?? known.find((c) => !c.gone);
+      let last = known.find((c) => !c.gone && !c.maybe);
+      // One that was about to be made counts only when it is there: otherwise the settings of today say where.
+      for (const c of last ? [] : known.filter((x) => !x.gone)) {
+        const there = await isThere(t, c);
+        if (there === null) return { error: "place:unreachable" };
+        if (there) {
+          last = { ...c, maybe: undefined };
+          break;
+        }
+      }
       // It stays where it was made, also when the settings name another folder by now.
       const to = last ? { hostId: last.hostId, dir: last.dir } : at;
       const place = placeAt(t, to);
       if (!place) return { error: "place:no_host" };
-      const r = await place.push({ known: last, lostOk: !last && known.length > 0, made: (id, sure) => began({ ...to, id, ...(sure ? {} : { maybe: true }) }) });
+      let begun: Copy | undefined;
+      const r = await place.push({
+        known: last, lostOk: !last && known.length > 0,
+        made: (id, sure) => {
+          begun = { ...to, id, ...(sure ? {} : { maybe: true }) };
+          began(begun);
+        },
+      });
+      if ("error" in r && begun?.maybe) await isThere(t, begun);
       if ("error" in r && r.error === "lost" && last) markCopy(t, last, { missing: true });
       if (!("error" in r) && last) foundCopy(t, last, r.id);
       return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: { ...to, id: r.id } };
@@ -545,6 +575,14 @@ export function createTaskService(deps: Deps) {
     if (id && (!c.id || c.id === id) && (c.id !== id || c.missing || c.maybe)) markCopy(t, c, { id, missing: undefined, maybe: undefined });
   }
 
+  /** Whether a copy that was only about to be made is there, and notes it. null: nobody could be asked. */
+  async function isThere(t: Task, c: Copy): Promise<boolean | null> {
+    const there = c.id ? ((await placeAt(t, c)?.holds(c.id)) ?? null) : false;
+    if (there) foundCopy(t, c, c.id!);
+    else if (there === false) markCopy(t, c, { gone: true });
+    return there;
+  }
+
   const places = new Map<string, SshPlace>();
   function placeAt(t: Task, copy: NonNullable<TaskSession["copy"]>): SshPlace | null {
     const session = deps.hosts().find((h) => h.id === copy.hostId);
@@ -640,9 +678,12 @@ export function createTaskService(deps: Deps) {
     for (const s of worked(t)) {
       const c = copyOf(t, s);
       if (c?.gone) continue;
-      const key = c ? `${c.hostId}|${c.dir}` : "";
-      if (c && !(c.maybe && used.has(key))) used.set(key, c);
-      else if (c) continue;
+      if (c?.maybe) {
+        const there = await isThere(t, c);
+        if (there === null) return { error: `place:${placeAt(t, c) ? "unreachable" : "no_host"}|${c.dir}` };
+        if (!there) continue;
+      }
+      if (c) used.set(`${c.hostId}|${c.dir}`, { ...c, maybe: undefined });
       // Its profile is gone: nobody knows where its files are, or whether all of them came home.
       else if (s.remote && s.placeCwd) return { error: `place:no_host|${s.placeCwd}` };
     }

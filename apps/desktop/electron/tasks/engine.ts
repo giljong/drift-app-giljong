@@ -148,10 +148,10 @@ export type EngineDeps = {
   /** Type a message into a session, submitted. False when there is no PTY. */
   send: (cardId: string, text: string) => boolean;
   pressEnter: (cardId: string) => void;
-  /** "kept": what was sent to it and not begun stays with it, and is said when it goes on. */
-  interrupt: (cardId: string) => "kept" | void;
-  /** The last message has not reached the AI yet: what it says now is not about that. */
-  unheard?: (cardId: string) => boolean;
+  /** "wiped": the last message had not been entered yet, and never will be. */
+  interrupt: (cardId: string) => "wiped" | void;
+  /** What was sent to the card and its AI has not been given yet: what it says now is not about that. null: not known. */
+  unheard?: (cardId: string) => string | null;
   /** End a session for good: its process and everything it started. */
   close: (cardId: string) => void;
   /** Error that ended the last turn, for CLIs without a hook that says so. */
@@ -262,8 +262,10 @@ export function createTaskEngine(deps: EngineDeps) {
   const withdrawn = new Set<string>();
   /** When the user stopped a task: what its AI still says of that turn is no sign that it goes on. */
   const stoppedAt = new Map<string, number>();
-  /** Stopped before its prompt was heard of: that may still come. */
-  const late = new Set<string>();
+  /** Stopped before its prompt was heard of: until then that may still come. */
+  const late = new Map<string, number>();
+  /** Opened with a prompt that nothing was heard of yet. That its CLI is ready does not say so. */
+  const unread = new Set<string>();
   /** How often the user stopped a task or told it something: a report from before that is not about it. */
   const asks = new Map<string, number>();
   const stuck = new Set<string>();
@@ -401,7 +403,7 @@ export function createTaskEngine(deps: EngineDeps) {
 
   function post(t: Task, from: string, kind: TaskMessage["kind"], text: string): void {
     t.outbox.push({ id: deps.newId(), from, kind, text, at: now() });
-    const sent = t.outbox.filter((m) => m.sentAt);
+    const sent = t.outbox.filter((m) => m.sentAt && !m.open);
     // Keep what is still to be delivered; trim old history.
     if (sent.length > 60) {
       const drop = new Set(sent.slice(0, sent.length - 60).map((m) => m.id));
@@ -411,20 +413,33 @@ export function createTaskEngine(deps: EngineDeps) {
     void deliver(t);
   }
 
-  /** Taken along by an opening, but not yet given to an AI: when it comes to nothing they are to be sent again. */
-  const carried = new Map<string, TaskMessage[]>();
   function takePending(t: Task): string {
     const pending = t.outbox.filter((m) => !m.sentAt);
-    for (const m of pending) m.sentAt = now();
-    carried.set(t.id, [...(carried.get(t.id) ?? []), ...pending]);
+    for (const m of pending) [m.sentAt, m.open] = [now(), true];
     return pending
       .map((m) => (m.from === "user" ? `[User] ${m.text}` : m.text))
       .join("\n\n---\n\n");
   }
 
-  function putBack(t: Task): void {
-    for (const m of carried.get(t.id) ?? []) delete m.sentAt;
-    carried.delete(t.id);
+  /** Sent, and still held on the way to its AI. */
+  function onWay(t: Task): TaskMessage[] {
+    const open = t.outbox.filter((m) => m.open);
+    const bare = (s: string): string => s.replace(/[\s\x1b]+/g, "");
+    const held = open.length && deps.unheard ? deps.unheard(cur(t)?.cardId ?? "") : "";
+    return held === null ? open : open.filter((m) => bare(held).includes(bare(m.text)));
+  }
+  /** Its AI has begun: it knows everything but what is still on the way. */
+  function heardOf(t: Task): void {
+    const but = onWay(t);
+    for (const m of t.outbox) if (m.open && !but.includes(m)) delete m.open;
+  }
+  /** Those that came to nothing are sent again. */
+  function putBack(t: Task, but: TaskMessage[] = []): void {
+    for (const m of t.outbox) {
+      if (!m.open || but.includes(m)) continue;
+      delete m.open;
+      delete m.sentAt;
+    }
   }
 
   const hasPending = (t: Task): boolean => t.outbox.some((m) => !m.sentAt);
@@ -710,6 +725,8 @@ export function createTaskEngine(deps: EngineDeps) {
     prepareLaunch(t, profile, resume, prompt, cardId);
     if (resume && prompt) launches.get(cardId)!.freshPrompt = anew();
     const token = launches.get(cardId)!.token;
+    if (prompt) unread.add(t.id);
+    else unread.delete(t.id);
     if (prompt) {
       setTimer(`start:${t.id}`, START_TIMEOUT_MS, () => {
         if (t.session === "starting") onAttention(t, "start");
@@ -731,7 +748,7 @@ export function createTaskEngine(deps: EngineDeps) {
     } else {
       // Stopped before it got them: they wait for the next start.
       if (mayRun(token)) {
-        carried.delete(t.id);
+        heardOf(t);
         delete cur(t)!.blank;
         if (note && handoff) handoff.delivered = true;
       }
@@ -910,6 +927,7 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     clearTimer(`start:${t.id}`);
+    if (s.type === "closed" || s.type === "error") unread.delete(t.id);
     if (s.type === "closed") heard.delete(cardId);
     else heard.add(cardId);
     if (s.type === "closed" || s.type === "idle" || s.type === "error") dropApprovals(cardId);
@@ -921,9 +939,22 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     if (s.type === "working") {
-      // Still on its way when the user stopped it.
-      if (t.status === "paused" && (s.during || ((stoppedAt.get(t.id) ?? 0) > now() - STOP_MS && (!s.prompt || late.delete(t.id))))) return;
-      carried.delete(t.id);
+      if (t.status === "paused") {
+        if (s.during) return;
+        const was = late.get(t.id) ?? 0;
+        late.delete(t.id);
+        // Still on its way when the user stopped it: stopped again, now that it can be.
+        if (was > now()) {
+          unread.delete(t.id);
+          heardOf(t);
+          stoppedAt.set(t.id, now());
+          stopTurn(cardId);
+          return;
+        }
+        if (!s.prompt && (stoppedAt.get(t.id) ?? 0) > now() - STOP_MS) return;
+      }
+      unread.delete(t.id);
+      heardOf(t);
       clearTimer(`turn:${t.id}`);
       if (t.session === "working") return;
       t.session = "working";
@@ -1782,8 +1813,8 @@ export function createTaskEngine(deps: EngineDeps) {
     // A call proves the session is alive, whatever its last signal was.
     // Unless a message is still on its way to it: then this belongs to what it did before.
     const card = cur(t)?.cardId ?? "";
-    const waiting = t.session === "starting" && Boolean(deps.unheard?.(card)) && (carried.get(t.id) ?? []).some((m) => m.kind !== "nudge");
-    if (t.session !== "working" && !waiting) signal(card, { type: "working" });
+    const waiting = onWay(t).some((m) => m.kind !== "nudge");
+    if (!waiting) signal(card, { type: "working" });
 
     if (name === "task_delegate") {
       if (t.role !== "lead") return { error: "Only the lead can delegate." };
@@ -2032,7 +2063,7 @@ export function createTaskEngine(deps: EngineDeps) {
    * End the turn a session is in. A prompt left open would swallow the next
    * message, or take it for an answer, so it is refused first.
    */
-  function stopTurn(cardId: string): "kept" | void {
+  function stopTurn(cardId: string): "wiped" | void {
     for (const [id, a] of approvals) {
       if (a.cardId !== cardId) continue;
       approvals.delete(id);
@@ -2307,13 +2338,15 @@ export function createTaskEngine(deps: EngineDeps) {
       if (isSettled(x.status) || x.status === "paused") continue;
       if (x.id !== t.id && x.status === "queued") continue; // held by the paused root
       const s = cur(x);
-      const kept = s && ["working", "starting", "attention"].includes(x.session) && stopTurn(s.cardId) === "kept";
-      if (x.session === "starting") late.add(x.id);
-      else late.delete(x.id);
+      const first = unread.has(x.id);
+      const busy = first || ["working", "starting", "attention"].includes(x.session);
+      const wiped = s && busy && stopTurn(s.cardId) === "wiped";
+      late.delete(x.id);
+      if ((first || x.session === "starting") && !wiped) late.set(x.id, now() + (first ? START_TIMEOUT_MS : STOP_MS));
       markResting(x);
       asks.set(x.id, (asks.get(x.id) ?? 0) + 1);
-      // It was pasted, and its turn never began: it is said again.
-      if (x.session === "starting" && !kept && !openings.has(x.id)) putBack(x);
+      // Its turn never began: it is said again, unless its session still holds it and says it when it goes on.
+      if (busy && !openings.has(x.id)) putBack(x, onWay(x));
       if (live(x)) x.session = "idle";
       clearTimer(`start:${x.id}`);
       clearTimer(`turn:${x.id}`);
@@ -2322,6 +2355,8 @@ export function createTaskEngine(deps: EngineDeps) {
       if (s && launches.delete(s.cardId)) {
         withdrawn.add(s.cardId);
         putBack(x);
+        late.delete(x.id);
+        unread.delete(x.id);
         x.session = "closed";
       }
       stoppedAt.set(x.id, now());
@@ -2654,6 +2689,8 @@ export function createTaskEngine(deps: EngineDeps) {
   // user did not ask for. Active work becomes "paused" with one-click resume.
   for (const t of tasks.values()) {
     if (t.session !== "none") t.session = "closed";
+    // What its AI had not begun with when Drift ended went with it.
+    putBack(t);
     if (t.workingSince) {
       t.activeMs += Math.max(0, t.updatedAt - t.workingSince);
       delete t.workingSince;

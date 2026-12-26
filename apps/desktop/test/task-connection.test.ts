@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -14,18 +14,19 @@ const at = (n: number): string => `http://127.0.0.1:${(servers[n]!.address() as 
 const secrets = new Map<string, string>();
 type Answer = { error?: string; settings?: { connections: Array<{ baseUrl: string }> }; services?: Record<string, { hasKey: boolean }> };
 let call: (channel: string, p: unknown) => Promise<Answer>;
-let gate: Promise<void> | undefined;
+/** Names of secrets (or name=value) that cannot be written any more, and what writing them does then. */
+let stuck: Record<string, "throws" | "refuses"> = {};
 
 beforeEach(async () => {
   dir = mkdtempSync(path.join(os.tmpdir(), "drift-connection-"));
   secrets.clear();
-  gate = undefined;
+  stuck = {};
   keys = [[], []];
   servers = keys.map((k) => createServer((q, r) => { k.push(String(q.headers.authorization)); r.writeHead(500).end("{}"); }));
   await Promise.all(servers.map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", r))));
   const s = createTaskService({
     dataDir: () => dir, agentInstalled: () => false, team: { noteTasks: () => undefined }, hosts: () => [], shellEnv: () => ({}), send: () => true,
-    secrets: { ready: async () => undefined, available: async () => true, has: (n: string) => secrets.has(n), get: (n: string) => secrets.get(n) ?? "", set: async (n: string, v: string) => { await gate; if (v) secrets.set(n, v); else secrets.delete(n); return true; } },
+    secrets: { ready: async () => undefined, available: async () => true, has: (n: string) => secrets.has(n), get: (n: string) => secrets.get(n) ?? "", set: async (n: string, v: string) => { const no = stuck[n] ?? stuck[`${n}=${v}`]; if (no === "throws") throw Object.assign(new Error("full"), { code: "ENOSPC" }); if (no) return false; if (v) secrets.set(n, v); else secrets.delete(n); return true; } },
   } as never);
   const on = new Map<string, (e: unknown, p: unknown) => unknown>();
   s.registerIpc({ handle: (c: string, f: (e: unknown, p: unknown) => unknown) => void on.set(c, f), on: () => undefined } as never);
@@ -50,14 +51,37 @@ it("keeps address and key together when the settings cannot be written", async (
   expect([...new Set(keys[1])]).toEqual(["Bearer second-key"]);
 });
 
-it("does not use a key that was entered for another address", async () => {
-  await call("tasks:connection-save", { connection: one(0), key: "first-key" });
-  // The app ended between the two: the new key is stored, the new address is not.
-  secrets.set("ai-demo-for", at(1));
-  secrets.set("ai-demo", "second-key");
-  const r = await call("tasks:connection-save", { connection: { ...one(0), label: "Other" } });
+it.each(["throws", "refuses"] as const)("never uses a key with an address it was not entered for, whatever cannot be written (%s)", async (how) => {
+  // As an earlier version left it: a key, and no word on its address.
+  await call("tasks:connection-save", { connection: one(0) });
+  secrets.set("ai-demo", "first-key");
+  stuck = { "ai-demo": how };
+  expect(await call("tasks:connection-save", { connection: one(1), key: "second-key" })).toEqual({ error: "no_key_store" });
+  // The pair of before still works, and only that one.
+  let r = await call("tasks:connection-save", { connection: { ...one(0), label: "Other" } });
+  expect(r.services!.demo!.hasKey).toBe(true);
+  expect(await call("tasks:connection-save", { connection: one(1) })).toEqual({ error: "key_again" });
+  expect(keys[1]!.filter((k) => k !== "Bearer second-key")).toEqual([]);
+  // Both keys were tried, the settings are full, and the old key cannot be put back.
+  stuck = { "ai-demo=first-key": how };
+  const file = path.join(dir, "tasks/settings.json");
+  const was = readFileSync(file, "utf8");
+  full();
+  expect(await call("tasks:connection-save", { connection: one(1), key: "second-key" })).toEqual({ error: "not_saved" });
+  expect(secrets.get("ai-demo")).toBe("second-key");
+  stuck = {};
+  rmSync(file, { recursive: true });
+  writeFileSync(file, was);
+  r = await call("tasks:connection-save", { connection: { ...one(0), label: "Third" } });
   expect(r.services!.demo!.hasKey).toBe(false);
   expect(keys[0]).not.toContain("Bearer second-key");
+});
+
+it("leaves no key behind that could not be saved with its connection", async () => {
+  await call("tasks:connection-save", { connection: one(0) });
+  full();
+  expect(await call("tasks:connection-save", { connection: one(0), key: "first-key" })).toEqual({ error: "not_saved" });
+  expect([...secrets.keys()]).toEqual([]);
 });
 
 it("keeps the key of a connection whose removal cannot be written, and drops both otherwise", async () => {

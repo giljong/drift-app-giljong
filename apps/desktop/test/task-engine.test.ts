@@ -1699,11 +1699,13 @@ describe("what the third review found", () => {
   });
 
   it("leaves a message with the agent that holds it, and says it again only when that one is gone", async () => {
-    const h = world({ deps: { interrupt: () => "kept" as const, unheard: () => true } });
+    let held = "";
+    const h = world({ deps: { unheard: () => held } });
     const said = (): number => h.w.sent.filter((x) => x.text.includes("추가 지시")).length + h.w.prompts.T1!.filter((x) => x.includes("추가 지시")).length;
     const a = await h.start();
     await h.work(a);
     h.e.pause(a);
+    held = "추가 지시";
     h.e.instruct(a, "추가 지시");
     await h.settle();
     h.e.pause(a);
@@ -1719,15 +1721,77 @@ describe("what the third review found", () => {
     expect(said()).toBe(2);
   });
 
-  it("takes no report that was made before the new message arrived", async () => {
-    const h = world({ settings: { policy: { qa: "off" } }, deps: { unheard: () => true } });
+  it.each([true, false])("stays stopped when the first prompt comes after the CLI said it is ready (%s)", async (prompt) => {
+    const h = world();
+    const a = await h.start();
+    await h.sig(a, "idle");
+    h.e.pause(a);
+    await h.settle(100);
+    h.e.signal(h.w.cards[a]!, { type: "working", ...(prompt ? { prompt } : {}) });
+    expect(h.t(a).status).toBe("paused");
+    // Once when the user said so, and once more now that there is a turn to stop.
+    expect(h.w.interrupted).toEqual([a, a]);
+    if (prompt) {
+      h.e.signal(h.w.cards[a]!, { type: "working", prompt });
+      expect(h.t(a).status).toBe("running");
+    }
+  });
+
+  it("takes a prompt typed right after a message was wiped before it was entered", async () => {
+    let wiped = false;
+    const h = world({ deps: { interrupt: () => (wiped ? "wiped" as const : undefined) } });
     const a = await h.start();
     await h.work(a);
     await h.sig(a, "idle");
     h.e.instruct(a, "하나 더");
     await h.settle();
+    wiped = true;
+    h.e.pause(a);
+    expect(h.t(a).outbox.some((m) => m.text === "하나 더" && !m.sentAt)).toBe(true);
+    h.e.signal(h.w.cards[a]!, { type: "working", prompt: true });
+    expect(h.t(a).status).toBe("running");
+  });
+
+  it("says after a restart what its agent had not begun with, and only that", async () => {
+    let held = "";
+    const h = world({ deps: { unheard: () => held } });
+    const a = await h.start();
+    await h.work(a);
+    h.e.pause(a);
+    held = "[User] 첫째 지시\n\n---\n\n둘째 지시";
+    h.e.instruct(a, "첫째 지시");
+    await h.settle();
+    h.e.pause(a);
+    h.e.instruct(a, "둘째 지시");
+    await h.settle();
+    held = "둘째 지시";
+    await h.work(a);
+    // The first one's result is not the end of the task.
+    expect(await h.report(a)).toHaveProperty("error");
+    h.e.dispose();
+    const again = world({ state: h.w.saved });
+    again.e.resume(a);
+    await again.settle();
+    expect(again.w.prompts[a]!.join()).toContain("둘째 지시");
+    expect(again.w.prompts[a]!.join().split("첫째 지시").length).toBeLessThanOrEqual(2);
+    expect(again.t(a).outbox.find((m) => m.text === "첫째 지시")!.sentAt).toBeTruthy();
+  });
+
+  it("takes no report that was made before the new message arrived", async () => {
+    let held = "";
+    const h = world({ settings: { policy: { qa: "off" } }, deps: { unheard: () => held } });
+    const a = await h.start();
+    await h.work(a);
+    await h.sig(a, "idle");
+    held = "[User] 하나 더";
+    h.e.instruct(a, "하나 더");
+    await h.settle();
     expect(await h.report(a)).toHaveProperty("error");
     expect(h.t(a).session).toBe("starting");
+    // A sign of the turn before does not make it one about the new message.
+    await h.work(a);
+    expect(await h.report(a)).toHaveProperty("error");
+    held = "";
     await h.work(a);
     expect(await h.report(a)).not.toHaveProperty("error");
     expect(h.t(a).status).toBe("done");
@@ -1771,7 +1835,8 @@ describe("what the third review found", () => {
   });
 
   it.each(["working", "idle"] as const)("does not take a reviewer's repeated verdict for one about the next version (%s)", async (then) => {
-    const h = world({ settings: { policy: { qa: "always" } }, deps: { unheard: () => true } });
+    let held = (_c: string): string => "";
+    const h = world({ settings: { policy: { qa: "always" } }, deps: { unheard: (c) => held(c) } });
     h.w.diffs = code;
     const a = await h.start("결제 로직 수정");
     await h.work(a);
@@ -1782,6 +1847,7 @@ describe("what the third review found", () => {
     await h.pass(`${a}.Q1`);
     h.w.tree.files["src/pay.ts"] = "3";
     await h.sig(`${a}.Q1`, then);
+    held = (): string => h.t(`${a}.Q1`).outbox.map((m) => m.text).join("\n");
     h.e.recheck(a);
     await h.settle();
     expect(h.t(a).qa).toHaveLength(2);

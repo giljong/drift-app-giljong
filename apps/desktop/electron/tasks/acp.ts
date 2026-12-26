@@ -448,7 +448,7 @@ function lineEditor(
   };
 }
 
-export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend {
+export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** What it was given and has not asked its agent yet. */ unsent: () => string } {
   const ko = launch.locale === "ko";
   const screen = terminal();
   const exits = new Set<(info: Exit) => void>();
@@ -749,6 +749,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
       exits.add(cb);
       return () => exits.delete(cb);
     },
+    unsent: () => (disposed || ended ? "" : queue.join("\n")),
     write(data) { if (!disposed && !ended) write(data); },
     resize: screen.resize,
     async getCwd() { return launch.sessionCwd; },

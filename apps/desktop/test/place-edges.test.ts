@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { SavedSession } from "@drift/core";
@@ -198,5 +198,51 @@ describe.skipIf(process.platform === "win32")("files that git does not see as th
     put(local, "a\nb.env", "other");
     expect(await p.push()).toMatchObject({ error: "both_changed" });
     expect(read(there(), "a\nb.env")).toBe("mine");
+  });
+
+  it("keeps a folder that was moved in while a removal lay unfinished", async () => {
+    const p = place();
+    put(local, "sub/b.txt", "b");
+    const { id } = await p.push() as { id: string };
+    put(dir, "own/doc/draft", "mine");
+    utimesSync(path.join(dir, "own/doc/draft"), 1, 1);
+    // Cut off after a part of it was removed.
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && rm() { case "$*" in *.del*) return 1;; esac; command rm "$@"; }; HOME='${far}'; export HOME; eval "$(printf %s "$last" | sed "s/&& rm -rf /\\&\\& false \\&\\& rm -rf /g")"\n`);
+    expect(await place().remove({ id })).toHaveProperty("error");
+    const del = `${there()}.${id}.del`;
+    expect(existsSync(del)).toBe(true);
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && HOME='${far}' exec sh -c "$last"\n`);
+    mkdirSync(path.join(del, "sub"), { recursive: true });
+    renameSync(path.join(dir, "own"), path.join(del, "incoming"));
+    expect(await place().remove({ id })).toMatchObject({ error: "left_over" });
+    expect(read(del, "incoming/doc/draft")).toBe("mine");
+    rmSync(path.join(del, "incoming"), { recursive: true });
+    rmSync(path.join(del, "sub"), { recursive: true });
+    expect(await place().remove({ id })).toEqual({ ok: true });
+    expect(existsSync(del)).toBe(false);
+  });
+
+  it("knows a control character in a name from a line break", async () => {
+    const p = place();
+    put(local, ".gitignore", "*.env\n");
+    await p.push();
+    put(there(), "a\x01b.env", "mine");
+    put(local, ".gitignore", "");
+    put(local, "a\x01b.env", "other");
+    expect(await p.push()).toMatchObject({ error: "both_changed" });
+    expect(read(there(), "a\x01b.env")).toBe("mine");
+  });
+
+  it("says whether a copy is there without touching anything, and leaves the put away copy of somebody else alone", async () => {
+    const p = place();
+    expect(await p.holds("0123456789abcdef")).toBe(false);
+    const { id } = await p.push() as { id: string };
+    expect([await p.holds(id), await p.holds("0123456789abcdef")]).toEqual([true, false]);
+    renameSync(there(), `${there()}.gone`);
+    expect(await p.holds(id)).toBe(true);
+    expect(await place().pull({ id: "0123456789abcdef", maybe: true })).toMatchObject({ ok: true, tree: "" });
+    expect(await place().pull({ id: "0123456789abcdef" })).toMatchObject({ error: "lost" });
+    expect([existsSync(there()), existsSync(`${there()}.gone`)]).toEqual([false, true]);
+    expect(await place().pull({ id })).toMatchObject({ ok: true, id });
   });
 });

@@ -14,7 +14,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { envVars, fillVars, normalizeEnvConfig, taskUrl, type EnvConfig, type TaskEnv } from "../../src/shared/task-env";
-import { maskSecrets } from "../../src/shared/task-handoff";
+import { maskSecrets, NOT_SECRET } from "../../src/shared/task-handoff";
 import { parseListeners } from "./dev-servers";
 import { leadsTo } from "./real-path";
 
@@ -62,7 +62,7 @@ const within = (dir: string, file: string): boolean => {
 const ANSI_RE = /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,4096}(?:\x07|\x1b\\)|[()#][0-9A-Za-z]|[=>78A-Z\\^_])/g;
 const SECRET_NAME = "(?:password|passwd|pwd|passphrase|secret|token|credential|api[_-]?key|access[_-]?key|private[_-]?key)";
 const SECRET_VALUE = `(?!\\[hidden\\])("[^"\\n]*"|'[^'\\n]*'|[^\\s"']+)`;
-const SECRET_RE = new RegExp(`(\\b[\\w-]{0,64}${SECRET_NAME}[\\w-]{0,64}["']?[ \\t]*[=:][ \\t]*)${SECRET_VALUE}`, "gi");
+const SECRET_RE = new RegExp(`(\\b${NOT_SECRET}[\\w-]{0,64}${SECRET_NAME}[\\w-]{0,64}["']?[ \\t]*[=:][ \\t]*)${SECRET_VALUE}`, "gi");
 const KEY_RE = new RegExp(`(\\b[\\w-]{0,64}(?:key|auth)["']?=)${SECRET_VALUE}`, "gi");
 
 /** Terminal output as plain text without what looks like a secret. */
@@ -119,11 +119,11 @@ class Log {
 
 /* ---------- processes ---------- */
 
-/** Output of a system tool, also when it exits with an error (lsof does when it finds nothing). */
-const ask = (cmd: string, args: string[]): Promise<string> =>
+/** Output of a system tool, also when it exits with an error (lsof does when it finds nothing); `whole`: then none, it may have been cut. */
+const ask = (cmd: string, args: string[], whole = false): Promise<string> =>
   new Promise((resolve) => {
     // The start time is compared with a stored one: language and time zone must not change it.
-    execFile(cmd, args, { timeout: 5000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }, (_err, out) => resolve(String(out ?? "")));
+    execFile(cmd, args, { timeout: 5000, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }, (err, out) => resolve(whole && err ? "" : String(out ?? "")));
   });
 
 function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
@@ -169,7 +169,7 @@ async function comesFrom(pid: number, run: string): Promise<boolean | null> {
 /** Everything alive that comes from this run, with its group. macOS hides the environment of its own shells. */
 async function ofRun(run: string): Promise<Array<{ pid: number; pgid: number }> | null> {
   if (WIN || !run) return [];
-  const all = (await ask("ps", ["axeww", "-o", "pid=,pgid=,command="])).split("\n");
+  const all = (await ask("ps", ["axeww", "-o", "pid=,pgid=,command="], true)).split("\n");
   // Not even Drift itself is in it: it could not be asked.
   if (!all.some((l) => parseInt(l, 10) === process.pid)) return null;
   return all.filter((l) => l.includes(`${RUN_VAR}=${run}`)).map((l) => l.trim().split(/\s+/, 2).map(Number)).map(([pid, pgid]) => ({ pid: pid!, pgid: pgid! }));

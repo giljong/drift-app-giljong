@@ -31,13 +31,22 @@ const list = (items: string[]): string =>
   items.length ? `${items.slice(0, MAX_LIST).map((x) => `- ${x}`).join("\n")}${items.length > MAX_LIST ? `\n- … ${items.length - MAX_LIST} more` : ""}` : "";
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
+/** Before a name: it only speaks of tokens (how many, which kind, what splits them). */
+export const NOT_SECRET = `(?![\\w-]*tokens["']?\\s*[=:]\\s*\\d{1,9}(?![\\w-]))(?![\\w-]*(?:token[_-]?(?:i[sz]|count|limit|budget|usage|size|length|type)|passwordless|secretar))`;
 const NAME = "(?:password|passwd|passphrase|secrets?|token|api[_-]?key|credentials?)";
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces. */
 const value = (min: number): string => `(?!\\[hidden\\])(?:"(?:[^"\\\\\\n]|\\\\.){${min},}"|'[^'\\n]{${min},}'|\\\\"[^"\\n]{${min},}"|[^\\s"',;]{6,})`;
-/** `--password x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`, and not "refresh-token …" or a Korean word after it in a sentence. */
-const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])(?:[a-z0-9]+[-_])*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(?!\\S*[\\u3131-\\uD79D])${value(1)}`, "gim");
+/** `--password x`, `--authToken x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`. */
+const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])[\\w-]*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(${value(1)})`, "gim");
 /** `password=x`, `"token": "x"`; a number of tokens is none. */
-const FIELD_RE = new RegExp(`(\\b(?![\\w-]*tokens["']?\\s*[=:]\\s*\\d{1,9}\\b)[\\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]*["']?\\s*[=:]\\s*)${value(6)}`, "gi");
+const FIELD_RE = new RegExp(`(\\b${NOT_SECRET}[\\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]*["']?\\s*[=:]\\s*)${value(6)}`, "gi");
+const KOREAN = /[\u3131-\uD79D]/;
+/** A Korean word after an option, in a Korean sentence, is the next word of that sentence. */
+function flagValue(all: string, head: string, val: string, at: number, text: string): string {
+  if (/^["'\\]/.test(val) || !KOREAN.test(val)) return `${head}[hidden]`;
+  const line = text.slice(text.lastIndexOf("\n", at) + 1, at) + text.slice(at + all.length).split("\n")[0];
+  return KOREAN.test(line) ? all : `${head}[hidden]`;
+}
 
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string): string {
@@ -45,7 +54,7 @@ export function maskSecrets(s: string): string {
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]")
     .replace(FIELD_RE, "$1[hidden]")
-    .replace(FLAG_RE, "$1[hidden]")
+    .replace(FLAG_RE, flagValue)
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }
 
