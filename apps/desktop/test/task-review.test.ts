@@ -5,7 +5,7 @@ import { setLocale } from "../src/renderer/i18n";
 import { renderMarkdown } from "../src/renderer/markdown";
 import { chatOf, movesText } from "../src/renderer/tasks-chat";
 import { mapHtml, movesHtml, type CollabDeps } from "../src/renderer/tasks-collab";
-import { dayTime, elapsed, qaShort, reviewOf, sessionText } from "../src/renderer/tasks-format";
+import { checksOf, dayTime, elapsed, qaShort, reviewOf, sessionText } from "../src/renderer/tasks-format";
 import { tellApart } from "../src/renderer/tasks-projects";
 import { tipPlace } from "../src/renderer/tips";
 import { movesOf } from "../src/shared/collab";
@@ -49,6 +49,24 @@ describe("who has checked a task", () => {
     expect(reviewOf(task({ status: "waiting", waitingFor: "decision", qa: [round({ verdict: "unverified" })] }))!.rows[2]).toMatchObject({ text: "지금 필요", tone: "need" });
     expect(reviewOf(task({}))).toBeNull();
   });
+  it("a check that ended before it was over has not passed", () => {
+    const open = round({ verdict: undefined, finishedAt: undefined, results: {} });
+    for (const status of ["paused", "cancelled"] as const) expect(texts(task({ status, qa: [open], report: report() }))[1]).toBe("끝나지 않음");
+    const given = task({ status: "cancelled", qa: [round({})], report: report(), addenda: [{ at: 40, text: "more" }] as never });
+    expect(reviewOf(given)!.next).toBe("");
+  });
+  it("says that it is the user's turn when a reviewer asks, and not when a limit runs out by itself", () => {
+    const x = task({ status: "checking", qa: [round({ verdict: undefined, finishedAt: undefined, results: {} })] });
+    expect(reviewOf(x)!.next).toContain("직접 할 일은 없으며");
+    expect(reviewOf(x, true)).toMatchObject({ next: "업무가 사용자의 결정을 기다리고 있습니다." });
+    expect(reviewOf(x, true)!.rows[2]).toMatchObject({ text: "지금 필요", tone: "need" });
+    expect(reviewOf(task({ status: "waiting", waitingFor: "decision", hold: { auto: true } as never, qa: [round({})] }))!.rows[2]!.tone).not.toBe("need");
+  });
+  it("failed checks show although nobody was asked to review", () => {
+    const x = task({ status: "waiting", waitingFor: "decision", qa: [round({ kinds: [], results: {}, verdict: "skipped", verify: { status: "failed", summary: "typecheck" } })], report: report() });
+    expect(qaShort(x)).toEqual({ text: "자동 검사 실패", tone: "need" });
+    expect(checksOf(x).map((c) => c.text)).toEqual(["실패: typecheck"]);
+  });
   it("a paused task does not speak of its session", () => {
     expect(sessionText({ status: "paused", session: "none" })).toBe("");
   });
@@ -63,7 +81,8 @@ describe("the page of how AIs work together", () => {
     const html = mapHtml(family[0]!, deps, 100);
     expect(html).toContain("하위 업무 1단계");
     expect(html).toContain("하위 업무 2단계");
-    expect(html).toContain("Part T1.2 결과를 이어받음");
+    expect(html).toContain("Part T1.2 결과를 기다림");
+    expect(mapHtml({ ...family[0]! }, { ...deps, family: () => family.map((x) => (x.id === "T1.3" ? { ...x, startedAt: 150 } : x)) }, 100)).toContain("Part T1.2 결과를 이어받음");
     expect(html).toContain("1차 통과");
     expect(html.indexOf('data-node="T1.1"')).toBeGreaterThan(html.indexOf("이전 요청에서 끝난 하위 업무 1개"));
     // A card opens beside the page and never leads away from it.
@@ -83,6 +102,21 @@ describe("the page of how AIs work together", () => {
   });
 });
 
+describe("what the records say of who did what", () => {
+  const base = { rootId: "T1", session: "idle" } as Partial<Task>;
+  it("an answer that an AI gave itself does not come from the user, and each reviewer's defects are its own", () => {
+    const res = (title: string) => ({ verdict: "fail", summary: "", defects: [{ title }], cases: [], unverified: [], evidence: [] });
+    const lead = task({ questions: [{ id: "q", at: 3, from: "T1", to: "user", text: "A or B?", answer: "A", answeredAt: 4, by: "ai" }] as never, outbox: [{ id: "m", at: 21, kind: "defects", from: "drift", text: "" }] as never, qa: [round({ kinds: ["func", "ui"], verdict: "fail", results: { func: res("one"), ui: res("two") } })] });
+    const all = [lead, task({ ...base, id: "T1.Q1", role: "qa-func" }), task({ ...base, id: "T1.Q2", role: "qa-ui" })];
+    const moves = movesOf(lead, all);
+    expect(moves.filter((m) => m.kind === "defects").map((m) => [m.from, m.text])).toEqual([["T1.Q1", "one"], ["T1.Q2", "two"]]);
+    const deps = { family: () => all, nameOf: (id: string) => (id === "user" ? "나" : id), toggled: new Map() } as unknown as CollabDeps;
+    const said = movesHtml(moves.filter((m) => m.kind === "answer"), deps, "x", "T1");
+    expect(said).toContain("추천안으로 직접 결정");
+    expect(said).not.toContain("에게서");
+  });
+});
+
 describe("words and places every screen shares", () => {
   it("says lengths and times in the language of the window", () => {
     expect([elapsed(9_000), elapsed(240_000), elapsed(252_000), elapsed(3_900_000), elapsed(7_200_000)]).toEqual(["9초", "4분", "4분 12초", "1시간 5분", "2시간"]);
@@ -94,6 +128,10 @@ describe("words and places every screen shares", () => {
     const m = tellApart([{ dir: "/a/demo/shop", name: "shop" }, { dir: "/b/check/shop", name: "shop" }, { dir: "/a/blog", name: "blog" }]);
     expect([...m]).toEqual([["/a/demo/shop", "shop · demo"], ["/b/check/shop", "shop · check"]]);
     expect(tellApart([{ dir: "/x/dev/app", name: "app" }, { dir: "/y/dev/app", name: "app" }]).get("/x/dev/app")).toBe("app · x");
+  });
+  it("tells three apart that no single folder does", () => {
+    const names = tellApart(["/a/one/app", "/b/one/app", "/a/two/app"].map((dir) => ({ dir, name: "app" })));
+    expect([...names.values()]).toEqual(["app · a/one", "app · b/one", "app · a/two"]);
   });
   it("a single tilde is a range, two strike out", () => {
     expect(renderMarkdown("6~7초에서 11~14초")).not.toContain("<del>");

@@ -2,6 +2,8 @@ package app.drift.workspace
 
 import android.content.Intent
 import android.net.Uri
+import app.drift.workspace.ui.forgetExcept
+import app.drift.workspace.link.Conn
 import app.drift.workspace.ui.titles
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -194,6 +196,7 @@ class MainActivity : FragmentActivity() {
         BackHandler(stack.size > 1 || place != "tasks") { if (stack.size > 1) stack.removeAt(stack.lastIndex) else go("tasks") }
         // Coming back finds the tab, the text and the place in a list as they were; what was closed is forgotten.
         LaunchedEffect(stack.toList()) { visited.filter { it !in stack && it !in TABS }.forEach { places.removeState(it); visited -= it }; visited += stack }
+        LaunchedEffect(pcs.map { it.pc.id to it.state.conn }) { forgetExcept(pcs.filter { it.state.conn != Conn.Removed }.map { it.pc.id }.toSet()) }
         val bar = remember { SnackbarHostState() }
         LaunchedEffect(Unit) { messages.collectLatest { bar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long) } }
         val icon: @Composable (String) -> Unit = { t ->

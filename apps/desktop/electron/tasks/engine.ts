@@ -1646,7 +1646,6 @@ export function createTaskEngine(deps: EngineDeps) {
       if (bad) return void move(root, "waiting", bad, "decision");
     }
     if (!move(root, "checking", "verify")) return;
-    delete root.qaStale;
     const prev = root.qa.at(-1);
     const goal = [root.goal, ...root.doneCriteria, ...root.addenda.slice(-TOLD_ADDENDA).map((a) => a.text)].join("\n");
     let files: string[];
@@ -1731,6 +1730,8 @@ export function createTaskEngine(deps: EngineDeps) {
       fingerprint: hashOf(fingerprintOf(snap)),
     };
     root.reviewed = snap;
+    // Only now: a check that is stopped before this leaves the last review as void as it was.
+    delete root.qaStale;
     root.qa.push(round);
     if (!kinds.length) {
       round.finishedAt = now();

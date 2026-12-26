@@ -64,7 +64,7 @@ export function mapHtml(root: TaskView, deps: CollabDeps, since = 0): string {
       <span class="cb-top"><i class="tk-dot tk-${s.tone}${on ? " is-on" : ""}"></i><em class="tk-tone-${s.tone}">${esc(s.text)}</em><time>${esc(taskClock(x))}</time></span>
       <b>${esc(qa || x.id === root.id ? t(`task.role.${x.role}`) : x.title)}</b>
       <small class="cb-ai">${esc([deps.who(x), kids.length ? t("task.stand.progress", { done: String(kids.filter((k) => k.status === "done").length), total: String(kids.length) }) : ""].filter(Boolean).join(" · "))}</small>
-      ${from.length ? `<small class="cb-from">${icons.arrowRight(11)}<span>${esc(t("task.collab.from", { name: from[0]!, more: from.length > 1 ? ` ${t("task.stand.more", { n: String(from.length - 1) })}` : "" }))}</span></small>` : ""}
+      ${from.length ? `<small class="cb-from">${icons.arrowRight(11)}<span>${esc(t(x.startedAt === undefined ? "task.collab.fromWait" : "task.collab.from", { name: from[0]!, more: from.length > 1 ? ` ${t("task.stand.more", { n: String(from.length - 1) })}` : "" }))}</span></small>` : ""}
       ${rounds.length ? `<span class="cb-rounds">${rounds.slice(-4).map((r) => `<em class="tk-pill tk-${r.tone}">${esc(r.text)}</em>`).join("")}</span>` : ""}
       ${line ? `<small class="cb-line${live ? " is-live" : ""}">${esc(line)}</small>` : ""}</button>`;
   };
@@ -111,14 +111,14 @@ export function movesHtml(all: Move[], deps: CollabDeps, scope: string, self = "
   if (!all.length) return `<p class="tk-hint">${esc(t("task.collab.none"))}</p>`;
   const chip = (id: string): string => (id === "user" || id === self ? `<span class="cb-who">${esc(deps.nameOf(id))}</span>` : `<button type="button" class="cb-who" data-peek="${esc(id)}">${esc(deps.nameOf(id))}</button>`);
   /** Next to the one it is about, only the other one has to be named. */
-  const wayTo = (m: Move, me: string): string => `<span class="cb-to">${esc(t(m.from === me ? "task.peek.to" : "task.peek.from", { name: "\n" })).replace("\n", chip(m.from === me ? m.to : m.from))}</span>`;
+  const wayTo = (m: Move, me: string): string => m.auto ? `<span class="cb-to">${esc(t("task.peek.auto"))}</span>` : `<span class="cb-to">${esc(t(m.from === me ? "task.peek.to" : "task.peek.from", { name: "\n" })).replace("\n", chip(m.from === me ? m.to : m.from))}</span>`;
   return `<ol class="cb-moves">${all.map((m) => {
     const s = moveText(m, deps.nameOf);
     const first = plain(m.kind === "takeover" ? s.title : s.body.split("\n").find((l) => l.trim()) ?? "");
     const key = `mv:${scope}:${m.key}`;
     const long = s.body && (s.body.trim().includes("\n") || first.length > 140);
     const said = m.state && m.kind === "verdict" ? ` · ${t(`task.verdict.${m.state === "unclear" ? "unverified" : m.state}`)}` : m.state === "open" ? ` · ${t("task.collab.open")}` : "";
-    return `<li class="tk-edge-${s.tone}"><div class="cb-head"><span class="cb-kind tk-tone-${s.tone}">${moveIcon(m)}${esc(`${t(`task.collab.kind.${m.kind}`)}${m.round ? ` ${t("task.qa.round", { n: String(m.round) })}` : ""}${said}`)}</span><span class="cb-way">${self && m.from !== m.to ? wayTo(m, self) : `${chip(m.from)}${m.from === m.to ? "" : `${icons.arrowRight(11)}${chip(m.to)}`}`}</span><time title="${esc(clockTime(m.at))}">${esc(dayTime(m.at))}</time></div>${long ? `<details data-key="${esc(key)}"${deps.toggled.get(key) ? " open" : ""}><summary>${esc(first.slice(0, 140))}</summary><div class="msg-body md">${renderMarkdown(s.body)}</div></details>` : first ? `<p>${esc(first)}</p>` : ""}</li>`;
+    return `<li class="tk-edge-${s.tone}"><div class="cb-head"><span class="cb-kind tk-tone-${s.tone}">${moveIcon(m)}${esc(`${t(`task.collab.kind.${m.kind}`)}${m.round ? ` ${t("task.qa.round", { n: String(m.round) })}` : ""}${said}`)}</span><span class="cb-way">${m.auto && !self ? `${chip(m.to)}<span class="cb-to">${esc(t("task.peek.auto"))}</span>` : self && m.from !== m.to ? wayTo(m, self) : `${chip(m.from)}${m.from === m.to ? "" : `${icons.arrowRight(11)}${chip(m.to)}`}`}</span><time title="${esc(clockTime(m.at))}">${esc(dayTime(m.at))}</time></div>${long ? `<details data-key="${esc(key)}"${deps.toggled.get(key) ? " open" : ""}><summary>${esc(first.slice(0, 140))}</summary><div class="msg-body md">${renderMarkdown(s.body)}</div></details>` : first ? `<p>${esc(first)}</p>` : ""}</li>`;
   }).join("")}</ol>`;
 }
 

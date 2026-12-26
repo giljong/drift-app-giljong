@@ -374,6 +374,21 @@ describe("changes that are easy to miss", { timeout: 30_000 }, () => {
     git("commit", "-qm", "2");
     expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual(["main.ts", "메모.md"]);
   });
+  it("of two files made after one pattern, the one it has more of is what it was", async () => {
+    git("init", "-q");
+    put("a.ts", "export function run() {\n  checkPermission();\n  load();\n  render();\n}\n");
+    put("b.ts", "export function run() {\n  render();\n}\n");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    git("mv", "a.ts", "page.ts");
+    git("mv", "b.ts", "list.ts");
+    const from = await takeSnapshot(dir);
+    put("page.ts", "export function run() {\n  load();\n  render();\n}\n");
+    expect((await changeDetails(dir, from, ["page.ts"]))[0]!.gone).toEqual(["  checkPermission();"]);
+    // As much of the one as of the other: what either has lost is looked at.
+    put("page.ts", "export function run() {\n  render();\n}\n");
+    expect((await changeDetails(dir, from, ["page.ts"]))[0]!.gone).toContain("  checkPermission();");
+  });
   it("knows which files git keeps track of", async () => {
     git("init", "-q");
     put("a.ts", "1");

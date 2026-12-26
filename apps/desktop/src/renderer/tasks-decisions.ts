@@ -33,9 +33,11 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
     </article>`;
 }
 
+/** What is being written stands with the question, wherever its card is shown. */
+const drafts = new Map<string, string>();
+
 /** Clicks and answers inside `host`. `onSession` opens the terminal for what only it can answer. */
 export function wireDecisions(host: HTMLElement, api: TasksBridge, deps: { taskOf: (decisionId: string) => string | undefined; onSession: (taskId: string) => void }): { draftOf: (id: string) => string } {
-  const drafts = new Map<string, string>();
   const idOf = (el: Element): string => el.closest<HTMLElement>("[data-decision]")?.dataset.decision ?? "";
 
   async function send(id: string, input: { option?: string; text?: string }): Promise<void> {

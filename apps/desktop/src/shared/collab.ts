@@ -65,8 +65,8 @@ export function movesOf(root: Task, family: readonly Task[]): Move[] {
     // Sent back to be fixed, which is not the same as having been found.
     const next = root.qa.find((k) => k.n === r.n + 1)?.startedAt ?? Infinity;
     const back = r.verdict === "fail" && root.outbox?.find((m) => m.kind === "defects" && m.at >= (r.finishedAt ?? r.startedAt) && m.at < next);
-    const found = Object.entries(r.results).flatMap(([k, v]) => (v?.defects ?? []).map((d) => ({ k: k as QaKind, title: d.title })));
-    if (back) add({ at: back.at, kind: "defects", from: who(found[0]?.k ?? r.kinds[0]!)?.id ?? "", to: root.id, text: found.map((d) => d.title).join("\n"), round: r.n });
+    // Each reviewer's own.
+    if (back) for (const [k, v] of Object.entries(r.results)) if (v?.defects.length) add({ at: back.at, kind: "defects", from: who(k as QaKind)?.id ?? "", to: root.id, text: v.defects.map((d) => d.title).join("\n"), round: r.n });
   }
   for (const e of root.events) if (e.type === "status:done") add({ at: e.at, kind: "final", from: root.id, to: "user", text: e.text === "answered" ? "" : (root.finishedAt === e.at ? root.report?.summary : undefined) ?? "" });
   return out.sort((a, b) => a.at - b.at || ORDER[a.kind] - ORDER[b.kind]);

@@ -32,6 +32,7 @@ export function mountTips(doc: Document = document): void {
   let watch = 0;
   let left = 0;
 
+  let named = false;
   const show = (): void => {
     if (!on?.isConnected || !text) return drop();
     tip.textContent = text;
@@ -48,6 +49,9 @@ export function mountTips(doc: Document = document): void {
     window.clearInterval(watch);
     // Its title was taken away only so that the system does not show a second one.
     if (on && text && !on.hasAttribute("title")) on.setAttribute("title", text);
+    // With its title back it has its name again, also when that changes.
+    if (on && named) on.removeAttribute("aria-label");
+    named = false;
     if (!tip.hidden) left = Date.now();
     tip.hidden = true;
     on = null;
@@ -59,7 +63,8 @@ export function mountTips(doc: Document = document): void {
     on = el;
     text = el.getAttribute("title")!.trim();
     if (!text) return void (on = null);
-    if (!el.hasAttribute("aria-label") && !el.textContent?.trim()) el.setAttribute("aria-label", text);
+    named = !el.hasAttribute("aria-label") && (el.matches("input, textarea, select") || !el.textContent?.trim());
+    if (named) el.setAttribute("aria-label", text);
     el.removeAttribute("title");
     timer = window.setTimeout(show, Date.now() - left < WARM ? 0 : wait);
   };

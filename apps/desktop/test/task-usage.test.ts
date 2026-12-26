@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { markOfWords } from "../electron/tasks/first-words";
+import { markOfSession, markOfWords } from "../electron/tasks/first-words";
 import { createUsageReader, findCodexSession, parseClaudeLines, parseCodexLines } from "../electron/tasks/usage";
 import type { Task } from "../src/shared/task-core";
 
@@ -54,6 +54,16 @@ describe("createUsageReader", () => {
       { taskId: "T1.1", agent: "gemini", why: "unsupported" },
       { taskId: "T1.1", agent: "claude", why: "no_file" },
     ]);
+  });
+});
+
+describe("markOfSession", () => {
+  it("knows a chat of an earlier version by its words, but no later session of it and no task", () => {
+    const sessions = [{ startedAt: 1 }, { startedAt: 2 }] as never;
+    expect(markOfSession({ mode: "chat", goal: "Explain  this", sessions }, { startedAt: 1 })).toBe(markOfWords("Explain this"));
+    expect(markOfSession({ mode: "chat", goal: "Explain this", sessions }, { startedAt: 2 })).toBeUndefined();
+    expect(markOfSession({ goal: "Explain this", sessions }, { startedAt: 1 })).toBeUndefined();
+    expect(markOfSession({ mode: "chat", goal: "x", sessions }, { startedAt: 1, first: "noted" })).toBe("noted");
   });
 });
 

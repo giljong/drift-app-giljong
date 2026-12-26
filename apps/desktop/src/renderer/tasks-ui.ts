@@ -1161,7 +1161,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   /** Who has checked what, what it means now, and the one thing to do about it. */
   function reviewHtml(x: TaskView, more = false): string {
-    const r = reviewOf(asTask(x));
+    const r = reviewOf(asTask(x), decisions.some((d) => d.rootId === x.id));
     if (!r) return "";
     const files = r.changed.split(", ").filter(Boolean);
     const acts = [

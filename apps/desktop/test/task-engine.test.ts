@@ -765,6 +765,23 @@ describe("independent QA", () => {
     expect(h.t(id)).toMatchObject({ status: "done", qaStale: true });
   });
 
+  it("a new review that is stopped before it looked at anything does not make the old one count again", async () => {
+    const h = world();
+    const id = await changed(h, { "src/a.py": "1" });
+    await h.work("T1.Q1");
+    await h.pass("T1.Q1");
+    await h.sig(id, "idle");
+    await h.sig(id, "working");
+    h.w.tree.files = { "src/a.py": "3" };
+    await h.endTurn(id);
+    expect(h.t(id).qaStale).toBe(true);
+    h.e.recheck(id);
+    h.e.pause(id);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "paused", qaStale: true });
+    expect(h.t(id).qa).toHaveLength(1);
+  });
+
   it("with QA off, failing project checks still reach the user", async () => {
     const h = world({ settings: { policy: { qa: "off" } }, verify: { status: "failed", summary: "test failed" } });
     const id = await changed(h, { "src/a.py": "1" });

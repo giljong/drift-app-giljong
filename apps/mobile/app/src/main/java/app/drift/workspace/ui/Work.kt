@@ -131,7 +131,8 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
         onDispose { }
     }
     // Another project starts at its own beginning.
-    LaunchedEffect(project?.second?.dir) { at.scrollToItem(0) }
+    var last by rememberSaveable { mutableStateOf(project?.second?.dir) }
+    LaunchedEffect(project?.second?.dir) { if (last != project?.second?.dir) { last = project?.second?.dir; at.scrollToItem(0) } }
     BackHandler(project != null && selected == "tasks") { pick(null) }
     LazyColumn(Modifier.fillMaxSize(), at, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("project") { ProjectBar(every, project, pcs.size > 1, open, ::pick) }

@@ -1,4 +1,5 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
+import { markOfSession } from "./first-words";
 import type { IpcMain } from "electron";
 import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
@@ -1260,10 +1261,11 @@ export function createTaskService(deps: Deps) {
 
   /** The conversation of a Codex session that never told its id: by its brief, or by the words it was given first. */
   function findSession(s: TaskSession, cwd: string, id: string): string {
-    const others = engine.list().filter((o) => o.id !== id).flatMap((o) => o.sessions.map((x) => ({ x, cwd: o.cwd })));
-    return findCodexSession(s, cwd, id, {
+    const own = markOfSession(engine.get(id), s);
+    const others = engine.list().filter((o) => o.id !== id).flatMap((o) => o.sessions.map((x) => ({ x, cwd: o.cwd, first: markOfSession(o, x) })));
+    return findCodexSession(own ? { ...s, first: own } : s, cwd, id, {
       taken: new Set(others.map((o) => o.x.sessionId)),
-      rivals: others.filter((o) => s.first && o.x.first === s.first && !o.x.sessionId && o.cwd === cwd && o.x.startedAt > s.startedAt - 60_000).map((o) => o.x.startedAt),
+      rivals: others.filter((o) => own && o.first === own && o.x.agent === s.agent && !o.x.sessionId && o.cwd === cwd && o.x.startedAt > s.startedAt - 60_000).map((o) => o.x.startedAt),
     });
   }
 

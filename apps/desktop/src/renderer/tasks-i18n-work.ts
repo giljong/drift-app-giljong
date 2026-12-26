@@ -186,6 +186,9 @@ export const workEn: Record<string, string> = {
   "task.review.next.paused": "The task is paused. A new result is checked after it goes on and reports.",
   "task.review.user.later": "Not now",
   "task.review.open": "AI could not check: {list}",
+  "task.review.stopped": "Not finished",
+  "task.collab.fromWait": "Waits for {name}{more}",
+  "task.peek.auto": "Its own recommendation",
 };
 
 export const workKo: Record<string, string> = {
@@ -375,4 +378,7 @@ export const workKo: Record<string, string> = {
   "task.review.next.paused": "업무가 멈춰 있습니다. 재개한 뒤 새 결과를 보고하면 그때 검수 여부를 정합니다.",
   "task.review.user.later": "지금은 없음",
   "task.review.open": "AI가 확인하지 못한 항목: {list}",
+  "task.review.stopped": "끝나지 않음",
+  "task.collab.fromWait": "{name}{more} 결과를 기다림",
+  "task.peek.auto": "추천안으로 직접 결정",
 };

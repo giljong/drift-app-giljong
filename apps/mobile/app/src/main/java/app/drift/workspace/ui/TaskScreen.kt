@@ -100,6 +100,12 @@ import kotlinx.serialization.json.JsonPrimitive
 @Composable
 private fun minutes(ms: Long): String = (ms / 60_000).toInt().let { if (it >= 60) stringResource(R.string.hours_minutes, it / 60, it % 60) else stringResource(R.string.minutes, it) }
 
+/** A computer that has given this phone up, or is gone from it, leaves nothing here. */
+fun forgetExcept(pcs: Set<String>) {
+    fun mine(place: String) = place.split("/").getOrNull(1) in pcs
+    seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
+}
+
 /** What the bar at the top calls a place, once it is known. The latest look at a task stays, so that coming back to it shows it at once. */
 val titles = mutableStateMapOf<String, String>()
 private val seen = object : LinkedHashMap<String, TaskDetail>(16, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, TaskDetail>) = size > 12 }
@@ -114,7 +120,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val place = "task/${p.pc.id}/$id"
-    var x by remember(p.pc.id, id) { mutableStateOf(seen[place]) }
+    var x by remember(p.pc.id, id) { mutableStateOf(seen[place].takeIf { p.state.conn != Conn.Removed }) }
     var failed by remember(p.pc.id, id) { mutableStateOf<Throwable?>(null) }
     var tries by remember { mutableIntStateOf(0) }
     val snap = p.state.snapshot
@@ -124,7 +130,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tries) {
         if (p.state.conn == Conn.Online) try { x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }; failed = null } catch (e: java.io.IOException) { failed = e }
     }
-    val d = x
+    val d = x.takeIf { p.state.conn != Conn.Removed }
     if (d == null) {
         val row = snap.rows.find { it.id == id }
         return Column(Modifier.fillMaxSize().padding(16.dp), Arrangement.spacedBy(10.dp)) {
@@ -157,7 +163,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     var peek by rememberSaveable(p.pc.id, id) { mutableStateOf("") }
     val look: (String) -> Unit = { if (it == id) peek = "" else peek = it }
     // Read again with everything an AI of it does: the row's `pulse` moves then. Nothing is asked for in between.
-    var flow by remember(p.pc.id, id) { mutableStateOf(seenFlow[place]) }
+    var flow by remember(p.pc.id, id) { mutableStateOf(seenFlow[place].takeIf { p.state.conn != Conn.Removed }) }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries) {
         if (tab != "chat" || p.state.conn != Conn.Online) return@LaunchedEffect
         if (flow != null) delay(600)
@@ -279,7 +285,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         AlertDialog({ naming = false }, title = { Text(stringResource(R.string.rename)) }, text = { OutlinedTextField(title, { title = it.take(200) }, Modifier.fillMaxWidth()) },
             confirmButton = { TextButton({ naming = false; run("edit", "title" to JsonPrimitive(title.trim())) }, enabled = title.isNotBlank()) { Text(stringResource(R.string.save)) } }, dismissButton = { TextButton({ naming = false }) { Text(stringResource(R.string.cancel)) } })
     }
-    if (peek.isNotEmpty()) PeekSheet(p, peek, snap.rows.find { it.id == root }?.updatedAt ?: 0, { peek = "" }, look) { val to = peek; peek = ""; open("task/${p.pc.id}/$to") }
+    if (peek.isNotEmpty()) PeekSheet(p, peek, snap.rows.find { it.id == root }?.let { listOf(it.updatedAt, it.pulse).hashCode().toLong() } ?: 0, { peek = "" }, look) { val to = peek; peek = ""; open("task/${p.pc.id}/$to") }
     ask?.let { a -> Confirm(a.label, a.confirm, a.label, a.tone == "danger", { ask = null }) { act(a) } }
     sharing?.let { b -> ShareDialog(b, { sharing = null }) { text, files -> run("share", "text" to JsonPrimitive(text), "files" to JsonArray(files.map(::JsonPrimitive))) } }
 }
@@ -294,7 +300,7 @@ private fun PeekSheet(p: PcView, id: String, mark: Long, close: () -> Unit, look
     var failed by remember(id) { mutableStateOf<Throwable?>(null) }
     LaunchedEffect(id, mark, p.state.conn) { if (p.state.conn == Conn.Online) try { x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }; failed = null } catch (e: java.io.IOException) { failed = e } }
     ModalBottomSheet(close) {
-        val d = x
+        val d = x.takeIf { p.state.conn != Conn.Removed }
         LazyColumn(Modifier.fillMaxWidth(), key(id) { rememberLazyListState() }, contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 32.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (d == null) { item { failed?.let { Text(stringResource(errorText(it))) } ?: if (p.state.conn == Conn.Online) Loading() else Hint(stringResource(R.string.needs_connection)) }; return@LazyColumn }
             item("head") {

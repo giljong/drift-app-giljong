@@ -22,7 +22,9 @@ export function tellApart(all: ReadonlyArray<{ dir: string; name: string }>): Ma
     const deep = Math.max(...up.map((u) => u.length));
     let k = 0;
     while (k < deep - 1 && new Set(up.map((u) => u[k] ?? "")).size < dirs.length) k++;
-    dirs.forEach((d, i) => out.set(d, up[i]![k] ? `${name} · ${up[i]![k]}` : name));
+    // No single level may tell them all apart: then the way from the top of what differs does.
+    const alone = new Set(up.map((u) => u[k] ?? "")).size === dirs.length;
+    dirs.forEach((d, i) => { const way = alone ? up[i]![k] : up[i]!.slice(0, k + 1).reverse().join("/"); out.set(d, way ? `${name} · ${way}` : name); });
   }
   return out;
 }

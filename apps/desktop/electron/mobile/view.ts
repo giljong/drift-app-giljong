@@ -333,7 +333,7 @@ export function createView(raw: () => TasksState) {
         case "user": return { ...v, text: cut(i.text) };
         case "ai": return { ...v, text: cut(i.text) };
         case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: maskSecrets(k.title).slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
-        case "move": { const m = movesText(i, name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
+        case "move": { const m = movesText(told(i), name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
         case "note": return { ...v, text: i.lines.join("\n"), tone: i.tone };
         default: {
           const p = x === root ? qaShort(asTask(x)) : null;
@@ -343,9 +343,11 @@ export function createView(raw: () => TasksState) {
     });
   }
   /** Who told, gave and answered whom, by what the user had asked for; the latest first. */
+  /** What a part was given names folders of this computer; its title, which stands in the line, says enough here. */
+  const told = (i: { move: Move; more?: Move[] }): typeof i => (i.move.kind === "delegate" && !i.more?.length ? { move: { ...i.move, text: "" } } : i);
   const moveRows = (s: TasksState, root: TaskView, list: Move[]): Block => ({ t: "rows", items: movesTogether(list).reverse().slice(0, 60).map((i) => {
     const m = i.move;
-    const x = movesText(i, nameIn(s));
+    const x = movesText(told(i), nameIn(s));
     const part = i.more ? undefined : [m.from, m.to].find((id) => id !== "user" && id !== root.id && id !== root.rootId);
     return { title: x.title, sub: maskSecrets(plain(x.body)).slice(0, 400), pill: { text: t(`task.collab.group.${groupOf(m.kind)}`), tone: (["ok", "bad", "need"].includes(x.tone) ? x.tone : m.kind === "review" ? "rest" : "work") as Tone }, side: dayTime(m.at), ...(part ? { open: part } : {}) };
   }) });
@@ -435,7 +437,7 @@ export function createView(raw: () => TasksState) {
         const kept = new Set((last?.files ?? []).map((f) => f.name));
         const checks = isRoot ? checksOf(asTask(x)) : [];
         const notes = qaNotes(asTask(x));
-        const review = isRoot ? reviewOf(asTask(x)) : null;
+        const review = isRoot ? reviewOf(asTask(x), s.decisions.some((d) => d.rootId === x.id)) : null;
         // What was checked stands before what the AI says about its own work.
         if (checks.length || review?.ask) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: review.rows.map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i === 2 ? "" : checks.filter((c) => (c.name === review.rows[0]!.name) === !i && (i || !k.text.startsWith(c.text))).map((c) => (i ? `${c.name}: ${c.text}` : c.text)).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
