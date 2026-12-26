@@ -45,6 +45,8 @@ const FIELD_RE = /(?<![\w-])([\w-]+)(\\?["']?\s*(?:=>|:=|[=:](?![=:]))\s*)/g;
 const FLAG_RE = /(?<![\w-])(--?[\w-]+)(\\?["'][ \t]*,\s*|[ \t]+(?:\\\n[ \t]*)?)/g;
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces; what was cut off has no end. */
 const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;
+/** `${NAME:-two words}`, whole. */
+const EXPANDED = /\$\{\w+:?[-=+?](?:[^{}\n]|\{[^{}\n]*\})*\}/y;
 const BARE = /(?:[^\s"',;]|[,;](?=[^\s"'}\]])(?![\w-]+["']?\s*[=:]))+/y;
 const LITERAL = /^(?:v\d{1,2}|null|undefined|true|false|none|nil|string|number|boolean)[.,;)}\]]*$/i;
 /** The next word of a sentence rather than a value: a few letters, or Korean, also after a number. */
@@ -62,16 +64,20 @@ const REFERENCE = /^\\?["']?\$(?:\(|\{\w+(?::?\?[^}]*)?\}\\?["']?$|[A-Z_][A-Z\d_
 
 /** `password: |` in YAML, also in a difference: every line that stands further in belongs to the value. */
 function hideBlocks(s: string): string {
-  if (!/[|>][-+\d]*[ \t]*\r?\n/.test(s)) return s;
+  if (!/[|>][-+\d]*(?:[ \t]+#[^\n]*|[ \t]*)\r?\n/.test(s)) return s;
   let deep = -1;
-  return s.split("\n").map((l) => {
-    const [, mark = "", gap = "", rest = ""] = /^([-+]?)([ \t]*)(.*)$/s.exec(l)!;
+  let diff = false;
+  return s.split("\n").map((l, i, all) => {
+    let [, mark = "", gap = "", rest = ""] = /^([-+]?)([ \t]*)(.*)$/s.exec(l)!;
+    // `- password: |` begins an item of a list, unless the lines after it are marked, too.
+    if (deep < 0) diff = mark === "+" || /^-/.test(all[i + 1] ?? "");
+    if (mark === "-" && !diff) [mark, gap, rest] = ["", "", l];
     if (deep >= 0) {
       if (!rest.trim()) return l;
       if (gap.length > deep) return `${mark}${gap}[hidden]`;
       deep = -1;
     }
-    const head = /^(- +)?["']?([\w.-]+)["']?:[ \t]*(?:[!&]\S+[ \t]+)?[|>][-+\d]*[ \t]*\r?$/.exec(rest);
+    const head = /^(- +)?["']?([\w.-]+)["']?:[ \t]*(?:[!&]\S+[ \t]+)?[|>][-+\d]*(?:[ \t]+#.*|[ \t]*)\r?$/.exec(rest);
     if (head && isSecretName(head[2]!)) deep = gap.length + (head[1]?.length ?? 0);
     return l;
   }).join("\n");
@@ -84,9 +90,14 @@ function hideValues(s: string, names: RegExp, secret: (name: string, sign: strin
   names.lastIndex = 0;
   for (let m = names.exec(s); m; m = names.exec(s)) {
     const from = names.lastIndex;
-    if (!isSecretName(m[1]!) || HIDDEN_ALREADY.test(s.slice(from, from + 120))) continue;
+    if (!isSecretName(m[1]!)) continue;
+    const had = HIDDEN_ALREADY.exec(s.slice(from, from + 120));
+    if (had) { names.lastIndex = from + had[0].length; continue; }
+    const open = read(EXPANDED, s, from);
+    // Said when there is no such variable, and no value.
+    if (/^\$\{\w+:?\?/.test(open)) { names.lastIndex = from + open.length; continue; }
     const quoted = read(QUOTED, s, from);
-    const value = quoted || read(BARE, s, from);
+    const value = (open && !REFERENCE.test(open) && !/^\$\{\w+:?[-=+](?:\$\w+|\[hidden\])?\}$/.test(open) ? open : "") || quoted || read(BARE, s, from);
     if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || REFERENCE.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
     out += `${s.slice(done, from)}[hidden]`;
     done = names.lastIndex = from + value.length;
@@ -125,7 +136,9 @@ export function maskSecrets(s: string, output = false): string {
     .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`]{0,200}:)(?!\d{2,5}[?#,;(\u3131-\uD79D])[^\s/@"'`]+@/gi, "$1[hidden]@")
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"), output))
-    .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
+    .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]")
+    // After the header's own name also a short one. `<token>` and `$TOKEN` stand for one.
+    .replace(/(\bauthorization\\?["']?\s*[:=,]\s*\\?["'`]?(?:Bearer|Basic|Digest|ApiKey)\s+)(?![$<{%]|\[hidden\])[^\s"'`\\,;)}\]]+/gi, "$1[hidden]");
 }
 
 const WHY: Record<TaskHandoff["reason"], string> = {

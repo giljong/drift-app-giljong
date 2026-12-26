@@ -480,6 +480,8 @@ export type Task = {
   /** What the user asked for after the start (also read by reviewers). */
   addenda: Array<{ at: number; text: string }>;
   report?: TaskReport;
+  /** What it reported before more was asked for, the latest last. No verdict and no yes is about these. */
+  earlier?: TaskReport[];
   questions: TaskQuestion[];
   outbox: TaskMessage[];
   nudges: number;
@@ -541,6 +543,8 @@ export type TreeSnapshot = {
   cut?: true;
   /** Another worktree of the repository above, not one of its own. */
   linked?: true;
+  /** How a repository within one is related to it: its submodule, one it does not track, one it ignores. */
+  kind?: "module" | "loose" | "ignored";
   /** Repositories within a repository were looked for, too; earlier versions did not. */
   inner?: true;
 };

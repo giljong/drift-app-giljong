@@ -122,7 +122,7 @@ export const ON_PC = "on_pc";
 const CODES: ReadonlySet<string> = new Set(
   // Without words of their own here: states of the engine, and answers that the phone's app has words for.
   ("memory_full team_unknown team_account account_disabled bad_invite bad_login email_taken not_drift not_running offline signed_out sso_failed team_unavailable too_large " +
-    "parent cancelled refused gone level code expired version file binary empty empty_goal ai_signed_out attachment_missing attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
+    "parent cancelled refused gone level code expired version file binary empty empty_goal too_long ai_signed_out attachment_missing attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
     "no_key_store no_preview no_reset_time no_session not_failed not_found not_paused not_queued not_usable nothing_to_accept nothing_to_fix other_reason parent_finished review_closed terminal_only " +
     "too_big too_many_tries unknown_action unknown_device unknown_option unknown_result unknown_state left_over submodule").split(" ")
 );
@@ -238,7 +238,7 @@ export function eventText(e: { type: string; text: string }, said?: string): str
   const qa = e.type.match(/^qa:(func|ui|doc):(\w+)$/);
   if (qa) return `${t(`task.role.qa-${qa[1]}`)}: ${t(`task.verdict.${qa[2]}`)}`;
   if (e.type === "qa:start") return t("task.event.qa:start", { text: e.text.split("+").map((k) => t(`task.role.qa-${k}`)).join(", ") });
-  if (e.type === "qa:skipped") return `${t("task.sec.qa")} · ${t(`task.qaWhy.${e.text}`)}`;
+  if (e.type === "qa:skipped") return `${t("task.sec.qa")} · ${t(`task.qaWhy.${e.text === "recheck" ? "kept" : e.text}`)}`;
   const whole = e.type.match(/^qa:(pass|fail|unverified|error)$/);
   if (whole) return `${t("task.event.qa:end", { text: t(`task.verdict.${whole[1]}`) })}${e.text ? ` · ${t("task.qa.verify")} ${t(`task.verdict.${e.text === "failed" ? "fail" : "error"}`)}` : ""}`;
   if (e.type === "decided" || e.type === "approval:allow" || e.type === "approval:deny") {
@@ -253,7 +253,7 @@ export function eventText(e: { type: string; text: string }, said?: string): str
     const [name = "", why = ""] = e.text.split("|");
     return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
   }
-  if (e.type === "project") return t("task.event.project", { text: e.text.split(/[\\/]/).filter(Boolean).at(-1) ?? e.text });
+  if (e.type === "project") return t("task.event.project", { text: /^(?:[A-Za-z]:)?[\\/]/.test(e.text) ? (e.text.split(/[\\/]/).filter(Boolean).at(-1) ?? e.text) : e.text });
   const key = `task.event.${e.type}`;
   // These carry a reason; in the others the words are somebody's own.
   const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(e.type !== "folder:kept" && /^(env|place):/.test(e.text) ? whyText(e.text) : errorLine(e.text)).split("\n")[0]! : e.text });

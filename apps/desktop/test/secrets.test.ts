@@ -75,6 +75,11 @@ describe("a session's record", () => {
 });
 
 describe("secrets that are easy to miss", () => {
+  it("one long word takes no time", () => {
+    const at = performance.now();
+    for (let i = 0; i < 5; i++) maskCommand(`echo ${"x".repeat(18_000 + i)}`);
+    expect(performance.now() - at).toBeLessThan(500);
+  });
   it.each([
     ["DB_PASSWORD=${UNSET:-QAOnly-7X98} tool", "DB_PASSWORD=${UNSET:-[hidden]} tool"],
     ["DB_PASSWORD=${UNSET} tool", "DB_PASSWORD=${UNSET} tool"],
@@ -85,16 +90,28 @@ describe("secrets that are easy to miss", () => {
     [`curl --header="Authorization: Bearer a1b2c3" https://x.test`, `curl --header="Authorization: Bearer [hidden]" https://x.test`],
     ["openssl enc -k foo726", "openssl enc -k [hidden]"],
     ["PASSWORD=1234 tool", "PASSWORD=[hidden] tool"],
+    [`git -c http.extraHeader="Authorization: Basic VXNlcjph" fetch`, `git -c http.extraHeader="Authorization: Basic [hidden]" fetch`],
+    [`node -e "fetch(u,{headers:{Authorization:'Bearer QATEST998'}})"`, `node -e "fetch(u,{headers:{Authorization:'Bearer [hidden]'}})"`],
+    [`tool --config '{"Authorization":"Basic QAonly_17"}'`, `tool --config '{"Authorization":"Basic [hidden]"}'`],
+    ["DB_PASSWORD=${PASSWORD:-sep qA1_7x} tool", "DB_PASSWORD=${PASSWORD:-[hidden]} tool"],
+    [`curl --header="X-API-Key: \${API_KEY}" host`, `curl --header="X-API-Key: \${API_KEY}" host`],
+    [`curl -H "Authorization: Basic \${AUTH:-QA1_7x}" host`, `curl -H "Authorization: Basic [hidden]" host`],
+    ["PASSWORD=${ABC:?설정 필요} run", "PASSWORD=${ABC:?설정 필요} run"],
     ["echo http://localhost:3000?to=a@b.test", "echo http://localhost:3000?to=a@b.test"],
     ["PWD=/tmp/Project-One run", "PWD=/tmp/Project-One run"],
     ["curl https://u:p4ss@x.test/", "curl https://u:[hidden]@x.test/"],
   ])("%s", (from, to) => {
     expect(maskCommand(from)).toBe(to);
+    expect(maskCommand(to)).toBe(to);
     // Read once more on its way to the phone, it stays as it is.
     expect(maskSecrets(to)).toBe(to);
   });
   it("hides every line of a YAML block, and stops where it ends", () => {
     expect(maskSecrets("a: 1\npassword: |\n  QAonly_1234\n  more\nport: 3000")).toBe("a: 1\npassword: [hidden]\n  [hidden]\n  [hidden]\nport: 3000");
+    expect(maskSecrets("password: |- # note\n  QA1_7x\nport: 3500")).toBe("password: [hidden] # note\n  [hidden]\nport: 3500");
+    expect(maskSecrets("- password: |\n    QA1_7x\n  port: 4000")).toBe("- password: [hidden]\n    [hidden]\n  port: 4000");
+    expect(maskSecrets("-password: |\n-  QA1_7x\n+port: 1")).not.toContain("QA1");
+    expect(maskSecrets("DB_PASSWORD=${PASSWORD:-sep qA1_7x}\nPORT=1")).toBe("DB_PASSWORD=[hidden]\nPORT=1");
     expect(maskSecrets("+ password: |\n+   QAonly_1234\n+ port: 3000")).not.toContain("QAonly");
   });
 });

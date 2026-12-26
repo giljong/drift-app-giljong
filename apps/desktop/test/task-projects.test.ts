@@ -37,6 +37,7 @@ describe("what a list says", () => {
     expect(eventText({ type: "status:cancelled", text: "user" })).toBe("취소됨: 직접 취소했습니다");
     expect(eventText({ type: "status:paused", text: "user" })).toContain("일시 중지");
     expect(eventText({ type: "project", text: "/Users/me/work/shop" })).toBe("프로젝트 옮김: shop");
+    expect(eventText({ type: "project", text: "가람/고객앱" })).toBe("프로젝트 옮김: 가람/고객앱");
   });
   const round = (o: object) => ({ status: "done", addenda: [], qa: [{ n: 1, kinds: ["func"], carried: [], reason: "always", results: { func: { verdict: "pass", summary: "", cases: [], defects: [], unverified: [], evidence: [], at: 1 } }, verdict: "pass", startedAt: 1, ...o }] }) as unknown as Pick<Task, "qa" | "status" | "addenda" | "statusReason">;
   it("a pass does not hide failing project checks, open points or later changes", () => {

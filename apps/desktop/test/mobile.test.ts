@@ -449,10 +449,10 @@ describe("new work and project notes from a phone", () => {
 
   it("lists every task that has not ended, and some of each project, however many others are done", () => {
     const task = (id: string, dir: string, status: string, updatedAt: number): TaskView => ({ id, rootId: id, role: "lead", title: id, goal: "", projectDir: dir, cwd: dir, profileId: "claude", agent: "claude", status, session: "idle", sessions: [], dependsOn: [], qa: [], events: [], addenda: [], activeMs: 0, updatedAt, ...(status === "done" ? { finishedAt: updatedAt } : {}) }) as unknown as TaskView;
-    const s = { tasks: [task("old", "/b", "paused", 1), ...Array.from({ length: 12 }, (_, i) => task(`b${i}`, "/b", "done", 2 + i)), ...Array.from({ length: 300 }, (_, i) => task(`a${i}`, "/a", "done", 100 + i))], settings: normalizeSettings({}), decisions: [], live: {} } as unknown as TasksState;
+    const s = { tasks: [task("old", "/b", "paused", 1), task("bad", "/b", "failed", 1), ...Array.from({ length: 12 }, (_, i) => task(`b${i}`, "/b", "done", 2 + i)), ...Array.from({ length: 300 }, (_, i) => task(`a${i}`, "/a", "done", 100 + i))], settings: normalizeSettings({}), decisions: [], live: {} } as unknown as TasksState;
     const rows = createView(() => s).rows(s);
-    expect(rows.map((r) => r.id)).toContain("old");
-    expect(rows.filter((r) => r.folder === "/b")).toHaveLength(11);
+    expect(rows.map((r) => r.id)).toEqual(expect.arrayContaining(["old", "bad"]));
+    expect(rows.filter((r) => r.folder === "/b")).toHaveLength(12);
     expect(rows.filter((r) => r.folder === "/a")).toHaveLength(200);
   });
 

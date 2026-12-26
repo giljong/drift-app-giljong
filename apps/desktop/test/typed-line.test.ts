@@ -24,6 +24,8 @@ describe("what the user has begun to write in a terminal", () => {
   it.each([
     ["a line begun before a question stays, whatever answers it", true, [["draft", false], ["1", true], ["\r", true]]],
     ["several letters during a question may be a line", true, [["내초안", true]]],
+    ["an answer taken back with Escape", false, [["의견", true], ["\x1b", true]]],
+    ["Escape leaves what was begun before", true, [["초안", false], ["의견", true], ["\x1b", true]]],
     ["the answer sent", false, [["y", true], ["\r", true]]],
     ["a letter of several signs goes with one key", false, [["👩‍👩‍👧", false], ["\x7f", false]]],
     ["Ctrl+U empties only what stands before the cursor", true, [["ab", false], ["\x1b[D", false], ["\x15", false]]],

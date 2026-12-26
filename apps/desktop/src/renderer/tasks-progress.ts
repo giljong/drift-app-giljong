@@ -48,6 +48,7 @@ export function mountProgress(deps: {
   task: (id: string) => TaskView | undefined;
   family: (rootId: string) => TaskView[];
   nameOf: (x: Task) => string;
+  projectName: (dir: string) => string;
   live: (id: string) => Live | undefined;
   redraw: () => void;
   openFile: (path: string) => void;
@@ -87,7 +88,7 @@ export function mountProgress(deps: {
 
   function flowHtml(x: TaskView): string {
     const log = logs.get(x.id);
-    const all = flowOf(x as Task, deps.family(x.rootId) as Task[], log ?? { steps: [] }, deps.nameOf).reverse();
+    const all = flowOf(x as Task, deps.family(x.rootId) as Task[], log ?? { steps: [] }, deps.nameOf, deps.projectName).reverse();
     const items = only ? all.filter((i) => i.kind === only) : all;
     const none = !log ? "" : log.source === "none" && x.sessions.length && !KEEPS_RECORD.has(x.agent) ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "";
     const row = (i: (typeof items)[number]): string => {

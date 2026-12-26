@@ -1278,7 +1278,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     // Finished, waiting for subtasks or being reviewed: the next message opens the new session.
     if (!wasActive) return;
-    t.report = undefined;
+    shelve(t);
     t.nudges = 0;
     if (t.status === "failed" || t.status === "blocked") reviveDependents(t);
     move(t, "running");
@@ -1718,6 +1718,11 @@ export function createTaskEngine(deps: EngineDeps) {
       const full = joined(root.projectDir, f);
       if (known.has(full) || out.has(full) || own.some((d) => within(d, full)) || !existsSync(full)) continue;
       if (unsure(full) ?? path.isAbsolute(f)) out.add(full);
+      // Named outright, and in a repository that lies deeper than was looked: nothing says it is unchanged.
+      else if (snap.git && within(top, full)) {
+        const at = await deps.topOf?.(path.dirname(full));
+        if (at && within(top, at) && at !== top && !Object.keys(snap.repos ?? {}).some((r) => joined(top, r) === at)) out.add(full);
+      }
     }
     return [...out].slice(0, 100);
   }
@@ -2329,6 +2334,7 @@ export function createTaskEngine(deps: EngineDeps) {
         return { error: `Subtasks are still open: ${open.map((c) => c.id).join(", ")}. End your turn; their results will arrive.` };
       }
     }
+    shelve(t);
     t.report = r;
     for (const q of t.questions) if (!q.answer) q.answer = "-";
     log(t, "reported", r.summary);
@@ -2384,6 +2390,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function create(input: CreateInput): Result<{ id: string }> {
     const goal = cleanText(input.goal, 20_000);
     if (!goal) return { error: "empty_goal" };
+    if (!input.origin && input.goal.trim().length > 20_000) return { error: "too_long" };
     const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
     const policy = normalizePolicy(input.policy, settings.policy);
     const files = input.attachments ?? [];
@@ -2428,6 +2435,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     const text = [cleanText(raw, 20_000), ...(files.length ? [`Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`] : [])].filter(Boolean).join("\n\n");
     if (!text) return { error: "empty" };
+    // Said, not cut: the end of an instruction is as good as its beginning.
+    if (!fromTeam && raw.trim().length > 20_000) return { error: "too_long" };
     for (const q of t.questions) {
       if (q.to === "user" && !q.answer) {
         q.answer = text;
@@ -2441,7 +2450,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.addenda.length > 30) t.addenda.shift();
     delete t.autoFinish;
     // The last result does not answer this: no review of it, and no yes to it, may end the task.
-    t.report = undefined;
+    shelve(t);
     if (t.status === "waiting" && t.waitingFor === "decision") move(t, "running");
     if (t.status === "cancelled") move(t, "running");
     if (t.status === "checking" && t.role === "lead") {
@@ -2455,9 +2464,15 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  /** The report no longer answers what was asked. What it had checked, and had not, can still be read. */
+  function shelve(t: Task): void {
+    if (t.report) t.earlier = [...(t.earlier ?? []), t.report].slice(-5);
+    t.report = undefined;
+  }
+
   function reopen(t: Task): void {
     if (t.status === "blocked" || isFinished(t.status)) {
-      t.report = undefined;
+      shelve(t);
       move(t, "running");
       t.nudges = 0;
     }
@@ -2649,7 +2664,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (parent && isFinished(parent.status)) return { error: "parent_finished" };
     // It was told that the copy over there is gone, and wants to go on from what is here.
     if (t.status === "failed") giveUp(t, t.statusReason ?? "");
-    t.report = undefined;
+    shelve(t);
     t.nudges = 0;
     log(t, "retry");
     nameSessions(t);

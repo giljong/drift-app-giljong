@@ -1141,10 +1141,16 @@ export function createTaskService(deps: Deps) {
   }
   /** Tasks of earlier versions: noted once. What lies at that path later belongs to other tasks. */
   async function noteMains(): Promise<void> {
-    const old = engine.list().filter((t) => t.role === "lead" && t.main === undefined && existsSync(homeOf(t)));
+    const old = engine.list().filter((t) => t.role === "lead" && t.main === undefined);
     for (const dir of new Set(old.map(homeOf))) {
-      const main = await mainOf(dir);
-      for (const t of old) if (homeOf(t) === dir) engine.setMain(t.id, main);
+      const there = existsSync(dir) ? await mainOf(dir) : "";
+      for (const t of old) {
+        if (homeOf(t) !== dir) continue;
+        // What was written down when it was made counts more than what lies there today, unless it only says where the folder was joined to.
+        const was = t.project && t.project !== dir && !t.projectSet ? t.project : "";
+        const joinedTo = was && settings.projects[was]?.also?.some((d) => d === dir || d === there);
+        engine.setMain(t.id, was && !joinedTo ? was : there);
+      }
     }
     sortProjects();
   }

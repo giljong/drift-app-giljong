@@ -90,7 +90,7 @@ export type RoundState = "running" | "now" | "moved" | "earlier" | "replaced" | 
 export const tookOver = (r: Pick<QaRound, "kinds" | "reason" | "verdict">): boolean => !r.kinds.length && r.verdict !== "skipped" && (r.reason === "kept" || r.reason === "recheck");
 export function roundState(root: Pick<Task, "qa" | "qaStale" | "addenda" | "status" | "statusReason">, r: QaRound): RoundState {
   const later = root.qa.filter((k) => k.n > r.n);
-  if (later.length) return later.some((k) => k.kinds.length) ? "replaced" : later.every(tookOver) ? "kept" : "earlier";
+  if (later.length) return later.some((k) => k.kinds.length) ? "replaced" : !later.every(tookOver) ? "earlier" : ((s) => (s === "now" ? "kept" : s))(roundState(root, root.qa.at(-1)!));
   if (!r.verdict) return "running";
   // Being worked on again: whatever it said, it was not about what comes out of that.
   if ((root.addenda.at(-1)?.at ?? 0) > r.startedAt) return "earlier";

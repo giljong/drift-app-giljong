@@ -313,7 +313,7 @@ export function createView(raw: () => TasksState) {
       if (!x) return null;
       const log = { ...all, steps: all.steps.map(stepForPhone) };
       const l = liveOf(log.steps, log.plan);
-      const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`).reverse().slice(0, 250);
+      const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {
         items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
@@ -334,7 +334,8 @@ export function createView(raw: () => TasksState) {
       let done = 0;
       const per = new Map<string, number>();
       return all.filter((x) => {
-        if (!x.finished) return true;
+        // A failed one that waits for an answer is not over for the user.
+        if (!x.finished || x.stage === "need" || x.waiting > 0) return true;
         const n = (per.get(x.folder) ?? 0) + 1;
         per.set(x.folder, n);
         return ++done <= MAX_DONE || n <= MIN_DONE;
@@ -372,6 +373,8 @@ export function createView(raw: () => TasksState) {
           ...listBlock(t("task.sec.unverified"), r.unverified),
         ]);
       }
+      const before = (x.earlier ?? []).slice().reverse();
+      if (before.length) add("earlier", t("task.sec.earlier"), before.map((k) => ({ t: "fold", title: `${clockTime(k.at)} · ${plain(k.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 120)}`, blocks: [{ t: "md", text: k.summary }, ...listBlock(t("task.sec.checks"), k.checks), ...listBlock(t("task.sec.unverified"), k.unverified)] }) as Block), false);
       if (last) add("outputs", t("task.sec.outputs"), [{ t: "files", task: x.id, items: last.files.map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]);
       const kids = family(s, x.id).filter((k) => k.id !== x.id);
       if (isRoot && kids.length)

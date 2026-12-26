@@ -96,14 +96,14 @@ export function helpersOf<T extends Task>(x: T, family: readonly T[]): T[] {
   return family.filter((o) => o.id !== x.id && o.session === "working" && !isFinished(o.status));
 }
 
-export function flowOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, "steps">, nameOf: (x: Task) => string): FlowItem[] {
+export function flowOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, "steps">, nameOf: (x: Task) => string, projectName?: (dir: string) => string): FlowItem[] {
   const out = stepItems(log.steps, x.cwd);
   const events = (of: Task, take: (type: string, text: string) => boolean, who?: string): void => {
     for (const e of of.events) {
       if (!take(e.type, e.text)) continue;
       // "Delegated: T3.1" says nothing to somebody who does not know the numbers.
       const names = e.type === "delegated" ? e.text.split(", ").map((id) => family.find((o) => o.id === id)).map((o) => o && nameOf(o)) : [];
-      const text = eventText(names.length && names.every(Boolean) ? { ...e, text: names.join(", ") } : e, of.report?.summary);
+      const text = eventText(names.length && names.every(Boolean) ? { ...e, text: names.join(", ") } : e.type === "project" && projectName ? { ...e, text: projectName(e.text) } : e, of.report?.summary);
       if (!text) continue;
       out.push({ key: `e${of.id}:${e.at}:${e.type}`, at: e.at, kind: "team", ...(who ? { who } : {}), title: cut(lineOf(text)), ...(text.length > 180 || text.includes("\n") ? { body: text } : {}) });
     }

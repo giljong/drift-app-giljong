@@ -93,6 +93,7 @@ fun errorText(e: Throwable): Int = when (val code = (e as? LinkError)?.code ?: (
     "no_preview" -> R.string.preview_ended
     "memory_full" -> R.string.err_memory_full
     "ai_signed_out" -> R.string.err_ai_signed_out
+    "too_long" -> R.string.err_too_long
     "attachment_too_big", "too_large" -> R.string.err_too_big
     "attachment_missing", "file" -> R.string.err_file
     "team_unknown" -> R.string.err_team_unknown

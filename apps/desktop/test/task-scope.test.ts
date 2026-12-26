@@ -25,6 +25,10 @@ describe("whose changes these are", () => {
   it("leaves out the folders of other tasks, unless this one says it worked there", () => {
     expect(scopeOf(["a/x.ts", "b/y.ts"], scope({ others: ["/dev/b"] }))).toEqual({ files: ["a/x.ts"], left: [] });
     expect(scopeOf(["b/y.ts"], scope({ others: ["/dev/b"], named: ["b/y.ts"] })).files).toEqual(["b/y.ts"]);
+    // A project of its own that merely lies within: only what is named, a submodule always.
+    const inner = (kind: "module" | "ignored" | "loose") => ({ ...snap(["cache/b"], true), inner: true as const, repos: { "cache/b": { ...snap(["x"]).repos!.x!, kind } } });
+    const near = (kind: "module" | "ignored" | "loose", named: string[] = []) => scopeOf(["main.ts", "cache/b/main.ts"], scope({ top: "/dev/a", dir: "/dev/a", before: inner(kind), now: inner(kind), named })).files;
+    expect([near("ignored"), near("loose"), near("module"), near("ignored", ["cache/b/main.ts"])].map((f) => f.length)).toEqual([1, 1, 2, 2]);
     // The same file lies in both: the end of a path alone does not claim somebody else's.
     expect(scopeOf(["a/src/x.ts", "b/src/x.ts"], scope({ others: ["/dev/b"], named: ["src/x.ts"] })).files).toEqual(["a/src/x.ts"]);
     // A task in the folder above does not take this one's files away.

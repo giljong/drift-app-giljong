@@ -53,6 +53,8 @@ describe("which review counts", () => {
     expect(roundState({ ...x, qaStale: true }, x.qa[1]!)).toBe("moved");
     // Nobody looked again: the verdict was taken over, also by a round of an earlier version.
     for (const reason of ["kept", "recheck"]) expect(roundState({ ...x, qa: [x.qa[0]!, r(2, { kinds: [], carried: ["func"], reason })] }, x.qa[0]!)).toBe("kept");
+    // What it was taken over into does not count any more either.
+    expect(roundState({ ...x, qaStale: true, qa: [x.qa[0]!, r(2, { kinds: [], carried: ["func"], reason: "kept" })] }, x.qa[0]!)).toBe("moved");
     expect(roundState({ ...x, qa: [x.qa[0]!, r(2, { kinds: [], carried: [], reason: "off", verdict: "skipped" })] }, x.qa[0]!)).toBe("earlier");
     const more = { ...x, status: "running" as const, addenda: [{ at: 25, text: "더" }] };
     expect(roundState(more, more.qa[1]!)).toBe("earlier");

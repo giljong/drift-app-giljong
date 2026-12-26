@@ -65,7 +65,11 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   // except where it names some repositories of many: then the rest is most likely somebody else's.
   const keep = (r: string): boolean => {
     if (spoken.has(r)) return true;
-    if (r.startsWith("..") || (s.now.git && r && (s.now.repos?.[r]?.linked || !s.now.inner))) return s.before.repos !== undefined && !(r in s.before.repos);
+    const it = s.now.repos?.[r];
+    if (r.startsWith("..") || (s.now.git && r && (it?.linked || !s.now.inner))) return s.before.repos !== undefined && !(r in s.before.repos);
+    // One that merely lies within is its own project: only a submodule belongs to what is around it.
+    if (s.now.git && r && it?.kind === "ignored") return false;
+    if (s.now.git && r && it?.kind === "loose") return Boolean(s.before.inner) && !(r in (s.before.repos ?? {}));
     return s.now.git || !spoken.size;
   };
   const files = [...groups].flatMap(([r, fs]) => (keep(r) ? fs : [])).sort();

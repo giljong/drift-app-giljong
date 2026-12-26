@@ -2136,6 +2136,9 @@ describe("a result and what was asked after it", () => {
     h.e.instruct(id, "one more thing");
     await h.settle();
     expect(h.t(id).report).toBeUndefined();
+    // What it had said can still be read, also after a restart.
+    expect(h.w.saved.tasks.find((x) => x.id === id)!.earlier).toMatchObject([{ summary: `완료 done ${id}` }]);
+    expect(h.e.instruct(id, "x".repeat(20_001))).toEqual({ error: "too_long" });
     expect(h.e.recheck(id)).toEqual({ error: "no_report" });
     expect(h.e.accept(id)).toHaveProperty("error");
     await h.work(id);

@@ -48,7 +48,8 @@ export class TypedLine {
   }
   private answer(c: string): void {
     // Sent or refused with the question. Whether anything of it stays is not known until then.
-    if (c === "\r" || c === "\n") this.side = [];
+    // Escape takes back the answer, and leaves what was begun before the question.
+    if (c === "\r" || c === "\n" || c === "\x1b") this.side = [];
     else if (c === "\x7f" || c === "\b") this.side.pop();
     else if (c >= " ") this.side.push(c);
   }

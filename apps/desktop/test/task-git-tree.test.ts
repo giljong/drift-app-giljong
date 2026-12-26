@@ -318,6 +318,7 @@ describe("changes that are easy to miss", { timeout: 30_000 }, () => {
       put(`${d}/main.ts`, "2");
       git("-C", d, "commit", "-qam", "2");
     }
+    expect(Object.fromEntries(Object.entries(from.repos!).map(([r, x]) => [r, x.kind]))).toEqual({ "안": "loose", "vendor/lib": "ignored" });
     const files = ["vendor/lib/main.ts", "안/main.ts"];
     expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual(files);
     // One that an earlier version had not looked for is compared by its own history: nothing older is counted.
@@ -340,5 +341,6 @@ describe("changes that are easy to miss", { timeout: 30_000 }, () => {
     git("add", "-A");
     put("run.log", "1");
     expect(await trackedOf(dir, ["a.ts", "run.log"])).toEqual(["a.ts"]);
+    expect(await trackedOf(dir, [...Array.from({ length: 1100 }, (_, i) => `n${i}.log`), "a.ts"])).toEqual(["a.ts"]);
   });
 });

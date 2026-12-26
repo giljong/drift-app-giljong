@@ -112,29 +112,30 @@ async function linkedTo(root: string): Promise<string[]> {
 }
 
 /** Repositories within a repository that are none of its worktrees: submodules, and those git leaves out or shows as one folder. */
-async function innerOf(root: string): Promise<string[]> {
+async function innerOf(root: string): Promise<Map<string, NonNullable<TreeSnapshot["kind"]>>> {
   const isRepo = async (d: string): Promise<boolean> => (await lstat(path.join(root, d, ".git")).catch(() => null)) !== null;
   const [status, ignored, modules] = await Promise.all([
     git(root, ["ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory"]),
     git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]),
     (await lstat(path.join(root, ".gitmodules")).catch(() => null)) ? git(root, ["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"]) : null,
   ]);
-  const found = new Set<string>();
+  const found = new Map<string, NonNullable<TreeSnapshot["kind"]>>();
   const sure = (modules ?? "").split("\0").map((l) => l.slice(l.indexOf("\n") + 1)).filter(Boolean);
-  const dirs = [...(status ?? "").split("\0"), ...(ignored ?? "").split("\0")].filter((d) => d.endsWith("/")).map((d) => d.slice(0, -1));
-  for (const d of sure) if (await isRepo(d)) found.add(d);
+  const foldersOf = (out: string | null, kind: "loose" | "ignored") => (out ?? "").split("\0").filter((d) => d.endsWith("/")).map((d) => ({ d: d.slice(0, -1), kind }));
+  for (const d of sure) if (await isRepo(d)) found.set(d, "module");
   // Only where git itself stops looking, and a little below that: the rest of the tree has none.
-  let level = dirs.filter((d) => !SKIP_DIRS.has(path.posix.basename(d))).slice(0, 400);
+  let level = [...foldersOf(status, "loose"), ...foldersOf(ignored, "ignored")].filter(({ d }) => !SKIP_DIRS.has(path.posix.basename(d))).slice(0, 400);
   for (let depth = 0; depth < 3 && level.length && found.size < MAX_REPOS; depth++) {
-    const next: string[] = [];
-    for (const d of level) {
-      if (await isRepo(d)) { found.add(d); continue; }
+    const next: typeof level = [];
+    for (const { d, kind } of level) {
+      if (found.has(d)) continue;
+      if (await isRepo(d)) { found.set(d, kind); continue; }
       const entries = await readdir(path.join(root, d), { withFileTypes: true }).catch(() => []);
-      if (next.length < 400) for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name)) next.push(`${d}/${e.name}`);
+      if (next.length < 400) for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name)) next.push({ d: `${d}/${e.name}`, kind });
     }
     level = next;
   }
-  return [...found].slice(0, MAX_REPOS);
+  return found;
 }
 
 async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Promise<R[]> {
@@ -154,10 +155,11 @@ export async function takeSnapshot(cwd: string, alone = false): Promise<TreeSnap
   const at = Date.now();
   const root = await gitRootOf(cwd);
   const linked = root ? await linkedTo(root) : [];
-  const inner = root ? (await innerOf(root)).filter((r) => !linked.includes(r)) : [];
+  const kinds = root ? await innerOf(root) : new Map<string, NonNullable<TreeSnapshot["kind"]>>();
+  const inner = root ? [...kinds.keys()].filter((r) => !linked.includes(r)).slice(0, MAX_REPOS) : [];
   const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner], cut: false } : await walk(cwd);
   const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
-  const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : {}) }] as const);
+  const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : kinds.has(r) ? { kind: kinds.get(r)! } : {}) }] as const);
   return { ...own, at, ...(root ? { inner: true as const } : {}), repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
 }
 
@@ -402,7 +404,12 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
 export async function trackedOf(cwd: string, files: string[]): Promise<string[]> {
   return perRepo(cwd, { git: true, head: "", files: {} }, files, async (root, was, mine, repo) => {
     if (!was) return [];
-    const list = new Set(((await git(root, ["ls-files", "-z", "--", ...mine.slice(0, 1000).map((f) => `:(literal)${f}`)])) ?? "").split("\0"));
+    const list = new Set<string>();
+    for (let i = 0; i < mine.length; i += 500) {
+      const out = await git(root, ["ls-files", "-z", "--", ...mine.slice(i, i + 500).map((f) => `:(literal)${f}`)]);
+      // Not known is not "a leftover".
+      for (const f of out === null ? mine.slice(i, i + 500) : out.split("\0")) list.add(f);
+    }
     return mine.filter((f) => list.has(f)).map((f) => inside(repo, f));
   });
 }

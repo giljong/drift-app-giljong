@@ -127,7 +127,7 @@ export function mountSpace(deps: SpaceDeps) {
     const rows = mine(dir)
       .flatMap((r) => deps.family(r.id).flatMap((x) => x.events.slice(-n).map((e) => ({ e, x, r }))))
       .sort((p, q) => q.e.at - p.e.at)
-      .map((k) => ({ ...k, text: eventText(k.e, k.x.report?.summary) }))
+      .map((k) => ({ ...k, text: eventText(k.e.type === "project" ? { ...k.e, text: deps.projectName(k.e.text) } : k.e, k.x.report?.summary) }))
       .filter((k) => k.text)
       .slice(0, n);
     return rows.length

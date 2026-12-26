@@ -609,6 +609,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     task: (id) => tasks.get(id),
     family,
     nameOf: (x) => `${taskName(x)} · ${profileLabel(x as TaskView)}`,
+    projectName,
     live: (id) => live.get(id),
     redraw: () => { if (view === "task" && drawerOpen && !held()) renderDrawer(); },
     openFile: (f) => {
@@ -805,7 +806,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const lines = versionLines(r);
     return `
       <div class="tk-round is-${state}">
-        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</div>
+        <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</div>
         ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
         ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
         ${next && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
@@ -838,6 +839,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${r.checks.length ? `<h4>${esc(t("task.sec.checks"))}</h4>${list(r.checks)}` : ""}
       ${r.unverified.length ? `<h4>${esc(t("task.sec.unverified"))}</h4>${list(r.unverified)}` : ""}`;
   }
+
+  /** What was reported before more was asked for: to be read, and no answer to it. */
+  const earlierHtml = (x: TaskView): string =>
+    [...(x.earlier ?? [])].reverse().map((r) => `<details class="tk-more" data-key="earlier:${esc(x.id)}:${r.at}"${toggled.get(`earlier:${x.id}:${r.at}`) ? " open" : ""}><summary>${esc(clockTime(r.at))} · ${esc(plain(r.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 120))}</summary><div class="msg-body md">${renderMarkdown(r.summary)}</div>${r.checks.length ? `<h4>${esc(t("task.sec.checks"))}</h4>${list(r.checks)}` : ""}${r.unverified.length ? `<h4>${esc(t("task.sec.unverified"))}</h4>${list(r.unverified)}` : ""}</details>`).join("");
 
   /** Ports found for a task when the user asked. */
   const found = new Map<string, number[]>();
@@ -905,6 +910,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
       ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), resultHtml(x))}
+      ${section(t("task.sec.earlier"), earlierHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
@@ -1232,7 +1238,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (goalEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, files });
     else goals.delete(project);
     try {
-      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), goals: Object.fromEntries([...goals].filter(([, g]) => g.text).map(([dir, g]) => [dir, g.text.slice(0, 20_000)])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text.slice(0, 20_000)])) }));
+      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), goals: Object.fromEntries([...goals].filter(([, g]) => g.text).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text])) }));
     } catch {
       /* no storage */
     }
@@ -1389,7 +1395,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if ((!text && !extra.length) || !id) return;
     void api.instruct(id, text, extra).then((r) => {
       if ("error" in r) {
-        showToast(t("task.act.failed"), "error", { detail: r.error });
+        showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
         return;
       }
       drafts.delete(id);
@@ -1564,7 +1570,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       missing = p.missing;
       renderComposer();
     }
+    /** The open task has just been counted to another project: its window goes with it. */
+    let left = "";
     for (const r of p.roots) {
+      const was = tasks.get(r.id);
+      const is = r.tasks.find((x) => x.id === r.id);
+      if (project && drawerOpen && view === "task" && was && is && tasks.get(sel ?? "")?.rootId === r.id && projectOf(was) === project && projectOf(is) !== project) left = projectOf(is);
       const before = tasks.get(r.id)?.status;
       for (const id of family(r.id).map((x) => x.id)) if (!r.tasks.some((x) => x.id === id)) tasks.delete(id);
       for (const x of r.tasks) tasks.set(x.id, x);
@@ -1589,6 +1600,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     owners = null;
     usageView.invalidate();
     renderList();
+    if (left) {
+      if (sel) openIn.set(left, sel);
+      close();
+      showToast(t("space.movedTo", { name: projectName(left) }), "ok");
+      return deps.onChange();
+    }
     // A redraw would close the list of AIs under the user's hand.
     if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare]")) return deps.onChange();
     // Nor may it take the field away someone is writing an answer in.
