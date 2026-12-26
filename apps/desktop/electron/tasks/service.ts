@@ -156,6 +156,8 @@ export type ServiceInfo = { state: ConnectionState; hasKey: boolean; use: MonthU
 
 type PlanWindow = { usedPercent: number; resetsAt?: number };
 
+/** An error for the log: its words may name folders. */
+const codeOf = (err: unknown): string => String((err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : typeof err));
 /** PTY input that a TUI takes as one paste, then submits. */
 const pasteOf = (text: string): string => `\x1b[200~${text.replace(/\x1b/g, "")}\x1b[201~`;
 
@@ -196,10 +198,19 @@ export function createTaskService(deps: Deps) {
 
   const serviceDir = (id: string): string => path.join(dir(), "services", id);
   const secretName = (id: string): string => `ai-${id}`;
+  /** The address its key was entered for: with another one the key is not sent, whatever could not be saved in between. */
+  const addressName = (id: string): string => `ai-${id}-for`;
+  const fits = (c: Connection): boolean => !deps.secrets.has(addressName(c.id)) || [new URL(c.baseUrl).origin, ""].includes(deps.secrets.get(addressName(c.id)));
+  const keyOf = (c: Connection | undefined): string => (c && fits(c) ? deps.secrets.get(secretName(c.id)) : "");
+  const hasKey = (c: Connection): boolean => deps.secrets.has(secretName(c.id)) && fits(c);
+  const dropKey = (id: string): void => {
+    void deps.secrets.set(secretName(id), "");
+    void deps.secrets.set(addressName(id), "");
+  };
   const relay = createAiRelay({
     dir: () => path.join(dir(), "services"),
     connections: () => settings.connections,
-    key: (id) => deps.secrets.get(secretName(id)),
+    key: (id) => keyOf(settings.connections.find((c) => c.id === id)),
   });
   /** Its own CLI home: conversations, memory files and login of the user's normal account stay out of it. */
   const withHomes = (s: TaskSettings): TaskSettings => ({
@@ -216,9 +227,9 @@ export function createTaskService(deps: Deps) {
     writeJson(file, { hasCompletedOnboarding: true });
   }
   const connectionOf = (p: AgentProfile): Connection | undefined => settings.connections.find((c) => c.id === p.connection);
-  const stateOf = (c: Connection): ConnectionState => connectionState(c, deps.secrets.has(secretName(c.id)));
+  const stateOf = (c: Connection): ConnectionState => connectionState(c, hasKey(c));
   const services = (): Record<string, ServiceInfo> =>
-    Object.fromEntries(settings.connections.map((c) => [c.id, { state: stateOf(c), hasKey: deps.secrets.has(secretName(c.id)), use: relay.use(c.id), overLimit: relay.overLimit(c) }]));
+    Object.fromEntries(settings.connections.map((c) => [c.id, { state: stateOf(c), hasKey: hasKey(c), use: relay.use(c.id), overLimit: relay.overLimit(c) }]));
 
   /** `base`: what the writer had read; only its own changes since then are taken over. */
   function saveSettings(raw: unknown, base?: unknown): TaskSettings {
@@ -239,24 +250,41 @@ export function createTaskService(deps: Deps) {
     // The removal is the later word, also when it came while the key was being stored or checked.
     const removed = (): boolean => Boolean(before) && !settings.connections.some((x) => x.id === c.id);
     const over = (): { settings: TaskSettings; services: Record<string, ServiceInfo> } => {
-      void deps.secrets.set(secretName(c.id), "");
+      dropKey(c.id);
       return { settings, services: services() };
     };
-    if (key !== undefined && !(await deps.secrets.set(secretName(c.id), key.trim()))) return { error: "no_key_store" };
-    if (removed()) return over();
     // A stored key goes only where the user entered it for.
-    if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && deps.secrets.has(secretName(c.id))) return { error: "key_again" };
-    const ready = c.model && (c.auth === "none" || deps.secrets.has(secretName(c.id)));
-    const check = ready ? await relay.check(c, deps.secrets.get(secretName(c.id))) : undefined;
+    if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && hasKey(before)) return { error: "key_again" };
+    const given = key?.trim();
+    const ready = c.model && (c.auth === "none" || (given === undefined ? hasKey(c) : given));
+    const check = ready ? await relay.check(c, given ?? keyOf(c)) : undefined;
     const next = check ? { ...c, check } : c;
     if (removed()) return over();
-    saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
+    const old = { key: before ? keyOf(before) : "", origin: before ? new URL(before.baseUrl).origin : "" };
+    if (given === "") dropKey(c.id);
+    else if (given) {
+      // The address first: from here on the key fits only once the settings name it too.
+      if (!(await deps.secrets.set(addressName(c.id), new URL(c.baseUrl).origin))) return { error: "no_key_store" };
+      if (!(await deps.secrets.set(secretName(c.id), given))) return { error: "no_key_store" };
+      if (removed()) return over();
+    }
+    try {
+      saveSettings({ ...settings, connections: settings.connections.some((x) => x.id === c.id) ? settings.connections.map((x) => (x.id === c.id ? next : x)) : [...settings.connections, next] });
+    } catch (err) {
+      console.warn("[tasks] connection could not be saved", codeOf(err));
+      if (given && old.key) {
+        await deps.secrets.set(addressName(c.id), old.origin);
+        await deps.secrets.set(secretName(c.id), old.key);
+      } else if (given && !before) dropKey(c.id);
+      return { error: "not_saved" };
+    }
     return { settings, services: services() };
   }
   function removeConnection(id: string): { settings: TaskSettings; services: Record<string, ServiceInfo> } {
-    void deps.secrets.set(secretName(id), "");
-    relay.forget(id);
+    // First the settings: when they cannot be written, the connection stays, with its key.
     saveSettings({ ...settings, connections: settings.connections.filter((c) => c.id !== id), profiles: settings.profiles.filter((p) => p.connection !== id) });
+    dropKey(id);
+    relay.forget(id);
     return { settings, services: services() };
   }
 
@@ -275,7 +303,7 @@ export function createTaskService(deps: Deps) {
       writeJson(stateFile(), pending);
       pending = null;
     } catch (err) {
-      console.error("[tasks] state could not be saved", err);
+      console.error("[tasks] state could not be saved", codeOf(err));
     }
   }
 
@@ -344,8 +372,12 @@ export function createTaskService(deps: Deps) {
       clearTimeout(h);
       // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
       if (entering.delete(cardId)) return void deps.writeToCard(cardId, "\x03");
-      void deps.writeToCard(cardId, speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? "\x03" : "\x1b");
+      const acp = speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude");
+      void deps.writeToCard(cardId, acp ? "\x03" : "\x1b");
+      // It holds what it was sent until its turn is over, and tells when it begins with it.
+      if (acp) return "kept";
     },
+    unheard: (cardId) => entering.has(cardId) || speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude"),
     snapshot: takeSnapshot,
     close: deps.closeCard,
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -400,14 +432,16 @@ export function createTaskService(deps: Deps) {
       if (!at) return { error: "place:no_host" };
       if (!(await isOwnWorktree(t.worktree!.path, t.worktree!.branch, homeOf(rootOf(t))))) return { error: "place:other_folder" };
       // An AI that had this place before left its copy there, and what it did.
-      const known = (copy ? [copy] : []).concat([...t.sessions].reverse().flatMap((s) => copyOf(t, s) ?? [])).filter((c) => c.hostId === at.hostId && samePlace(c.dir, at.dir));
-      const last = known.find((c) => !c.gone);
+      const known = (copy ? [copy] : []).concat(worked(t).reverse().flatMap((s) => copyOf(t, s) ?? [])).filter((c) => c.hostId === at.hostId && samePlace(c.dir, at.dir));
+      // One that was only about to be made does not stand before one that was.
+      const last = known.find((c) => !c.gone && !c.maybe) ?? known.find((c) => !c.gone);
       // It stays where it was made, also when the settings name another folder by now.
       const to = last ? { hostId: last.hostId, dir: last.dir } : at;
       const place = placeAt(t, to);
       if (!place) return { error: "place:no_host" };
       const r = await place.push({ known: last, lostOk: !last && known.length > 0, made: (id, sure) => began({ ...to, id, ...(sure ? {} : { maybe: true }) }) });
       if ("error" in r && r.error === "lost" && last) markCopy(t, last, { missing: true });
+      if (!("error" in r) && last) foundCopy(t, last, r.id);
       return "error" in r ? { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` } : { ok: true, cwd: r.cwd, copy: { ...to, id: r.id } };
     },
     pull: async (t, s) => {
@@ -419,6 +453,7 @@ export function createTaskService(deps: Deps) {
       if (!(await isOwnWorktree(t.worktree!.path, t.worktree!.branch, homeOf(rootOf(t))))) return { error: "place:other_folder" };
       const r = await place.pull(at);
       if ("error" in r && r.error === "lost") markCopy(t, at, { missing: true });
+      if (!("error" in r)) foundCopy(t, at, r.id);
       if ("error" in r) return { error: `place:${r.error}${r.text ? `|${r.text}` : ""}` };
       // Its lead merges the branch, and over there it has none to commit to.
       // The folder is this subtask's alone, so all of it belongs to the branch, also what another AI left before a handover.
@@ -497,11 +532,17 @@ export function createTaskService(deps: Deps) {
   const samePlace = (a: string, b: string): boolean => a === b || path.posix.basename(a) === path.posix.basename(b);
 
   /** Notes something about a copy in every session that worked in it. */
+  const worked = (t: Task): TaskSession[] => [...(t.past ?? []), ...t.sessions];
   function markCopy(t: Task, c: Copy, what: Partial<Copy>): void {
-    for (const s of t.sessions) {
+    for (const s of worked(t)) {
       const own = copyOf(t, s);
       if (own && (own === c || (own.hostId === c.hostId && (c.id ? own.id === c.id || (!own.id && samePlace(own.dir, c.dir)) : own.dir === c.dir)))) s.copy = { ...own, ...what };
     }
+  }
+
+  /** It was read just now: it is there, and this is its name. From then on no other one is taken for it. */
+  function foundCopy(t: Task, c: Copy, id: string): void {
+    if (id && (!c.id || c.id === id) && (c.id !== id || c.missing || c.maybe)) markCopy(t, c, { id, missing: undefined, maybe: undefined });
   }
 
   const places = new Map<string, SshPlace>();
@@ -596,10 +637,12 @@ export function createTaskService(deps: Deps) {
     const cwd = t.worktree!.path;
     // Every other computer it worked on: what is still there comes home before anything is removed.
     const used = new Map<string, Copy>();
-    for (const s of t.sessions) {
+    for (const s of worked(t)) {
       const c = copyOf(t, s);
       if (c?.gone) continue;
-      if (c) used.set(`${c.hostId}|${c.dir}`, c);
+      const key = c ? `${c.hostId}|${c.dir}` : "";
+      if (c && !(c.maybe && used.has(key))) used.set(key, c);
+      else if (c) continue;
       // Its profile is gone: nobody knows where its files are, or whether all of them came home.
       else if (s.remote && s.placeCwd) return { error: `place:no_host|${s.placeCwd}` };
     }
@@ -615,9 +658,12 @@ export function createTaskService(deps: Deps) {
       if ("error" in r) {
         // Said once. Asked again, the user knows it, and nothing is left there to lose.
         if (r.error === "lost") putAway(copy.id, copy);
-        return { error: `place:${r.error}|${place.where}` };
+        return { error: `place:${r.error}|${r.error === "left_over" ? r.text : place.where}` };
       }
+      foundCopy(t, copy, r.id);
       if (r.id) copies.set(r.id, { place, copy });
+      // An earlier removal was finished just now, or it was never made.
+      else putAway(copy.id, copy);
     }
     const status = await gitOut(cwd, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"]);
     if (status === null) return { error: "unreadable" };
@@ -757,7 +803,7 @@ export function createTaskService(deps: Deps) {
       /^sessionstart$/i.test(event)
         ? { type: "idle" }
         : status === "running"
-          ? { type: "working", ...(/prompt|^beforeagent$/i.test(event) ? {} : { during: true }) }
+          ? { type: "working", ...(/prompt|^beforeagent$/i.test(event) ? { prompt: true } : { during: true }) }
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };

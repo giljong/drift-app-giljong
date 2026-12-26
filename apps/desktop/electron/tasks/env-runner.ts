@@ -167,9 +167,12 @@ async function comesFrom(pid: number, run: string): Promise<boolean | null> {
   return line.includes(`${RUN_VAR}=${run}`) ? true : /\sPATH=/.test(line) ? false : null;
 }
 /** Everything alive that comes from this run, with its group. macOS hides the environment of its own shells. */
-async function ofRun(run: string): Promise<Array<{ pid: number; pgid: number }>> {
+async function ofRun(run: string): Promise<Array<{ pid: number; pgid: number }> | null> {
   if (WIN || !run) return [];
-  return (await ask("ps", ["axeww", "-o", "pid=,pgid=,command="])).split("\n").filter((l) => l.includes(`${RUN_VAR}=${run}`)).map((l) => l.trim().split(/\s+/, 2).map(Number)).map(([pid, pgid]) => ({ pid: pid!, pgid: pgid! }));
+  const all = (await ask("ps", ["axeww", "-o", "pid=,pgid=,command="])).split("\n");
+  // Not even Drift itself is in it: it could not be asked.
+  if (!all.some((l) => parseInt(l, 10) === process.pid)) return null;
+  return all.filter((l) => l.includes(`${RUN_VAR}=${run}`)).map((l) => l.trim().split(/\s+/, 2).map(Number)).map(([pid, pgid]) => ({ pid: pid!, pgid: pgid! }));
 }
 const isAlive = (pid: number): boolean => {
   try {
@@ -314,7 +317,8 @@ type Run = {
 };
 
 /** `opened`: it answered at its address at least once. */
-type Server = { opened?: boolean; stop: boolean; stopped: Promise<void>; halt: () => void; ready: Promise<Started>; gone: Promise<void> };
+/** `ours`: whether what answers there is still this one. */
+type Server = { opened?: boolean; ours?: () => Promise<boolean>; stop: boolean; stopped: Promise<void>; halt: () => void; ready: Promise<Started>; gone: Promise<void> };
 
 type Slot = { log: Log; server?: Server; prep?: Promise<Done>; cancel: boolean; closing?: Promise<Done> };
 
@@ -558,14 +562,17 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
   async function watch(s: Server, r: Run, port: number, cwd: string): Promise<void> {
     const { url } = deps.get(r.id)?.server ?? {};
     // The shell or a watcher goes on while nobody answers any more: said, until it is back.
-    for (let misses = 0; !s.stop && !r.exited; ) {
+    for (let misses = 0, looks = 0; !s.stop && !r.exited; ) {
       await Promise.race([sleep(LOOK_MS), r.exit, s.stopped]);
       if (s.stop || r.exited) break;
       const open = await opens(port);
+      const back = open && misses > 0;
       misses = open ? 0 : misses + 1;
       if (s.stop || r.exited) break;
       const phase = deps.get(r.id)?.server?.phase;
-      if (misses === 2 && phase === "on") patchServer(r.id, { phase: "starting", url: undefined });
+      // Another program may have taken the port in between, without a moment in which nobody answered.
+      if (open && phase === "on" && (back || ++looks % 4 === 0)) await s.ours?.();
+      else if (misses === 2 && phase === "on") patchServer(r.id, { phase: "starting", url: undefined });
       else if (open && phase === "starting" && !(await isForeign(port, r.pid, cwd, r.mark)) && !s.stop && !r.exited) patchServer(r.id, { phase: "on", url });
     }
     if (!s.stop && alive(r)) await adopt(r);
@@ -603,6 +610,12 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         r.ports.add(opened.port);
         patchServer(id, { phase: "on", url });
         s.opened = true;
+        const [run, at] = [r, opened.port];
+        s.ours = async () => {
+          if (!(await isForeign(at, run.pid, p.cwd, run.mark)) || s.stop || run.exited) return true;
+          if (deps.get(id)?.server?.phase === "on") patchServer(id, { phase: "starting", url: undefined });
+          return false;
+        };
         answer({ ok: true, url });
         await watch(s, r, opened.port, p.cwd);
       }
@@ -637,7 +650,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     const cfg = normalizeEnvConfig(p.cfg);
     // It answered once and does not any more: whoever asks for it wants one that does.
     const dead = Boolean(before?.opened && cfg?.dev && deps.get(id)?.server?.phase === "starting");
-    if (before && !before.stop && !dead) return before.ready;
+    if (before && !before.stop && !dead) return before.ours ? before.ours().then((yes) => (yes ? before.ready : startServer(id, p))) : before.ready;
     if (!cfg?.dev) return Promise.resolve({ error: "no_command" });
     if (dead) before!.halt();
     let halt = (): void => undefined;
@@ -675,16 +688,15 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
   /** False: this computer did not say what runs on it, so nothing is known, and it is looked at again next time. */
   async function endLeft(id: string, x: { pid?: number; startMark?: string; run?: string }): Promise<boolean> {
     const [who, me, marked] = await Promise.all([x.pid ? identify(x.pid) : null, identify(process.pid), ofRun(x.run ?? "")]);
-    if (!me && !WIN) {
-      slotOf(id).log.note("[drift] could not look for processes of the last session; they may still run");
-      return false;
-    }
-    const groups = new Set(marked.map((m) => m.pgid));
+    const sure = WIN || Boolean(me && marked);
+    if (!sure) slotOf(id).log.note("[drift] could not look for processes of the last session; they may still run");
+    if (!sure && !me) return false;
+    const groups = new Set((marked ?? []).map((m) => m.pgid));
     if (who && x.startMark && who.mark === x.startMark && (!x.run || (await comesFrom(x.pid!, x.run)) !== false)) groups.add(who.pgid);
     for (const g of groups) if (g !== me?.pgid) await endGroup(g, () => signalGroup(g, 0));
     // Only its number is known, and that may be anybody's by now.
     if (who && !x.startMark && !groups.has(who.pgid) && who.pgid === x.pid) slotOf(id).log.note(`[drift] a process of the last session may still run (pid ${x.pid}); it was not ended`);
-    return true;
+    return sure;
   }
   async function doRecover(id: string): Promise<void> {
     const env = deps.get(id);
@@ -710,7 +722,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     // Only what dataDir names, and never a folder that holds more than this task's data.
     const holds = [os.homedir(), cwd, process.cwd()].some((d) => within(path.resolve(dir), path.resolve(d)));
     // Nor through a link: what it leads to belongs to somebody else.
-    const linked = Boolean((await statOf(path.dirname(dir)))?.isSymbolicLink());
+    const linked = (await Promise.all([path.dirname(dir), path.dirname(path.dirname(dir))].map(statOf))).some((st) => st?.isSymbolicLink());
     if (!id || !path.isAbsolute(dir) || holds || linked) return { error: "data_dir_refused" };
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
     return { ok: true };

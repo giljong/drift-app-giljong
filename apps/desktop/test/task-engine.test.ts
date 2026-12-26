@@ -1680,6 +1680,78 @@ describe("what the third review found", () => {
     expect(h.t(a).status).toBe("running");
   });
 
+  it("follows a prompt that the user types right after stopping", async () => {
+    const h = world();
+    const a = await h.start();
+    await h.work(a);
+    h.e.pause(a);
+    h.e.signal(h.w.cards[a]!, { type: "working", prompt: true });
+    expect(h.t(a).status).toBe("running");
+    // Stopped before its own prompt was heard of: that one still comes.
+    await h.sig(a, "idle");
+    h.e.instruct(a, "하나 더");
+    await h.settle();
+    h.e.pause(a);
+    h.e.signal(h.w.cards[a]!, { type: "working", prompt: true });
+    expect(h.t(a).status).toBe("paused");
+    h.e.signal(h.w.cards[a]!, { type: "working", prompt: true });
+    expect(h.t(a).status).toBe("running");
+  });
+
+  it("leaves a message with the agent that holds it, and says it again only when that one is gone", async () => {
+    const h = world({ deps: { interrupt: () => "kept" as const, unheard: () => true } });
+    const said = (): number => h.w.sent.filter((x) => x.text.includes("추가 지시")).length + h.w.prompts.T1!.filter((x) => x.includes("추가 지시")).length;
+    const a = await h.start();
+    await h.work(a);
+    h.e.pause(a);
+    h.e.instruct(a, "추가 지시");
+    await h.settle();
+    h.e.pause(a);
+    h.e.resume(a);
+    await h.settle();
+    expect(said()).toBe(1);
+    // It is ended while it still holds it.
+    h.e.pause(a);
+    h.e.signal(h.w.cards[a]!, { type: "idle" });
+    h.e.signal(h.w.cards[a]!, { type: "closed" });
+    h.e.resume(a);
+    await h.settle();
+    expect(said()).toBe(2);
+  });
+
+  it("takes no report that was made before the new message arrived", async () => {
+    const h = world({ settings: { policy: { qa: "off" } }, deps: { unheard: () => true } });
+    const a = await h.start();
+    await h.work(a);
+    await h.sig(a, "idle");
+    h.e.instruct(a, "하나 더");
+    await h.settle();
+    expect(await h.report(a)).toHaveProperty("error");
+    expect(h.t(a).session).toBe("starting");
+    await h.work(a);
+    expect(await h.report(a)).not.toHaveProperty("error");
+    expect(h.t(a).status).toBe("done");
+  });
+
+  it("knows its copy again when the first conversation never began", async () => {
+    const seen: unknown[] = [];
+    let ok = false;
+    const push = async (t: Task, _p: unknown, _c: unknown, began: (c: { hostId: string; dir: string; id: string }) => void) => {
+      seen.push((t.past ?? []).map((s) => s.copy?.id));
+      if (!ok) { began({ hostId: "h", dir: "d", id: "0123456789abcdef" }); return { error: "place:failed" }; }
+      return { ok: true as const, cwd: "/there", copy: { hostId: "h", dir: "d", id: "0123456789abcdef" } };
+    };
+    const h = world({ settings: { profiles: [far], defaultProfileId: "far", policy: { qa: "off" } }, deps: { ...carry, push } as never });
+    const r = await h.e.create({ goal: "far work", cwd: "/p", profileId: "far" } as never) as { id: string };
+    await h.settle();
+    expect(h.t(r.id).status).toBe("failed");
+    const again = world({ state: h.w.saved, settings: { profiles: [far], defaultProfileId: "far", policy: { qa: "off" } }, deps: { ...carry, push } as never });
+    ok = true;
+    again.e.retry(r.id);
+    await again.settle();
+    expect(seen.at(-1)).toEqual(["0123456789abcdef"]);
+  });
+
   it("says again what was pasted but never entered", async () => {
     const h = world();
     const a = await h.start();
@@ -1698,8 +1770,8 @@ describe("what the third review found", () => {
     expect(h.w.sent.filter((x) => x.text.includes("추가 지시"))).toHaveLength(2);
   });
 
-  it("does not take a reviewer's repeated verdict for one about the next version", async () => {
-    const h = world({ settings: { policy: { qa: "always" } } });
+  it.each(["working", "idle"] as const)("does not take a reviewer's repeated verdict for one about the next version (%s)", async (then) => {
+    const h = world({ settings: { policy: { qa: "always" } }, deps: { unheard: () => true } });
     h.w.diffs = code;
     const a = await h.start("결제 로직 수정");
     await h.work(a);
@@ -1709,6 +1781,7 @@ describe("what the third review found", () => {
     await h.work(`${a}.Q1`);
     await h.pass(`${a}.Q1`);
     h.w.tree.files["src/pay.ts"] = "3";
+    await h.sig(`${a}.Q1`, then);
     h.e.recheck(a);
     await h.settle();
     expect(h.t(a).qa).toHaveLength(2);

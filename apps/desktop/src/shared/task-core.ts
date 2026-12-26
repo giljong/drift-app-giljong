@@ -457,6 +457,8 @@ export type Task = {
   session: SessionState;
   /** Latest last. */
   sessions: TaskSession[];
+  /** Sessions that never got a conversation, kept only for the copy of the folder that was made for them. */
+  past?: TaskSession[];
   handoffs: TaskHandoff[];
   /** What the user asked for after the start (also read by reviewers). */
   addenda: Array<{ at: number; text: string }>;

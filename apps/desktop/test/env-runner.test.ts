@@ -354,6 +354,21 @@ describe("server", () => {
     expect(await runner.startServer("T1", { cwd, cfg: {} })).toEqual({ error: "no_command" });
   });
 
+  it.skipIf(!posix)("does not take another program for its server when that one takes the port at once", async () => {
+    const { runner, store, cwd, base, script } = setup();
+    const dev = script("gives.cjs", `const s = require("http").createServer((q, r) => { r.end("mine"); if (q.url === "/give") { s.close(); s.closeAllConnections?.(); } }).listen(process.env.PORT, "127.0.0.1"); setInterval(() => {}, 1000);`);
+    const port = portOf(ok(await runner.startServer("T1", { cwd, cfg: { dev } })));
+    // It tries until the port is free, so that nobody sees a moment without an answer.
+    const other = spawn(process.execPath, ["-e", `const s = require("http").createServer((q, r) => r.end("other")); s.on("error", () => setTimeout(() => s.listen(${port}, "127.0.0.1"), 5)); s.listen(${port}, "127.0.0.1");`], { cwd: base, stdio: "ignore" });
+    undo.push(() => other.kill("SIGKILL"));
+    await fetch(`http://127.0.0.1:${port}/give`, { headers: { connection: "close" } }).then((r) => r.text()).catch(() => "");
+    await until(async () => (await fetchPort(port).catch(() => "")) === "other");
+    const next = portOf(ok(await runner.startServer("T1", { cwd, cfg: { dev } })));
+    expect(next).not.toBe(port);
+    expect([await fetchPort(next), await fetchPort(port)]).toEqual(["mine", "other"]);
+    expect(store.get("T1")?.server).toMatchObject({ phase: "on" });
+  });
+
   it.skipIf(!posix)("ends at once also a server that left the group", async () => {
     const { runner, cwd, script, store } = setup();
     const dev = script("away.cjs", `const c = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(serve("process.env.PORT", "String(process.pid)"))}], { detached: true, stdio: "ignore" }); setInterval(() => {}, 1000);`);
