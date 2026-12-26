@@ -936,8 +936,8 @@ export function createTaskService(deps: Deps) {
     return reply(answer.allow ? { behavior: "allow" } : { behavior: "deny", message: answer.message ? `The user said no: ${answer.message}` : "The user said no. Do not try another way to do the same; continue without it or ask." });
   }
 
-  /** Keys that answer or leave a prompt in the session's own terminal. */
-  const typed = (cardId: string, data: string): void => {
+  /** Keys that answer or leave a prompt in the session's own terminal. `byHand`: by the user, not by the app for them, who has answered nothing then. */
+  const typed = (cardId: string, data: string, byHand = true): void => {
     // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
     // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line,
@@ -948,7 +948,7 @@ export function createTaskService(deps: Deps) {
       if (t?.session === "attention" || (pasted.asked && t?.agent !== "codex")) pasted.maybe = true;
       else pasted.sent = true;
     }
-    if (/[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
+    if (byHand && /[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
   /** One MCP message of a task session. Null = nothing to answer. */

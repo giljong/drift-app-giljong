@@ -464,7 +464,7 @@ function ensureClaudeHost(): ClaudeHost {
     runIsOver: (run) => taskService?.runIsOver(run) ?? false,
     askPermission: (cardId, raw) => taskService?.askPermission(cardId, raw) ?? Promise.resolve(null),
     taskRpc: (token, msg) => taskService?.rpc(token, msg) ?? Promise.resolve(null),
-    writeToTab,
+    writeToTab: (tabId, data) => writeToTab(tabId, data),
     listOtherSessions: (fromCardId) =>
       [...claudeSessions.values()].filter((s) => s.cardId !== fromCardId),
     onSessionSend: (fromCardId, toCardId) => {
@@ -1425,11 +1425,11 @@ function consumeOsc7(tab: Tab, chunk: string): void {
 }
 
 /** What the user types, or what the app enters for them, except for the messages of a task itself: the task service has to know of those keys. */
-function writeToTab(tabId: string, data: string): boolean {
+function writeToTab(tabId: string, data: string, byHand = false): boolean {
   const tab = tabs.get(tabId);
   if (!tab?.backend) return false;
   tab.backend.write(data);
-  for (const [cardId, s] of claudeSessions) if (s.tabId === tabId) taskService?.typed(cardId, data);
+  for (const [cardId, s] of claudeSessions) if (s.tabId === tabId) taskService?.typed(cardId, data, byHand);
   return true;
 }
 
@@ -2971,7 +2971,7 @@ function registerIpc(): void {
     (_e, payload: { tabId?: string; data?: string }) => {
       if (!payload || typeof payload.tabId !== "string") return;
       if (typeof payload.data !== "string" || !payload.data) return;
-      if (!writeToTab(payload.tabId, payload.data)) return;
+      if (!writeToTab(payload.tabId, payload.data, true)) return;
       // After Enter / cd, refresh local cwd quickly.
       if (payload.data.includes("\n") || payload.data.includes("\r")) {
         setTimeout(() => void pollTabCwd(payload.tabId!), 120);
@@ -4120,13 +4120,13 @@ app.whenReady().then(async () => {
     listClaudeSessions: () => [...claudeSessions.values()],
     onEntries: (list) => taskService?.syncOrigins(list),
     isReviewer: (cardId) => taskService?.isReviewer(cardId) ?? false,
-    writeToTab,
+    writeToTab: (tabId, data) => writeToTab(tabId, data),
   });
   registerInboxIpc(ipcMain, inboxService);
   registerHandoffIpc(ipcMain, {
     dataDir,
     listClaudeSessions: () => [...claudeSessions.values()],
-    writeToTab,
+    writeToTab: (tabId, data) => writeToTab(tabId, data),
   });
   registerSubagentIpc(ipcMain, {
     listClaudeSessions: () => [...claudeSessions.values()],
