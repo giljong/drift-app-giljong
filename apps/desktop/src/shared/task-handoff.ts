@@ -33,7 +33,7 @@ const part = (title: string, body: string): string => (body ? `\n\n### ${title}\
 
 const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_-]?key/i;
 /** Names with such a word in them that are none: what splits text into tokens, and what is said about a token or a password. */
-const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|passwordless|secretar(?:y|ies|iat)|(?:password|passwd|passphrase|secret|token|credential|key)s?[_-]?(?:min(?:imum)?|max(?:imum)?)?[_-]?(?:length|len|size|count|limit|budget|usage|type|name|issuer|issued|expiry|expires|expired|expiration|ttl|lifetime|age|endpoint|ur[il]|audience|scope|version|policy|rule|strength|attempt|required|enabled)s?(?![a-z])/g;
+const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|passwordless|secretar(?:y|ies|iat)|token[_-]?(?:endpoint|ur[il]|audience|scope|issuer|issued)s?(?![a-z])|(?:password|passwd|passphrase|secret|token|credential|key)s?[_-]?(?:min(?:imum)?|max(?:imum)?)?[_-]?(?:length|len|size|count|limit|budget|usage|type|name|expiry|expires|expired|expiration|ttl|lifetime|age|version|policy|rule|strength|attempt|required|enabled)s?(?![a-z])/g;
 export function isSecretName(name: string): boolean {
   const words = name.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase();
   // `passWord` is one word after all.

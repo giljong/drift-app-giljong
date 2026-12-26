@@ -857,12 +857,15 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
-    // It has begun with what the user entered for us.
-    if (s.type === "working" && s.prompt && entering.get(cardId)?.sent) {
-      clearTimeout(entering.get(cardId)!.timer);
-      entering.delete(cardId);
-    }
+    if (s.type === "working" && s.prompt) begun(cardId);
     engine.signal(cardId, s);
+  }
+
+  /** A turn has begun with what the user entered for us. */
+  function begun(cardId: string): void {
+    if (!entering.get(cardId)?.sent) return;
+    clearTimeout(entering.get(cardId)!.timer);
+    entering.delete(cardId);
   }
 
   /**
@@ -1296,7 +1299,11 @@ export function createTaskService(deps: Deps) {
     typed,
     onHook,
     rpc,
-    signal: engine.signal,
+    /** What the terminal shows. Codex says there, and only there, that it works. */
+    signal(cardId: string, s: SessionSignal): void {
+      if (s.type === "working") begun(cardId);
+      engine.signal(cardId, s);
+    },
     syncOrigins: engine.syncOrigins,
     noteCost: engine.noteCost,
     /** Plan use a Claude statusline showed: of a task's account, or of the default one. */
