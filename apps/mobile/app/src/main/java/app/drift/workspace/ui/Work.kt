@@ -22,11 +22,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -212,24 +213,21 @@ private fun ProjectBar(every: List<Pair<PcView, ProjectRow>>, now: Pair<PcView, 
     var choosing by rememberSaveable { mutableStateOf(false) }
     if (every.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // One tap from project to project; the sheet below has all of them with how they stand.
-        if (every.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+        // Those that need the user first. The order holds while it is looked at: nothing moves away under a finger.
+        val order = remember(every.map { "${it.first.pc.id}/${it.second.dir}" }.toSet()) {
+            every.sortedWith(compareBy({ if (it.second.need > 0) 0 else if (it.second.working > 0) 1 else 2 }, { it.second.name.lowercase() })).map { it.first.pc.id to it.second.dir }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            // All of them with how they stand.
+            FilledTonalIconButton({ choosing = true }) { Icon(Icons.AutoMirrored.Filled.List, stringResource(R.string.switch_project)) }
             FilterChip(now == null, { pick(null) }, { Text(stringResource(R.string.all_short)) })
-            for (x in every.sortedBy { it.second.name.lowercase() }) {
+            for (x in every.sortedBy { order.indexOf(it.first.pc.id to it.second.dir) }) {
                 val (p, r) = x
                 FilterChip(now?.second?.dir == r.dir && now.first.pc.id == p.pc.id, { pick(x) }, { Text(r.name, maxLines = 1) },
                     trailingIcon = if (r.need > 0) ({ PillView(Pill(r.need.toString(), "need")) }) else if (r.working > 0) ({ PillView(Pill(r.working.toString(), "work")) }) else null)
             }
         }
-        Surface({ choosing = true }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(now?.second?.name ?: stringResource(R.string.all_projects), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (now != null) Hint(listOf(if (withPc) now.first.pc.name else "", now.second.path).filter { it.isNotEmpty() }.joinToString(" · "))
-                }
-                Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.switch_project))
-            }
-        }
+        if (now != null) Hint(listOf(if (withPc) now.first.pc.name else "", now.second.path).filter { it.isNotEmpty() }.joinToString(" · "))
         if (now != null) {
             val (p, x) = now
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -820,7 +820,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${!preparing(root) && roundState(asTask(root), last!) === "earlier" ? `<p class="tk-hint tk-warn">${esc(t("task.qa.earlierNote"))}</p>` : ""}
       ${preparing(root) ? `<p class="tk-hint">${esc(t("task.qa.preparing"))}</p>` : ""}
       ${roundHtml(root, last!, true)}
-      ${older.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${older.map((r) => esc(t("task.qa.round", { n: String(r.n) }))).join(", ")}</summary>${older.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}`;
+      ${older.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${older.map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict ?? "running"}`)}`)).join(" · ")}</summary>${older.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}`;
   }
 
   function resultHtml(x: TaskView): string {

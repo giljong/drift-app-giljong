@@ -1661,7 +1661,7 @@ export function createTaskEngine(deps: EngineDeps) {
       n: root.qa.length + 1,
       kinds,
       carried,
-      reason: recheck ? "recheck" : force && !plan.kinds.length ? "asked" : blind && plan.reason === "noChanges" ? "unseen" : plan.reason,
+      reason: recheck ? (kinds.length ? "recheck" : "kept") : force && !plan.kinds.length ? "asked" : blind && plan.reason === "noChanges" ? "unseen" : plan.reason,
       files: roundFiles,
       target: versionsOf(snap, files),
       ...(left.length ? { left } : {}),

@@ -2005,7 +2005,7 @@ describe("a review is about one version", () => {
       await h.report(id);
       expect(h.t(id)).toMatchObject({ status: "done" });
       expect(h.t(id).qa).toHaveLength(n);
-      expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: [], carried: ["func"], verdict: "pass" });
+      expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: [], carried: ["func"], verdict: "pass", reason: "kept" });
     }
     await h.endTurn(id);
     h.e.instruct(id, "하나 더");
