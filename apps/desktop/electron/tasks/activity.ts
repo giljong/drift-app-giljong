@@ -165,16 +165,19 @@ export function createActivity(deps: ActivityDeps) {
     try {
       const file = deps.record?.(taskId) ?? "";
       const was = readFileSync(file, "utf8");
+      const steps: Step[] = [];
       // An earlier version may have written down what today's rules hide: put right once, in the file too.
-      const lines = was.split("\n").filter(Boolean).flatMap((line) => {
+      const now = was.split("\n").filter(Boolean).map((line) => {
         try {
-          return [JSON.parse(line, (_k, v: unknown) => (typeof v === "string" ? maskSecrets(v) : v)) as Step];
+          const step = JSON.parse(line, (_k, v: unknown) => (typeof v === "string" ? maskSecrets(v) : v)) as Step;
+          steps.push(step);
+          return `${JSON.stringify(step)}\n`;
         } catch {
-          return []; // a half-written end
+          // Cut off when it was written, maybe with a whole step behind it: not shown, but not thrown away either.
+          return `${maskSecrets(line)}\n`;
         }
-      });
-      p.steps.push(...lines.slice(-400));
-      const now = lines.map((l) => `${JSON.stringify(l)}\n`).join("");
+      }).join("");
+      p.steps.push(...steps.slice(-400));
       if (now !== was) {
         writeFileSync(`${file}.tmp`, now, "utf8");
         renameSync(`${file}.tmp`, file);

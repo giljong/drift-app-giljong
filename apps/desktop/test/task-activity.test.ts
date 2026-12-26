@@ -192,5 +192,13 @@ it("puts right what an earlier version wrote down", () => {
   const a = createActivity({ subject: () => t, changed: () => undefined, files: () => [], record: () => at });
   a.noteStep("T1", { kind: "ai", text: "그다음", at: 2 } as never);
   expect(readFileSync(at, "utf8")).not.toContain("SAMPLE");
-  expect(readFileSync(at, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { text: string }).text)).toEqual(["check --token [hidden]", "그다음"]);
+  expect(readFileSync(at, "utf8").trim().split("\n").filter((l) => l !== '{"half').map((l) => (JSON.parse(l) as { text: string }).text)).toEqual(["check --token [hidden]", "그다음"]);
+  // A line that was cut off, with a whole step written behind it: it stays in the file, without its secret, and once.
+  const glued = `{"kind":"tool","text":"check --token SAMPLE_DEMO_987","a{"kind":"ai","text":"붙은 단계","at":3}`;
+  writeFileSync(at, `${glued}\n`);
+  for (const id of ["T2", "T3"]) a.noteStep(id, { kind: "ai", text: id, at: 4 } as never);
+  const kept = readFileSync(at, "utf8");
+  expect(kept).toContain("붙은 단계");
+  expect(kept).not.toContain("SAMPLE");
+  expect(kept.trim().split("\n")).toHaveLength(3);
 });

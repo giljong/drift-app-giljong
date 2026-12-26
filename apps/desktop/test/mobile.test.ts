@@ -575,6 +575,7 @@ describe("new work and project notes from a phone", () => {
     // Why it failed is read on the computer: the words of a call may name others.
     expect(JSON.stringify(f)).not.toMatch(/qa\.internal|Users/);
     expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm" }]);
+    expect(v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "curl -I https://qa.internal/x", at: 5, state: "fail" }], plan: [], source: "log" })!.steps).toEqual([{ kind: "tool", text: "[Bash] curl" }]);
     expect(JSON.stringify(v.activity("T1", { steps: [{ kind: "tool", tool: "web_fetch", text: "https://qa.internal/x", at: 5, state: "fail" }], plan: [], source: "log" }))).not.toContain("qa.internal");
   });
 });

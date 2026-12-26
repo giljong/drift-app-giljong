@@ -63,8 +63,8 @@ describe("accounts", () => {
 });
 
 it("maskSecrets knows a secret from a number of tokens and from a sentence", () => {
-  for (const s of ["기본값은 --max-tokens 128000", "--max-tokens=128000 max_tokens: 256000", "refresh-token endpoint", "access-token 만료시간을설정합니다.", "문구는 --token 옵션으로변경하세요."]) expect(maskSecrets(s)).toBe(s);
-  for (const s of ['check --password "sample phrase 987" x', "check --password 'sample phrase 987' x", 'password="sample phrase 987"', '["--password","sample phrase 987"]', '{"command":"check --db-password \\"sample phrase 987\\""}', "--token SAMPLE_987", "--api-key SAMPLE_987"]) {
+  for (const s of ["기본값은 --max-tokens 128000", "--max-tokens=128000 max_tokens: 256000", "refresh-token endpoint", "access-token 만료시간을설정합니다.", "문구는 --token 옵션으로변경하세요.", 'tokenizer = "한국어 뉴스 전용"', '--tokenizer="Korean news model"', "token_count: 12345678", 'token-limit = "nine thousand"']) expect(maskSecrets(s)).toBe(s);
+  for (const s of ['check --password "sample phrase 987" x', "check --password 'sample phrase 987' x", 'password="sample phrase 987"', '["--password","sample phrase 987"]', '{"command":"check --db-password \\"sample phrase 987\\""}', "--token SAMPLE_987", "--api-key SAMPLE_987", "--authToken SAMPLE_987", "--apiKey SAMPLE_987", 'check --password "sample 암호 987"', '["--password","sample 암호 987"]', "check --password sample암호987", "max_tokens=123456-sample"]) {
     const out = maskSecrets(s);
     expect(out).toContain("[hidden]");
     expect(out).not.toMatch(/sample|phrase|987/i);

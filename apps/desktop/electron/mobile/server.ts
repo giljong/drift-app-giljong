@@ -325,7 +325,13 @@ export function createLink(deps: LinkDeps) {
       return send(res, 200, deps.said?.(r) ?? r);
     }
     saved.done[key] = { at: now(), result: null };
-    save();
+    try {
+      save();
+    } catch (err) {
+      // It did not run, so the same request may be sent again.
+      delete saved.done[key];
+      throw err;
+    }
     const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => {
       // Its words may name folders of this computer.
       console.error("[mobile] command failed", cmd, err instanceof Error ? err.name : typeof err);
@@ -535,7 +541,7 @@ export function createLink(deps: LinkDeps) {
     },
     dispose(): void {
       if (pushTimer) clearTimeout(pushTimer);
-      if (saveTimer) save();
+      if (saveTimer) trySave();
       stop();
     },
   };

@@ -106,7 +106,10 @@ const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
 
 /** Of a call that failed only what it was: its words and its output may hold addresses, folders and more. */
-const programOf = (line: string): string => line.includes("://") ? "" : /^[\w.-]+$/.exec(line.trim().split(/\s+/)[0]!.split(/[\\/]/).at(-1)!)?.[0] ?? "";
+const programOf = (line: string): string => {
+  const first = line.trim().split(/\s+/)[0]!;
+  return first.includes("://") ? "" : /^[\w.-]+$/.exec(first.split(/[\\/]/).at(-1)!)?.[0] ?? "";
+};
 const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
 
 /**
