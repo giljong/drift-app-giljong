@@ -3,6 +3,7 @@
  * Shared by the Electron main process, the renderer and unit tests.
  */
 
+import { maskSecrets } from "./task-handoff";
 export type VerifyTrigger = "auto" | "manual";
 export type VerifyStatus = "passed" | "failed" | "error" | "skipped";
 export type VerifySkipReason = "not_repo" | "no_code_changes" | "no_commands" | "auto_off";
@@ -305,7 +306,8 @@ export function buildVerifySummary(commands: VerifyCommandResult[]): string {
     .map((c) => {
       const ok = c.exitCode === 0 && !c.timedOut;
       const mark = ok ? "✓" : c.timedOut ? "⏱" : "✗";
-      return `${shortCommandLabel(c.command)} ${mark}`;
+      // Before it is cut: without its name nobody can tell a token any more.
+      return `${shortCommandLabel(maskSecrets(c.command))} ${mark}`;
     })
     .join(" · ");
 }

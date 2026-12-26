@@ -117,9 +117,10 @@ export function createLink(deps: LinkDeps) {
       writeFileSync(file(), text, { mode: 0o600 });
     }
   }
-  // What cannot be written now is written with the next change.
-  if (old) try { save(); } catch (err) { console.warn("[mobile] could not be saved", codeName(err)); }
-  const saveSoon = (): void => { saveTimer ??= setTimeout(save, 2000); };
+  /** What cannot be written now is written with the next change. */
+  const trySave = (): void => { try { save(); } catch (err) { console.warn("[mobile] could not be saved", codeName(err)); } };
+  if (old) trySave();
+  const saveSoon = (): void => { saveTimer ??= setTimeout(trySave, 2000); };
 
   const preview = createPreview({
     url: deps.preview,
@@ -340,13 +341,13 @@ export function createLink(deps: LinkDeps) {
     void later?.catch((): Reply => ({ error: "failed" })).then((r) => {
       if (saved.done[key]) saved.done[key] = { at: now(), result: plainReply(r) };
       running.delete(key);
-      save();
+      trySave();
       note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id, 80), !("error" in r));
     });
     if (!later) running.delete(key);
     const old = Object.entries(saved.done).filter(([k]) => !running.has(k)).sort((a, z) => a[1].at - z[1].at);
     for (const [k] of old.slice(0, Math.max(0, old.length - REMEMBER))) delete saved.done[k];
-    save();
+    trySave();
     if (!later) note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id ?? ("id" in result ? result.id : ""), 80), !("error" in result));
     send(res, 200, result);
   }
@@ -461,7 +462,7 @@ export function createLink(deps: LinkDeps) {
     problem = !failed ? "" : failed === "EADDRINUSE" || failed === "EACCES" ? "port" : "failed";
     if (failed) server = null;
     else {
-      s.on("error", (err) => console.warn("[mobile]", err));
+      s.on("error", (err) => console.warn("[mobile]", codeName(err)));
       clearUploads();
       let known = deps.addresses().join();
       ping = setInterval(() => {
@@ -474,7 +475,7 @@ export function createLink(deps: LinkDeps) {
         deps.changed();
       }, deps.pingMs ?? PING_MS);
     }
-    save();
+    trySave();
     deps.changed();
   }
 

@@ -175,3 +175,7 @@ describe("verify summaries and fix prompt", () => {
     expect(buildErrorFixPrompt({})).toContain("오류 요약을 추출하지 못했습니다");
   });
 });
+
+it("a summary keeps no secret of a command that is cut", () => {
+  expect(buildVerifySummary([{ command: "check --token SAMPLE_DEMO_1234567", exitCode: 0 } as never])).not.toContain("SAMPLE");
+});

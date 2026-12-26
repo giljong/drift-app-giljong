@@ -459,6 +459,7 @@ describe("new work and project notes from a phone", () => {
     const said = JSON.stringify(createView(() => ({ ...s, tasks: [{ ...x, qa: [{ ...x.qa[0]!, verify: ok }] }] })).detail("T1", () => "")!.sections);
     expect(said).toContain("typecheck");
     expect(said).not.toMatch(/DEMO_TOKEN|Users/);
+    for (const name of ["type-check", "tsc"]) expect(JSON.stringify(createView(() => ({ ...s, tasks: [{ ...x, qa: [{ ...x.qa[0]!, verify: { status: "passed", summary: `${name} ✓` } }] }] })).detail("T1", () => "")!.sections)).toContain(name);
     // What the check printed stays on the computer.
     expect(JSON.stringify(createView(() => s).detail("T1", () => ""))).not.toMatch(/Users|abc|qa\.internal/);
     x.qaStale = true;
@@ -574,6 +575,7 @@ describe("new work and project notes from a phone", () => {
     // Why it failed is read on the computer: the words of a call may name others.
     expect(JSON.stringify(f)).not.toMatch(/qa\.internal|Users/);
     expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm" }]);
+    expect(JSON.stringify(v.activity("T1", { steps: [{ kind: "tool", tool: "web_fetch", text: "https://qa.internal/x", at: 5, state: "fail" }], plan: [], source: "log" }))).not.toContain("qa.internal");
   });
 });
 

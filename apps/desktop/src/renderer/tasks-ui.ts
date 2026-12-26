@@ -158,8 +158,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let other: string | null = null;
   let leadPicked = false;
   let setupOf = "";
-  /** What the project form says, as far as it was saved or read: only a difference to this is a change. */
-  let formWas: ProjectSettings | undefined;
+  /** What the open project form was filled with, or last saved: only a difference to this is a change. */
+  let form: { was: ProjectSettings | undefined } = { was: undefined };
   let drawerOpen = false;
   let active = false;
   let showArchived = false;
@@ -911,7 +911,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         bodyEl.scrollTop = top;
       } else if (reset || drawnFor !== view) {
         if (view === "usage") usageView.render(bodyEl);
-        else if (view === "project") (formWas = settings?.projects[setupOf], bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "");
+        else if (view === "project") (form = { was: settings?.projects[setupOf] }, bodyEl.innerHTML = settings ? projectSettingsHtml(settings, setupOf, allProjects().some((p) => p.dir === setupOf && p.roots.length > 0)) : "");
         else memoryView.render(bodyEl, cwdNow() || undefined);
       }
       drawnFor = view;
@@ -1062,9 +1062,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (el.dataset.handoff && el.value) void handoff(el.dataset.handoff, el.value);
     else if (view === "project" && el.closest("[data-body]")) {
       const dir = setupOf;
-      const [was, now] = [formWas, readProjectForm(bodyEl, formWas)];
-      formWas = now;
-      void saveProject(api, dir, now, projectEnvProblems(bodyEl), was).then((s) => {
+      const mine = form;
+      const now = readProjectForm(bodyEl, mine.was);
+      void saveProject(api, dir, now, projectEnvProblems(bodyEl), () => mine.was).then((s) => {
+        mine.was = now;
         settings = s;
         renderComposer();
         renderList();
@@ -1072,7 +1073,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         deps.onChange();
       }).catch((err) => {
         // Not kept: the next change takes it along.
-        if (view === "project" && setupOf === dir) formWas = was;
         showToast(t("task.set.notKept"), "error", { detail: String(err instanceof Error ? err.message : err).slice(0, 300) });
       });
     }

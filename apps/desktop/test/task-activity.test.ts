@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -184,4 +184,13 @@ it("finds the log of a Codex that has not named its conversation yet", async () 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+it("puts right what an earlier version wrote down", () => {
+  const at = path.join(mkdtempSync(path.join(os.tmpdir(), "drift-record-")), "a.jsonl");
+  writeFileSync(at, `${JSON.stringify({ kind: "tool", tool: "execute", text: "check --token SAMPLE_DEMO_987", at: 1, state: "ok" })}\n{"half`);
+  const t = { sessions: [], working: false } as never;
+  const a = createActivity({ subject: () => t, changed: () => undefined, files: () => [], record: () => at });
+  a.noteStep("T1", { kind: "ai", text: "그다음", at: 2 } as never);
+  expect(readFileSync(at, "utf8")).not.toContain("SAMPLE");
+  expect(readFileSync(at, "utf8").trim().split("\n").map((l) => (JSON.parse(l) as { text: string }).text)).toEqual(["check --token [hidden]", "그다음"]);
 });

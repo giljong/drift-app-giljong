@@ -166,7 +166,11 @@ export function createMobileService(deps: MobileDeps) {
   }
 
   const link = createLink({
-    said: (r) => { setLocale(deps.locale()); return said(r); },
+    said: (r) => {
+      setLocale(deps.locale());
+      // Without what it was about nobody can say what failed.
+      return "error" in r && r.error === "failed" ? r : said(r);
+    },
     dir: () => path.join(deps.dataDir(), "mobile"),
     secrets: deps.secrets,
     hostName: deps.hostName,

@@ -3,10 +3,11 @@
  * what was added since the last look is read, and only when something says that
  * there is news: a hook, or (Codex has none while it works) the size of its log.
  */
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { liveOf, type ActivityLog, type Live, type PlanItem, type Step } from "../../src/shared/activity";
 import { speaksAcp, type TaskSession } from "../../src/shared/task-core";
+import { maskSecrets } from "../../src/shared/task-handoff";
 import { createStepReader, rec, type Row, type StepReader } from "./steps";
 import { sessionFiles } from "./usage";
 
@@ -162,7 +163,22 @@ export function createActivity(deps: ActivityDeps) {
     p = { steps: [], plan: [] };
     protocol.set(taskId, p);
     try {
-      for (const line of readFileSync(deps.record?.(taskId) ?? "", "utf8").split("\n").slice(-400)) if (line) p.steps.push(JSON.parse(line) as Step);
+      const file = deps.record?.(taskId) ?? "";
+      const was = readFileSync(file, "utf8");
+      // An earlier version may have written down what today's rules hide: put right once, in the file too.
+      const lines = was.split("\n").filter(Boolean).flatMap((line) => {
+        try {
+          return [JSON.parse(line, (_k, v: unknown) => (typeof v === "string" ? maskSecrets(v) : v)) as Step];
+        } catch {
+          return []; // a half-written end
+        }
+      });
+      p.steps.push(...lines.slice(-400));
+      const now = lines.map((l) => `${JSON.stringify(l)}\n`).join("");
+      if (now !== was) {
+        writeFileSync(`${file}.tmp`, now, "utf8");
+        renameSync(`${file}.tmp`, file);
+      }
     } catch {
       /* nothing kept, or a half-written end */
     }

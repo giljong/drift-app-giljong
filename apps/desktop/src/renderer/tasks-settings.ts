@@ -69,9 +69,12 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     } catch (err) {
       showToast(t("task.set.notKept"), "error", { detail: String(err instanceof Error ? err.message : err).slice(0, 300) });
       // Later ones built on this one: what is really stored is shown again.
-      s = stored = (await api.state()).settings;
+      const kept = (await api.state()).settings;
+      // A later change is under way, or through: what it brings is newer than this.
+      if (mine !== saves) return;
+      s = stored = kept;
       // What is shown now is what is stored: it can be checked.
-      if (mine === saves) writing = Promise.resolve(true);
+      writing = Promise.resolve(true);
       return render();
     }
     // A later save carries this one's changes too; its answer is the one to show.

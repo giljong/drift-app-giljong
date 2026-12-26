@@ -182,7 +182,9 @@ export function saveProject(...a: Parameters<typeof keepProject>): Promise<TaskS
   saving = p.catch(() => undefined);
   return p;
 }
-async function keepProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = [], was?: ProjectSettings): Promise<TaskSettings> {
+async function keepProject(api: TasksBridge, dir: string, next: ProjectSettings | null, problems: readonly string[] = [], before?: () => ProjectSettings | undefined): Promise<TaskSettings> {
+  // Asked only now: the save before this one may have failed.
+  const was = before?.();
   const { settings } = await api.state();
   const projects = { ...settings.projects };
   if (next) projects[dir] = next;

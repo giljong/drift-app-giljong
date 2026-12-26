@@ -31,13 +31,21 @@ const list = (items: string[]): string =>
   items.length ? `${items.slice(0, MAX_LIST).map((x) => `- ${x}`).join("\n")}${items.length > MAX_LIST ? `\n- … ${items.length - MAX_LIST} more` : ""}` : "";
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
+const NAME = "(?:password|passwd|passphrase|secrets?|token|api[_-]?key|credentials?)";
+/** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces. */
+const value = (min: number): string => `(?!\\[hidden\\])(?:"(?:[^"\\\\\\n]|\\\\.){${min},}"|'[^'\\n]{${min},}'|\\\\"[^"\\n]{${min},}"|[^\\s"',;]{6,})`;
+/** `--password x`, also as neighbours in a list of arguments. Not `--max-tokens 9000`, and not "refresh-token …" or a Korean word after it in a sentence. */
+const FLAG_RE = new RegExp(`((?:^|[\\s"'\`(=\\[])--?(?!(?:max|min|num|total)[-_])(?:[a-z0-9]+[-_])*${NAME}(?:["'][ \\t]*,\\s*|[ \\t]+))(?!-)(?!\\S*[\\u3131-\\uD79D])${value(1)}`, "gim");
+/** `password=x`, `"token": "x"`; a number of tokens is none. */
+const FIELD_RE = new RegExp(`(\\b(?![\\w-]*tokens["']?\\s*[=:]\\s*\\d{1,9}\\b)[\\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\\w-]*["']?\\s*[=:]\\s*)${value(6)}`, "gi");
+
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string): string {
   return s
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]")
-    .replace(/(\b[\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\w-]*["']?\s*[=:]\s*)(["']?)[^\s"',;]{6,}\2/gi, "$1[hidden]")
-    .replace(/(--?[\w-]*(?:password|passwd|secret|token|api[_-]?key|credential)[\w-]*\s+)(?!-)(["']?)[^\s"',;]{6,}\2/gi, "$1[hidden]")
+    .replace(FIELD_RE, "$1[hidden]")
+    .replace(FLAG_RE, "$1[hidden]")
     .replace(/(\bBearer\s+)[\w.~+/-]{12,}=*/g, "$1[hidden]");
 }
 

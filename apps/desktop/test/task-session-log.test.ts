@@ -62,6 +62,15 @@ describe("accounts", () => {
   });
 });
 
+it("maskSecrets knows a secret from a number of tokens and from a sentence", () => {
+  for (const s of ["기본값은 --max-tokens 128000", "--max-tokens=128000 max_tokens: 256000", "refresh-token endpoint", "access-token 만료시간을설정합니다.", "문구는 --token 옵션으로변경하세요."]) expect(maskSecrets(s)).toBe(s);
+  for (const s of ['check --password "sample phrase 987" x', "check --password 'sample phrase 987' x", 'password="sample phrase 987"', '["--password","sample phrase 987"]', '{"command":"check --db-password \\"sample phrase 987\\""}', "--token SAMPLE_987", "--api-key SAMPLE_987"]) {
+    const out = maskSecrets(s);
+    expect(out).toContain("[hidden]");
+    expect(out).not.toMatch(/sample|phrase|987/i);
+    expect(maskSecrets(out)).toBe(out);
+  }
+});
 it("maskSecrets hides keys but keeps ordinary words", () => {
   const s = maskSecrets('API_KEY=abcdef123456 "password": "hunter22" Bearer abcdefghijklmnop sk-ant-abcdefghijklmnopqrst the token count is 5');
   expect(s).not.toMatch(/abcdef|hunter22/);

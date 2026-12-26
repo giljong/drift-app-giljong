@@ -106,7 +106,7 @@ const mark = (s: string): number => { let h = 1; for (let i = 0; i < s.length; i
 const tipOf = (id: string): string => { const s = t(`task.tip.${id}`); return s === `task.tip.${id}` ? "" : s; };
 
 /** Of a call that failed only what it was: its words and its output may hold addresses, folders and more. */
-const programOf = (line: string): string => /^[\w.-]+$/.exec(line.trim().split(/\s+/)[0]!.split(/[\\/]/).at(-1)!)?.[0] ?? "";
+const programOf = (line: string): string => line.includes("://") ? "" : /^[\w.-]+$/.exec(line.trim().split(/\s+/)[0]!.split(/[\\/]/).at(-1)!)?.[0] ?? "";
 const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
 
 /**
@@ -130,7 +130,7 @@ export function forPhone(s: TasksState): TasksState {
       qa: x.qa.map((r) => ({
         ...r,
         ...(r.verify ? { // What a check printed can name anything of this computer.
-          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: [...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ") } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
+          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: [...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ") } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
         results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
       })),
     };
