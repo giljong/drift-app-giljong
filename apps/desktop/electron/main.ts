@@ -4210,7 +4210,7 @@ app.whenReady().then(async () => {
       return cli !== null && (await loginOf(agent, cli, localShellEnv())) === "out";
     },
     notify: (task, kind) => {
-      notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind });
+      notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind: kind === "done" && task.statusReason === "answered" ? "answered" : kind });
       mobileService?.notice(task, kind);
     },
     upload: async (req) => {
@@ -4218,6 +4218,7 @@ app.whenReady().then(async () => {
       return "error" in r && r.error ? { error: String(r.error) } : { ok: true };
     },
     reveal: (file) => shell.showItemInFolder(file),
+    trash: (file) => shell.trashItem(file),
     docs: createDocWindow({
       viewer: () => (process.env.VITE_DEV_SERVER_URL ? new URL("docview.html", process.env.VITE_DEV_SERVER_URL).href : pathToFileURL(path.join(__dirname, "../dist/docview.html")).href),
     }),

@@ -13,7 +13,7 @@ import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { callLine, flowOf, helpersOf, liveLine, type FlowKind } from "./tasks-flow.js";
-import { clockTime, elapsed, esc } from "./tasks-format.js";
+import { ago, clockTime, elapsed, esc } from "./tasks-format.js";
 
 const STEP = 80;
 const CHANGES_MS = 5000;
@@ -23,13 +23,6 @@ const ICON: Record<FlowKind, () => string> = { say: () => icons.message(12), do:
 /** Their record is there as soon as they begin. */
 export const KEEPS_RECORD = new Set<string>(["claude", "codex"]);
 
-/** "2 min ago" says better than a clock whether an AI is still at it. */
-export function ago(at: number, now = Date.now()): string {
-  const min = Math.floor((now - at) / 60_000);
-  if (min < 1) return t("task.flow.justNow");
-  const f = new Intl.RelativeTimeFormat(getLocale() === "ko" ? "ko" : "en", { numeric: "auto" });
-  return min < 60 ? f.format(-min, "minute") : min < 1440 ? f.format(-Math.round(min / 60), "hour") : f.format(-Math.round(min / 1440), "day");
-}
 const secondTime = (at: number): string =>
   new Date(at).toDateString() === new Date().toDateString()
     ? new Date(at).toLocaleTimeString(getLocale() === "ko" ? "ko-KR" : "en-US", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })
@@ -174,6 +167,7 @@ export function mountProgress(deps: {
     nowHtml,
     flowHtml,
     changesHtml,
+    know: (id: string, log: ActivityLog): void => void logs.set(id, log),
     /** The user opened this part, or something new happened while it is open. */
     load(id: string, tab: string, fresh = false): void {
       if (fresh) shown = STEP;

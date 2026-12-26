@@ -3,7 +3,7 @@
  * (its CLI's record), and what the engine noted (hand-outs, messages between AIs,
  * decisions, checks). Used by the drawer and, through electron/mobile/view.ts, the phone.
  */
-import { oneLine, toolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
+import { oneLine, toolGroup, type ToolGroup, type ActivityLog, type Live, type Step } from "../shared/activity.js";
 import { isFinished, isQaRole, type Task } from "../shared/task-core.js";
 import { isShort, waitOf, type Wait } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
@@ -25,6 +25,8 @@ export type FlowItem = {
   diff?: boolean;
   state?: Step["state"];
   ms?: number;
+  /** How many calls of which kind stand in this line. */
+  tools?: Partial<Record<ToolGroup, number>>;
 };
 
 /** What tells how AIs work together; of the parts of a task the whole shows only these. */
@@ -47,7 +49,7 @@ export function nearPath(s: string, cwd: string): string {
   return s.replace(new RegExp(`(^|[\\s;&|(])cd ${dir}(?: && |; )`), "$1").replace(new RegExp(`(^|[\\s"'\`=:,;&|()<>\\[\\]{}])${dir}[\\\\/]`, "g"), "$1");
 }
 
-function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
+export function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
   const out: FlowItem[] = [];
   let looks: Step[] = [];
   /** Looking around comes in long rows that say little one by one. */
@@ -56,7 +58,7 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
     const names = looks.map((s) => oneLine(nearPath(s.text, cwd)));
     const first = looks[0]!;
     out.push({
-      key: `r${first.at}:${first.text}`, at: looks.at(-1)!.at ?? 0, kind: "do", state: looks.at(-1)!.state,
+      key: `r${first.at}:${first.text}`, at: looks.at(-1)!.at ?? 0, kind: "do", state: looks.at(-1)!.state, tools: looks.reduce<Partial<Record<ToolGroup, number>>>((n, k) => ({ ...n, [toolGroup(k.tool)]: (n[toolGroup(k.tool)] ?? 0) + 1 }), {}),
       title: looks.length === 1 ? `${toolText(first)}: ${cut(names[0]!)}` : t("task.flow.looks", { n: String(looks.length) }),
       ...(looks.length > 1 ? { body: looks.map((s, i) => `${toolText(s)}: ${names[i]}`).join("\n") } : {}),
     });
@@ -84,7 +86,7 @@ function stepItems(steps: readonly Step[], cwd: string): FlowItem[] {
     const title = s.note ? oneLine(s.note) : `${toolText(s)}: ${oneLine(what) || (s.tool ?? "")}`;
     // What the line leaves out is there after opening it.
     const body = [s.note || title.length > 180 || oneLine(what) !== what ? what : "", s.out ?? ""].filter(Boolean).join("\n\n");
-    out.push({ key: `t${at}:${s.text.slice(0, 60)}`, at, kind: "do", title: cut(title), state: s.state, ...(s.ms !== undefined ? { ms: s.ms } : {}), ...(body ? { body } : {}), ...(body && g === "edit" ? { diff: true } : {}) });
+    out.push({ key: `t${at}:${s.text.slice(0, 60)}`, at, kind: "do", title: cut(title), state: s.state, tools: { [g]: 1 }, ...(s.ms !== undefined ? { ms: s.ms } : {}), ...(body ? { body } : {}), ...(body && g === "edit" ? { diff: true } : {}) });
   });
   flush();
   return out;

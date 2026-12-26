@@ -9,12 +9,13 @@ import { AUTO_PROFILE, homeOf, projectOf, isFinished, tooLong, type Task, type T
 import { setLocale, t } from "../../src/renderer/i18n.js";
 import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
+import { modeOf, TASK_MODES, type TaskMode } from "../../src/shared/task-mode";
 import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
 import { createLink, type Reply, type Upload } from "./server";
-import { createView, forPhone } from "./view";
+import { createView, forPhone, ONLY_HERE } from "./view";
 
 /**
  * The phone's side of the task service. Every command ends in the same function as a click in the
@@ -68,12 +69,14 @@ export function shownFiles(tasks: TaskView[]): Set<string> {
 
 const QA = ["auto", "always", "off"] as const;
 /** How a new task is handled. What an AI may do without asking is not among these: that stays a choice on this computer. */
-export function optionsOf(raw: unknown): { kind?: WorkKind; worktree?: boolean; policy: Partial<TaskPolicy> } {
+export function optionsOf(raw: unknown): { kind?: WorkKind; mode?: TaskMode; worktree?: boolean; policy: Partial<TaskPolicy> } {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const kind = WORK_KINDS.find((k) => k === o.kind);
   const qa = QA.find((k) => k === o.qa);
+  const mode = modeOf(o.mode);
   return {
     ...(kind ? { kind } : {}),
+    ...(mode ? { mode } : {}),
     ...(o.worktree === "true" ? { worktree: true } : {}),
     policy: { ...(qa ? { qa } : {}), ...(o.confirmResult === "true" || o.confirmResult === "false" ? { confirmResult: o.confirmResult === "true" } : {}) },
   };
@@ -113,7 +116,9 @@ export function createMobileService(deps: MobileDeps) {
       if (!files) return { error: "attachment_missing" };
     }
     switch (cmd) {
-      case "decide": return deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply;
+      case "decide":
+        if (args.option === ONLY_HERE) return { error: "unknown_option" };
+        return deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply;
       case "pause": return ((await deps.tasks.act("pause", id)) ?? { ok: true }) as Reply;
       case "act": {
         const action = str(args.action, 20) as PhoneAction;
@@ -126,6 +131,10 @@ export function createMobileService(deps: MobileDeps) {
         return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
       case "instruct": return deps.tasks.instruct(id, str(args.text, Infinity), files!) as Reply;
+      case "edit": {
+        const title = str(args.title, 200);
+        return deps.tasks.edit(id, title ? { title } : { mode: str(args.mode, 20) });
+      }
       case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply;
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
       case "memory": {
@@ -151,7 +160,7 @@ export function createMobileService(deps: MobileDeps) {
       case "create": {
         const folder = str(args.folder, 1000);
         if (folder && !known(folder)) return { error: "no_folder" };
-        const { kind, worktree, policy } = optionsOf(args.options);
+        const { kind, mode, worktree, policy } = optionsOf(args.options);
         const profileId = str(args.profileId, 80);
         const team = args.team as { workspaceId?: unknown; taskId?: unknown; userId?: unknown } | undefined;
         const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
@@ -160,7 +169,7 @@ export function createMobileService(deps: MobileDeps) {
         if (tooLong(own)) return { error: "too_long" };
         const goal = [req?.goal, own].filter(Boolean).join("\n\n");
         return deps.tasks.begin(
-          { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), policy, worktree: Boolean(folder) && worktree === true },
+          { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true },
           files!, args.takeOver === true
         );
       }
@@ -192,6 +201,7 @@ export function createMobileService(deps: MobileDeps) {
           folders: folders(s.tasks),
           // Without choices: a switch.
           options: [
+            { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`) })) },
             { id: "kind", label: t("task.opt.kind"), value: "", choices: ["", ...WORK_KINDS].map((k) => ({ id: k, label: t(`task.kind.${k || "auto"}`) })) },
             { id: "qa", label: t("task.opt.qa"), value: s.settings.policy.qa, choices: QA.map((k) => ({ id: k, label: t(`task.opt.qa.${k}`) })) },
             { id: "confirmResult", label: t("task.opt.confirmResult"), value: String(s.settings.policy.confirmResult), choices: [] },
@@ -283,7 +293,7 @@ export function createMobileService(deps: MobileDeps) {
     notice(x: Task, kind: TaskNotice): void {
       if (kind === "needsUser" || kind === "origin" || (kind === "failed" && !isFinished(x.status))) return;
       setLocale(deps.locale());
-      alert(x, kind, t(`phone.alert.${kind}`));
+      alert(x, kind, t(`phone.alert.${kind === "done" && x.statusReason === "answered" ? "answered" : kind}`));
     },
     registerIpc(ipc: Pick<IpcMain, "handle">): void {
       ipc.handle("mobile:state", () => link.view());

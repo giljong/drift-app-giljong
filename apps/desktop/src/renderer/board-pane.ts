@@ -7687,6 +7687,8 @@ export function createBoardPane(
     });
     el.addEventListener("click", (e) => {
       if ((e.target as HTMLElement).closest("button, .board-card-head")) return;
+      // The end of marking text is not a click on the card.
+      if (window.getSelection()?.toString()) return;
       handlers.onTaskOpen?.(card.taskId);
     });
     el.addEventListener("keydown", (e) => {

@@ -14,6 +14,7 @@ export const COMMANDS = {
   create: "full",
   instruct: "full",
   act: "full",
+  edit: "full",
   handoff: "full",
   propose: "full",
   share: "full",

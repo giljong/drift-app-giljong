@@ -34,6 +34,7 @@ export function statusTone(x: Pick<Task, "status" | "waitingFor" | "hold">): Ton
 export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason" | "hold">): string {
   if (x.hold?.auto) return t("task.wait.reset");
   if (x.statusReason === "attention:start" || x.statusReason === "attention:submit" || x.statusReason === "attention:typing") return t("task.wait.session");
+  if (x.status === "done" && x.statusReason === "answered") return t("task.status.answered");
   return x.status === "waiting" ? t(`task.wait.${x.waitingFor ?? "approval"}`) : t(`task.status.${x.status}`);
 }
 
@@ -160,6 +161,7 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
     const at = x.hold?.resetsAt;
     return at ? t(x.hold?.auto ? "task.hold.auto" : "task.hold.reset", { time: clockTime(at) }) : t("task.hold.unknown");
   }
+  if (x.statusReason === "answered") return "";
   if (x.status === "waiting" && x.waitingFor === "account") return t("task.hold.account", { text: x.hold?.text ?? "" });
   const r = x.statusReason;
   if (!r) return "";
@@ -230,6 +232,10 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 
 /** A line of a task's history; empty for what only the engine cares about. */
 export function eventText(e: { type: string; text: string }, said?: string): string {
+  // Said by "answered" already.
+  if (e.type === "status:done" && e.text === "answered") return "";
+  if (e.type === "mode") return e.text.startsWith("ai|") ? t("task.event.mode.ai") : t("task.event.mode", { text: t(`task.mode.${e.text.split("|")[1]}`) });
+  if (e.type === "approval:always") return t("task.event.approval:always", { text: grantText(e.text.split("|").slice(1).join("|").split(", ")) });
   if (e.type.startsWith("status:")) {
     // A state alone does not say why it changed.
     const why = e.text ? plain(e.text === said ? e.text : e.type === "status:cancelled" && e.text === "user" ? t("task.reason.user_cancelled") : whyText(e.text)).split("\n")[0]! : "";
@@ -259,6 +265,9 @@ export function eventText(e: { type: string; text: string }, said?: string): str
   const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(e.type !== "folder:kept" && /^(env|place):/.test(e.text) ? whyText(e.text) : errorLine(e.text)).split("\n")[0]! : e.text });
   return s === key ? "" : s;
 }
+
+/** What "allow for this task" covers, in words. */
+export const grantText = (grants: readonly string[]): string => grants.map((g) => (g === "edit" ? t("task.dec.always.edit") : g.replace(/^run:/, ""))).join(", ");
 
 // ── decisions ─────────────────────────────────────────────────────────
 
@@ -300,3 +309,11 @@ export function decisionBody(d: Decision): string {
 
 export const decisionTitle = (d: Decision): string =>
   d.kind === "approval" && d.tool ? t("task.dec.kind.approvalOf", { tool: d.tool.name }) : t(`task.dec.kind.${d.kind}`);
+
+/** "2 min ago" says better than a clock whether an AI is still at it. */
+export function ago(at: number, now = Date.now()): string {
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return t("task.flow.justNow");
+  const f = new Intl.RelativeTimeFormat(getLocale() === "ko" ? "ko" : "en", { numeric: "auto" });
+  return min < 60 ? f.format(-min, "minute") : min < 1440 ? f.format(-Math.round(min / 60), "hour") : f.format(-Math.round(min / 1440), "day");
+}

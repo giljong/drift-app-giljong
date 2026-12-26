@@ -69,6 +69,8 @@ export type Decision = {
   /** Approval: what exactly would run. */
   tool?: { name: string; detail: string; risks: ApprovalRisk[] };
   resetsAt?: number;
+  /** Approval: what the option `always` covers. "edit": changes to files in the task's folder. */
+  grants?: string[];
 };
 
 export type ApprovalRisk = "delete" | "send" | "publish" | "install" | "money" | "system" | "outside";
@@ -82,6 +84,8 @@ export type Approval = {
   note?: string;
   risks: ApprovalRisk[];
   at: number;
+  /** What "for the rest of this task" would cover; missing: not offered. */
+  grants?: string[];
   /** Claude's own multiple-choice question, not a permission. */
   question?: { text: string; options: Array<{ label: string; detail?: string }> };
 };
@@ -162,7 +166,8 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
               text: a.note ?? "",
               tool: { name: a.tool, detail: a.detail, risks: a.risks },
               consent: true,
-              options: [opt("allow", { tone: "primary" }), opt("deny")],
+              options: [opt("allow", { tone: "primary" }), ...(a.grants?.length ? [opt("always")] : []), opt("deny")],
+              ...(a.grants?.length ? { grants: a.grants.map((g) => g.replace(/^run:/, "")) } : {}),
               freeText: true,
             }
       );

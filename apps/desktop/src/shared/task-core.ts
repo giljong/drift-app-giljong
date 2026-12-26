@@ -6,6 +6,7 @@
  * scheduling cost no tokens. An AI is only asked to do the actual work.
  */
 
+import type { TaskMode } from "./task-mode";
 import { classify, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
 import { agentOf, normalizeConnections, type Connection } from "./connections";
@@ -90,7 +91,8 @@ export type AgentProfile = {
 export type TaskPermission = "cli" | "ask" | "edits" | "auto";
 export const TASK_PERMISSIONS: readonly TaskPermission[] = ["cli", "ask", "edits", "auto"];
 
-export type QaPolicy = "auto" | "always" | "off";
+/** `risk`: only where a mistake would be costly, or the project's own checks fail. */
+export type QaPolicy = "auto" | "always" | "off" | "risk";
 
 /**
  * When the account of a working AI runs out or stops working:
@@ -175,8 +177,12 @@ export const DEFAULT_POLICY: TaskPolicy = {
   permission: "cli",
 };
 
+/** Both count from the last thing the user said: they stop AIs that keep each other busy, not a long piece of work. */
 export const MAX_CHILDREN = 8;
 export const MAX_AI_MESSAGES = 40;
+/** What the user said after the start, as many as are kept, and as many as an AI that begins anew is told. */
+export const MAX_ADDENDA = 200;
+export const TOLD_ADDENDA = 30;
 
 export type TaskStatus =
   | "queued"
@@ -434,6 +440,16 @@ export type Task = {
   /** Missing on tasks from before other kinds existed: development. */
   kind?: WorkKind;
   title: string;
+  /** Root only: how the user wants it done. Missing: by the rules in `policy`. */
+  mode?: TaskMode;
+  /** Root only: the rules changed in the middle of the conversation, and its AI has not been told. */
+  tellMode?: true;
+  /** Root only: when the user last said something; what AIs may do by themselves counts from here. */
+  askedAt?: number;
+  /** Root only: kinds of calls the user allowed for the rest of it (grantsFor). */
+  grants?: string[];
+  /** Root only: the user gave it its name. */
+  named?: true;
   /** Root: the user's own words. Child: the delegated goal. */
   goal: string;
   doneCriteria: string[];
@@ -568,8 +584,9 @@ export const envOwner = <T extends Pick<Task, "id" | "rootId" | "worktree" | "ro
 export const isSettled = (s: TaskStatus): boolean => isFinished(s) || s === "blocked";
 
 /** Occupies one of the parallel session slots. */
-export const holdsSlot = (t: Pick<Task, "status" | "waitingFor">): boolean =>
-  t.status === "running" || (t.status === "waiting" && t.waitingFor === "approval");
+/** A conversation does not: the user leads it, and waits for its answer. */
+export const holdsSlot = (t: Pick<Task, "status" | "waitingFor" | "mode">): boolean =>
+  t.mode !== "chat" && (t.status === "running" || (t.status === "waiting" && t.waitingFor === "approval"));
 
 export const needsUser = (t: Pick<Task, "status" | "waitingFor" | "hold">): boolean =>
   (t.status === "waiting" && t.waitingFor !== "peer" && !t.hold?.auto) ||
@@ -646,13 +663,16 @@ const normGoal = (s: string): string => s.toLowerCase().replace(/[\s\p{P}]+/gu, 
  */
 export function parseDelegation(
   raw: unknown,
-  existing: Array<Pick<Task, "id" | "title" | "goal" | "status">>
+  existing: Array<Pick<Task, "id" | "title" | "goal" | "status">>,
+  /** How many of them count: by default all that were not cancelled. */
+  counted?: number
 ): { items: DelegateItem[] } | { error: string } {
   const list = Array.isArray(raw) ? raw : [];
   if (!list.length) return { error: "tasks must be a non-empty array" };
   const live = existing.filter((t) => t.status !== "cancelled");
-  if (live.length + list.length > MAX_CHILDREN) {
-    return { error: `At most ${MAX_CHILDREN} subtasks per task (${live.length} exist). Merge related work.` };
+  const have = counted ?? live.length;
+  if (have + list.length > MAX_CHILDREN) {
+    return { error: `At most ${MAX_CHILDREN} subtasks at a time (${have} exist). Merge related work, or ask the user with task_ask: their answer makes room for ${MAX_CHILDREN} more.` };
   }
   const items: DelegateItem[] = [];
   const keys = new Set<string>();
@@ -878,12 +898,12 @@ export function conflicts(a: Task, b: Task): boolean {
  * (A task can run in its own worktree, or the user can start it anyway.)
  */
 function folderBusy(t: Task, tasks: Task[], starting: Task[]): Task[] {
-  if (t.role !== "lead" || t.force || (t.workspace === "worktree" && !t.worktree)) return [];
+  if (t.role !== "lead" || t.mode === "chat" || t.force || (t.workspace === "worktree" && !t.worktree)) return [];
   const active = (o: Task) =>
     o.status === "running" || o.status === "delegated" || o.status === "checking" ||
     (o.status === "waiting" && o.waitingFor === "approval");
   return [...new Set([...tasks.filter(active), ...starting])].filter(
-    (o) => o.role === "lead" && o.id !== t.id && samePath(o.projectDir, t.projectDir)
+    (o) => o.role === "lead" && o.mode !== "chat" && o.id !== t.id && samePath(o.projectDir, t.projectDir)
   );
 }
 
@@ -923,6 +943,10 @@ export function decideStarts(tasks: Task[], maxParallel: number): StartDecision 
     const busy = [...new Set([...folderBusy(t, tasks, running), ...(t.force ? [] : running.filter((r) => conflicts(r, t)))])];
     if (busy.length) {
       hold(t, "files", busy);
+      continue;
+    }
+    if (t.mode === "chat") {
+      out.start.push(t.id);
       continue;
     }
     if (slots <= 0 && !t.overSlots) {
@@ -1125,7 +1149,7 @@ export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY)
     decisions: DECISION_MODES.find((m) => m === o.decisions) ?? base.decisions,
     confirmResult: typeof o.confirmResult === "boolean" ? o.confirmResult : base.confirmResult,
     handoff: HANDOFF_MODES.find((m) => m === o.handoff) ?? base.handoff,
-    qa: o.qa === "auto" || o.qa === "always" || o.qa === "off" ? o.qa : base.qa,
+    qa: o.qa === "auto" || o.qa === "always" || o.qa === "off" || o.qa === "risk" ? o.qa : base.qa,
     autoFix: typeof o.autoFix === "boolean" ? o.autoFix : base.autoFix,
     maxFixRounds: clampInt(o.maxFixRounds, 0, 5, base.maxFixRounds),
     delegation: o.delegation === "auto" || o.delegation === "off" ? o.delegation : base.delegation,
@@ -1298,7 +1322,8 @@ const REMOTE_RULES = [
   "Installed packages and other ignored files are not in the copy: install what you need there. Paths of attached files exist only on the user's computer.",
 ];
 
-export function leadBrief(t: Task, ctx: BriefContext = {}): string {
+/** How a task works, for its lead: in the brief, or when a conversation becomes one. */
+function leadRules(t: Task, ctx: BriefContext): string {
   const team = (ctx.team ?? []).map((p) => `${p.id} (${p.desc})`).join(", ");
   const delegation =
     t.policy.delegation === "off"
@@ -1310,24 +1335,37 @@ export function leadBrief(t: Task, ctx: BriefContext = {}): string {
           "Nothing left for you once the subtasks are done (no integration, no merge)? Pass finish: true with task_delegate: Drift then closes the task from their reports without waking you.",
         ];
   const work = t.kind ?? "dev";
+  return bullets([
+    ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
+    ...(ctx.remote ? REMOTE_RULES : []),
+    ...delegation,
+    `Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it.${work === "dev" ? " Do run the project's own quick checks, unless the user said not to." : " Do read your result once through as its reader."}`,
+    `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
+    CONSENT_RULE,
+    "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
+    "The task ends only through task_report. Call it once when everything is finished and integrated.",
+    languageRule(t.goal),
+    ...COMMON_RULES,
+  ]);
+}
+
+export function leadBrief(t: Task, ctx: BriefContext = {}): string {
+  // A conversation begins with the user's own words, as it would in the AI's own program.
+  if (t.mode === "chat") return `${t.goal}${attached(ctx.attachments)}${ctx.remote ? `\n\n${bullets(REMOTE_RULES)}` : ""}${remembered(ctx.memory)}`;
   return `[Drift task ${t.id}] You lead this task.
 
 ## Goal
 ${t.goal}${section("Done when", t.doneCriteria)}${attached(ctx.attachments)}${remembered(ctx.memory)}
 
 ## How this works
-${bullets([
-  ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
-  ...(ctx.remote ? REMOTE_RULES : []),
-  ...delegation,
-  `Do not start separate QA sessions or subagents to review your own work: after your report Drift runs independent QA when the change needs it.${work === "dev" ? " Do run the project's own quick checks." : " Do read your result once through as its reader."}`,
-  `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
-  CONSENT_RULE,
-  "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
-  "The task ends only through task_report. Call it once when everything is finished and integrated.",
-  languageRule(t.goal),
-  ...COMMON_RULES,
-])}`;
+${leadRules(t, ctx)}`;
+}
+
+/** Said once, with the user's next words, when they change how the work is done. */
+export function modeText(t: Task, ctx: BriefContext = {}): string {
+  return t.mode === "chat"
+    ? "[Drift] From here on this is a plain conversation: just answer. No task_report, no review."
+    : `[Drift] From here on this conversation is Drift task ${t.id}, and you lead it. What was said so far is its context; finished work stays finished.\n\n## How this works\n${leadRules(t, ctx)}`;
 }
 
 export function workerBrief(t: Task, ctx: BriefContext = {}): string {
@@ -1442,7 +1480,8 @@ ${bullets([
   `Another reviewer may be running at the same time. If you start a server use port ${q.port}, use your own test data, and stop what you started.`,
   "Finish with qa_report: verdict pass / fail / unverified / error, the cases you executed with evidence, and for each defect steps, expected, actual, evidence and likely cause.",
   "pass needs executed cases. Could not test something: list it in unverified. Tooling broke: verdict error.",
-  "Style opinions are not defects. Severity low: real, but no user of this change would meet it or mind. Low ones alone still pass.",
+  "Tell what blocks from what can follow. high and medium block: what was asked does not work, data or work is lost, something secret or not allowed gets out, or something that worked before is broken. low is everything real that can be done later, also what was already so before this change. Low ones alone pass; style opinions and wishes are no defects.",
+  "Stay with what was asked and what this change can affect. The rest of the product is not under review.",
   languageRule(q.goal),
 ])}`;
 }
@@ -1488,7 +1527,7 @@ export function defectsText(round: QaRound): string {
 
 export function recheckText(round: QaRound, report: TaskReport, prev: QaReport | undefined, addenda: string[] = []): string {
   const defects = (prev?.defects ?? []).map((d) => d.title);
-  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${versionText(round.target)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect, then call qa_report with the full verdict.`;
+  return `[Drift] ${round.files.length ? "The implementer changed the result after your last report. Check it again." : "The result is unchanged, but your last check was not conclusive. Check it again."}\n\nWhat they say: ${report.summary}${section("The user asked meanwhile", addenda)}${versionText(round.target)}${section("Changed since your last check", round.files.slice(0, 60))}${section("Your earlier defects", defects)}\n\nRe-run your failed cases and the ones this change can affect; what you passed before and this change cannot reach stays passed. Do not widen the review: something new that lies elsewhere is low, unless data is lost or something secret gets out. Then call qa_report with the full verdict.`;
 }
 
 export const NUDGE_TEXT =

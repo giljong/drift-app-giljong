@@ -5,6 +5,7 @@
  *
  * All I/O comes in through `deps`, so the whole flow runs in unit tests.
  */
+import { grantsFor, isGranted, modeOf, modePolicy, type TaskMode } from "../../src/shared/task-mode";
 import { createHash } from "node:crypto";
 import { existsSync, statSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -15,7 +16,12 @@ import { cutSomewhere, joined, repoOf, scopeOf, versionsOf, within, type Scoped 
 import { chooseProfile, mayAutoUse, type RouteNeed, type RouteReason } from "../../src/shared/routing";
 import {
   AUTO_PROFILE,
+  MAX_ADDENDA,
   MAX_AI_MESSAGES,
+  MAX_CHILDREN,
+  TOLD_ADDENDA,
+  modeText,
+  type BriefContext,
   accountKey,
   accountUse,
   aggregateQa,
@@ -297,6 +303,8 @@ export type CreateInput = {
   worktree?: boolean;
   /** Missing: worked out from the request. */
   kind?: WorkKind;
+  /** Missing: by the rules of the project alone. */
+  mode?: TaskMode;
   /** Copies already made for this task. */
   attachments?: TaskAttachment[];
 };
@@ -585,21 +593,24 @@ export function createTaskEngine(deps: EngineDeps) {
 
   // ── sessions ──────────────────────────────────────────────────────────
 
+  /** What a lead has to know about who is there. */
+  function briefOf(t: Task): BriefContext {
+    const team =
+      t.policy.delegation === "auto"
+        ? deps.settings().profiles.filter((p) => (deps.usable?.(p) ?? true) && (mayUse(p) || p.id === t.profileId)).map((p) => ({
+            id: p.id,
+            desc: [p.agent, p.model, p.runtime.kind === "ssh" ? "remote" : ""].filter(Boolean).join(", "),
+          }))
+        : [];
+    return { team, remote: away(profileOf(t)) };
+  }
+
   function startPrompt(t: Task): string {
     const root = rootOf(t);
     const settings = settingsFor(deps.settings(), projectOf(root));
     const memory = settings.memory && !isQaRole(t.role) ? (deps.recall?.(projectOf(root), `${root.goal}\n${t.goal}`) ?? []) : [];
     const files = root.attachments ?? [];
-    if (t.role === "lead") {
-      const team =
-        t.policy.delegation === "auto"
-          ? settings.profiles.filter((p) => (deps.usable?.(p) ?? true) && (mayUse(p) || p.id === t.profileId)).map((p) => ({
-              id: p.id,
-              desc: [p.agent, p.model, p.runtime.kind === "ssh" ? "remote" : ""].filter(Boolean).join(", "),
-            }))
-          : [];
-      return leadBrief(t, { team, memory, attachments: files, remote: away(profileOf(t)) });
-    }
+    if (t.role === "lead") return leadBrief(t, { ...briefOf(t), memory, attachments: files });
     if (isQaRole(t.role)) return t.goal;
     const inputs = t.dependsOn
       .map(get)
@@ -690,7 +701,7 @@ export function createTaskEngine(deps: EngineDeps) {
   /** What the user said since the start: an AI that begins anew has not heard it. */
   function saidSince(t: Task, already: string): string {
     const said = [
-      ...t.addenda.map((a) => a.text),
+      ...t.addenda.slice(-TOLD_ADDENDA).map((a) => a.text),
       ...t.questions.filter((q) => q.from === t.id && q.answer && q.answer !== "-" && !t.addenda.some((a) => a.text === q.answer)).map((q) => `${q.text} → ${q.answer}`),
     ].filter((x) => !already.includes(x));
     return said.length ? `## Asked by the user after the start\n${said.map((x) => `- ${x}`).join("\n")}` : "";
@@ -1045,7 +1056,7 @@ export function createTaskEngine(deps: EngineDeps) {
       markWorking(t);
       const wasPrompt = t.status === "waiting" && t.waitingFor === "approval";
       // The user picked the session up by hand: follow what actually happens.
-      const byHand = ["delegated", "paused", "blocked", "failed", "waiting"].includes(t.status);
+      const byHand = ["delegated", "paused", "blocked", "failed", "waiting"].includes(t.status) || (t.mode === "chat" && t.status === "done" && Boolean(s.prompt));
       if (wasPrompt || byHand) move(t, "running");
       else touch(t);
       return;
@@ -1121,6 +1132,13 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     if (t.role === "lead" && tellLead(t)) return;
+    if (t.mode === "chat") {
+      // The answer is what was asked for; the next words go on from here.
+      log(t, "answered");
+      move(t, "done", "answered");
+      settledRoot(t);
+      return;
+    }
     if (t.nudges < 1) {
       t.outbox.push({ id: deps.newId(), from: "drift", kind: "nudge", text: NUDGE_TEXT, at: now() });
       log(t, "nudge");
@@ -1619,7 +1637,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!move(root, "checking", "verify")) return;
     delete root.qaStale;
     const prev = root.qa.at(-1);
-    const goal = [root.goal, ...root.doneCriteria, ...root.addenda.map((a) => a.text)].join("\n");
+    const goal = [root.goal, ...root.doneCriteria, ...root.addenda.slice(-TOLD_ADDENDA).map((a) => a.text)].join("\n");
     let files: string[];
     let changes: FileChange[];
     let tested: string[] = [];
@@ -1840,7 +1858,7 @@ export function createTaskEngine(deps: EngineDeps) {
       kind,
       goal: root.goal,
       doneCriteria: root.doneCriteria,
-      addenda: root.addenda.map((a) => a.text),
+      addenda: root.addenda.slice(-TOLD_ADDENDA).map((a) => a.text),
       risks: round.risks,
       report: root.report!,
       files: round.files,
@@ -2003,12 +2021,15 @@ export function createTaskEngine(deps: EngineDeps) {
     return get(tokens.get(token) ?? "");
   }
 
-  function aiMessages(rootId: string): number {
-    return family(rootId).reduce(
-      (n, t) => n + t.outbox.filter((m) => m.from !== "drift" && m.from !== "user").length,
-      0
-    );
+  /** When the user last said something about the task: from there on AIs count what they do among themselves. */
+  const saidAt = (root: Task): number => Math.max(root.askedAt ?? 0, ...family(root.id).map((t) => t.addenda.at(-1)?.at ?? 0));
+  const heardUser = (t: Task): void => { rootOf(t).askedAt = now(); };
+  function aiMessages(root: Task): number {
+    const since = saidAt(root);
+    return family(root.id).reduce((n, t) => n + t.outbox.filter((m) => m.from !== "drift" && m.from !== "user" && m.at > since).length, 0);
   }
+  /** Parts that count: those of this request, and those still at work. */
+  const openParts = (root: Task): number => workChildren(root).filter((c) => c.status !== "cancelled" && (!isFinished(c.status) || c.createdAt > saidAt(root))).length;
 
   function peer(t: Task, to: string): Task | undefined {
     if (to === "lead") return t.role === "lead" ? undefined : rootOf(t);
@@ -2033,8 +2054,11 @@ export function createTaskEngine(deps: EngineDeps) {
       if (t.role !== "lead") return { error: "Only the lead can delegate." };
       if (t.policy.delegation === "off") return { error: "Delegation is off for this task. Do it yourself." };
       if (t.status !== "running") return { error: `Cannot delegate now (task is ${t.status}).` };
-      const parsed = parseDelegation(a.tasks, workChildren(t));
-      if ("error" in parsed) return parsed;
+      const parsed = parseDelegation(a.tasks, workChildren(t), openParts(t));
+      if ("error" in parsed) {
+        if (/^At most/.test(parsed.error)) log(t, "limit:parts", String(MAX_CHILDREN));
+        return parsed;
+      }
       const settings = deps.settings();
       // A service that costs money per call is the user's to choose, not an AI's.
       const open = settings.profiles.filter((p) => mayUse(p) || p.id === t.profileId);
@@ -2072,7 +2096,14 @@ export function createTaskEngine(deps: EngineDeps) {
       log(t, "delegated", [...ids.values()].join(", "));
       void tick();
       const made = parsed.items.map((it) => `${ids.get(it.key)} ${it.title}`).join("; ");
-      return { text: `Created: ${made}. End your turn now; ${t.autoFinish ? "Drift closes the task from their reports, and wakes you only if something fails." : "Drift wakes you once with all results."}` };
+      // Work was handed out in a conversation: from now on it is one that Drift keeps together.
+      const grown = t.mode === "chat";
+      if (grown) {
+        applyMode(t, "team");
+        delete t.tellMode;
+        log(t, "mode", "ai|team");
+      }
+      return { text: `Created: ${made}. End your turn now; ${t.autoFinish ? "Drift closes the task from their reports, and wakes you only if something fails." : "Drift wakes you once with all results."}${grown ? " This conversation is now a Drift task: put the results together, then finish with task_report." : ""}` };
     }
 
     if (name === "task_report") {
@@ -2161,8 +2192,10 @@ export function createTaskEngine(deps: EngineDeps) {
         return { error: `Unknown task "${to}". Here: ${names.join("; ") || "none"}` };
       }
       if (p.status === "cancelled") return { error: `${p.id} was cancelled.` };
-      if (aiMessages(t.rootId) >= MAX_AI_MESSAGES) {
-        return { error: "Message limit for this task reached. Decide yourself, or ask the user." };
+      if (aiMessages(rootOf(t)) >= MAX_AI_MESSAGES) {
+        // Said where the user looks, too: nothing else would tell them why work slows down.
+        if (rootOf(t).events.at(-1)?.type !== "limit:messages") log(rootOf(t), "limit:messages", String(MAX_AI_MESSAGES));
+        return { error: `Not sent: AIs of this task have sent each other ${MAX_AI_MESSAGES} messages since the user last spoke. Settle it yourself, or tell the user where it stands with task_ask (to:"user"); their answer, or any new instruction, opens the way again.` };
       }
       if (ask) t.questions.push({ id: deps.newId(), from: t.id, to: p.id, text, at: now() });
       // Any message back answers what the other side asked.
@@ -2244,12 +2277,31 @@ export function createTaskEngine(deps: EngineDeps) {
   function askApproval(cardId: string, a: Pick<Approval, "tool" | "detail" | "note" | "risks" | "question">, call?: ToolCallRef): Promise<ApprovalAnswer | null> {
     const t = get(byCard.get(cardId) ?? "");
     if (!t || cur(t)?.cardId !== cardId) return Promise.resolve(null);
+    const kinds = grantable(t, a, call);
+    if (isGranted(rootOf(t).grants, kinds)) {
+      log(t, "approval:granted", `${a.tool}: ${a.detail}`);
+      return Promise.resolve({ allow: true });
+    }
     return new Promise((resolve) => {
       const id = deps.newId();
-      approvals.set(id, { ...a, id, taskId: t.id, cardId, call, at: now(), resolve });
+      approvals.set(id, { ...a, ...(kinds.length ? { grants: kinds } : {}), id, taskId: t.id, cardId, call, at: now(), resolve });
       signal(cardId, { type: "attention", text: "prompt" });
       log(t, "approval:asked", `${a.tool}: ${a.detail}`);
     });
+  }
+
+  /** What allowing this call for the whole task would cover. Nothing where it could do harm that is hard to undo, or reaches past the task's folder. */
+  function grantable(t: Task, a: Pick<Approval, "tool" | "detail" | "risks" | "question">, call?: ToolCallRef): string[] {
+    if (a.question || a.risks.length || !call) return [];
+    const i = call.input;
+    const file = i.file_path ?? i.notebook_path;
+    if (typeof file === "string") {
+      if (isQaRole(t.role)) return [];
+      const full = path.resolve(t.cwd, file);
+      // Settings of the AI's own program say what it may do: those stay a question each time.
+      return within(realDir(t.cwd), joined(realDir(path.dirname(full)), path.basename(full))) && !/(^|[\\/])(\.git|\.claude|\.codex|\.husky|\.env[^\\/]*|\.mcp\.json)([\\/]|$)/.test(full) ? grantsFor(a.tool, full) : [];
+    }
+    return typeof i.command === "string" ? grantsFor(a.tool, i.command) : [];
   }
 
   /** One completed call can close only one prompt. Prefer its ID, then the
@@ -2329,7 +2381,12 @@ export function createTaskEngine(deps: EngineDeps) {
     if (approval) {
       if (option?.startsWith("pick:")) return answerApproval(approval, { allow: true, pick: Number(option.slice(5)) }, by);
       if (d.kind === "question") return answerApproval(approval, { allow: true, message: text }, by);
-      return answerApproval(approval, { allow: option === "allow", ...(text ? { message: text } : {}) }, by);
+      if (option === "always") {
+        const root = rootOf(t);
+        root.grants = [...new Set([...(root.grants ?? []), ...(approvals.get(approval)?.grants ?? [])])];
+        log(root, "approval:always", `${by}|${(approvals.get(approval)?.grants ?? []).map((g) => g.replace(/^run:/, "")).join(", ")}`);
+      }
+      return answerApproval(approval, { allow: option === "allow" || option === "always", ...(text ? { message: text } : {}) }, by);
     }
     if (d.kind === "question") {
       const q = t.questions.find((k) => id === `${t.id}:question:${k.id}`)!;
@@ -2360,6 +2417,7 @@ export function createTaskEngine(deps: EngineDeps) {
     q.answeredAt = now();
     q.by = by;
     log(t, "decided", `${by}|question|${answer.slice(0, 200)}`);
+    heardUser(t);
     t.addenda.push({ at: now(), text: `${q.text.split("\n")[0]!.slice(0, 300)} → ${answer}` });
     const text = `Answer to "${q.text.split("\n")[0]!.slice(0, 200)}": ${answer}`;
     if (t.questions.some((k) => k.to === "user" && !k.answer)) {
@@ -2385,6 +2443,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (r.outcome !== "done") {
       move(t, r.outcome, r.summary);
       settled(t);
+      return { text: "Recorded. End your turn." };
+    }
+    if (t.mode === "chat") {
+      move(t, "done", "answered");
+      settledRoot(t);
       return { text: "Recorded. End your turn." };
     }
     if (t.role === "lead") {
@@ -2437,7 +2500,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!goal) return { error: "empty_goal" };
     if (tooLong(input.goal, max)) return { error: "too_long" };
     const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
-    const policy = normalizePolicy(input.policy, settings.policy);
+    const mode = modeOf(input.mode);
+    const policy = normalizePolicy(input.policy, modePolicy(mode, settings.policy));
     const files = input.attachments ?? [];
     const kind =
       WORK_KINDS.find((k) => k === input.kind) ??
@@ -2448,6 +2512,7 @@ export function createTaskEngine(deps: EngineDeps) {
       {
         id: `T${++seq}`,
         kind,
+        ...(mode ? { mode } : {}),
         ...(files.length ? { attachments: files } : {}),
         uid: deps.newId(),
         role: "lead",
@@ -2493,7 +2558,10 @@ export function createTaskEngine(deps: EngineDeps) {
     log(t, fromTeam ? "origin:told" : "user", fromTeam ? "" : text);
     asks.set(t.id, (asks.get(t.id) ?? 0) + 1);
     t.addenda.push({ at: now(), text });
-    if (t.addenda.length > 30) t.addenda.shift();
+    if (t.addenda.length > MAX_ADDENDA) t.addenda.shift();
+    heardUser(t);
+    const told = t.tellMode && t.sessions.some((x) => x.sessionId && !x.dead) ? modeText(t, briefOf(t)) : "";
+    delete t.tellMode;
     delete t.autoFinish;
     // The last result does not answer this: no review of it, and no yes to it, may end the task.
     shelve(t);
@@ -2506,7 +2574,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (t.status === "paused") move(t, "running");
     if (isFinished(t.status) || t.status === "blocked") reopen(t);
-    post(t, "user", "instruction", fromTeam ? `The team changed the request. It now reads:\n\n${text}` : text);
+    const words = fromTeam ? `The team changed the request. It now reads:\n\n${text}` : text;
+    post(t, "user", "instruction", told ? `${words}\n\n---\n\n${told}` : words);
     return { ok: true };
   }
 
@@ -2713,6 +2782,7 @@ export function createTaskEngine(deps: EngineDeps) {
     shelve(t);
     t.nudges = 0;
     log(t, "retry");
+    heardUser(t);
     nameSessions(t);
     if (t.sessions.some((s) => s.sessionId && !s.dead)) {
       move(t, "running");
@@ -2750,6 +2820,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const round = root?.qa.at(-1);
     if (!root || !round) return { error: "not_found" };
     if (root.status !== "waiting" || round.verdict !== "fail") return { error: "nothing_to_fix" };
+    heardUser(root);
     sendDefects(root, round);
     return { ok: true };
   }
@@ -2786,6 +2857,72 @@ export function createTaskEngine(deps: EngineDeps) {
       else touch(root);
     }
     return { ok: true };
+  }
+
+  /** The rules change, the conversation goes on; its AI is told with the user's next words. */
+  function applyMode(root: Task, mode: TaskMode): void {
+    root.mode = mode;
+    const policy = modePolicy(mode, settingsFor(deps.settings(), projectOf(root)).policy);
+    root.policy = { ...root.policy, qa: policy.qa, delegation: policy.delegation };
+    for (const x of family(root.id)) if (x.id !== root.id && !isFinished(x.status)) x.policy = { ...x.policy, qa: policy.qa };
+  }
+  function setMode(id: string, raw: string): Result {
+    const root = get(id);
+    const mode = modeOf(raw);
+    if (!root || root.role !== "lead" || !mode) return { error: "not_found" };
+    if (root.mode === mode) return { ok: true };
+    if (root.status === "checking") return { error: "busy" };
+    const talked = root.mode === "chat" || mode === "chat";
+    applyMode(root, mode);
+    if (talked) root.tellMode = true;
+    log(root, "mode", `user|${mode}`);
+    void tick();
+    return { ok: true };
+  }
+
+  function rename(id: string, raw: string): Result {
+    const root = get(id);
+    const title = cleanText(raw, 80).replace(/\s+/g, " ");
+    if (!root || root.role !== "lead") return { error: "not_found" };
+    if (!title) return { error: "empty" };
+    root.title = title;
+    root.named = true;
+    touch(root);
+    return { ok: true };
+  }
+
+  /** The user takes back what they allowed for the rest of the task. */
+  function clearGrants(id: string): Result {
+    const root = get(id);
+    if (!root?.grants) return { error: "not_found" };
+    delete root.grants;
+    log(root, "approval:cleared");
+    return { ok: true };
+  }
+
+  /** Forgets a conversation and its parts. The files of the project, its branches and the AI programs' own logs stay. */
+  function remove(id: string): Result<{ ids: string[]; cards: string[] }> {
+    const root = get(id);
+    if (!root || root.role !== "lead") return { error: "not_found" };
+    if (tidying.has(id)) return { error: "tidying" };
+    const all = family(id);
+    // At work: stopping it is a decision of its own.
+    if (all.some((x) => !isFinished(x.status) && x.status !== "paused" && x.status !== "blocked")) return { error: "not_finished" };
+    if (all.some((x) => x.worktree && !x.worktree.removed)) return { error: "has_folder" };
+    const cards = all.flatMap((x) => x.sessions.map((s) => s.cardId));
+    for (const x of all) {
+      if (cur(x)) endSession(x);
+      revoke(x);
+      for (const key of ["start", "turn", "hold", "line"]) clearTimer(`${key}:${x.id}`);
+    }
+    for (const x of all) tasks.delete(x.id);
+    for (const c of cards) byCard.delete(c);
+    for (const o of tasks.values()) if (o.relatedIds.includes(id)) o.relatedIds = o.relatedIds.filter((r) => r !== id);
+    dirty.add(id);
+    deps.save(state());
+    deps.changed([id]);
+    void tick();
+    return { ok: true, ids: all.map((x) => x.id), cards };
   }
 
   function archive(id: string, on: boolean): Result {
@@ -2996,6 +3133,10 @@ export function createTaskEngine(deps: EngineDeps) {
     lineFree,
     dropApprovals,
     archive,
+    setMode,
+    rename,
+    remove,
+    clearGrants,
     setProject,
     setMain,
     tidy,

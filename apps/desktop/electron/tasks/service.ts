@@ -132,6 +132,8 @@ type Deps = {
   notify: (task: Task, kind: TaskNotice) => void;
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
+  /** To the trash of the system, where the user can still get it back. */
+  trash: (file: string) => Promise<void>;
   docs: DocWindow;
   secrets: SecretStore;
   /** Where tasks without a folder keep their files. */
@@ -1256,6 +1258,24 @@ export function createTaskService(deps: Deps) {
     return r;
   }
 
+  /** What the user calls a task and how it is done. */
+  function edit(id: string, c: { title?: unknown; mode?: unknown; grants?: unknown }): { ok: true } | { error: string } {
+    if (typeof c?.title === "string") return engine.rename(id, c.title);
+    if (typeof c?.mode === "string") return engine.setMode(id, c.mode);
+    if (c?.grants === false) return engine.clearGrants(id);
+    return { error: "unknown_action" };
+  }
+  /** Forgets a chat. What Drift kept for it goes to the trash; the project's files, commits and the AI tools' own logs stay. */
+  async function remove(id: string): Promise<{ ok: true; cards: string[] } | { error: string }> {
+    const root = engine.get(id);
+    const given = path.join(dir(), "files", "input");
+    const kept = root ? [path.join(dir(), "files", root.id), ...engine.family(id).map((t) => envDir(t.id)), ...(root.attachments ?? []).map((a) => path.dirname(a.path)).filter((d) => path.dirname(d) === given)] : [];
+    const r = engine.remove(id);
+    if ("error" in r) return r;
+    for (const f of new Set(kept)) if (existsSync(f)) await deps.trash(f).catch((err: unknown) => console.warn("[tasks] could not be put in the trash", codeOf(err)));
+    return { ok: true, cards: r.cards };
+  }
+
   /** A deliverable by the name an AI gave it, or an older version Drift kept. */
   const outputPath = (id: string, raw: string): string | null => evidencePath(id, raw);
 
@@ -1361,6 +1381,8 @@ export function createTaskService(deps: Deps) {
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
     ipc.handle("tasks:set-project", (_e, p: { id: string; project: string }) => engine.setProject(String(p?.id ?? ""), String(p?.project ?? "")));
+    ipc.handle("tasks:edit", (_e, p: { id: string; change: { title?: string; mode?: string; grants?: false } }) => edit(String(p?.id ?? ""), p?.change));
+    ipc.handle("tasks:remove", (_e, id: string) => remove(String(id)));
     ipc.handle("tasks:settings", (_e, raw, base?: unknown): TaskSettings => saveSettings(raw, base));
     ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
     ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
@@ -1396,6 +1418,7 @@ export function createTaskService(deps: Deps) {
     begin,
     instruct,
     act,
+    edit,
     share,
     shareText: (id: string): string => { const t = engine.get(id); return t ? shareText(t) : ""; },
     decide: engine.decide,

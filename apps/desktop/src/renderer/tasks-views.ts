@@ -12,7 +12,7 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { clockTime, decisionLine, elapsed, esc, plain, shortPath, qaShort, taskClock, type Tone } from "./tasks-format.js";
 import { busyLine, familyLive } from "./tasks-flow.js";
-import { ago } from "./tasks-progress.js";
+import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
 
 export const VIEWS = ["home", "work", "sessions", "results", "board"] as const;

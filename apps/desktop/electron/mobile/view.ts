@@ -32,6 +32,10 @@ import { projectsOf } from "../../src/shared/task-waits";
 import { envFacts, placeLabel, type EnvFacts } from "../../src/renderer/tasks-env.js";
 import { busyLine, familyLive, flowOf, nearPath, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
+import { chatOf, moveText, reportText, stepsText } from "../../src/renderer/tasks-chat.js";
+import { chaptersOf, groupOf, movesOf, type Move } from "../../src/shared/collab";
+import { TASK_MODES } from "../../src/shared/task-mode";
+
 export type Pill = { text: string; tone: Tone };
 export type Block =
   | { t: "md" | "p" | "h" | "hint" | "code"; text: string }
@@ -66,6 +70,8 @@ export type FlowView = {
   /** Why there is less to see than expected. */
   note: string;
 };
+/** One piece of the conversation, oldest first. `text` is what is read, `copy` what a copy of it holds when that is more. */
+export type ChatView = { key: string; at: number; k: "user" | "ai" | "steps" | "move" | "note" | "report"; title: string; text: string; tone: string; copy: string; rows: Array<{ title: string; state: string }> };
 export type WaitInfo = { line: string; hint: string; by: Array<{ id: string; title: string; sub: string; pill: Pill }> };
 export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string; /** What it does, said next to the button. */ hint: string };
 export type TaskDetail = {
@@ -76,6 +82,8 @@ export type TaskDetail = {
   /** Who works for it while it rests. Older apps show the same as text in `live`. */
   crew: WaitInfo["by"];
   handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; /** The computer can show the task's web page on the phone. */ preview: boolean; sections: Section[];
+  /** How it is worked on, and what can be chosen instead; none for a part. */
+  mode: string; modes: Array<{ id: string; label: string }>;
 };
 
 const asTask = (x: TaskView): Task => x as Task;
@@ -85,6 +93,9 @@ const fileBlock = (task: string, refs: string[]): Block[] =>
   refs.length ? [{ t: "files", task, items: refs.map((ref) => ({ name: base(ref), ref, image: isImage(ref) })) }] : [];
 const listBlock = (title: string, items: string[]): Block[] => (items.length ? [{ t: "h", text: title }, { t: "list", items }] : []);
 const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n));
+
+/** Allowing a kind of call for the rest of a task widens what an AI may do: only at this computer. */
+export const ONLY_HERE = "always";
 
 export function decisionView(d: Decision): DecisionView {
   const facts: Array<[string, string]> = [];
@@ -101,7 +112,7 @@ export function decisionView(d: Decision): DecisionView {
     write: d.freeText ? t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change") : "",
     // What only the AI tool's own terminal can answer is not offered here, it is said.
     note: d.terminalOnly || d.options.some((o) => o.id === "session") ? t("phone.onlyPc") : "",
-    options: d.options.filter((o) => o.id !== "session").map((o) => ({ id: o.id, label: optionText(d, o), detail: o.detail ?? "", tone: o.tone ?? "", recommended: Boolean(o.recommended) })),
+    options: d.options.filter((o) => o.id !== "session" && o.id !== ONLY_HERE).map((o) => ({ id: o.id, label: optionText(d, o), detail: o.detail ?? "", tone: o.tone ?? "", recommended: Boolean(o.recommended) })),
   };
 }
 
@@ -286,6 +297,46 @@ export function createView(raw: () => TasksState) {
       .map((p) => ({ id: p.id, label: [p.label, p.model, use(p)].filter(Boolean).join(" · "), ready: canRunProfile(p, s) && !s.signedOut.includes(p.id) && (!p.connection || s.services[p.connection]?.state === "ready") }));
   }
 
+  const nameIn = (s: TasksState) => (id: string): string => {
+    if (id === "user") return t("task.dec.by.user");
+    if (id.startsWith("profile:")) return s.settings.profiles.find((p) => p.id === id.slice(8))?.label ?? "AI";
+    const x = s.tasks.find((k) => k.id === id);
+    return !x ? id : x.id === x.rootId || isQaRole(x.role) ? `${t(`task.role.${x.role}`)} · ${profile(s, x)}` : x.title.slice(0, 60);
+  };
+  const MAX_ITEMS = 120;
+  const MAX_TEXT = 20_000;
+  const cut = (v: string): string => (v.length > MAX_TEXT ? `${v.slice(0, MAX_TEXT)}…` : v);
+  /** The conversation as in the window (src/renderer/tasks-chat.ts). */
+  function talk(s: TasksState, x: TaskView, log: ActivityLog): ChatView[] {
+    const root = s.tasks.find((k) => k.id === x.rootId) ?? x;
+    const name = nameIn(s);
+    return chatOf(asTask(x), family(s, x.rootId).map(asTask), log, (dir) => nameOfProject(s, dir)).slice(-MAX_ITEMS).map((i): ChatView => {
+      const v: ChatView = { key: `${i.k}${mark(i.key).toString(36)}`, at: i.at, k: i.k, title: "", text: "", tone: "", copy: "", rows: [] };
+      switch (i.k) {
+        case "user": return { ...v, text: cut(i.text) };
+        case "ai": return { ...v, text: cut(i.text) };
+        case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: k.title.slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
+        case "move": { const m = moveText(i.move, name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
+        case "note": return { ...v, text: i.lines.join("\n"), tone: i.tone };
+        default: {
+          const p = x === root ? qaShort(asTask(x)) : null;
+          return { ...v, title: t(i.earlier ? "task.chat.earlier" : x !== root ? "task.chat.partReport" : isFinished(x.status) ? "task.chat.final" : "task.chat.report"), tone: i.earlier ? "earlier" : p?.tone ?? "", text: cut(reportText("", i.report).replace(/^# \n\n/, "")), copy: cut(reportText(x.title, i.report)) };
+        }
+      }
+    });
+  }
+  /** Who told, gave and answered whom, by what the user had asked for; the latest first. */
+  function together(s: TasksState, root: TaskView): Block[] {
+    const name = nameIn(s);
+    const all = chaptersOf(asTask(root), movesOf(asTask(root), family(s, root.id).map(asTask))).filter((c) => c.moves.length).reverse().slice(0, 12);
+    const rows = (list: Move[]): Block => ({ t: "rows", items: [...list].reverse().slice(0, 60).map((m) => {
+      const x = moveText(m, name);
+      const part = [m.from, m.to].find((id) => id !== "user" && id !== root.id);
+      return { title: x.title, sub: plain(x.body).slice(0, 400), pill: { text: t(`task.collab.group.${groupOf(m.kind)}`), tone: (["ok", "bad", "need"].includes(x.tone) ? x.tone : m.kind === "review" ? "rest" : "work") as Tone }, side: clockTime(m.at), ...(part ? { open: part } : {}) };
+    }) });
+    return all.map((c, i): Block => (i ? { t: "fold", title: `${clockTime(c.at)} · ${plain(c.ask.text).slice(0, 100)}`, blocks: [rows(c.moves)] } : rows(c.moves)));
+  }
+
   return {
     projects: (s: TasksState): ProjectRow[] =>
       projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), ownProjects(s.settings.projects)).slice(0, 100).map((p) => {
@@ -307,7 +358,7 @@ export function createView(raw: () => TasksState) {
         };
       }),
     /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */
-    activity(id: string, all: ActivityLog): (FlowView & { steps: Array<{ kind: string; text: string }> }) | null {
+    activity(id: string, all: ActivityLog): (FlowView & { chat: ChatView[] } & { steps: Array<{ kind: string; text: string }> }) | null {
       const s = state();
       const x = s.tasks.find((k) => k.id === id);
       if (!x) return null;
@@ -315,6 +366,7 @@ export function createView(raw: () => TasksState) {
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {
+        chat: safe(talk(s, x, log)),
         items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
         note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
@@ -394,6 +446,7 @@ export function createView(raw: () => TasksState) {
             ...(ended ? (isFinished(x.status) && crew.ended.length <= 4 ? [ended] : [{ t: "fold", title: t("task.team.ended", { n: String(crew.ended.length) }), blocks: [ended] } as Block]) : []),
           ];
         })());
+      if (isRoot && kids.length) add("collab", t("task.collab.talk"), together(s, x));
       if (isRoot && x.qa.length) {
         const [now, ...older] = [...x.qa].reverse();
         add("qa", t("task.sec.qaAll"), [
@@ -461,6 +514,7 @@ export function createView(raw: () => TasksState) {
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
         handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId && (!x.sessions.length || canTakeOver(s.settings.profiles.find((k) => k.id === p.id)!, x))).map(({ id: pid, label }) => ({ id: pid, label })),
         git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(pageOf(root))), sections,
+        mode: isRoot ? x.mode ?? "" : "", modes: isRoot && !x.archived ? [...(x.mode ? [] : [""]), ...TASK_MODES].map((m) => ({ id: m, label: t(`task.mode.${m || "project"}`) })) : [],
       });
     },
 

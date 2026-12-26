@@ -4925,7 +4925,8 @@ tasksUi = mountTasksUi({
 });
 const projectsNow = () => (workMode === "team" ? teamPane?.projects() : tasksUi?.projects()) ?? null;
 projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, projectsNow);
-projectDock = mountProjectDock(document.getElementById("project-dock")!, projectsNow);
+// Of your own projects the list on the left shows more, chats included.
+projectDock = mountProjectDock(document.getElementById("project-dock")!, () => (workMode === "team" ? projectsNow() : null));
 window.addEventListener("keydown", (e) => {
   // ⌘⇧P / Ctrl+Shift+P: switch the project
   if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== "KeyP") return;

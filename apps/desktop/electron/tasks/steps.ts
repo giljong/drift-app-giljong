@@ -9,6 +9,8 @@ export const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const arr = (v: unknown): Row[] => (Array.isArray(v) ? v.map(rec) : []);
 
 const MAX_TEXT = 6000;
+/** An answer is read and copied whole. */
+const MAX_ANSWER = 60_000;
 const MAX_OUT = 1600;
 /** What is left out is said. */
 const cap = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -48,7 +50,7 @@ export function createStepReader(codex: boolean, max = 400): StepReader {
   let items = false;
 
   const add = (s: Step, id?: string): void => {
-    const x: Step = { ...s, text: cap(clean(s.text), MAX_TEXT), ...(s.out ? { out: tail(clean(s.out)) } : {}), ...(s.note ? { note: clean(s.note).slice(0, 300) } : {}) };
+    const x: Step = { ...s, text: cap(clean(s.text), s.kind === "ai" ? MAX_ANSWER : MAX_TEXT), ...(s.out ? { out: tail(clean(s.out)) } : {}), ...(s.note ? { note: clean(s.note).slice(0, 300) } : {}) };
     list.push(x);
     if (id) open.set(id, x);
     if (list.length > max * 1.5) list = list.slice(-max);

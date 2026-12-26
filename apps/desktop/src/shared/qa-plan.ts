@@ -221,7 +221,7 @@ export function planQa(input: QaInput): QaPlan {
     const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(slash(c.path)));
     const code = input.code ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
     // An answer without a file is judged by its reader, unless they asked for a check.
-    const look = written.length > 0 || input.policy === "always" || asksForCheck(input.goal ?? "");
+    const look = (written.length > 0 && input.policy !== "risk") || input.policy === "always" || asksForCheck(input.goal ?? "");
     if (!look) return code;
     return { kinds: [...code.kinds, "doc"], reason: written.length ? "content" : "asked", risks: code.risks };
   }
@@ -233,6 +233,7 @@ export function planQa(input: QaInput): QaPlan {
     const kinds = order(uniq<QaKind>(["func", ...files.flatMap((f) => f.kinds)]));
     return { kinds, reason: "always", risks };
   }
+  if (input.policy === "risk" && input.verify !== "failed" && input.verify !== "error" && !risks.length && !asksForCheck(input.goal ?? "")) return none("lowRisk");
   const failed = input.verify === "failed" || input.verify === "error";
   const asked = asksForCheck(input.goal ?? "");
   const full = (list: ClassifiedFile[], reason?: string): QaPlan => {

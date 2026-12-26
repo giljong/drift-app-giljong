@@ -12,7 +12,7 @@ import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import type { SessionRow } from "./tasks-home.js";
 import { clockTime, esc, eventText, plain, roundStateText, shortPath, taskClock, verdictTone, versionLines, type Tone } from "./tasks-format.js";
-import { ago } from "./tasks-progress.js";
+import { ago } from "./tasks-format.js";
 
 export type SpaceDeps = {
   api: TasksBridge;
