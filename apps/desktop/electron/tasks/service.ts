@@ -31,6 +31,7 @@ import {
   placeWorks,
   commandKnown,
 } from "../../src/shared/task-core";
+import { TypedLine } from "../../src/shared/typed-line";
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree, removeWorktree } from "../claude-projects";
@@ -373,6 +374,8 @@ export function createTaskService(deps: Deps) {
     entering.delete(cardId);
     if (t && !e?.sent) enter(cardId);
   }, 300);
+  /** What the user has begun to write in the terminals of sessions. */
+  const lines = new Map<string, TypedLine>();
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -415,6 +418,7 @@ export function createTaskService(deps: Deps) {
       });
       return true;
     },
+    halfTyped: (cardId) => lines.get(cardId)?.open === true,
     pressEnter: (cardId) => enter(cardId),
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
     interrupt: (cardId) => {
@@ -423,6 +427,7 @@ export function createTaskService(deps: Deps) {
       const wiped = acp ? isTyping(cardId) : entering.has(cardId) && !entering.get(cardId)!.sent;
       forget(cardId);
       void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
+      if (acp || wiped) lines.delete(cardId);
       if (wiped) return "wiped";
     },
     // An ACP session gets one request after the other: what waits for its turn is still held here.
@@ -433,6 +438,7 @@ export function createTaskService(deps: Deps) {
     topOf: async (dir) => (await gitRootOf(dir)) ?? dir,
     close: (cardId) => {
       forget(cardId);
+      lines.delete(cardId);
       deps.closeCard(cardId);
     },
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -952,6 +958,14 @@ export function createTaskService(deps: Deps) {
 
   /** Keys that answer or leave a prompt in the session's own terminal. `byHand`: by the user, not by the app for them, who has answered nothing then. */
   const typed = (cardId: string, data: string, byHand = true): void => {
+    const at = engine.taskByCard(cardId);
+    if (at) {
+      const line = lines.get(cardId) ?? new TypedLine();
+      const was = line.open;
+      line.feed(data, at.session === "attention");
+      lines.set(cardId, line);
+      if (was && !line.open) engine.lineFree(cardId);
+    }
     // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
     // The user was faster than our own Enter. Shift+Enter (ESC CR) and what is pasted only add a line,
@@ -1378,6 +1392,7 @@ export function createTaskService(deps: Deps) {
     rpc,
     /** What the terminal shows. Codex says there, and only there, that it works. */
     signal(cardId: string, s: SessionSignal): void {
+      if (s.type === "closed") lines.delete(cardId);
       if (s.type === "working") begun(cardId);
       if (s.type === "attention") asking(cardId);
       engine.signal(cardId, s);

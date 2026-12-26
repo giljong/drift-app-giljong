@@ -2075,3 +2075,44 @@ describe("a review is about one version", () => {
     expect(h.t(id).spent!.done).toBeGreaterThanOrEqual(60_000);
   });
 });
+
+describe("a line the user has begun in the terminal", () => {
+  const setupTyping = async () => {
+    const line = { open: true };
+    const h = world({ deps: { halfTyped: () => line.open } });
+    const id = await h.start();
+    await h.work(id);
+    await h.report(id);
+    await h.endTurn(id);
+    return { h, id, line };
+  };
+  it("holds an instruction back, says so, and passes it on once when the line is free", async () => {
+    const { h, id, line } = await setupTyping();
+    h.e.instruct(id, "go on");
+    await h.settle(5000);
+    expect(h.w.sent).toEqual([]);
+    expect(h.t(id).status).toBe("running");
+    await h.settle(6000);
+    expect(h.t(id)).toMatchObject({ status: "waiting", statusReason: "attention:typing" });
+    line.open = false;
+    h.e.lineFree(h.w.cards[id]!);
+    await h.settle(1000);
+    expect(h.w.sent.map((m) => m.text)).toEqual(["[User] go on"]);
+    expect(h.t(id).status).toBe("running");
+    h.e.lineFree(h.w.cards[id]!);
+    await h.settle(1000);
+    expect(h.w.sent).toHaveLength(1);
+  });
+  it("lets what the user sends there go first", async () => {
+    const { h, id, line } = await setupTyping();
+    h.e.instruct(id, "go on");
+    await h.settle();
+    line.open = false;
+    h.e.lineFree(h.w.cards[id]!);
+    await h.sig(id, "working");
+    await h.settle(3000);
+    expect(h.w.sent).toEqual([]);
+    await h.sig(id, "idle");
+    expect(h.w.sent.map((m) => m.text)).toEqual(["[User] go on"]);
+  });
+});

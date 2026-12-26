@@ -153,6 +153,8 @@ export type EngineDeps = {
   open: (req: OpenRequest) => Promise<{ ok: true } | { error: string }>;
   /** Type a message into a session, submitted. False when there is no PTY. */
   send: (cardId: string, text: string, ids: string[]) => boolean;
+  /** Something of the user stands in its input line, not sent yet. */
+  halfTyped?: (cardId: string) => boolean;
   pressEnter: (cardId: string) => void;
   /** "wiped": the last message had not been entered yet, and never will be. */
   interrupt: (cardId: string) => "wiped" | void;
@@ -219,6 +221,8 @@ export type EngineDeps = {
 
 const START_TIMEOUT_MS = 25_000;
 const SUBMIT_CHECK_MS = 8_000;
+/** So long an unfinished line of the user holds a message back before they are told. */
+const LINE_MS = 10_000;
 const TURN_END_MS = 1_500;
 const STOP_MS = 3_000;
 const MAX_EVENTS = 200;
@@ -508,6 +512,13 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.session === "idle" && openings.has(t.id)) t.session = "closed";
     if (t.session === "idle") {
       const s = cur(t);
+      if (s && !stuck.has(s.cardId) && deps.halfTyped?.(s.cardId)) {
+        // Theirs first: it goes on by itself once they have sent or emptied the line (lineFree).
+        setTimer(`line:${t.id}`, LINE_MS, () => {
+          if (t.session === "idle" && hasPending(t) && deps.halfTyped?.(s.cardId) && !["paused", "cancelled", "queued"].includes(t.status)) move(t, "waiting", "attention:typing", "approval");
+        });
+        return;
+      }
       // It could not go on with its conversation, and began one that knows nothing of the task.
       const start = s?.blank && s.sessionId ? startPrompt(t) : "";
       const ids = t.outbox.filter((m) => !m.sentAt).map((m) => m.id);
@@ -540,6 +551,15 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     await openSession(t, takePending(t));
+  }
+
+  /** The input line of a session is empty again. */
+  function lineFree(cardId: string): void {
+    const t = get(byCard.get(cardId) ?? "");
+    if (!t || cur(t)?.cardId !== cardId || !hasPending(t) || t.session !== "idle") return;
+    clearTimer(`line:${t.id}`);
+    // What the user has just sent begins a turn of its own; the messages follow it.
+    setTimer(`line:${t.id}`, 600, () => void deliver(t));
   }
 
   /** A message was accepted: the task is moving again. */
@@ -2884,6 +2904,7 @@ export function createTaskEngine(deps: EngineDeps) {
     decide,
     askApproval,
     finishToolCall,
+    lineFree,
     dropApprovals,
     archive,
     setProject,

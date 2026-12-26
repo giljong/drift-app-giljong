@@ -1,5 +1,6 @@
 /** Texts for where a task stands, its team and reviews over time, and project workspaces. */
 export const spaceEn: Record<string, string> = {
+  "task.reason.typing": "You have begun to write something in its terminal. Send or empty that line, and Drift passes on its message.",
   "task.sec.stand": "Where it stands",
   "task.stand.parts": "Parts in progress: {who}",
   "task.stand.parts.then": "The lead goes on by itself when they have all ended.",
@@ -120,6 +121,7 @@ export const spaceEn: Record<string, string> = {
 };
 
 export const spaceKo: Record<string, string> = {
+  "task.reason.typing": "세션 터미널에 쓰다 만 글이 있어 지시를 보내지 않고 기다립니다. 그 글을 보내거나 지우면 이어서 전달합니다.",
   "task.sec.stand": "진행 상태",
   "task.stand.parts": "하위 업무 진행 중: {who}",
   "task.stand.parts.then": "모두 끝나면 총괄 AI가 이어서 진행합니다.",
