@@ -411,7 +411,7 @@ function lineEditor(
   let input = "";
   let paste = false;
   let partial = "";
-  return (data: string) => {
+  const write = (data: string): void => {
     data = partial + data;
     partial = "";
     if (!paste && select(data)) return;
@@ -448,9 +448,10 @@ function lineEditor(
     }
     echo(input);
   };
+  return { write, text: (): string => input };
 }
 
-export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what was just typed into its line. */ name: (ids: string[]) => void; /** Whether such a message still stands there. */ typing: () => boolean; /** Enter for that line alone, whatever is asked meanwhile. */ enter: () => void } {
+export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPtyBackend & { /** Ids of the messages it was given and has not asked its agent yet. */ unsent: () => string[]; /** The messages in what was just typed into its line. */ name: (ids: string[]) => void; /** Whether such a message still stands there. */ typing: () => boolean; /** Enter for that line alone, whatever is asked meanwhile. */ enter: () => void; /** Something of the user stands in the line, and no message of Drift. */ draft: () => boolean } {
   const ko = launch.locale === "ko";
   const screen = terminal();
   const exits = new Set<(info: Exit) => void>();
@@ -629,7 +630,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     cancelPermissions();
   }
 
-  const write = lineEditor((text) => {
+  const { write, text: inLine } = lineEditor((text) => {
     const ids = typed;
     typed = [];
     if (!text.trim()) return;
@@ -763,6 +764,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     unsent: () => (disposed || ended ? [] : [...queue.flatMap((x) => x.ids), ...typed]),
     name(ids) { typed.push(...ids); },
     typing: () => !disposed && !ended && typed.length > 0,
+    draft: () => !disposed && !ended && !typed.length && inLine().trim() !== "",
     enter() {
       if (disposed || ended || !typed.length) return;
       entering = true;

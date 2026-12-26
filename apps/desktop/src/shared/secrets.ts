@@ -54,7 +54,8 @@ const TAKES: Take[] = [
   { programs: /^redis-cli$/, flags: ["-a"] },
   { programs: /^(?:docker|podman|nerdctl|helm|az|mongosh?|mongodump|mongorestore)$/, flags: ["-p"] },
   { programs: /^smbclient$/, flags: ["-U"], after: "%" },
-  { programs: /^openssl$/, flags: ["-passin", "-passout", "-pass", "-k"], after: "pass:" },
+  { programs: /^openssl$/, flags: ["-passin", "-passout", "-pass"], after: "pass:" },
+  { programs: /^openssl$/, flags: ["-k", "-K"] },
   { programs: /^(?:ldap\w+)$/, flags: ["-w"] },
   { programs: /^(?:zip|unzip)$/, flags: ["-P"], joined: ["-P"] },
   { programs: /^7z[a-z]*$/, joined: ["-p"] },
@@ -67,9 +68,14 @@ const RUNS_TEXT = /^(?:ba|z|da|k)?sh$|^(?:ssh|eval|cmd|pwsh|powershell|watch|tim
 const SECRET_HEADER = /^(?:proxy-)?authorization$|^(?:set-)?cookie$|(?:^|[-_])(?:key|token|secret|auth|password|signature)$/i;
 /** A name that a variable has: here `*_KEY` and `*_AUTH` are what they say. */
 const secretVar = (name: string): boolean => isSecretName(name) || (/(?:key|auth|_pat|_dsn)$/i.test(name) && !/(?:public|pub|primary|foreign|sort|cache|hot|partition|idempotency)_?key$/i.test(name));
-/** The value comes from somewhere else: the command does not hold it. */
-const reference = (v: string): boolean => !v || /^(?:\$[\w{(]|`|@|-$|%\w+%$|<|\[hidden\]$)/.test(v);
-const PLAIN_VALUE = /^(?:true|false|null|none|yes|no|on|off|\d{1,5})$/i;
+/** The value comes from somewhere else: the command does not hold it. Not `$NAME-and-more`, and not a name with a value to fall back on. */
+const reference = (v: string): boolean => !v || /^(?:\$[A-Za-z_]\w*$|\$\{\w+(?::?\?[^}]*)?\}$|\$\(|\$$|`|@[\w~-]*[./]|-$|%\w+%$|<[\w ./~-]*>?$|\[hidden\]$)/.test(v);
+/** `${NAME:-abcd}`: what is used when there is no NAME. */
+const FALLBACK = /^\$\{\w+:?[-=+]/;
+const PLAIN_VALUE = /^(?:true|false|null|none|yes|no|on|off)$/i;
+/** Whether what stands after this name is a secret. A number may be one of a password, but hardly of a key. */
+const holds = (name: string, value: string): boolean =>
+  secretVar(name) && !PLAIN_VALUE.test(value) && !(/^\d{1,5}$/.test(value) && !/pass|pwd|secret/i.test(name)) && !(/^(?:old)?pwd$/i.test(name) && /^(?:[/~]|[A-Za-z]:\\)/.test(value));
 const secretFlag = (flag: string): boolean => {
   const name = flag.replace(/^-+/, "");
   return name.length > 1 && !/^(?:max|min|num|total|no|with|show|use|prompt|ask|generate)[-_]/i.test(name) && !/(?:stdin|file|path|env|from|dir)$/i.test(name) && (isSecretName(name) || /(?:^|[-_])(?:pass|pw|auth-?key|api-?key)$/i.test(name));
@@ -78,6 +84,8 @@ const secretFlag = (flag: string): boolean => {
 function find(words: Array<Word | null>, spans: Span[], values: Set<string>, depth: number): void {
   const hide = (w: Word, from = 0, to = w.text.length): void => {
     const v = w.text.slice(from, to);
+    const fall = FALLBACK.exec(v);
+    if (fall) return v.endsWith("}") ? hide(w, from + fall[0].length, to - 1) : hide(w, from + fall[0].length, to);
     if (reference(v)) return;
     spans.push({ from: w.at[from]!, to: w.at[to - 1]! + 1 });
     values.add(v);
@@ -93,7 +101,7 @@ function find(words: Array<Word | null>, spans: Span[], values: Set<string>, dep
     const assigned = (w: Word, from = 0): boolean => {
       const m = /^([A-Za-z_]\w*)\+?=/.exec(w.text.slice(from));
       if (!m) return false;
-      if (secretVar(m[1]!) && !PLAIN_VALUE.test(w.text.slice(from + m[0].length))) hide(w, from + m[0].length);
+      if (holds(m[1]!, w.text.slice(from + m[0].length))) hide(w, from + m[0].length);
       return true;
     };
     while (part[k] && (assigned(part[k]!) || /^(?:sudo|env|export|exec|time|nohup|command|set|declare|npx)$/.test(part[k]!.text))) k++;
@@ -125,27 +133,34 @@ function find(words: Array<Word | null>, spans: Span[], values: Set<string>, dep
           if (j && !(program.startsWith("mysql") && /^-p(?:rot|ort)/.test(text))) take(w, x, j.length);
         }
         if (/^(?:-H|--header|-e|--env|--build-arg|--set|--set-string|-d|--data(?:-raw|-urlencode|-binary)?|-F|--form)$/.test(flag) && next && eq < 0) pair(next);
+        // Written together: `-H"Name: value"`, `--header="Name: value"`.
+        else if (/^--(?:header|env|build-arg|set|set-string|data(?:-raw|-urlencode|-binary)?|form)=/.test(text)) pair(w, eq + 1);
+        else if (/^-[HedF][^-]/.test(text)) pair(w, 2);
       } else pair(w);
       // Text that is run again: `bash -c "…"`, `ssh host "…"`.
       if (depth < 3 && /\s/.test(text) && RUNS_TEXT.test(program)) find(split(text, w.at.concat(w.at.at(-1)! + 1)), spans, values, depth + 1);
       // An address with who signs in.
-      const url = /[a-z][a-z\d+.-]*:\/\/[^\s/@:]*:([^\s/@]+)@/i.exec(text);
+      const url = /[a-z][a-z\d+.-]*:\/\/[^\s/@:]*:(?!\d{2,5}[?#,;(])([^\s/@]+)@/i.exec(text);
       if (url) { const at = url.index + url[0].length - 1 - url[1]!.length; hide(w, at, at + url[1]!.length); }
       for (const m of text.matchAll(/[?&]([\w.-]+)=([^&#\s]+)/g)) if (secretVar(m[1]!) || /^sig$/i.test(m[1]!)) hide(w, m.index + m[0].length - m[2]!.length, m.index + m[0].length);
     });
-    function pair(w: Word): void {
-      const header = /^([\w-]+):\s*(\S.*)$/s.exec(w.text);
+    function pair(w: Word, from = 0): void {
+      const text = w.text.slice(from);
+      const header = /^([\w-]+):\s*(\S.*)$/s.exec(text);
       if (header && SECRET_HEADER.test(header[1]!)) {
         const at = w.text.length - header[2]!.length;
         // The scheme is worth knowing, the rest is the secret.
         const scheme = /^(?:Bearer|Basic|Digest|token|ApiKey)\s+/i.exec(header[2]!)?.[0].length ?? 0;
         return hide(w, at + scheme);
       }
-      if (assigned(w)) return;
-      const field = /^([\w.-]+)=(.+)$/s.exec(w.text);
-      if (field && secretVar(field[1]!.split(".").at(-1)!) && !PLAIN_VALUE.test(field[2]!)) return hide(w, field[1]!.length + 1);
-      for (const m of w.text.matchAll(/(^|[&{,\s])["']?([\w.-]+)["']?\s*[=:]\s*["']?([^"'&,}\s]+)/g))
-        if (secretVar(m[2]!.split(".").at(-1)!) && !PLAIN_VALUE.test(m[3]!)) hide(w, m.index + m[0].length - m[3]!.length, m.index + m[0].length);
+      if (assigned(w, from)) return;
+      const field = /^([\w.-]+)=(.+)$/s.exec(text);
+      if (field && holds(field[1]!.split(".").at(-1)!, field[2]!)) return hide(w, from + field[1]!.length + 1);
+      // A value in quotes goes on to the closing one, whatever is in it.
+      for (const m of text.matchAll(/(?:^|[&{,\s])["']?([\w.-]+)["']?\s*[=:]\s*(?:"((?:[^"\\]|\\.)*)|'([^']*)|([^"'&,}\s]+))/g)) {
+        const value = m[2] ?? m[3] ?? m[4] ?? "";
+        if (value && holds(m[1]!.split(".").at(-1)!, value)) hide(w, from + m.index + m[0].length - value.length, from + m.index + m[0].length);
+      }
     }
     // echo SECRET | docker login --password-stdin
     if (feeds && /^(?:echo|printf|print)$/.test(program)) {
@@ -179,7 +194,7 @@ export function maskCommand(command: string): string {
 /** Data with names: what stands under the name of a secret is hidden whatever it looks like. */
 export function maskData(v: unknown, name = "", depth = 0): unknown {
   if (typeof v === "string") {
-    if (name && (secretVar(name) || SECRET_HEADER.test(name)) && !reference(v) && !PLAIN_VALUE.test(v)) return HIDDEN;
+    if (name && (secretVar(name) || SECRET_HEADER.test(name)) && !reference(v) && !PLAIN_VALUE.test(v) && !(secretVar(name) && !holds(name, v))) return HIDDEN;
     return /^(?:command|cmd|script)$/i.test(name) ? maskCommand(v) : maskSecrets(v);
   }
   if (!v || typeof v !== "object" || depth > 12) return v;

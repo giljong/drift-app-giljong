@@ -5,7 +5,7 @@ import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import {
@@ -40,7 +40,7 @@ import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
 import { probeAcp } from "./acp";
-import { openAcpSession, enterTyped, isTyping, nameTyped, programFor, unsentOf, type AcpDeps } from "./acp-session";
+import { openAcpSession, enterTyped, hasDraft, isTyping, nameTyped, programFor, unsentOf, type AcpDeps } from "./acp-session";
 import { cleanOutput, createEnvRunner } from "./env-runner";
 import { createSshPlace, localProgram, MAX_LIST, remoteDir, seenFromBox, type SshPlace } from "./place";
 import { readMachine, readTreeUse, shouldHold, type Machine, type Use } from "./resources";
@@ -53,7 +53,7 @@ import type { DocWindow } from "../doc-window";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
-import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, gitRootOf, takeSnapshot, testedFiles, type TaskChanges } from "./git-tree";
+import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, gitRootOf, takeSnapshot, testedFiles, trackedOf, type TaskChanges } from "./git-tree";
 import type { TreeSnapshot } from "../../src/shared/task-core";
 import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
 import { createAiRelay, type MonthUse } from "../ai-relay";
@@ -376,6 +376,9 @@ export function createTaskService(deps: Deps) {
   }, 300);
   /** What the user has begun to write in the terminals of sessions. */
   const lines = new Map<string, TypedLine>();
+  /** An ACP session knows its own line; of the other programs only the keys are known. */
+  const halfTyped = (cardId: string): boolean =>
+    speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? hasDraft(cardId) : lines.get(cardId)?.open === true;
   const engine = createTaskEngine({
     settings: () => settings,
     load,
@@ -418,7 +421,7 @@ export function createTaskService(deps: Deps) {
       });
       return true;
     },
-    halfTyped: (cardId) => lines.get(cardId)?.open === true,
+    halfTyped,
     pressEnter: (cardId) => enter(cardId),
     // To an ACP session Esc only refuses the question that is open; Ctrl+C ends the turn.
     interrupt: (cardId) => {
@@ -454,6 +457,7 @@ export function createTaskService(deps: Deps) {
     changedFiles,
     changeDetails,
     testedFiles,
+    trackedOf,
     // Kept with the task: what a check printed may hold what it was given.
     verify: async (cwd) => {
       const r = await deps.verify(cwd);
@@ -961,10 +965,10 @@ export function createTaskService(deps: Deps) {
     const at = engine.taskByCard(cardId);
     if (at) {
       const line = lines.get(cardId) ?? new TypedLine();
-      const was = line.open;
       line.feed(data, at.session === "attention");
       lines.set(cardId, line);
-      if (was && !line.open) engine.lineFree(cardId);
+      // Does nothing unless a message waits for it.
+      if (!halfTyped(cardId)) engine.lineFree(cardId);
     }
     // ACP says itself which question was answered (answered), and knows what stands in its line.
     if (speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude")) return;
@@ -1114,35 +1118,48 @@ export function createTaskService(deps: Deps) {
     return engine.create({ ...input, cwd: path.resolve(cwd), attachments });
   }
 
-  /** Folder → the repository it is another worktree of, as far as it was looked up. */
-  const mains = new Map<string, string>();
-  async function lookUp(folder: string): Promise<void> {
-    if (!mains.has(folder)) mains.set(folder, (await mainWorktree(folder).catch(() => null)) ?? folder);
+  /** The main folder of the repository `folder` is a worktree of, or the same folder under the name it is known by. "": itself. */
+  async function mainOf(folder: string): Promise<string> {
+    const main = await mainWorktree(folder).catch(() => null);
+    if (main) return main;
+    // A link to a folder that is a project already.
+    const real = await realpath(folder).catch(() => folder);
+    return real !== folder && (settings.projects[real] || engine.list().some((t) => t.role === "lead" && t.id === t.rootId && homeOf(t) === real)) ? real : "";
   }
   /**
    * The project of a folder: the one it was joined to, else the one of the repository's main folder. A folder the
    * user added as a project of its own stays one.
    */
-  function projectFor(folder: string): string {
+  function projectFor(folder: string, main?: string): string {
     const direct = projectKey(settings.projects, folder);
     if (direct !== folder || settings.projects[folder]) return direct;
-    return projectKey(settings.projects, mains.get(folder) ?? folder);
+    return projectKey(settings.projects, main || folder);
   }
   /** After folders were joined or taken apart: the tasks follow, except where the user chose the project of one. */
   function sortProjects(): void {
-    for (const t of engine.list()) if (t.role === "lead" && !t.projectSet) engine.setProject(t.id, projectFor(homeOf(t)), false);
+    for (const t of engine.list()) if (t.role === "lead" && !t.projectSet && t.main !== undefined) engine.setProject(t.id, projectFor(homeOf(t), t.main), false);
   }
-  void Promise.all([...new Set(engine.list().filter((t) => t.role === "lead").map(homeOf))].map(lookUp)).then(sortProjects);
+  /** Tasks of earlier versions: noted once. What lies at that path later belongs to other tasks. */
+  async function noteMains(): Promise<void> {
+    const old = engine.list().filter((t) => t.role === "lead" && t.main === undefined && existsSync(homeOf(t)));
+    for (const dir of new Set(old.map(homeOf))) {
+      const main = await mainOf(dir);
+      for (const t of old) if (homeOf(t) === dir) engine.setMain(t.id, main);
+    }
+    sortProjects();
+  }
+  void noteMains();
 
   /** A new task; one made from a team task first tells the team who takes it. */
   async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
     if (typeof input.cwd === "string" && input.cwd.trim()) {
       const at = path.resolve(input.cwd.trim());
-      await lookUp(at);
+      // Asked each time: another repository may lie there by now.
+      const main = await mainOf(at);
       // The project on screen counts, also when the task works in another folder.
       const chosen = typeof input.project === "string" && input.project ? input.project : "";
-      const found = projectFor(at);
-      input = { ...input, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
+      const found = projectFor(at, main);
+      input = { ...input, main, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
     } else if (typeof input.project === "string" && input.project) input = { ...input, projectSet: true as const };
     // Somebody who has just signed in must not be told otherwise by an old answer.
     await checkSignIns(out.size ? 0 : 30_000);

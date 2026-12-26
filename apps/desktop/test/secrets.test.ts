@@ -1,3 +1,4 @@
+import { maskSecrets } from "../src/shared/task-handoff";
 import { describe, expect, it } from "vitest";
 import { KnownSecrets, maskCommand, maskData } from "../src/shared/secrets";
 
@@ -70,5 +71,30 @@ describe("a session's record", () => {
     ]);
     expect(JSON.stringify(r.steps())).not.toContain("hunter22");
     expect(r.steps()[0]!.text).toBe("app login --password [hidden] && app -p 80");
+  });
+});
+
+describe("secrets that are easy to miss", () => {
+  it.each([
+    ["DB_PASSWORD=${UNSET:-QAOnly-7X98} tool", "DB_PASSWORD=${UNSET:-[hidden]} tool"],
+    ["DB_PASSWORD=${UNSET} tool", "DB_PASSWORD=${UNSET} tool"],
+    ["DB_PASSWORD=$A-real1234 tool", "DB_PASSWORD=[hidden] tool"],
+    [`curl -d '{"password":"xy abcd"}' https://x.test`, `curl -d '{"password":"[hidden]"}' https://x.test`],
+    [`curl -d '{"password":"xy \\"q r","a":1}' https://x.test`, `curl -d '{"password":"[hidden]","a":1}' https://x.test`],
+    [`curl -H"Authorization: Bearer Zx8877" https://x.test`, `curl -H"Authorization: Bearer [hidden]" https://x.test`],
+    [`curl --header="Authorization: Bearer a1b2c3" https://x.test`, `curl --header="Authorization: Bearer [hidden]" https://x.test`],
+    ["openssl enc -k foo726", "openssl enc -k [hidden]"],
+    ["PASSWORD=1234 tool", "PASSWORD=[hidden] tool"],
+    ["echo http://localhost:3000?to=a@b.test", "echo http://localhost:3000?to=a@b.test"],
+    ["PWD=/tmp/Project-One run", "PWD=/tmp/Project-One run"],
+    ["curl https://u:p4ss@x.test/", "curl https://u:[hidden]@x.test/"],
+  ])("%s", (from, to) => {
+    expect(maskCommand(from)).toBe(to);
+    // Read once more on its way to the phone, it stays as it is.
+    expect(maskSecrets(to)).toBe(to);
+  });
+  it("hides every line of a YAML block, and stops where it ends", () => {
+    expect(maskSecrets("a: 1\npassword: |\n  QAonly_1234\n  more\nport: 3000")).toBe("a: 1\npassword: [hidden]\n  [hidden]\n  [hidden]\nport: 3000");
+    expect(maskSecrets("+ password: |\n+   QAonly_1234\n+ port: 3000")).not.toContain("QAonly");
   });
 });

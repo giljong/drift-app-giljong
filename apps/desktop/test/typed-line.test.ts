@@ -21,4 +21,15 @@ describe("what the user has begun to write in a terminal", () => {
     l.feed("y", true);
     expect(l.open).toBe(false);
   });
+  it.each([
+    ["a line begun before a question stays, whatever answers it", true, [["draft", false], ["1", true], ["\r", true]]],
+    ["several letters during a question may be a line", true, [["내초안", true]]],
+    ["the answer sent", false, [["y", true], ["\r", true]]],
+    ["a letter of several signs goes with one key", false, [["👩‍👩‍👧", false], ["\x7f", false]]],
+    ["Ctrl+U empties only what stands before the cursor", true, [["ab", false], ["\x1b[D", false], ["\x15", false]]],
+  ] as const)("%s", (_n, open, keys) => {
+    const l = new TypedLine();
+    for (const [k, asked] of keys) l.feed(k, asked);
+    expect(l.open).toBe(open);
+  });
 });

@@ -55,9 +55,27 @@ const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-
 
 const read = (re: RegExp, s: string, at: number): string => { re.lastIndex = at; return re.exec(s)?.[0] ?? ""; };
 
-const HIDDEN_ALREADY = /^\\?["']?\[hidden\]/;
-/** A variable or the output of a command: the text does not hold the value. */
-const REFERENCE = /^\\?["']?\$(?:\(|\{|[A-Z_][A-Z\d_]*\\?["']?$)/;
+/** All of the value, not only its beginning. */
+const HIDDEN_ALREADY = /^(?:\\?(["'])\[hidden\]\\?\1|(?:\\?["']?\$\{\w+:?[-=+])?\[hidden\](?=[\s"',;)}\]&|\\@]|$))/;
+/** A variable or the output of a command: the text does not hold the value. `${NAME:-abcd}` does. */
+const REFERENCE = /^\\?["']?\$(?:\(|\{\w+(?::?\?[^}]*)?\}\\?["']?$|[A-Z_][A-Z\d_]*\\?["']?$)/;
+
+/** `password: |` in YAML, also in a difference: every line that stands further in belongs to the value. */
+function hideBlocks(s: string): string {
+  if (!/[|>][-+\d]*[ \t]*\r?\n/.test(s)) return s;
+  let deep = -1;
+  return s.split("\n").map((l) => {
+    const [, mark = "", gap = "", rest = ""] = /^([-+]?)([ \t]*)(.*)$/s.exec(l)!;
+    if (deep >= 0) {
+      if (!rest.trim()) return l;
+      if (gap.length > deep) return `${mark}${gap}[hidden]`;
+      deep = -1;
+    }
+    const head = /^(- +)?["']?([\w.-]+)["']?:[ \t]*(?:[!&]\S+[ \t]+)?[|>][-+\d]*[ \t]*\r?$/.exec(rest);
+    if (head && isSecretName(head[2]!)) deep = gap.length + (head[1]?.length ?? 0);
+    return l;
+  }).join("\n");
+}
 
 /** Goes from name to name; `secret` says whether the value after it is hidden. What stands in a value that is not may be a name again. */
 function hideValues(s: string, names: RegExp, secret: (name: string, sign: string, value: string, quoted: boolean, at: number) => boolean): string {
@@ -66,7 +84,7 @@ function hideValues(s: string, names: RegExp, secret: (name: string, sign: strin
   names.lastIndex = 0;
   for (let m = names.exec(s); m; m = names.exec(s)) {
     const from = names.lastIndex;
-    if (!isSecretName(m[1]!) || HIDDEN_ALREADY.test(s.slice(from, from + 12))) continue;
+    if (!isSecretName(m[1]!) || HIDDEN_ALREADY.test(s.slice(from, from + 120))) continue;
     const quoted = read(QUOTED, s, from);
     const value = quoted || read(BARE, s, from);
     if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || REFERENCE.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
@@ -102,7 +120,7 @@ function hideFlags(s: string): string {
 
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string, output = false): string {
-  return hideFlags(hideFields(s
+  return hideFlags(hideFields(hideBlocks(s)
     // What stands after a port (`:3000?to=me@x`) is none.
     .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@"'`]{0,200}:)(?!\d{2,5}[?#,;(\u3131-\uD79D])[^\s/@"'`]+@/gi, "$1[hidden]@")
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")

@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { KnownSecrets } from "../src/shared/secrets";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -104,6 +105,13 @@ describe("words for a call", () => {
   it("keeps secrets out of what is written down", () => {
     const s = stepOf(tool({ kind: "execute", input: { command: "x", description: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789" } }));
     expect(s.note).not.toContain("ghp_abc");
+  });
+  it("reads a command as one, and knows what it was given when a program prints it again", () => {
+    const known = new KnownSecrets();
+    const run = (command: string, output = "") => stepOf(tool({ kind: "execute", input: { command }, status: "completed", output }), known);
+    expect(run("mysql -pabcd").text).toBe("mysql -p[hidden]");
+    expect(run("docker login -u bob -p p4ss456", "used p4ss456")).toMatchObject({ text: "docker login -u bob -p [hidden]", out: "used [hidden]" });
+    expect(run("echo p4ss456").text).toBe("echo [hidden]");
   });
   it("turns calls into steps with their result", () => {
     expect(stepOf(tool({ kind: "execute", input: { command: "ls" }, status: "failed", output: "no" }))).toMatchObject({ text: "ls", state: "fail", out: "no" });

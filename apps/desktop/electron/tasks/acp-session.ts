@@ -5,6 +5,7 @@ import path from "node:path";
 import type { LocalPtyBackend } from "@drift/host-local";
 import { approvalRisks, type Approval } from "../../src/shared/decisions";
 import { oneLine, type PlanItem, type Step } from "../../src/shared/activity";
+import { KnownSecrets, maskCommand } from "../../src/shared/secrets";
 import { maskSecrets } from "../../src/shared/task-handoff";
 import type { AgentProfile, TaskPermission } from "../../src/shared/task-core";
 import { createAcpBackend, type AcpEvents, type AcpPermission, type AcpTool } from "./acp";
@@ -119,20 +120,22 @@ export function describeCall(tool: AcpTool, cwd: string): Pick<Approval, "tool" 
 }
 
 /** A call as a line of what the AI did. */
-export function stepOf(tool: AcpTool): Step & { id: string } {
+export function stepOf(tool: AcpTool, known = new KnownSecrets()): Step & { id: string } {
   const i = rec(tool.input);
   const cmd = commandLine(i.command);
   const what = tool.kind === "execute" && cmd ? cmd : tool.paths[0] || (typeof i.url === "string" ? i.url : "") || (typeof i.pattern === "string" ? i.pattern : "") || tool.title;
+  if (tool.kind === "execute") known.learn(what);
   const change = (tool.diffs ?? []).flatMap((d) => [...lines("-", d.before), ...lines("+", d.after)]);
   // toolGroup() knows the verbs of the CLIs; ACP's own kinds are named after them.
   const name = { execute: "exec", search: "search", fetch: "web_fetch", edit: "edit", delete: "delete", move: "move", read: "read" }[tool.kind] ?? tool.title;
   // Masked before it is cut: half a secret is not recognised.
-  const out = change.length ? cleanOutput(change.slice(0, 60).join("\n")) : cleanOutput(tool.output ?? "").slice(-1600);
+  const out = change.length ? cleanOutput(change.slice(0, 60).join("\n")) : cleanOutput(known.hide(tool.output ?? "")).slice(-1600);
   return {
     id: tool.id,
     kind: "tool",
     tool: name,
-    text: cleanOutput(what).slice(0, 4000),
+    // A command is read as one, before it is cut; the rules for output would take the rest of its line, too.
+    text: (tool.kind === "execute" ? maskCommand(known.hide(what)) : cleanOutput(what)).slice(0, 4000),
     state: tool.status === "completed" ? "ok" : tool.status === "failed" ? "fail" : "run",
     ...(out && (change.length || tool.kind === "execute" || tool.status === "failed") ? { out } : {}),
     ...(typeof i.description === "string" && i.description ? { note: maskSecrets(oneLine(i.description)).slice(0, 300) } : {}),
@@ -216,6 +219,7 @@ export const unsentOf = (cardId: string): string[] | null => sessions.get(cardId
 /** The messages in what was just typed into its line. */
 export const nameTyped = (cardId: string, ids: string[]): void => sessions.get(cardId)?.name(ids);
 export const isTyping = (cardId: string): boolean => sessions.get(cardId)?.typing() ?? false;
+export const hasDraft = (cardId: string): boolean => sessions.get(cardId)?.draft() ?? false;
 export const enterTyped = (cardId: string): void => sessions.get(cardId)?.enter();
 
 export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchSpec, port: number): Promise<{ ok: true; backend: LocalPtyBackend } | { ok: false; error: string }> {
@@ -230,14 +234,15 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
   const run = await programFor(deps, spec.profile, { name: cardId, cwd: spec.cwd, placeCwd: spec.placeCwd, port, vars, readOnly, write: [...new Set([...spec.addDirs, ...dataDirs])], read: spec.readDirs });
   if ("error" in run) return { ok: false, error: run.error };
   const cwd = spec.placeCwd ?? spec.cwd;
+  const known = new KnownSecrets();
   const events: AcpEvents = {
     // A request Drift answers itself is no reason to call the user: ask() says so for the others.
     onState: (s) => { if (s !== "attention") deps.signal(cardId, { type: s }); },
     onSession: (id, anew) => deps.signal(cardId, { type: "session-id", id, ...(anew ? { anew } : {}) }),
     onTool: (tool) => {
-      if (!answersItself(tool, "cli", cwd)) deps.step(spec.taskId, stepOf(tool));
+      if (!answersItself(tool, "cli", cwd)) deps.step(spec.taskId, stepOf(tool, known));
     },
-    onText: (text) => deps.step(spec.taskId, { kind: "ai", text: maskSecrets(text.trim()).slice(0, 6000) }),
+    onText: (text) => deps.step(spec.taskId, { kind: "ai", text: maskSecrets(known.hide(text.trim())).slice(0, 6000) }),
     onPlan: (list) => deps.plan(spec.taskId, list.map((e) => ({ text: maskSecrets(e.text).slice(0, 300), state: e.status === "completed" ? "done" : e.status === "in_progress" ? "doing" : "todo" }))),
     onPermission: async (p) => {
       // Nothing in it can be allowed (a reviewer that wants to write): no reason to ask the user.

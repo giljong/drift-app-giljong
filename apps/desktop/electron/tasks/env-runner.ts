@@ -75,7 +75,7 @@ export function cleanOutput(raw: string, secrets: Iterable<string> = []): string
   for (const v of secrets) s = s.split(v).join("[hidden]");
   return maskSecrets(s, true)
     .replace(/(\bauthorization["']?[ \t]*[=:][ \t]*)[^\n]+/gi, "$1[hidden]")
-    .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,200}:)[^\s/@]+@/gi, "$1[hidden]@")
+    .replace(/(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@]{0,200}:)(?!\d{2,5}[?#,;(])[^\s/@]+@/gi, "$1[hidden]@")
     .replace(KEY_RE, "$1[hidden]");
 }
 
