@@ -253,9 +253,9 @@ function upgraded(t: Task): Task {
     handoffs: t.handoffs ?? [],
     addenda: t.addenda ?? [],
     policy: normalizePolicy(t.policy),
-    qa: t.qa.map((r) => (r.fingerprint ? { ...r, fingerprint: hashOf(r.fingerprint) } : r)),
+    qa: (t.qa ?? []).map((r) => (r.fingerprint ? { ...r, fingerprint: hashOf(r.fingerprint) } : r)),
     ...(t.baseline && !t.baseline.at && t.startedAt ? { baseline: { ...t.baseline, at: t.startedAt } } : {}),
-    ...(t.reviewed && !t.reviewed.at && t.qa.at(-1) ? { reviewed: { ...t.reviewed, at: t.qa.at(-1)!.startedAt } } : {}),
+    ...(t.reviewed && !t.reviewed.at && t.qa?.at(-1) ? { reviewed: { ...t.reviewed, at: t.qa.at(-1)!.startedAt } } : {}),
     ...(t.spent || t.statusAt ? {} : spentOf(t)),
   };
 }
@@ -617,7 +617,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const history = [...tasks.values()]
       .filter((t) => t.id === t.rootId && projectOf(t) === project && (t.status === "done" || t.status === "failed"))
       .sort((a, b) => b.createdAt - a.createdAt)
-      .map((t) => ({ profileId: t.profileId, kind: t.kind ?? ("dev" as const), ok: t.status === "done" && t.qa.at(-1)?.verdict !== "fail" }));
+      .map((t) => ({ profileId: t.profileId, kind: t.kind ?? ("dev" as const), ok: t.status === "done" && t.qa?.at(-1)?.verdict !== "fail" }));
     const best = chooseProfile(
       settings.profiles.filter((p) => !want.agent || p.agent === want.agent),
       { ...need, role },
