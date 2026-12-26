@@ -514,6 +514,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   let starting = false;
+  /** The project a draft went along to while its task was being made. */
+  let along: string | null = null;
   async function start(takeOver = false): Promise<void> {
     const goal = goalEl.value.trim();
     if (!goal || starting) return;
@@ -525,6 +527,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const sent = paths(files);
     const isSent = (d: { text: string; files: Array<{ path: string }>; origin?: TaskOrigin }): boolean => d.text.trim() === goal && d.origin === asked && paths(d.files) === sent;
     starting = true;
+    along = null;
     startEl.disabled = true;
     const r = await api.create({ goal, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
     starting = false;
@@ -544,7 +547,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const left = goals.get(at);
       if (project !== at && left && isSent(left)) goals.delete(at);
       // Written before a project was chosen, it went along when one was.
-      if (project !== at && !at && now) {
+      const there = along === null ? undefined : goals.get(along);
+      if (there && isSent(there)) goals.delete(along!);
+      if (project !== at && project === along && now) {
         goalEl.value = "";
         files = [];
         origin = undefined;
@@ -1607,6 +1612,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (left && !project && !(left.origin && folder && folder !== "-" && folder !== dir) && !goals.has(dir)) {
       goals.set(dir, left);
       goals.delete(project);
+      if (starting) along = dir;
     }
     goalEl.value = goals.get(dir)?.text ?? "";
     files = goals.get(dir)?.files ?? [];

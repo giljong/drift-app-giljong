@@ -1258,19 +1258,13 @@ export function createTaskService(deps: Deps) {
     return r;
   }
 
-  /** The conversation of a Codex session that never told its id: by its brief, or by the words a plain chat began with. */
+  /** The conversation of a Codex session that never told its id: by its brief, or by the words it was given first. */
   function findSession(s: TaskSession, cwd: string, id: string): string {
-    const t = engine.get(id);
-    if (!t || t.id !== t.rootId) return findCodexSession(s, cwd, id);
-    const others = engine.list().filter((o) => o.id !== id);
-    /** The files it began with, not those that came with a later word. */
-    const folder = (o: Task): string | undefined => {
-      const first = o.attachments?.[0]?.path;
-      return first && !o.addenda.some((a) => a.text.includes(first)) ? path.dirname(first) : undefined;
-    };
-    const own = folder(t);
-    const rivals = others.filter((o) => o.id === o.rootId && o.cwd === cwd && o.goal === t.goal && !folder(o)).flatMap((o) => o.sessions.filter((x) => x.agent === "codex" && !x.sessionId && x.startedAt > s.startedAt - 60_000).map((x) => x.startedAt));
-    return findCodexSession(s, cwd, id, { goal: t.goal, ...(own ? { folder: own } : {}), taken: new Set(others.flatMap((o) => o.sessions.map((x) => x.sessionId))), rivals });
+    const others = engine.list().filter((o) => o.id !== id).flatMap((o) => o.sessions.map((x) => ({ x, cwd: o.cwd })));
+    return findCodexSession(s, cwd, id, {
+      taken: new Set(others.map((o) => o.x.sessionId)),
+      rivals: others.filter((o) => s.first && o.x.first === s.first && !o.x.sessionId && o.cwd === cwd && o.x.startedAt > s.startedAt - 60_000).map((o) => o.x.startedAt),
+    });
   }
 
   /** What the user calls a task and how it is done. */

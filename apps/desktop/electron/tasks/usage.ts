@@ -4,6 +4,7 @@
  * split by task, role, phase, model and account. CLIs without token records
  * (Gemini today) are listed as not collected instead of guessed.
  */
+import { markOfWords } from "./first-words";
 import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import os from "node:os";
@@ -135,29 +136,22 @@ function codexFilesOf(s: TaskSession): string[] {
 const HEAD_BYTES = 1024 * 1024;
 const CLOCK_SLACK_MS = 2000;
 
-/** A chat without a brief is known by its first words. */
-export type PlainChat = {
-  goal: string;
-  /** It began with files, whose copies lie here: no other chat names this folder. */
-  folder?: string;
-  /** Sessions that are known to be another chat's. */
+/** Other sessions this one could be taken for. */
+export type OtherSessions = {
+  /** Ids that are known to be another's. */
   taken: ReadonlySet<string>;
-  /** When other chats of this folder began with just the same words and never told their session either. */
-  rivals?: readonly number[];
+  /** When others in this folder began with just the same words and never told their id either. */
+  rivals: readonly number[];
 };
 
-/** What the user, or Drift for them, said first in a log. */
-function firstWords(head: string): string {
+/** The words a log begins with, before the first answer: the CLI's own notes to the model, and what it was given. */
+function* firstWords(head: string): Generator<string> {
   for (const line of head.split("\n")) {
-    if (!line.includes('"role":"user"')) continue;
+    if (!line.includes('"type":"message"')) continue;
     const m = rec(rec(JSON.parse(line)).payload);
-    for (const c of m.type === "message" && Array.isArray(m.content) ? m.content : []) {
-      const text = String(rec(c).text ?? "").trim();
-      // What the CLI itself tells the model comes before.
-      if (text && !/^(<[a-z_]+>|# AGENTS)/.test(text)) return text;
-    }
+    if (m.role === "assistant") return;
+    if (m.role === "user" && Array.isArray(m.content)) for (const c of m.content) yield String(rec(c).text ?? "");
   }
-  return "";
 }
 
 /**
@@ -165,19 +159,15 @@ function firstWords(head: string): string {
  * only tells Drift its id with its first Drift tool call; when the app or the
  * CLI ends before that, this is the only way back to the conversation.
  */
-export function findCodexSession(s: TaskSession, cwd: string, taskId: string, chat?: PlainChat): string {
+export function findCodexSession(s: TaskSession, cwd: string, taskId: string, others: OtherSessions = { taken: new Set(), rivals: [] }): string {
   if (s.agent !== "codex" || s.remote) return "";
   // How the briefs in shared/task-core.ts begin.
   const briefed = ["task", "subtask", "QA"].map((k) => `"text":"[Drift ${k} ${taskId}]`);
-  const goal = chat?.goal.trim() ?? "";
-  // Its files already tell which log is its own.
-  const rivals = chat?.folder ? [] : chat?.rivals ?? [];
+  const { taken, rivals } = others;
+  // A plain chat has no brief: it is known by the very words it was given.
   const isChat = (head: string): boolean => {
-    const text = firstWords(head);
-    // All of it is what the user said, and after that only what Drift adds.
-    if (!text.startsWith(goal) || !/^(?:$|\n\n## (?:Files the user attached|Notes from earlier work) )/.test(text.slice(goal.length))) return false;
-    const files = text.startsWith("\n\n## Files the user attached", goal.length);
-    return files ? Boolean(chat!.folder && text.includes(chat!.folder)) : !chat!.folder;
+    for (const text of firstWords(head)) if (markOfWords(text) === s.first) return true;
+    return false;
   };
   const chats: Array<{ id: string; at: number }> = [];
   const since = Math.min(s.startedAt, ...rivals) - CLOCK_SLACK_MS;
@@ -195,14 +185,14 @@ export function findCodexSession(s: TaskSession, cwd: string, taskId: string, ch
       const at = Date.parse(String(meta.timestamp ?? ""));
       if (!(at >= since) || typeof meta.id !== "string" || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
       if (at >= s.startedAt - CLOCK_SLACK_MS && briefed.some((x) => head.includes(x))) return meta.id;
-      if (goal && !chat!.taken.has(meta.id) && isChat(head)) chats.push({ id: meta.id, at });
+      if (s.first && !taken.has(meta.id) && isChat(head)) chats.push({ id: meta.id, at });
     } catch {
       /* not a log Drift can read */
     }
   }
   // The first conversation after its start is its own, unless it may just as well be that of another chat.
   const first = (start: number): { id: string; at: number } | undefined => chats.filter((c) => c.at >= start).sort((a, b) => a.at - b.at)[0];
-  const own = first(s.startedAt - (rivals.length ? 0 : CLOCK_SLACK_MS));
+  const own = first(s.startedAt) ?? (rivals.length ? undefined : first(s.startedAt - CLOCK_SLACK_MS));
   return !own || rivals.some((r) => (r >= s.startedAt ? r <= own.at : first(r)?.id === own.id)) ? "" : own.id;
 }
 

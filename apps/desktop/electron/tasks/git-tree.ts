@@ -390,14 +390,16 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
     // Renamed before the task: its older lines stand under the old name.
     const left = was?.head ? Object.keys(was.files).filter((f) => was.files[f] === "gone").slice(0, 50) : [];
     const older = async (f: string, text: string): Promise<string[]> => {
+      // Files may be made after one pattern: the one it has most of is what it was.
+      let best: string[] | undefined;
       const now = new Set(text.split(/\r?\n/).map((l) => l.trim()));
       for (const o of left) {
         if (path.extname(o) !== path.extname(f)) continue;
         const lines = ((await git(root, ["show", `${was!.head}:${o}`])) ?? "").slice(0, MAX_TEXT).split(/\r?\n/).filter((l) => l.trim());
         const gone = lines.filter((l) => !now.has(l.trim()));
-        if (lines.length && gone.length * 2 <= lines.length) return gone;
+        if (lines.length && gone.length * 2 <= lines.length && (!best || gone.length < best.length)) best = gone;
       }
-      return [];
+      return best ?? [];
     };
     return Promise.all(
       mine.map(async (f): Promise<FileChange> => {

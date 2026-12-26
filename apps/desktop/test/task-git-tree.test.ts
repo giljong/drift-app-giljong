@@ -115,7 +115,7 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     const before = await takeSnapshot(dir);
     put("users.ts", "// mine\nrun();\n");
     expect(await changeDetails(dir, before, ["users.ts"])).toEqual([{ path: "users.ts", text: "// mine\nrun();\n", gone: ["guard();"] }]);
-    // Under another name since: moved with git or without.
+    // Under another name since (the one it has most of, where files are alike): moved with git or without.
     git("checkout", "-q", "--", "users.ts");
     git("mv", "users.ts", "people.ts");
     const moved = await takeSnapshot(dir);

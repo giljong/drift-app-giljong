@@ -141,3 +141,15 @@ it("does not send a request twice when a project was chosen meanwhile", async ()
   expect(u.calls.at(-1)).toMatchObject({ goal: "next", files: [] });
   expect(u.calls.at(-1).origin).toBeUndefined();
 });
+
+it("keeps the same words written for another project", async () => {
+  const u = await setup();
+  u.newIn("/b");
+  u.write("run the tests");
+  u.newIn("");
+  u.ui.compose({ goal: "run the tests", cwd: "/a" });
+  u.send("run the tests");
+  u.newIn("/b");
+  await u.made();
+  expect(u.goal.value).toBe("run the tests");
+});

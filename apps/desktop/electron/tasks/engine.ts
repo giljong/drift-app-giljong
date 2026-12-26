@@ -7,6 +7,7 @@
  */
 import { grantsFor, isGranted, modeOf, modePolicy, type TaskMode } from "../../src/shared/task-mode";
 import { createHash } from "node:crypto";
+import { markOfWords } from "./first-words";
 import { existsSync, lstatSync, statSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -825,6 +826,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     openings.delete(t.id);
     prepareLaunch(t, profile, resume, prompt, cardId);
+    if (!resume && prompt) cur(t)!.first = markOfWords(prompt);
     launches.get(cardId)!.ids = t.outbox.filter((m) => m.open).map((m) => m.id);
     if (resume && prompt) launches.get(cardId)!.freshPrompt = anew();
     const token = launches.get(cardId)!.token;

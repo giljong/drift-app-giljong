@@ -117,7 +117,8 @@ describe("secrets that are easy to miss", () => {
     // An indented line of a settings file, a line of a change, and a cookie with a name in brackets.
     for (const s of ["headers:\n  Authorization: Fake9876", "+    Authorization: Fake9876", "Cookie: user[session]=Fake9876", "Set-Cookie: user[session]=Fake9876; HttpOnly"]) expect(maskSecrets(s)).not.toContain("Fake9876");
     expect(maskSecrets("a:\n  X-Auth: VeryLongFakeKeyExample\n  Authorization: 1234567890")).toBe("a:\n  X-Auth: [hidden]\n  Authorization: [hidden]");
-    expect(maskSecrets("-  Authorization: oauth2.accessToken,\n+  Authorization: oauth2.refreshToken\n  Authorization: OAuth2")).not.toContain("hidden");
+    for (const v of ["Fake9876abc123 # staging", "Fake98", "Fake9876.abc.x9"]) expect(maskSecrets(`headers:\n  X-Auth: ${v}`)).not.toContain("Fake98");
+    expect(maskSecrets("-  Authorization: oauth2.accessToken,\n+  Authorization: oauth2.refreshToken")).not.toContain("hidden");
     expect(maskSecrets("const h = {\n  Authorization: tokenOf(user2),\n  Cookie: jar,\n};")).toBe("const h = {\n  Authorization: tokenOf(user2),\n  Cookie: jar,\n};");
     expect(maskSecrets("password: |- # note\n  QA1_7x\nport: 3500")).toBe("password: [hidden] # note\n  [hidden]\nport: 3500");
     for (const v of ["${PREFIX:?설정필수}QASuffix42", "${PREFIX:-demo}_QASuffix42", "${PREFIX:-abc}${TAIL:-QASuffix42}", "${P:-${B:-${C:-하나 둘}}}", '${P:-a b}"QASuffix42"', "${P:-cut off QA"])

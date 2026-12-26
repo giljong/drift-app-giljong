@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { markOfWords } from "../electron/tasks/first-words";
 import { createUsageReader, findCodexSession, parseClaudeLines, parseCodexLines } from "../electron/tasks/usage";
 import type { Task } from "../src/shared/task-core";
 
@@ -84,33 +85,32 @@ describe("findCodexSession", () => {
     expect(findCodexSession({ ...s, agent: "claude" }, "/p", "T5")).toBe("");
     expect(findCodexSession({ ...s, remote: true }, "/p", "T5")).toBe("");
   });
-  it("finds a plain chat by the words it began with, and not the one of another chat with the same words", () => {
-    const goal = 'Choose a "color"\nplease';
-    log("chat-a", { text: `${goal}\n\n## Notes from earlier work in this project (x)\n- y` });
-    log("chat-longer", { text: `${goal}\n\nIn three words.` });
-    expect(findCodexSession(s, "/p", "T7", { goal, taken: new Set() })).toBe("chat-a");
-    expect(findCodexSession(s, "/p", "T8", { goal, taken: new Set(["chat-a"]) })).toBe("");
-    expect(findCodexSession(s, "/p", "T7", { goal: "Choose a size", taken: new Set() })).toBe("");
-  });
-  it("never takes the conversation of another chat that began alike", () => {
-    const goal = "Summarize this file";
+  it("finds a plain chat by the very words it was given, however it began", () => {
+    const find = (words: string, others?: Parameters<typeof findCodexSession>[3], more = {}) => findCodexSession({ ...s, first: markOfWords(words), ...more }, "/p", "T7", others);
     const none = new Set<string>();
-    const files = (dir: string) => `\n\n## Files the user attached (copies; read them, do not edit them)\n- x.txt: ${dir}/x.txt`;
+    const files = (dir: string) => `\n\n## Files the user attached\n- x.txt: ${dir}/x.txt`;
+    const goal = 'Choose a "color"\nplease';
+    log("chat-longer", { text: `${goal}\n\nIn three words.` });
     log("alpha", { text: goal + files("/att/a") });
+    expect(find(goal)).toBe("");
+    log("chat-a", { at: startedAt + 900, text: goal });
     log("beta", { at: startedAt + 900, text: goal + files("/att/b") });
-    expect(findCodexSession(s, "/p", "T7", { goal, folder: "/att/b", taken: none, rivals: [startedAt - 1500] })).toBe("beta");
-    expect(findCodexSession(s, "/p", "T7", { goal, taken: none })).toBe("");
-    // Told apart by its files, the earlier chat is no rival; and one with files never takes a log without them.
-    log("plain", { at: startedAt + 950, text: goal });
-    expect(findCodexSession(s, "/p", "T7", { goal, taken: none })).toBe("plain");
-    expect(findCodexSession(s, "/p", "T7", { goal, folder: "/att/c", taken: none })).toBe("");
-    log("longer", { text: "Name a color for the banner" });
-    expect(findCodexSession(s, "/p", "T7", { goal: "Name a color", taken: none })).toBe("");
-    // The same words without files: by who began when, and not at all where that does not tell.
+    expect(find(goal)).toBe("chat-a");
+    expect(find(goal + files("/att/b"))).toBe("beta");
+    expect(find(goal, { taken: new Set(["chat-a"]), rivals: [] })).toBe("");
+    // Taken over from another AI, and words that look like the CLI's own notes.
+    log("taken-over", { text: `${goal}\n\n---\n\n## You are taking over this task` });
+    expect(find(`${goal}\n\n---\n\n## You are taking over this task`)).toBe("taken-over");
+    log("markup", { text: "<div>more</div> as a button" });
+    expect(find("<div>more</div> as a button")).toBe("markup");
+    expect(findCodexSession(s, "/p", "T7")).toBe("");
+    // The same words twice: by who began when, and not at all where that does not tell.
     log("one", { at: startedAt - 1000, text: "Say hi" });
-    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt - 1500] })).toBe("");
+    expect(find("Say hi")).toBe("one");
+    expect(find("Say hi", { taken: none, rivals: [startedAt - 1500] })).toBe("");
     log("two", { at: startedAt + 700, text: "Say hi" });
-    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt - 1500] })).toBe("two");
-    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt + 100] })).toBe("");
+    expect(find("Say hi")).toBe("two");
+    expect(find("Say hi", { taken: none, rivals: [startedAt - 1500] })).toBe("two");
+    expect(find("Say hi", { taken: none, rivals: [startedAt + 100] })).toBe("");
   });
 });

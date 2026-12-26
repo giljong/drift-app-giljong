@@ -260,6 +260,8 @@ export type TaskSession = {
   /** Given up on (kept for usage): the next start opens a new conversation. */
   dead?: boolean;
   startedAt: number;
+  /** Mark of the words its conversation began with, to find that again when it never told its id. */
+  first?: string;
   endedAt?: number;
   /** API-price equivalent the CLI reported so far (Claude statusline). */
   costUsd?: number;

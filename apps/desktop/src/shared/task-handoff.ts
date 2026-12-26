@@ -267,8 +267,8 @@ export function headersIn(s: string, strict = false): Span[] {
     const value = s.slice(from, to);
     if (!value || HEADER_REFERENCE.test(value) || /^\$\{\w+(?::?\?[^}]*|[^\w:}?=+-][^}]*)?\}$/.test(value)) continue;
     if (/^(?:true|false|null|undefined|none)$/i.test(value)) continue;
-    // One long word that fills such a line; a program goes on after it, or names something of something.
-    const bare = setIn && /^(?=.*\d|.{12})[^\s.,;(){}[\]$<>]{8,}$/.test(value) && !s.slice(to, line).trim();
+    // Something with a number in it, or one long word that fills such a line: a program goes on after a name, or names something of something.
+    const bare = setIn && !/[(]|^[A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$]+)+$/.test(value) && (/\d/.test(value) || (/^[^\s.,;{}[\]$<>]{12,}$/.test(value) && /^\s*(?:#.*)?$/.test(s.slice(to, line))));
     // The name of something in a program, and no text.
     const given = /(?:\S|\\\s)$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
     if (!quote && !raw && !scheme && !given && !bare && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
