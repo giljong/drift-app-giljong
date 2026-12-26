@@ -135,17 +135,42 @@ function codexFilesOf(s: TaskSession): string[] {
 const HEAD_BYTES = 1024 * 1024;
 const CLOCK_SLACK_MS = 2000;
 
+/** A chat without a brief is known by its first words. */
+export type PlainChat = {
+  goal: string;
+  /** Where the copies of its files lie: no other chat names it. */
+  folder?: string;
+  /** Sessions that are known to be another chat's. */
+  taken: ReadonlySet<string>;
+  /** When other chats of this folder began with the same words and never told their session either. */
+  rivals?: readonly number[];
+};
+
 /**
  * The conversation a Codex session started, read from Codex's own logs. Codex
  * only tells Drift its id with its first Drift tool call; when the app or the
  * CLI ends before that, this is the only way back to the conversation.
  */
-export function findCodexSession(s: TaskSession, cwd: string, taskId: string, chat?: { goal: string; taken: ReadonlySet<string> }): string {
+export function findCodexSession(s: TaskSession, cwd: string, taskId: string, chat?: PlainChat): string {
   if (s.agent !== "codex" || s.remote) return "";
   // How the briefs in shared/task-core.ts begin.
   const briefed = ["task", "subtask", "QA"].map((k) => `"text":"[Drift ${k} ${taskId}]`);
   // A plain chat begins with the user's words; the same ones may begin another, which has its own session.
-  const said = chat?.goal ? `"text":${JSON.stringify(chat.goal.slice(0, 300)).slice(0, -1)}` : "";
+  // Only all of its words count: "Choose a color for…" is not "Choose a color".
+  const said = chat?.goal ? `"text":${JSON.stringify(chat.goal).slice(0, -1)}` : "";
+  const folder = chat?.folder ? JSON.stringify(chat.folder).slice(1, -1) : "";
+  const begins = (head: string): "no" | "maybe" | "sure" => {
+    for (let i = head.indexOf(said); i >= 0; i = head.indexOf(said, i + 1)) {
+      const rest = head.slice(i + said.length, i + said.length + 20_000);
+      if (!/^(?:"|\\n\\n)/.test(rest)) continue;
+      // Files came with these words: they are either this chat's or another's.
+      if (!rest.startsWith("\\n\\n## Files the user attached")) return "maybe";
+      return folder && rest.includes(folder) ? "sure" : "no";
+    }
+    return "no";
+  };
+  const chats: Array<{ id: string; at: number }> = [];
+  const since = Math.min(s.startedAt, ...(chat?.rivals ?? []));
   const buf = Buffer.alloc(HEAD_BYTES);
   for (const file of codexLogsNear(s)) {
     try {
@@ -158,13 +183,20 @@ export function findCodexSession(s: TaskSession, cwd: string, taskId: string, ch
       }
       const meta = rec(rec(JSON.parse(head.slice(0, head.indexOf("\n")))).payload);
       const at = Date.parse(String(meta.timestamp ?? ""));
-      if (!(at >= s.startedAt - CLOCK_SLACK_MS) || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
-      if (typeof meta.id === "string" && (briefed.some((x) => head.includes(x)) || (said && !chat!.taken.has(meta.id) && head.includes(said)))) return meta.id;
+      if (!(at >= since - CLOCK_SLACK_MS) || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
+      if (typeof meta.id !== "string") continue;
+      if (at >= s.startedAt - CLOCK_SLACK_MS && briefed.some((x) => head.includes(x))) return meta.id;
+      const mine = said && !chat!.taken.has(meta.id) ? begins(head) : "no";
+      if (mine === "sure" && at >= s.startedAt - CLOCK_SLACK_MS) return meta.id;
+      if (mine === "maybe") chats.push({ id: meta.id, at });
     } catch {
       /* not a log Drift can read */
     }
   }
-  return "";
+  // The first conversation after its start is its own, unless it may just as well be that of another chat.
+  const first = (start: number): { id: string; at: number } | undefined => chats.filter((c) => c.at >= start).sort((a, b) => a.at - b.at)[0];
+  const own = first(s.startedAt);
+  return !own || (chat?.rivals ?? []).some((r) => (r >= s.startedAt ? r <= own.at : first(r)?.id === own.id)) ? "" : own.id;
 }
 
 /** CLIs that keep a record of their tokens Drift can read. */

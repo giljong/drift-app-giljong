@@ -82,6 +82,8 @@ describe("work that is only looked at where it is risky", () => {
     expect(risk([{ path: "users.ts", text: "export const drop = () => db.users.delete();" }]).kinds).toEqual(["func"]);
     expect(risk([{ path: "users.ts", text: "export const a = 1;" }]).reason).toBe("lowRisk");
     expect(risk([{ path: "users.ts" }]).kinds).toEqual(["func"]);
+    // Taken out of a file the user had edited already.
+    expect(risk([{ path: "users.ts", text: "export const a = 1;", gone: ['if (user.role !== "admin") throw Error("denied");'] }]).risks).toContain("access");
   });
   it("sees a page that signs somebody in, also among documents", () => {
     const added = ['<form action="/login"><input type="password"></form>'];

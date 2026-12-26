@@ -521,6 +521,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     // The user may go on elsewhere while it is being made.
     const at = project;
     const asked = origin;
+    const sent = files.map((f) => f.path).join("\n");
     starting = true;
     startEl.disabled = true;
     const r = await api.create({ goal, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
@@ -535,8 +536,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       return;
     }
     if (asked?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(asked.entryId, cwd);
-    if (project !== at) {
-      goals.delete(at);
+    // Something else is being written by now, in another project or for one: that stays.
+    if (project !== at || goalEl.value.trim() !== goal || origin !== asked || files.map((f) => f.path).join("\n") !== sent) {
+      if (project !== at && goals.get(at)?.text.trim() === goal) goals.delete(at);
       leavePlace();
       renderComposer();
       return;
@@ -1590,7 +1592,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (sel && sayEl.value) drafts.set(sel, sayEl.value);
     const left = goals.get(project);
     // Written before the project was chosen: it goes along.
-    if (left && !project && !goals.get(dir)?.text) {
+    // What came from another project's request stays where it is.
+    if (left && !project && !(left.origin && folder && folder !== "-" && folder !== dir) && !goals.get(dir)?.text) {
       goals.set(dir, left);
       goals.delete(project);
     }

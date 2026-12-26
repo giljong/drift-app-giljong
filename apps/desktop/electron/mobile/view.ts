@@ -26,7 +26,7 @@ import {
 import type { TasksState, TaskView } from "../tasks/service";
 import type { TaskUsage } from "../tasks/usage";
 import type { TaskChanges } from "../tasks/git-tree";
-import { liveOf, oneLine, type ActivityLog, type Step } from "../../src/shared/activity";
+import { liveOf, oneLine, toolGroup, type ActivityLog, type Live, type Step } from "../../src/shared/activity";
 import { pageOf } from "../../src/shared/task-env";
 import { projectsOf } from "../../src/shared/task-waits";
 import { envFacts, placeLabel, type EnvFacts } from "../../src/renderer/tasks-env.js";
@@ -143,7 +143,10 @@ const placeless = (line: string): string => line
   .replace(/\b(?:ssh|sftp|git\+ssh):\/\/\S+/g, "…")
   .replace(/(^|[\s"'=(])[\w.-]+@[\w.-]+(?::[^\s"')]*)?/g, "$1…")
   .replace(/(^|[\s"'`=:(,;&|<>[{])(?:~|[A-Za-z]:)?[\\/](?:[^\s"'`\\/:;,|&)]+[\\/])+(?=([^\s"'`\\/;,|&)]*))/g, "$1…/");
-const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}) } : k);
+const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}), ...(k.out && toolGroup(k.tool) !== "edit" ? { out: placeless(k.out) } : {}) } : k);
+
+/** What an AI does right now, without folders, addresses and passwords. */
+const nearby = (l: Live, cwd: string): Live => ({ ...l, ...(l.what ? { what: maskSecrets(placeless(nearPath(l.what, cwd))) } : {}), ...(l.note ? { note: maskSecrets(placeless(l.note)) } : {}), ...(l.said ? { said: maskSecrets(l.said) } : {}) });
 
 /**
  * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
@@ -175,7 +178,7 @@ export function forPhone(s: TasksState): TasksState {
     ...s,
     tasks,
     hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
-    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l])),
+    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l && nearby(l, s.tasks.find((x) => x.id === id)?.cwd ?? "")])),
     decisions: s.decisions.map((d) => {
       const x = tasks.find((k) => k.id === d.taskId);
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
@@ -368,14 +371,17 @@ export function createView(raw: () => TasksState) {
       const x = s.tasks.find((k) => k.id === id);
       if (!x) return null;
       const log = { ...all, steps: all.steps.map((k) => stepForPhone(k.kind === "tool" && k.state !== "fail" ? { ...k, text: nearPath(k.text, x.cwd) } : k)) };
-      const l = liveOf(log.steps, log.plan);
-      const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
+      // Masked before it is cut and before its marks are taken out.
+      const steps = safe(log.steps);
+      const told = (k: TaskView): Task => ({ ...asTask(k), events: k.events.map((e) => ({ ...e, text: maskSecrets(e.text) })) });
+      const l = liveOf(steps, log.plan);
+      const items = flowOf(told(x), family(s, x.rootId).map(told), { steps }, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {
         chat: safe(talk(s, x, log)),
         items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
         plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
         note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
-        steps: log.steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(nearPath(k.text, x.cwd)).slice(0, 300)}` : k.text })),
+        steps: steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(nearPath(k.text, x.cwd)).slice(0, 300)}` : k.text })),
       };
     },
     changes: (c: TaskChanges | { error: string }): Record<string, unknown> =>

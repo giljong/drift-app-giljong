@@ -106,6 +106,17 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     expect(await changedFiles(dir, before, await takeSnapshot(dir))).toEqual(["a.txt"]);
   });
 
+  it("tells what is gone from a file that was edited before the task", async () => {
+    git("init", "-q");
+    put("users.ts", "guard();\nrun();\n");
+    git("add", "-A");
+    git("commit", "-qm", "init");
+    put("users.ts", "// mine\nguard();\nrun();\n");
+    const before = await takeSnapshot(dir);
+    put("users.ts", "// mine\nrun();\n");
+    expect(await changeDetails(dir, before, ["users.ts"])).toEqual([{ path: "users.ts", text: "// mine\nrun();\n", gone: ["guard();"] }]);
+  });
+
   it("works in a folder without git", async () => {
     put("a.txt", "one");
     put("node_modules/x.js", "skip");

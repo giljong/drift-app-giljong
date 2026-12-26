@@ -36,6 +36,12 @@ const round = (o: Partial<QaRound>): QaRound => ({
 const defect = (title: string) => ({ title, severity: "high" as const, steps: "", expected: "", actual: "" });
 
 describe("planRecheck", () => {
+  it("looks again at a page that signs in, also where the work is a document", () => {
+    const last = { kinds: ["func", "ui"], carried: [], results: { func: { verdict: "pass" }, ui: { verdict: "pass" } } } as any;
+    const page = (to: string) => `<form action="${to}"><input type="password"></form>`;
+    expect(planRecheck(last, [{ path: "login.html", added: [page("/auth/sign-in")], removed: [page("/login")] }], "risk", "document").kinds.sort()).toEqual(["func", "ui"]);
+    expect(planRecheck(last, [{ path: "guide.html", added: ["<p>b</p>"], removed: ["<p>a</p>"] }], "risk", "document").kinds).toEqual(["doc"]);
+  });
   it("repeats the failed kind and carries an untouched pass over", () => {
     const last = round({ results: { func: report({ verdict: "fail" }), ui: report({}) } });
     expect(planRecheck(last, [{ path: "src/a.py" }], "auto")).toEqual({ kinds: ["func"], carried: ["ui"] });

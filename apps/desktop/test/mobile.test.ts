@@ -583,6 +583,13 @@ describe("new work and project notes from a phone", () => {
     expect(d.actions.find((a) => a.id === "worktree")!.confirm).toBe("");
     const f = v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "npm test --host qa.internal", note: "Ask guest@qa.internal", at: 5, state: "fail", out: "1 failed at /Users/me" }], plan: [], source: "log" });
     expect(f!.items[0]).toMatchObject({ kind: "do", state: "fail", body: expect.stringContaining("computer") });
+    // Of what went well: no folders, addresses and passwords, in the line, the list and what a command printed.
+    s.live.T1 = { ...s.live.T1!, state: "ok", tool: "Bash", note: undefined, what: "git fetch dev@fake.example:/srv/mock/app", said: "" };
+    expect(v.rows(forPhone(s)).find((r) => r.id === "T1")!.live).toContain("git fetch");
+    s.tasks.find((k) => k.id === "T1")!.events.push({ at: 6, type: "asked", text: "T2: **password**: FakeValue123" });
+    const ok = JSON.stringify([v.rows(forPhone(s)).map(({ folder: _f, ...r }) => r), v.activity("T1", { steps: [{ kind: "tool", tool: "Bash", text: "pwd", at: 5, state: "ok", out: "/srv/mock/app\norigin dev@fake.example:/srv/mock/app" }], plan: [], source: "log" })]);
+    expect(ok).toContain("password");
+    expect(ok).not.toMatch(/srv|fake\.example|FakeValue123/);
     // Why it failed is read on the computer: the words of a call may name others.
     expect(JSON.stringify(f)).not.toMatch(/qa\.internal|Users/);
     expect(f!.steps).toEqual([{ kind: "tool", text: "[Bash] npm" }]);

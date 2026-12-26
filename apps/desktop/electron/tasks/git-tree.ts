@@ -383,16 +383,17 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
     };
     // Dirty before the task: git cannot tell its edits from the older ones.
     const clean = was?.head ? mine.filter((f) => !was.files[f]) : [];
-    const diff = clean.length
-      ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", was!.head, "--", ...clean])
+    const diff = was?.head && mine.length
+      ? await git(root, ["-c", "core.quotePath=false", "diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", was.head, "--", ...mine])
       : null;
     const parsed = diff === null ? null : parseDiffLines(diff);
     return Promise.all(
       mine.map(async (f): Promise<FileChange> => {
         const text = await textOf(f);
         const base: FileChange = { path: inside(repo, f), ...(text === undefined ? {} : { text }) };
-        if (!parsed || !clean.includes(f)) return base;
+        if (!parsed) return base;
         const d = parsed.get(f);
+        if (!clean.includes(f)) return d?.removed.length ? { ...base, gone: d.removed } : base;
         if (d) return d.binary ? base : { ...base, added: d.added, removed: d.removed };
         // Not in the diff: a new file git does not track yet.
         return text === undefined ? base : { ...base, added: text.split(/\r?\n/), removed: [] };

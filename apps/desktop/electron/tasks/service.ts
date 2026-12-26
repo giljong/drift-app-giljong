@@ -1261,8 +1261,10 @@ export function createTaskService(deps: Deps) {
   /** The conversation of a Codex session that never told its id: by its brief, or by the words a plain chat began with. */
   function findSession(s: TaskSession, cwd: string, id: string): string {
     const t = engine.get(id);
-    const taken = new Set(engine.list().flatMap((o) => (o.id === id ? [] : o.sessions.map((x) => x.sessionId))));
-    return findCodexSession(s, cwd, id, t && t.id === t.rootId ? { goal: t.goal, taken } : undefined);
+    if (!t || t.id !== t.rootId) return findCodexSession(s, cwd, id);
+    const others = engine.list().filter((o) => o.id !== id);
+    const rivals = others.flatMap((o) => (o.id === o.rootId && o.cwd === cwd && o.goal === t.goal ? o.sessions.filter((x) => x.agent === "codex" && !x.sessionId && x.startedAt > s.startedAt - 60_000).map((x) => x.startedAt) : []));
+    return findCodexSession(s, cwd, id, { goal: t.goal, ...(t.attachments?.[0] ? { folder: path.dirname(t.attachments[0].path) } : {}), taken: new Set(others.flatMap((o) => o.sessions.map((x) => x.sessionId))), rivals });
   }
 
   /** What the user calls a task and how it is done. */

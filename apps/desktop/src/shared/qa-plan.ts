@@ -17,6 +17,8 @@ export type FileChange = {
   /** Changed lines. Missing: unknown (binary, too big, no git, edited before the task). */
   added?: string[];
   removed?: string[];
+  /** Edited before the task, too: lines of the last commit that are no longer there, whoever took them out. */
+  gone?: string[];
   /** Content now, to tell what the file is for (first part of a big one). */
   text?: string;
 };
@@ -177,7 +179,7 @@ export function classify(c: FileChange): ClassifiedFile {
   if (TEST_RE.test(own)) return out("tests");
 
   // What changed is not known: then all of it may have.
-  const risks = risksOf(path, known ? lines : (c.text ?? "").split("\n"));
+  const risks = risksOf(path, known ? lines : [...(c.text ?? "").split("\n"), ...(c.gone ?? [])]);
   if (ASSET_RE.test(path)) return out("value", ["ui"]);
   if (STYLE.has(e)) return out("behaviour", ["ui"]);
   if (MARKUP.has(e)) {
@@ -225,12 +227,14 @@ export type QaInput = {
 const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
 const order = (kinds: QaKind[]): QaKind[] => (["func", "ui"] as const).filter((k) => kinds.includes(k));
 
+/** A page that signs somebody in is more than something to read; where only risks are looked at, it is one. */
+export const actingPage = (c: FileChange, policy: QaPolicy): boolean => policy === "risk" && MARKUP.has(ext(slash(c.path))) && classify(c).risks.length > 0;
+
 export function planQa(input: QaInput): QaPlan {
   const none = (reason: string): QaPlan => ({ kinds: [], reason, risks: [] });
   if (input.policy === "off") return none("off");
   if (input.work && input.work !== "dev") {
-    // A page that signs somebody in is more than something to read; where only risks are looked at, it is one.
-    const acts = (c: FileChange): boolean => input.policy === "risk" && MARKUP.has(ext(slash(c.path))) && classify(c).risks.length > 0;
+    const acts = (c: FileChange): boolean => actingPage(c, input.policy);
     const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(placeOf(c)) && !acts(c));
     const code = input.code || input.changes.some(acts) ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
     // An answer without a file is judged by its reader, unless they asked for a check.

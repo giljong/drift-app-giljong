@@ -91,4 +91,21 @@ describe("findCodexSession", () => {
     expect(findCodexSession(s, "/p", "T8", { goal, taken: new Set(["chat-a"]) })).toBe("");
     expect(findCodexSession(s, "/p", "T7", { goal: "Choose a size", taken: new Set() })).toBe("");
   });
+  it("never takes the conversation of another chat that began alike", () => {
+    const goal = "Summarize this file";
+    const none = new Set<string>();
+    const files = (dir: string) => `\n\n## Files the user attached (copies; read them, do not edit them)\n- x.txt: ${dir}/x.txt`;
+    log("alpha", { text: goal + files("/att/a") });
+    log("beta", { at: startedAt + 900, text: goal + files("/att/b") });
+    expect(findCodexSession(s, "/p", "T7", { goal, folder: "/att/b", taken: none, rivals: [startedAt - 1500] })).toBe("beta");
+    expect(findCodexSession(s, "/p", "T7", { goal, taken: none })).toBe("");
+    log("longer", { text: "Name a color for the banner" });
+    expect(findCodexSession(s, "/p", "T7", { goal: "Name a color", taken: none })).toBe("");
+    // The same words without files: by who began when, and not at all where that does not tell.
+    log("one", { at: startedAt - 1000, text: "Say hi" });
+    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt - 1500] })).toBe("");
+    log("two", { at: startedAt + 700, text: "Say hi" });
+    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt - 1500] })).toBe("two");
+    expect(findCodexSession(s, "/p", "T8", { goal: "Say hi", taken: none, rivals: [startedAt + 100] })).toBe("");
+  });
 });
