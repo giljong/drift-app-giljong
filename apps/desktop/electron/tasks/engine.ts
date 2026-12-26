@@ -11,7 +11,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolCallRef } from "./tool-call";
 import { needsChecks, planQa, type FileChange } from "../../src/shared/qa-plan";
-import { joined, repoOf, scopeOf, versionsOf, within, type Scoped } from "../../src/shared/task-scope";
+import { cutSomewhere, joined, repoOf, scopeOf, versionsOf, within, type Scoped } from "../../src/shared/task-scope";
 import { chooseProfile, mayAutoUse, type RouteNeed, type RouteReason } from "../../src/shared/routing";
 import {
   AUTO_PROFILE,
@@ -177,6 +177,8 @@ export type EngineDeps = {
   changeDetails: (cwd: string, from: TreeSnapshot, files: string[]) => Promise<FileChange[]>;
   /** Which of these files the project's tests mention. */
   testedFiles: (cwd: string, files: string[]) => Promise<string[]>;
+  /** Those git keeps track of. */
+  trackedOf?: (cwd: string, files: string[]) => Promise<string[]>;
   verify: (cwd: string) => Promise<LocalVerify>;
   /** The folder is a git repository's own root, so a task can get a worktree of it. */
   canSplit?: (dir: string) => Promise<boolean>;
@@ -239,7 +241,7 @@ const hashOf = (fingerprint: string): string => (/^[0-9a-f]{64}$/.test(fingerpri
 
 /** Time in each state, from a history that is still complete. */
 function spentOf(t: Task): Pick<Task, "spent" | "statusAt"> {
-  const marks = t.events.filter((e) => e.type.startsWith("status:"));
+  const marks = (t.events ?? []).filter((e) => e.type.startsWith("status:"));
   if (!marks.length || t.events[0]!.at > t.createdAt + 60_000) return {};
   const spent: NonNullable<Task["spent"]> = {};
   marks.forEach((m, i) => {
@@ -256,6 +258,11 @@ function upgraded(t: Task): Task {
     ...t,
     handoffs: t.handoffs ?? [],
     addenda: t.addenda ?? [],
+    events: t.events ?? [],
+    outbox: t.outbox ?? [],
+    questions: t.questions ?? [],
+    sessions: t.sessions ?? [],
+    proposals: t.proposals ?? [],
     policy: normalizePolicy(t.policy),
     qa: (t.qa ?? []).map((r) => (r.fingerprint ? { ...r, fingerprint: hashOf(r.fingerprint) } : r)),
     ...(t.baseline && !t.baseline.at && t.startedAt ? { baseline: { ...t.baseline, at: t.startedAt } } : {}),
@@ -273,6 +280,7 @@ export type CreateInput = {
   /** The project, when that is not the folder. `projectSet`: the user chose it. */
   project?: string;
   projectSet?: true;
+  main?: string;
   doneCriteria?: string[];
   profileId?: string;
   policy?: Partial<TaskPolicy>;
@@ -1621,7 +1629,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const loose = await unmeasured(root, snap, files);
       files = [...files, ...loose];
       changes = [...changes, ...loose.map((f) => ({ path: f }))];
-      blind = !files.length && Boolean(snap.cut || base.cut);
+      blind = !files.length && (cutSomewhere(snap) || cutSomewhere(base));
       code = snap.git || files.some((f) => repoOf(snap, f));
       if (stale()) return;
       // Free of tokens, so it runs whenever code changed — even with QA off.
@@ -1651,7 +1659,7 @@ export function createTaskEngine(deps: EngineDeps) {
         prev!.fingerprint === hashOf(fingerprintOf(snap)) ? [] : before ? (await mineOf(root, before, snap)).files : files;
       const since = before ? await deps.changeDetails(root.projectDir, before, roundFiles) : changes;
       if (stale()) return;
-      ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work));
+      ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work, work === "dev" || code));
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
       carried = carried.filter((k) => !kinds.includes(k));
     }
@@ -1699,13 +1707,17 @@ export function createTaskEngine(deps: EngineDeps) {
     if ((root.kind ?? "dev") !== "dev") return [];
     const top = (await deps.topOf?.(root.projectDir)) ?? root.projectDir;
     const known = new Set(files.map((f) => joined(top, f)));
-    const seen = [top, ...Object.keys(snap.repos ?? {}).map((r) => joined(top, r))];
+    /** Whether the place it lies in was not seen whole; null: it lies in none that was looked at. */
+    const unsure = (full: string): boolean | null => {
+      const repos = Object.entries(snap.repos ?? {}).filter(([r]) => within(joined(top, r), full)).sort(([a], [b]) => b.length - a.length);
+      return repos[0] ? Boolean(repos[0][1].cut) : within(top, full) ? Boolean(snap.cut) : null;
+    };
     const own = [...new Set([root, ...workChildren(root)].map((t) => deps.taskDir(t.id)))];
     const out = new Set<string>();
     for (const f of root.report?.changedFiles ?? []) {
       const full = joined(root.projectDir, f);
       if (known.has(full) || out.has(full) || own.some((d) => within(d, full)) || !existsSync(full)) continue;
-      if (seen.some((d) => within(d, full)) ? snap.cut : path.isAbsolute(f)) out.add(full);
+      if (unsure(full) ?? path.isAbsolute(f)) out.add(full);
     }
     return [...out].slice(0, 100);
   }
@@ -1870,9 +1882,13 @@ export function createTaskEngine(deps: EngineDeps) {
       const before = root.reviewed;
       // New untracked files are leftovers of running things; edits to files that
       // were part of the reviewed state are not.
+      // What the task has touched, and what git keeps track of, is no leftover.
+      const all = before ? (await mineOf(root, before, snap)).files : [];
+      const kept = new Set([...root.qa.flatMap((r) => r.files), ...(all.length ? ((await deps.trackedOf?.(root.projectDir, all)) ?? []) : [])]);
       const edited =
         before &&
-        (await mineOf(root, before, snap)).files.filter((f) => {
+        all.filter((f) => {
+          if (kept.has(f)) return true;
           const r = repoOf(snap, f);
           const [was, is] = r ? [before.repos?.[r], snap.repos![r]!] : [before, snap];
           const name = r ? f.slice(r.length + 1) : f;
@@ -2122,7 +2138,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (isQaRole(t.role)) return { error: "Reviewers do not write project notes." };
       const text = cleanText(a.text, 500);
       if (!text) return { error: "text is required" };
-      if (!deps.settings().memory || !deps.remember) return { text: "Project notes are turned off. Go on." };
+      if (!settingsFor(deps.settings(), projectOf(rootOf(t))).memory || !deps.remember) return { text: "Project notes are turned off. Go on." };
       const r = deps.remember(projectOf(rootOf(t)), a.kind, text, t.rootId);
       if ("error" in r) return r;
       log(t, "remembered", text);
@@ -2388,6 +2404,7 @@ export function createTaskEngine(deps: EngineDeps) {
         doneCriteria: input.doneCriteria ?? [],
         cwd: input.cwd,
         ...(input.project && input.project !== input.cwd ? { project: input.project, ...(input.projectSet ? { projectSet: true as const } : {}) } : {}),
+        ...(input.main !== undefined ? { main: input.main } : {}),
         policy,
         relatedIds: (input.relatedIds ?? []).filter((id) => tasks.has(id)),
         ...(input.worktree ? { workspace: "worktree" as const } : {}),
@@ -2423,6 +2440,9 @@ export function createTaskEngine(deps: EngineDeps) {
     t.addenda.push({ at: now(), text });
     if (t.addenda.length > 30) t.addenda.shift();
     delete t.autoFinish;
+    // The last result does not answer this: no review of it, and no yes to it, may end the task.
+    t.report = undefined;
+    if (t.status === "waiting" && t.waitingFor === "decision") move(t, "running");
     if (t.status === "cancelled") move(t, "running");
     if (t.status === "checking" && t.role === "lead") {
       // The result is changing under the reviewers: stop paying for this round.
@@ -2651,7 +2671,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!root || root.role !== "lead") return { error: "not_found" };
     if (!root.report) return { error: "no_report" };
     if (tidying.has(id)) return { error: "tidying" };
-    if (root.status !== "waiting" && root.status !== "done") return { error: "busy" };
+    // Waiting for an answer or a permission, it is at work on something else than what it reported.
+    if (root.status !== "done" && !(root.status === "waiting" && root.waitingFor === "decision")) return { error: "busy" };
     for (const k of QA_KINDS) {
       const q = qaTask(root, k);
       // A reviewer that broke down starts over; one that finished keeps its context.
@@ -2684,6 +2705,11 @@ export function createTaskEngine(deps: EngineDeps) {
     settled(t);
     if (t.role === "lead") settledRoot(t);
     return { ok: true };
+  }
+
+  function setMain(id: string, main: string): void {
+    const root = get(id);
+    if (root) root.main = main;
   }
 
   /** Counted to another project from now on. It goes on where it is: folder, branch and sessions stay. */
@@ -2775,6 +2801,7 @@ export function createTaskEngine(deps: EngineDeps) {
       cwd: root.projectDir,
       project: projectOf(root),
       ...(root.projectSet ? { projectSet: true as const } : {}),
+      ...(root.main !== undefined ? { main: root.main } : {}),
       policy: root.policy,
       relatedIds: [root.id],
     });
@@ -2908,6 +2935,7 @@ export function createTaskEngine(deps: EngineDeps) {
     dropApprovals,
     archive,
     setProject,
+    setMain,
     tidy,
     isTidying: (rootId: string): boolean => tidying.has(rootId),
     setEnv,

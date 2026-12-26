@@ -2116,3 +2116,69 @@ describe("a line the user has begun in the terminal", () => {
     expect(h.w.sent.map((m) => m.text)).toEqual(["[User] go on"]);
   });
 });
+
+describe("a result and what was asked after it", () => {
+  const waiting = async () => {
+    const h = world({ settings: { policy: { qa: "always", autoFix: false } } });
+    const id = await h.start();
+    h.w.tree.files = { "a.ts": "2" };
+    await h.work(id);
+    await h.report(id);
+    await h.settle();
+    const q = [...h.w.opened].at(-1)!.taskId;
+    await h.work(q);
+    return { h, id, q };
+  };
+  it("a new instruction makes the last report no answer: neither a review nor a yes may end the task with it", async () => {
+    const { h, id, q } = await waiting();
+    await h.failQa(q);
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "decision" });
+    h.e.instruct(id, "one more thing");
+    await h.settle();
+    expect(h.t(id).report).toBeUndefined();
+    expect(h.e.recheck(id)).toEqual({ error: "no_report" });
+    expect(h.e.accept(id)).toHaveProperty("error");
+    await h.work(id);
+    await h.call(id, "task_ask", { to: "user", text: "어느 쪽으로 할까요?" });
+    expect(h.e.recheck(id)).toHaveProperty("error");
+    expect(h.e.accept(id)).toHaveProperty("error");
+    expect(h.t(id).status).toBe("waiting");
+  });
+  it("a file git keeps track of, edited while it is reviewed, holds the pass back; a leftover does not", async () => {
+    for (const [f, status] of [["b.ts", "waiting"], ["run.log", "done"]] as const) {
+      const h = world({ settings: { policy: { qa: "always" } }, deps: { trackedOf: async (_c, files) => files.filter((x) => x === "b.ts") } });
+      const id = await h.start();
+      h.w.tree.files = { "a.ts": "2" };
+      await h.work(id);
+      await h.report(id);
+      await h.settle();
+      h.w.tree.files = { "a.ts": "2", [f]: "x" };
+      const q = [...h.w.opened].at(-1)!.taskId;
+      await h.work(q);
+      await h.pass(q);
+      await h.settle();
+      expect([f, h.t(id).status]).toEqual([f, status]);
+    }
+  });
+});
+
+describe("what a project sets for itself", () => {
+  it("notes are not kept where the project has turned them off", async () => {
+    const kept: string[] = [];
+    const h = world({ settings: { memory: true, projects: { "/p": { memory: false } } }, deps: { remember: (_d, _k, text) => { kept.push(text); return { ok: true } as never; } } });
+    const id = await h.start();
+    await h.work(id);
+    expect(JSON.stringify(await h.call(id, "memory_save", { kind: "rule", text: "x" }))).toContain("turned off");
+    expect(kept).toEqual([]);
+  });
+});
+
+it("loads a task whose history is missing", async () => {
+  const h = world();
+  const id = await h.start();
+  await h.work(id);
+  await h.report(id);
+  const state = structuredClone(h.w.saved);
+  for (const x of state.tasks as Array<Partial<Task>>) { delete x.events; delete x.spent; delete x.statusAt; }
+  expect(world({ state }).e.get(id)).toMatchObject({ id, events: expect.any(Array) });
+});

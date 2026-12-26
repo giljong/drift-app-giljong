@@ -52,9 +52,11 @@ export function scopeOf(all: string[], s: Scope): Scoped {
       // A bare name says too little: every repository has a README.
       return f === rel || (rel.includes("/") && (f.endsWith(`/${rel}`) || f.includes(`/${rel}/`) || f.startsWith(`${rel}/`)));
     });
+  /** With its whole path: where the same file also lies in somebody else's folder, its end alone is not enough. */
+  const saysWhere = (f: string): boolean => names.some((n) => within(joined(s.dir, n), at(f)) || within(joined(s.top, n), at(f)));
   const groups = new Map<string, string[]>();
   for (const f of all) {
-    if (theirs.some((d) => within(d, at(f))) && !says(f)) continue;
+    if (theirs.some((d) => within(d, at(f))) && !saysWhere(f)) continue;
     const r = repoOf(s.now, f);
     groups.set(r, [...(groups.get(r) ?? []), f]);
   }
@@ -63,13 +65,16 @@ export function scopeOf(all: string[], s: Scope): Scoped {
   // except where it names some repositories of many: then the rest is most likely somebody else's.
   const keep = (r: string): boolean => {
     if (spoken.has(r)) return true;
-    if (r.startsWith("..") || (s.now.git && r)) return s.before.repos !== undefined && !(r in s.before.repos);
+    if (r.startsWith("..") || (s.now.git && r && (s.now.repos?.[r]?.linked || !s.now.inner))) return s.before.repos !== undefined && !(r in s.before.repos);
     return s.now.git || !spoken.size;
   };
   const files = [...groups].flatMap(([r, fs]) => (keep(r) ? fs : [])).sort();
   // The other worktrees of a repository change all the time; they matter when nothing else did.
   return { files, left: [...groups.keys()].filter((r) => !keep(r) && (!files.length || !r.startsWith(".."))).sort() };
 }
+
+/** Whether something may have changed there without being seen: in the folder, or a repository in it. */
+export const cutSomewhere = (s: TreeSnapshot): boolean => Boolean(s.cut) || Object.entries(s.repos ?? {}).some(([r, x]) => x.cut && !x.linked && !r.startsWith(".."));
 
 /** The version a review was made of, in words git knows. */
 export type Version = { repo: string; branch: string; head: string; dirty: number };

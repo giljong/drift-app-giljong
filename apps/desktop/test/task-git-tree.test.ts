@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { gitOut } from "../electron/git-worker";
-import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, parseDiffLines, takeSnapshot, testedFiles } from "../electron/tasks/git-tree";
+import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, parseDiffLines, takeSnapshot, testedFiles, trackedOf } from "../electron/tasks/git-tree";
 
 const dirs: string[] = [];
 let dir = "";
@@ -295,5 +295,50 @@ describe("work that was committed, or done in another folder", { timeout: 30_000
     execFileSync("git", ["-C", path.join(dir, "app"), "-c", "user.name=t", "-c", "user.email=t@e.x", "commit", "-qam", "two"], { env: { ...process.env, ...when } });
     const old = { git: false, head: "", files: { "app/a.ts": "2:1", "app/b.ts": "2:1" }, at: at + 1000 };
     expect(await changedFiles(dir, old, await takeSnapshot(dir))).toEqual(["app/a.ts"]);
+  });
+});
+
+describe("changes that are easy to miss", { timeout: 30_000 }, () => {
+  it("sees a commit in a repository within the repository, also in an ignored folder", async () => {
+    git("init", "-q");
+    put(".gitignore", "vendor/\n");
+    put("a.ts", "1");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    const inner = ["안", "vendor/lib"];
+    for (const d of inner) {
+      put(`${d}/main.ts`, "1");
+      git("-C", d, "init", "-q");
+      git("-C", d, "add", "-A");
+      git("-C", d, "commit", "-qm", "1");
+    }
+    const from = await takeSnapshot(dir);
+    expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual([]);
+    for (const d of inner) {
+      put(`${d}/main.ts`, "2");
+      git("-C", d, "commit", "-qam", "2");
+    }
+    const files = ["vendor/lib/main.ts", "안/main.ts"];
+    expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual(files);
+    // One that an earlier version had not looked for is compared by its own history: nothing older is counted.
+    const { inner: _i, ...old } = { ...from, repos: {}, at: Date.now() + 10_000 };
+    expect(await changedFiles(dir, old, await takeSnapshot(dir))).toEqual([]);
+  });
+  it("code that was renamed to a document is gone as code", async () => {
+    git("init", "-q");
+    put("main.ts", "a\nb\nc\n");
+    git("add", "-A");
+    git("commit", "-qm", "1");
+    const from = await takeSnapshot(dir);
+    git("mv", "main.ts", "메모.md");
+    git("commit", "-qm", "2");
+    expect(await changedFiles(dir, from, await takeSnapshot(dir))).toEqual(["main.ts", "메모.md"]);
+  });
+  it("knows which files git keeps track of", async () => {
+    git("init", "-q");
+    put("a.ts", "1");
+    git("add", "-A");
+    put("run.log", "1");
+    expect(await trackedOf(dir, ["a.ts", "run.log"])).toEqual(["a.ts"]);
   });
 });

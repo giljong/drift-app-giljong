@@ -41,6 +41,11 @@ describe("planRecheck", () => {
     expect(planRecheck(last, [{ path: "src/a.py" }], "auto")).toEqual({ kinds: ["func"], carried: ["ui"] });
     expect(planRecheck(last, [{ path: "src/a.css" }], "auto").kinds.sort()).toEqual(["func", "ui"]);
   });
+  it("looks again at code that changed on the way of other work", () => {
+    const last = round({ kinds: ["func", "doc"], results: { func: report({}), doc: report({}) } });
+    expect(planRecheck(last, [{ path: "main.ts" }], "auto", "plan", true)).toEqual({ kinds: ["func"], carried: ["doc"] });
+    expect(planRecheck(last, [{ path: "글.md" }], "auto", "plan", true).kinds).toEqual(["doc"]);
+  });
 });
 
 describe("QA verdicts", () => {

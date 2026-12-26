@@ -111,6 +111,32 @@ async function linkedTo(root: string): Promise<string[]> {
   return dirs.slice(0, MAX_REPOS);
 }
 
+/** Repositories within a repository that are none of its worktrees: submodules, and those git leaves out or shows as one folder. */
+async function innerOf(root: string): Promise<string[]> {
+  const isRepo = async (d: string): Promise<boolean> => (await lstat(path.join(root, d, ".git")).catch(() => null)) !== null;
+  const [status, ignored, modules] = await Promise.all([
+    git(root, ["ls-files", "-z", "--others", "--exclude-standard", "--directory", "--no-empty-directory"]),
+    git(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"]),
+    (await lstat(path.join(root, ".gitmodules")).catch(() => null)) ? git(root, ["config", "-z", "-f", ".gitmodules", "--get-regexp", "\\.path$"]) : null,
+  ]);
+  const found = new Set<string>();
+  const sure = (modules ?? "").split("\0").map((l) => l.slice(l.indexOf("\n") + 1)).filter(Boolean);
+  const dirs = [...(status ?? "").split("\0"), ...(ignored ?? "").split("\0")].filter((d) => d.endsWith("/")).map((d) => d.slice(0, -1));
+  for (const d of sure) if (await isRepo(d)) found.add(d);
+  // Only where git itself stops looking, and a little below that: the rest of the tree has none.
+  let level = dirs.filter((d) => !SKIP_DIRS.has(path.posix.basename(d))).slice(0, 400);
+  for (let depth = 0; depth < 3 && level.length && found.size < MAX_REPOS; depth++) {
+    const next: string[] = [];
+    for (const d of level) {
+      if (await isRepo(d)) { found.add(d); continue; }
+      const entries = await readdir(path.join(root, d), { withFileTypes: true }).catch(() => []);
+      if (next.length < 400) for (const e of entries) if (e.isDirectory() && !SKIP_DIRS.has(e.name)) next.push(`${d}/${e.name}`);
+    }
+    level = next;
+  }
+  return [...found].slice(0, MAX_REPOS);
+}
+
 async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Promise<R[]> {
   const out: R[] = new Array(list.length);
   let next = 0;
@@ -127,10 +153,12 @@ async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Prom
 export async function takeSnapshot(cwd: string, alone = false): Promise<TreeSnapshot> {
   const at = Date.now();
   const root = await gitRootOf(cwd);
-  const found: Walked = root ? { files: {}, repos: alone ? [] : await linkedTo(root), cut: false } : await walk(cwd);
+  const linked = root ? await linkedTo(root) : [];
+  const inner = root ? (await innerOf(root)).filter((r) => !linked.includes(r)) : [];
+  const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner], cut: false } : await walk(cwd);
   const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
-  const states = await eachOf(found.repos, async (r) => [r, await snapshotOf(path.join(root ?? cwd, r))] as const);
-  return { ...own, at, repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
+  const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : {}) }] as const);
+  return { ...own, at, ...(root ? { inner: true as const } : {}), repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
 }
 
 /** One repository, without what lies in or next to it. */
@@ -142,7 +170,8 @@ async function snapshotOf(root: string): Promise<TreeSnapshot> {
   ]);
   const names = new Set<string>();
   for (const r of parsePorcelain(status ?? "")) {
-    names.add(r.path);
+    // A folder is a repository of its own, which is looked at as one.
+    if (!r.path.endsWith("/")) names.add(r.path);
     if (r.oldPath) names.add(r.oldPath);
   }
   const list = [...names].sort().slice(0, MAX_FILES);
@@ -190,6 +219,8 @@ async function baseAt(root: string, at: number): Promise<Base> {
 async function baseOf(top: string, repo: string, from: TreeSnapshot): Promise<Base> {
   const root = path.join(top, repo);
   const was = repo ? from.repos?.[repo] : from;
+  // Earlier versions did not look for a repository within a repository: that it is missing says nothing.
+  if (!was && repo && from.git && !from.inner && !repo.startsWith("..") && !(await linkedTo(top)).includes(repo)) return baseAt(root, from.at ?? 0);
   if (was?.git && was.head && (await hasCommit(root, was.head))) return was;
   // Its first commit came later. What lay there before is known by content.
   if (was?.git && !was.head) return { ...was, head: EMPTY_TREE };
@@ -209,7 +240,7 @@ async function baseOf(top: string, repo: string, from: TreeSnapshot): Promise<Ba
 
 /** One repository: what differs from `from`, commits included. */
 async function changedIn(root: string, from: Base, to: TreeSnapshot): Promise<string[]> {
-  const out = new Set(changedBetween(from, to));
+  const out = new Set(changedBetween(from, to).filter((f) => !f.endsWith("/")));
   if (from.guess)
     for (const f of [...out]) {
       if (from.files[f]) continue;
@@ -218,7 +249,7 @@ async function changedIn(root: string, from: Base, to: TreeSnapshot): Promise<st
       if (st && st.mtimeMs < (from.at ?? 0)) out.delete(f);
     }
   if (from.head !== to.head && from.head && to.head) {
-    const names = await git(root, ["diff", "--name-only", "-z", from.head, to.head]);
+    const names = await git(root, ["diff", "--name-only", "--no-renames", "-z", from.head, to.head]);
     for (const f of (names ?? "").split("\0")) if (f) out.add(f);
     // Dirty before, committed unchanged since: the task did not touch it.
     for (const f of Object.keys(from.files)) {
@@ -365,6 +396,15 @@ export async function changeDetails(cwd: string, from: TreeSnapshot, files: stri
   });
   const at = new Map(files.map((f, i) => [f, i]));
   return found.sort((x, y) => (at.get(x.path) ?? 0) - (at.get(y.path) ?? 0));
+}
+
+/** Which of these files git keeps track of: a new one that it does not may be left over from running something. */
+export async function trackedOf(cwd: string, files: string[]): Promise<string[]> {
+  return perRepo(cwd, { git: true, head: "", files: {} }, files, async (root, was, mine, repo) => {
+    if (!was) return [];
+    const list = new Set(((await git(root, ["ls-files", "-z", "--", ...mine.slice(0, 1000).map((f) => `:(literal)${f}`)])) ?? "").split("\0"));
+    return mine.filter((f) => list.has(f)).map((f) => inside(repo, f));
+  });
 }
 
 /** Which of these files the project's tests mention by name. */

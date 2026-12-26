@@ -451,6 +451,8 @@ export type Task = {
    */
   project?: string;
   projectSet?: true;
+  /** Root only: the main folder of the repository its folder was a worktree of when it was made. The same path may hold another one later. */
+  main?: string;
   /** The web page this task works on (shared/preview.ts); set by the user. */
   preview?: string;
   /** Put there by the task's own server; false: the user chose it. */
@@ -537,6 +539,10 @@ export type TreeSnapshot = {
   repos?: Record<string, TreeSnapshot>;
   /** Not everything could be read or listed: "no difference" says less then. */
   cut?: true;
+  /** Another worktree of the repository above, not one of its own. */
+  linked?: true;
+  /** Repositories within a repository were looked for, too; earlier versions did not. */
+  inner?: true;
 };
 
 // ── status ──────────────────────────────────────────────────────────────
@@ -789,12 +795,14 @@ export function planRecheck(
   /** Files changed since that round. */
   changedSince: FileChange[],
   policy: QaPolicy,
-  work: WorkKind = "dev"
+  work: WorkKind = "dev",
+  /** Code that changed on the way of other work is checked as code, as in the first round. */
+  code = work === "dev"
 ): { kinds: QaKind[]; carried: QaKind[] } {
   const covered = [...new Set([...last.kinds, ...last.carried])];
   const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
   const files = changedSince.map(classify);
-  const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => isDocumentFile(f.path)) : work === "dev" && files.some((f) => f.kinds.includes(k))));
+  const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => isDocumentFile(f.path)) : code && files.some((f) => f.kinds.includes(k) && (work === "dev" || !isDocumentFile(f.path)))));
   const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));
   for (const k of touched) if (!kinds.includes(k) && !covered.includes(k)) kinds.push(k);
   return { kinds, carried: covered.filter((k) => !kinds.includes(k)) };
@@ -1490,7 +1498,8 @@ export function shareText(root: Task): string {
 
 function resultText(root: Task): string {
   const r = root.report;
-  const last = root.qa.at(-1);
+  // A review of what was there before the last request says nothing about this result.
+  const last = root.qa.filter((q) => q.startedAt >= (root.addenda.at(-1)?.at ?? 0)).at(-1);
   if (!r) return progressText(root);
   const lines = [`# ${root.title}`, "", r?.summary ?? ""];
   if (r?.changedFiles.length) lines.push("", "## 변경 파일", ...r.changedFiles.map((f) => `- ${f}`));
