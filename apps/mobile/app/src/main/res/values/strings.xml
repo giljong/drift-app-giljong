@@ -260,4 +260,12 @@
     <string name="page_work">Tasks</string>
     <string name="page_sessions">Sessions</string>
     <string name="page_results">Results</string>
+    <string name="copy">Copy</string>
+    <string name="copied">Copied</string>
+    <string name="copy_report">Copy whole report</string>
+    <string name="rename">Rename</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_info">Details</string>
+    <string name="save">Save</string>
+    <string name="tab_together">Teamwork</string>
 </resources>

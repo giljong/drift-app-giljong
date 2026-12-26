@@ -84,6 +84,8 @@ data class TaskDetail(
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),
     val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
+    /** How it is worked on, and what can be chosen instead. */
+    val mode: String = "", val modes: List<Choice> = emptyList(),
     val wait: Wait? = null, val live: String = "", val plan: String = "", val crew: List<Blocker> = emptyList(),
 )
 
@@ -95,9 +97,18 @@ data class FlowItem(
     val md: Boolean = false, val diff: Boolean = false, val state: String = "", val ms: Long = 0,
 )
 @Serializable data class PlanItem(val text: String = "", val state: String = "todo")
+/** One piece of the conversation, oldest first; `copy`: what a copy of it holds, when that is more than `text`. */
+@Serializable
+data class ChatItem(
+    val key: String = "", val at: Long = 0, val k: String = "ai", val title: String = "", val text: String = "", val tone: String = "", val copy: String = "",
+    val rows: List<ChatStep> = emptyList(),
+)
+@Serializable data class ChatStep(val title: String = "", val state: String = "")
 @Serializable
 data class Flow(
     val items: List<FlowItem> = emptyList(), val plan: List<PlanItem> = emptyList(), val now: String = "", val at: Long = 0, val note: String = "",
+    /** Null from an older computer. */
+    val chat: List<ChatItem>? = null,
     /** All an older computer sends, oldest first. */
     val steps: List<Step> = emptyList(),
 ) {

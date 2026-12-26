@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +26,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
@@ -34,12 +36,16 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,6 +72,8 @@ import app.drift.workspace.R
 import app.drift.workspace.link.ActionView
 import app.drift.workspace.link.Block
 import app.drift.workspace.link.Changes
+import app.drift.workspace.link.ChatItem
+import app.drift.workspace.link.Section
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.Diff
 import app.drift.workspace.link.Flow
@@ -83,7 +91,7 @@ private fun minutes(ms: Long): String = (ms / 60_000).let { if (it >= 60) "${it 
 /** Ways to start a task that waits; they stand with the reason it waits. */
 private val STARTS = setOf("start", "worktree", "over", "first")
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val c = LocalContext.current
@@ -122,60 +130,102 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     }
     fun act(a: ActionView) = if (a.id == "pause") run("pause") else run("act", "action" to JsonPrimitive(a.id))
 
+    val team = d.sections.filter { it.id in TEAM }
+    val tabs = listOfNotNull("chat", if (team.isNotEmpty()) "team" else null, "info")
+    var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
+    val tab = chosen.takeIf { it in tabs } ?: "chat"
+    var naming by remember { mutableStateOf(false) }
+    // Read again with everything an AI of it does: the row's `pulse` moves then. Nothing is asked for in between.
+    var flow by remember(p.pc.id, id) { mutableStateOf<Flow?>(null) }
+    LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries) {
+        if (tab != "chat" || p.state.conn != Conn.Online) return@LaunchedEffect
+        if (flow != null) delay(600)
+        try { flow = p.link.log(id) } catch (_: java.io.IOException) { }
+    }
+    val now: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Each AI at work by itself, and its own record behind it.
+            if (d.crew.isNotEmpty()) Panel {
+                Hint(stringResource(R.string.now))
+                for (b in d.crew) Row(Modifier.fillMaxWidth().clickable { open("log/${p.pc.id}/${b.id}") }.heightIn(min = 48.dp).padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (b.sub.isNotEmpty()) Text(b.sub, color = toneColor("work"), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.conversation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            else if (d.live.isNotEmpty() || d.plan.isNotEmpty()) Surface({ open("log/${p.pc.id}/$id") }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.padding(12.dp), Arrangement.spacedBy(3.dp)) {
+                    Hint(listOf(stringResource(R.string.now), d.plan).filter { it.isNotEmpty() }.joinToString(" · "))
+                    if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            d.wait?.let { w ->
+                Panel {
+                    Text(w.line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    for (b in w.by) Row(Modifier.fillMaxWidth().clickable { open("task/${p.pc.id}/${b.id}") }.heightIn(min = 44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) { Text(b.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Hint(b.sub) }
+                        PillView(b.pill)
+                    }
+                    for (a in d.actions.filter { it.id in STARTS }) Column {
+                        val may = !busy && full
+                        val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
+                        if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else FilledTonalButton(go, enabled = may) { Text(a.label) }
+                        if (a.hint.isNotEmpty()) Hint(a.hint)
+                    }
+                    if (w.hint.isNotEmpty()) Hint(w.hint)
+                }
+            }
+            if (d.need.isNotEmpty()) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (a in d.actions.filter { d.wait == null || it.id !in STARTS }) {
+                    val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
+                    val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
+                    if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
+                }
+                if (d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
+            }
+        }
+    }
+    val sections: @Composable (Section) -> Unit = { s ->
+        Panel {
+            Fold(s.title, s.open, "$id-${s.id}") {
+                Blocks(s.blocks, p.link, scope, { open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            item("head") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StaleNote(p)
-                    d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
-                    Text(d.title, style = MaterialTheme.typography.titleLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        PillView(d.status)
-                        val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
-                        Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "))
-                    }
-                    // Each AI at work by itself, and its own record behind it.
-                    if (d.crew.isNotEmpty()) Panel {
-                        Hint(stringResource(R.string.now))
-                        for (b in d.crew) Row(Modifier.fillMaxWidth().clickable { open("log/${p.pc.id}/${b.id}") }.heightIn(min = 48.dp).padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (b.sub.isNotEmpty()) Text(b.sub, color = toneColor("work"), style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                            }
-                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.conversation), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    else if (d.live.isNotEmpty() || d.plan.isNotEmpty()) Surface({ open("log/${p.pc.id}/$id") }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
-                        Column(Modifier.padding(12.dp), Arrangement.spacedBy(3.dp)) {
-                            Hint(listOf(stringResource(R.string.now), d.plan).filter { it.isNotEmpty() }.joinToString(" · "))
-                            if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium, maxLines = 4, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                    d.wait?.let { w ->
-                        Panel {
-                            Text(w.line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                            for (b in w.by) Row(Modifier.fillMaxWidth().clickable { open("task/${p.pc.id}/${b.id}") }.heightIn(min = 44.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) { Text(b.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis); Hint(b.sub) }
-                                PillView(b.pill)
-                            }
-                            for (a in d.actions.filter { it.id in STARTS }) Column {
-                                val may = !busy && full
-                                val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
-                                if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else FilledTonalButton(go, enabled = may) { Text(a.label) }
-                                if (a.hint.isNotEmpty()) Hint(a.hint)
-                            }
-                            if (w.hint.isNotEmpty()) Hint(w.hint)
-                        }
-                    }
-                    if (d.need.isNotEmpty()) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (a in d.actions.filter { d.wait == null || it.id !in STARTS }) {
-                            val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
-                            val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
-                            if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
-                        }
-                        if (d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
-                    }
+        Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(4.dp)) {
+            StaleNote(p)
+            d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(d.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename)) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PillView(d.status)
+                val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
+                Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "), lines = 1)
+            }
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                tabs.forEachIndexed { i, k -> SegmentedButton(tab == k, { chosen = k }, SegmentedButtonDefaults.itemShape(i, tabs.size), icon = {}) { Text(stringResource(when (k) { "chat" -> R.string.tab_chat; "team" -> R.string.tab_together; else -> R.string.tab_info }), maxLines = 1) } }
+            }
+        }
+        when (tab) {
+            // The latest stands at the bottom, where the answer is written.
+            "chat" -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), reverseLayout = true, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item("now") { now() }
+                items(d.decisions.reversed(), { "d-${it.id}" }) { DecisionCard(p, it, openTask = null) }
+                val chat = flow?.chat
+                if (flow == null) item("loading") { if (online) Loading() }
+                else if (chat == null) items(flow!!.lines) { FlowLine(id, it) }
+                else items(chat.reversed(), { it.key }) { ChatLine(id, it) }
+            }
+            else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item("now") { now() }
+                if (tab == "info") item("links") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
                         if (d.git || d.log) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
@@ -184,21 +234,53 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                         snap.rows.find { it.id == root }?.folder?.takeIf { it.isNotEmpty() && snap.options.isNotEmpty() }?.let { f -> FilledTonalButton({ open("notes/${p.pc.id}/${Uri.encode(f)}") }) { Text(stringResource(R.string.notes)) } }
                     }
                 }
+                // States and messages stand in the conversation; the report does, too.
+                items(if (tab == "team") team else d.sections.filter { it.id !in TEAM && it.id != "activity" }, { "s-${it.id}" }) { sections(it) }
             }
-            items(d.decisions, { "d-${it.id}" }) { DecisionCard(p, it, openTask = null) }
-            // States and messages stand in the record, together with what the AI did.
-            items(d.sections.filter { it.id != "activity" }, { "s-${it.id}" }) { s ->
-                Panel {
-                    Fold(s.title, s.open, "$id-${s.id}") {
-                        Blocks(s.blocks, p.link, scope, { open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")
-                    }
-                }
-            }
+        }
+        if (d.modes.isNotEmpty() && tab == "chat" && full) Row(Modifier.padding(horizontal = 12.dp)) {
+            Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy) { run("edit", "mode" to JsonPrimitive(it)) }
         }
         if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("$id-say", d.say, online) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
     }
+    if (naming) {
+        var title by rememberSaveable { mutableStateOf(d.title) }
+        AlertDialog({ naming = false }, title = { Text(stringResource(R.string.rename)) }, text = { OutlinedTextField(title, { title = it.take(200) }, Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton({ naming = false; run("edit", "title" to JsonPrimitive(title.trim())) }, enabled = title.isNotBlank()) { Text(stringResource(R.string.save)) } }, dismissButton = { TextButton({ naming = false }) { Text(stringResource(R.string.cancel)) } })
+    }
     ask?.let { a -> Confirm(a.label, a.confirm, a.label, a.tone == "danger", { ask = null }) { act(a) } }
     sharing?.let { b -> ShareDialog(b, { sharing = null }) { text, files -> run("share", "text" to JsonPrimitive(text), "files" to JsonArray(files.map(::JsonPrimitive))) } }
+}
+
+/** What belongs to working together: who does what, what went between them, and the reviews. */
+private val TEAM = setOf("team", "collab", "qa")
+
+/** One piece of the conversation. Text is selected with a long press; the button takes all of it. */
+@Composable
+private fun ChatLine(id: String, x: ChatItem) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    when (x.k) {
+        "user" -> Column(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalAlignment = Alignment.End) {
+            Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer) { Column(Modifier.padding(14.dp, 10.dp)) { Markdown(x.text) } }
+            Row(verticalAlignment = Alignment.CenterVertically) { CopyButton(x.text); Hint(clock(x.at)) }
+        }
+        "ai" -> Column(Modifier.fillMaxWidth()) { Markdown(x.text); Row(verticalAlignment = Alignment.CenterVertically) { CopyButton(x.text, Modifier.offset(x = (-10).dp)); Hint(clock(x.at)) } }
+        "report" -> if (x.tone == "earlier") Fold("${x.title} · ${clock(x.at)}", false, "$id-${x.key}", small = true) { Markdown(x.text); CopyButton(x.copy, label = R.string.copy_report) }
+        else Panel {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text(x.title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = if (x.tone.isEmpty()) Color.Unspecified else toneColor(x.tone)); Hint(clock(x.at)) }
+            Markdown(x.text)
+            CopyButton(x.copy, label = R.string.copy_report)
+        }
+        "steps" -> Fold(x.title, false, "$id-${x.key}", small = true) { for (r in x.rows) Text(r.title, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = if (r.state == "fail") toneColor("bad") else quiet) }
+        "move" -> Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column(Modifier.padding(12.dp, 4.dp)) {
+                val title = "${x.title} · ${clock(x.at)}"
+                if (x.text.isEmpty()) Text(title, Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
+                else Fold(title, x.text.length < 160, "$id-${x.key}", small = true) { Markdown(x.text) }
+            }
+        }
+        else -> Text(x.text, style = MaterialTheme.typography.bodySmall, color = if (x.tone.isEmpty()) quiet else toneColor(x.tone))
+    }
 }
 
 /** Exactly this goes to the team; the user reads and may change it first. */

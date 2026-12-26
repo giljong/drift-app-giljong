@@ -259,4 +259,12 @@
     <string name="page_work">업무</string>
     <string name="page_sessions">세션</string>
     <string name="page_results">결과</string>
+    <string name="copy">복사</string>
+    <string name="copied">복사했습니다</string>
+    <string name="copy_report">보고서 전체 복사</string>
+    <string name="rename">이름 바꾸기</string>
+    <string name="tab_chat">대화</string>
+    <string name="tab_info">정보</string>
+    <string name="save">저장</string>
+    <string name="tab_together">협업</string>
 </resources>

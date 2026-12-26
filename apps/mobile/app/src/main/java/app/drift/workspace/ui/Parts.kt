@@ -1,7 +1,12 @@
 package app.drift.workspace.ui
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.selection.DisableSelection
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.webkit.MimeTypeMap
@@ -164,10 +169,15 @@ fun Fold(title: String, open: Boolean, key: String = title, small: Boolean = fal
 }
 
 @Composable
-fun Code(text: String, wrap: Boolean = false) = SelectionContainer {
+fun Code(text: String, wrap: Boolean = false) = SelectionContainer { CodeText(text, wrap) }
+
+/** Without a selection of its own, so that one selection can run through a whole answer. */
+@Composable
+fun CodeText(text: String, wrap: Boolean = false) = Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    if (text.length > 20) DisableSelection { CopyButton(text, Modifier.align(Alignment.End)) }
     Text(
         text, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceContainerHigh).then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())).padding(10.dp),
+        modifier = Modifier.fillMaxWidth().then(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())).padding(10.dp),
     )
 }
 
@@ -177,6 +187,18 @@ fun Confirm(title: String, text: String, ok: String, danger: Boolean = false, on
     confirmButton = { TextButton({ onNo(); onYes() }) { Text(ok, color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary) } },
     dismissButton = { TextButton(onNo) { Text(stringResource(R.string.go_back)) } },
 )
+
+/** Android says by itself that something was copied from version 13 on. */
+fun copyText(c: Context, text: String) {
+    c.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Drift", text))
+    if (Build.VERSION.SDK_INT < 33) say(c.getString(R.string.copied))
+}
+
+@Composable
+fun CopyButton(text: String, modifier: Modifier = Modifier, label: Int = R.string.copy) {
+    val c = LocalContext.current
+    TextButton({ copyText(c, text) }, modifier, contentPadding = PaddingValues(horizontal = 10.dp)) { Text(stringResource(label), style = MaterialTheme.typography.labelMedium) }
+}
 
 /** Where files of a computer are put to be opened by another app; cleared at the start of the app. */
 fun cacheFile(c: Context, key: String, name: String): File =
@@ -234,7 +256,7 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
         "h" -> Text(b.text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp).semantics { heading() })
         "hint" -> Hint(b.text)
         "code" -> Code(b.text)
-        "list" -> Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { for (x in b.items) Text("•  ${x.jsonPrimitive.contentOrNull}", style = MaterialTheme.typography.bodyMedium) }
+        "list" -> SelectionContainer { Column(verticalArrangement = Arrangement.spacedBy(3.dp)) { for (x in b.items) Text("•  ${x.jsonPrimitive.contentOrNull}", style = MaterialTheme.typography.bodyMedium) } }
         "facts" -> for (r in b.rows) Column { Hint(r.getOrElse(0) { "" }); SelectionContainer { Text(r.getOrElse(1) { "" }, style = MaterialTheme.typography.bodyMedium) } }
         "rows" -> {
             val rows = b.itemsAs<RowItem>()

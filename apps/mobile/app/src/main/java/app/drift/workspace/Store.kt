@@ -25,7 +25,7 @@ data class Settings(
     val off: Set<String> = setOf("handoff"),
     val lock: Boolean = false,
     /** Computer, folder and AI of the last task made here. */
-    val lastPc: String = "", val lastFolder: String = "", val lastProfile: String = "",
+    val lastPc: String = "", val lastFolder: String = "", val lastProfile: String = "", val lastMode: String = "",
     /** The project on screen: its computer and folder. Empty: all of them. */
     val projectPc: String = "", val projectDir: String = "",
 )
