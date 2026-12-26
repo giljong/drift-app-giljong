@@ -9,13 +9,24 @@ const isAbs = (p: string): boolean => /^([a-zA-Z]:)?[\\/]/.test(p);
 
 /** `rel` from `top`, as one path. Both use forward slashes. */
 export function joined(top: string, rel: string): string {
-  if (isAbs(rel)) return slash(rel);
-  const out = slash(top).split("/");
-  for (const part of slash(rel).split("/")) {
+  const abs = isAbs(rel);
+  if (abs && !/(^|[\\/])\.\.?([\\/]|$)/.test(rel)) return slash(rel);
+  const out = abs ? [slash(rel).split("/")[0]!] : slash(top).split("/");
+  for (const part of slash(rel).split("/").slice(abs ? 1 : 0)) {
     if (part === "..") out.pop();
     else if (part && part !== ".") out.push(part);
   }
   return out.join("/");
+}
+/** Without steps that lead nowhere: `src/../../lib/a.py` is `../lib/a.py`. */
+function plain(p: string): string {
+  if (isAbs(p)) return joined("", p);
+  const out: string[] = [];
+  for (const part of slash(p).split("/")) {
+    if (part === ".." && out.length && out.at(-1) !== "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  }
+  return out.join("/") || (p ? "." : "");
 }
 export const within = (dir: string, f: string): boolean => f === slash(dir) || f.startsWith(`${slash(dir)}/`);
 
@@ -50,7 +61,7 @@ export const repoOf = (s: Pick<TreeSnapshot, "repos">, f: string): string =>
 export function scopeOf(all: string[], s: Scope): Scoped {
   const at = (f: string): string => joined(s.top, f);
   const theirs = s.others.filter((d) => !within(d, slash(s.dir)));
-  const names = s.named.map((n) => slash(n)).filter(Boolean);
+  const names = s.named.map(plain).filter(Boolean);
   const places = names.map((n) => (isAbs(n) ? [n] : [joined(s.dir, n), joined(s.top, n)]));
   /** Names that are the path of something of the task already. */
   const exact = new Set(names.filter((_, i) => [...all, ...(s.seen ?? [])].some((f) => { const r = repoOf(s.now, f); return !own(r) && places[i]!.some((p) => within(p, at(f))); })));
@@ -63,9 +74,8 @@ export function scopeOf(all: string[], s: Scope): Scoped {
       // The folder of a repository is no bare name.
       if (r && places[i]!.includes(at(r))) return true;
       if (own(r) && exact.has(n)) return places[i]!.some((p) => within(p, at(f)));
-      const rel = n.replace(/^\.\//, "");
       // A bare name says too little: every repository has a README.
-      return f === rel || (rel.includes("/") && (f.endsWith(`/${rel}`) || f.includes(`/${rel}/`) || f.startsWith(`${rel}/`)));
+      return f === n || (n.includes("/") && (f.endsWith(`/${n}`) || f.includes(`/${n}/`) || f.startsWith(`${n}/`)));
     });
   /** With its whole path: where the same file also lies in somebody else's folder, its end alone is not enough. */
   const saysWhere = (f: string): boolean => places.some((ps) => ps.some((p) => within(p, at(f))));

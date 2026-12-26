@@ -12,6 +12,8 @@ import { isDocumentFile, type WorkKind } from "./work-kind";
 /** One changed file against the state the task started from. */
 export type FileChange = {
   path: string;
+  /** The repository within the folder that it lies in. */
+  at?: string;
   /** Changed lines. Missing: unknown (binary, too big, no git, edited before the task). */
   added?: string[];
   removed?: string[];
@@ -48,6 +50,12 @@ export type QaPlan = {
 };
 
 const slash = (p: string): string => p.replace(/\\/g, "/");
+/** The part of the path that says what a file is: how the folders around its repository are called says nothing. */
+function placeOf(c: Pick<FileChange, "path" | "at">): string {
+  const p = slash(c.path);
+  if (c.at && p.startsWith(`${c.at}/`)) return p.slice(c.at.length + 1);
+  return /^([a-z]:)?\//i.test(p) ? p.slice(p.lastIndexOf("/") + 1) : p;
+}
 const ext = (p: string): string => (p.match(/\.([^./]+)$/)?.[1] ?? "").toLowerCase();
 
 const DOC_RE = /(^|\/)(license|changelog|readme|authors|notice)(\.[^/]*)?$|\.(md|mdx|txt|rst|adoc|log)$/i;
@@ -148,9 +156,10 @@ function risksOf(path: string, lines: string[]): RiskArea[] {
 
 export function classify(c: FileChange): ClassifiedFile {
   const path = slash(c.path);
+  const own = placeOf(c);
   const e = ext(path);
   const out = (weight: ChangeWeight, kinds: QaKind[] = [], risks: RiskArea[] = []): ClassifiedFile => ({ path, weight, kinds, risks });
-  if (GENERATED_RE.test(path) || HOUSEKEEPING_RE.test(path)) return out("none");
+  if (GENERATED_RE.test(own) || HOUSEKEEPING_RE.test(own)) return out("none");
   // requirements.txt is a dependency list, not prose.
   if (DOC_RE.test(path) && !/requirements[^/]*\.txt$/i.test(path)) return out("none");
 
@@ -164,7 +173,7 @@ export function classify(c: FileChange): ClassifiedFile {
     // Only comments, blank lines or spacing — unless lines were swapped or it is binary.
     if (lines.length) return out("none");
   }
-  if (TEST_RE.test(path)) return out("tests");
+  if (TEST_RE.test(own)) return out("tests");
 
   const risks = risksOf(path, lines);
   if (ASSET_RE.test(path)) return out("value", ["ui"]);
@@ -218,14 +227,14 @@ export function planQa(input: QaInput): QaPlan {
   const none = (reason: string): QaPlan => ({ kinds: [], reason, risks: [] });
   if (input.policy === "off") return none("off");
   if (input.work && input.work !== "dev") {
-    const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(slash(c.path)));
+    const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(placeOf(c)));
     const code = input.code ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
     // An answer without a file is judged by its reader, unless they asked for a check.
     const look = (written.length > 0 && input.policy !== "risk") || input.policy === "always" || asksForCheck(input.goal ?? "");
     if (!look) return code;
     return { kinds: [...code.kinds, "doc"], reason: written.length ? "content" : "asked", risks: code.risks };
   }
-  const files = input.changes.map(classify).filter((f) => !GENERATED_RE.test(f.path));
+  const files = input.changes.filter((c) => !GENERATED_RE.test(placeOf(c))).map(classify);
   if (!files.length) return none("noChanges");
   const risks = uniq(files.flatMap((f) => f.risks));
   const real = files.filter((f) => f.weight !== "none");

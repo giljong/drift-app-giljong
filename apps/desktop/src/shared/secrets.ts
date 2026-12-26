@@ -68,7 +68,7 @@ const TAKES: Take[] = [
 /** `-p` of these two sub-commands only: elsewhere it is a port, a path or a project. */
 const LOGIN = /^(?:docker|podman|nerdctl|helm|az)$/;
 /** In a word that is known to be one, a password may hold any sign. */
-const LOGIN_WORD = /((?!(?:localhost|[\w-]+(?:\.[\w-]+)+):\d{2,5}[,;])[^\s/@:]*:)(?!\d{2,5}[?#(])([^\s/@]+)@/y;
+const LOGIN_WORD = /((?!localhost:\d{2,5}[,;])[^\s/@:]*:)(?!\d{2,5}[?#(])([^\s/@]+)@/y;
 const RUNS_TEXT = /^(?:ba|z|da|k)?sh$|^(?:ssh|eval|cmd|pwsh|powershell|watch|timeout|env|su)$/;
 const SECRET_HEADER = /^(?:proxy-)?authorization$|^(?:set-)?cookie$|(?:^|[-_])(?:key|token|secret|auth|password|signature)$/i;
 /** A name that a variable has: here `*_KEY` and `*_AUTH` are what they say. */
@@ -86,6 +86,16 @@ const secretFlag = (flag: string): boolean => {
   return name.length > 1 && !/^(?:max|min|num|total|no|with|show|use|prompt|ask|generate)[-_]/i.test(name) && !/(?:stdin|file|path|env|from|dir)$/i.test(name) && (isSecretName(name) || /(?:^|[-_])(?:pass|pw|auth-?key|api-?key)$/i.test(name));
 };
 
+/** What a program may print of a header: one cookie of many, or the answer to a digest. */
+function learnParts(v: string, values: Set<string>): void {
+  values.add(v);
+  for (const c of v.split(/;\s*/)) {
+    const at = c.indexOf("=");
+    if (at > 0 && /^\s*[\w.-]+\s*$/.test(c.slice(0, at))) values.add(c.slice(at + 1).trim().replace(/^(\\*["'])(.*)\1$/, "$2"));
+  }
+  for (const m of v.matchAll(/(?:^|[\s,])(?:response|c?nonce)\s*=\s*\\*"?([^\s"\\,]+)/g)) values.add(m[1]!);
+}
+
 function find(words: Array<Word | null>, spans: Span[], values: Set<string>, depth: number): void {
   const hide = (w: Word, from = 0, to = w.text.length): void => {
     const v = w.text.slice(from, to);
@@ -94,6 +104,9 @@ function find(words: Array<Word | null>, spans: Span[], values: Set<string>, dep
     if (reference(v)) return;
     spans.push({ from: w.at[from]!, to: w.at[to - 1]! + 1 });
     values.add(v);
+    // `${NAME:-abc}def`: a program gets it without the sign in it, or only what stands after.
+    const shut = from > 0 && w.text.slice(0, from).includes("${") ? v.indexOf("}") : -1;
+    if (shut >= 0) { values.add(v.slice(0, shut) + v.slice(shut + 1)); values.add(v.slice(shut + 1).replace(/^\W/, "")); }
   };
   let begin = 0;
   for (let i = 0; i <= words.length; i++) {
@@ -155,8 +168,11 @@ function find(words: Array<Word | null>, spans: Span[], values: Set<string>, dep
         const at = w.text.length - header[2]!.length;
         // The scheme is worth knowing, the rest is the secret.
         const scheme = /^(?:Bearer|Basic|Digest|token|ApiKey)\s+/i.exec(header[2]!)?.[0].length ?? 0;
-        return hide(w, at + scheme);
+        hide(w, at + scheme);
+        return learnParts(w.text.slice(at + scheme), values);
       }
+      // `http.extraHeader=Name: value`
+      if (/^[\w.-]+=[\w-]+:\s*\S/.test(text) && SECRET_HEADER.test(/=([\w-]+):/.exec(text)![1]!)) return pair(w, from + text.indexOf("=") + 1);
       if (assigned(w, from)) return;
       const field = /^([\w.-]+)=(.+)$/s.exec(text);
       if (field && holds(field[1]!.split(".").at(-1)!, field[2]!)) return hide(w, from + field[1]!.length + 1);
@@ -189,9 +205,7 @@ function readCommand(command: string): { spans: Span[]; values: string[] } {
   for (const x of headersIn(command)) {
     spans.push(x);
     const v = command.slice(x.from, x.to);
-    values.add(v);
-    // A program may print one cookie of many.
-    for (const c of v.split(/;\s*/)) if (c !== v || /^[\w.-]+=./.test(c)) values.add(c.slice(c.indexOf("=") + 1).replace(/^"(.*)"$/, "$1"));
+    learnParts(v, values);
   }
   return { spans: spans.sort((a, b) => a.from - b.from), values: [...values] };
 }

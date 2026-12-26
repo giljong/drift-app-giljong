@@ -162,3 +162,31 @@ describe("what an independent review still found", () => {
     expect(performance.now() - at).toBeLessThan(600);
   });
 });
+
+describe("the same secret, written another way", () => {
+  it.each([
+    String.raw`git -c http.extraHeader=Authorization:\ Bearer\ Fake9876 fetch`,
+    "Authorization:Fake9876",
+    'Cookie: theme=light ; sid="Fake9876"',
+    'Set-Cookie: sid = "Fake9876"; HttpOnly',
+    'Authorization: Digest username="bob", response = "Fake9876"',
+    `echo "It's ready" && DB_PASSWORD=\${P:-foo}'Fake9876' tool`,
+    `X=a'b c' DB_PASSWORD=\${P:-f}'Fake9876'`,
+    'DB_PASSWORD=${P:-foo}-"Fake9876" tool',
+    String.raw`curl -H "Cookie: sid=\"Fake9876\"" host`,
+    String.raw`curl -H Cookie:\ a=b\;\ sid=\"Fake9876\" host`,
+    "curl https://jane.doe:Fake9876@x.test/",
+  ])("%s", (command) => {
+    const known = new KnownSecrets();
+    known.learn(command);
+    expect(maskCommand(command)).not.toContain("9876");
+    expect(maskSecrets(command)).not.toContain("9876");
+    expect(known.hide("result: Fake9876")).toBe("result: [hidden]");
+  });
+  it("hides a password that begins like a port", () => {
+    for (const mask of [maskCommand, maskSecrets]) expect(mask("curl https://jane.doe:1234,Fake9876@x.test/")).toBe("curl https://jane.doe:[hidden]@x.test/");
+  });
+  it("leaves words around it alone", () => {
+    for (const s of ["see http://example.com:3000, mail me@x.com", "Authorization: required for this", "echo 'DB_PASSWORD=[hidden]' && echo 'ok fine'"]) expect(maskSecrets(s)).toBe(s);
+  });
+});

@@ -64,8 +64,21 @@ export function closed(s: string, i: number): number {
 const GLUED = /(["'])[^"'\n]+\1/y;
 /** The quote at `i` ends a text that began before `from`. */
 function endsQuote(s: string, from: number, i: number): boolean {
-  const line = s.slice(Math.max(s.lastIndexOf("\n", from - 1) + 1, from - 2000), from);
-  return line.split(s[i]!).length % 2 === 0;
+  // With and without apostrophes: in doubt it goes on, and more is hidden.
+  return openAt(s, from, false) === s[i] && openAt(s, from, true) === s[i];
+}
+/** The quote that is open at `from`. `words`: the apostrophe of a word opens nothing. */
+function openAt(s: string, from: number, words: boolean): string {
+  let open = "";
+  for (let k = Math.max(s.lastIndexOf("\n", from - 1) + 1, from - 2000); k < from; k++) {
+    const c = s[k]!;
+    if (open) {
+      if (c === "\\" && open === '"') k++;
+      else if (c === open) open = "";
+    } else if (c === "\\") k++;
+    else if (c === '"' || (c === "'" && !(words && /[A-Za-z]/.test(s[k - 1] ?? "") && /[A-Za-z]/.test(s[k + 1] ?? "")))) open = c;
+  }
+  return open;
 }
 /** A value that has a `${…}` in it, to its end: `${A:-two words}_rest`. "" when it has none. */
 function expanded(s: string, from: number): string {
@@ -85,7 +98,13 @@ function expanded(s: string, from: number): string {
     if (!bare) break;
     if (next >= 0) { at += next; continue; }
     // Closing signs behind it belong to what is around it.
-    if (!last || !/^[})\];.,]+$/.test(bare)) at += bare.length;
+    if (!last || !/^[})\];.,]+$/.test(bare)) {
+      at += bare.length;
+      if (last && /["']/.test(s[at] ?? "") && !endsQuote(s, from, at)) {
+        const more = read(GLUED, s, at);
+        if (more) { at += more.length; continue; }
+      }
+    }
     break;
   }
   return last ? s.slice(from, at) : "";
@@ -173,7 +192,7 @@ function hideFlags(s: string): string {
 }
 
 /** Who signs in, and with what: `user:password@`. What stands after a port (`:3000?to=me@x`) is none. */
-const LOGIN_PART = /((?!(?:localhost|[\w-]+(?:\.[\w-]+)+):\d{2,5}[,;])[^\s:/@"'`]*:)(?!\d{2,5}[?#(\u3131-\uD79D])([^\s/@"'`]+)@/y;
+const LOGIN_PART = /((?!localhost:\d{2,5}[,;])[^\s:/@"'`]*:)(?!\d{2,5}[?#(\u3131-\uD79D])([^\s/@"'`]+)@/y;
 export type Span = { from: number; to: number };
 export function loginsIn(s: string, part: RegExp): Span[] {
   const out: Span[] = [];
@@ -186,8 +205,8 @@ export function loginsIn(s: string, part: RegExp): Span[] {
   return out;
 }
 
-const HEADER_NAME = /(?<![\w-])((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|secret|auth))(?:(\\?["'])\s*[:=,]\s*|\s*[:=]\s*)(\\?["'`])?/gi;
-const SCHEME = /^(?:Bearer|Basic|Digest|token|ApiKey)\s+/i;
+const HEADER_NAME = /(?<![\w-])((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]*(?:key|token|secret|auth))(?:(\\?["'])\s*[:=,]\s*|\s*[:=](?:\\?\s)*)(\\?["'`])?/gi;
+const SCHEME = /^(?:Bearer|Basic|Digest|token|ApiKey)(?:\\?\s)+/i;
 const LINE_END = /\r|\n|\\[rn]/g;
 const HEADER_REFERENCE = /^(?:\$[A-Za-z_]\w*$|\$\(|\$$|`|%\w+%$|<[^>]*>?$|\{+[^}]*\}+$|\[hidden)/;
 /**
@@ -225,11 +244,16 @@ export function headersIn(s: string, strict = false): Span[] {
         const end = closed(s, k);
         if (end) { k = end; continue; }
         // `sid="…"`
-        const shut = s[k] === '"' && s[k - 1] === "=" ? s.indexOf('"', k + 1) : -1;
+        const shut = s[k] === '"' && /=\s*$/.test(s.slice(Math.max(from, k - 8), k)) ? s.indexOf('"', k + 1) : -1;
         if (shut > 0 && shut < to) { k = shut + 1; continue; }
+        // `Name:\ value`, as one word of a command.
+        if (s[k] === "\\" && (s[k + 1] === " " || (s[k + 1] === '"' && /=\s*$/.test(s.slice(Math.max(from, k - 8), k))))) {
+          const end = s[k + 1] === '"' ? s.indexOf('\\"', k + 2) : k;
+          if (end >= 0 && end < to) { k = end + 2; continue; }
+        }
         if (/[\s"'`\\,;)}\]]/.test(s[k]!)) {
           // The next cookie of the same line.
-          const more = cookie || digest ? /^[;,]\s*[\w.-]+(?:=|(?=;|$))/.exec(s.slice(k, k + 200))?.[0].length : 0;
+          const more = cookie || digest ? /^(?:\s*\\?[;,](?:\\?\s)*[\w.-]+(?:\s*=\s*|(?=\s*\\?;|$))|\s+=\s*)/.exec(s.slice(k, Math.min(to, k + 200)))?.[0].length ?? (s[k - 1] === "=" ? /^\s+(?=")/.exec(s.slice(k, k + 20))?.[0].length : 0) : 0;
           if (!more) break;
           k += more;
         } else k++;
@@ -243,7 +267,7 @@ export function headersIn(s: string, strict = false): Span[] {
     // The name of something in a program, and no text.
     const given = !/\s$/.test(m[0]) && /^[\s=]?$/.test(s[m.index - 1] ?? "");
     if (!quote && !raw && !scheme && !given && /^[A-Za-z_$][\w$.?]*(?:\(|$)/.test(value)) continue;
-    if (strict && !scheme && !(cookie && /^[\w.-]+=[^\s=]/.test(value))) continue;
+    if (strict && !scheme && !(cookie && /^[\w.-]+\s*=\s*[^\s=]/.test(value)) && !(!cookie && given && /^(?=\S*\d)(?=\S*[A-Za-z])\S{6,}$/.test(value))) continue;
     out.push({ from, to });
     HEADER_NAME.lastIndex = to;
   }

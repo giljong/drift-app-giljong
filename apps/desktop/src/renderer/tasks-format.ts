@@ -146,7 +146,7 @@ export function errorLine(error: string): string {
   if (m) return t("task.err.dirty", { n: m[1]! });
   if (error.startsWith("place:")) return `${t("task.err.kept")} ${whyText(error)}`;
   const [code = "", ...text] = error.split("|");
-  return known(`task.err.${code}`, { text: text.join("|") }).trim() || known(`task.reason.${code}`) || error;
+  return known(`task.err.${code}`, { text: text.join("|") }).trim() || known(`task.reason.${code}`) || known(`task.new.${code}`) || error;
 }
 
 /** A recorded reason in words, wherever it is shown. */

@@ -50,7 +50,7 @@ export function createTaskFiles(deps: Deps) {
   /** Copies, so that the task keeps what it was given even when the original changes. */
   /** Takes back copies that belong to nothing: what they were sent with was refused. */
   function detach(list: TaskAttachment[]): void {
-    for (const f of list) rmSync(f.path, { force: true });
+    for (const f of list) try { rmSync(f.path, { force: true }); } catch { /* never came to be: its name is too long */ }
     for (const dir of new Set(list.map((f) => path.dirname(f.path)))) try { rmdirSync(dir); } catch { /* others lie there */ }
   }
 

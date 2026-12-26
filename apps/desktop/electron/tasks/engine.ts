@@ -1662,7 +1662,7 @@ export function createTaskEngine(deps: EngineDeps) {
       // What its report names and nothing here can measure: outside the folder, or in one too big to compare.
       const loose = await unmeasured(root, snap, files);
       files = [...files, ...loose];
-      changes = [...changes, ...loose.map((f) => ({ path: f }))];
+      changes = [...changes, ...loose.map((f) => ({ path: f }))].map((c) => inRepo(snap, c));
       blind = !files.length && (cutSomewhere(snap) || cutSomewhere(base));
       code = snap.git || files.some((f) => repoOf(snap, f));
       if (stale()) return;
@@ -1692,9 +1692,10 @@ export function createTaskEngine(deps: EngineDeps) {
       roundFiles =
         prev!.fingerprint === hashOf(fingerprintOf(snap)) ? [] : before ? (await mineOf(root, before, snap)).files : files;
       // Left out last time and part of the work now: nobody has looked at it, changed since or not.
-      const late = files.filter((f) => prev!.left?.includes(repoOf(snap, f)));
+      const seen = new Set(root.qa.flatMap((r) => r.files));
+      const late = files.filter((f) => !seen.has(f) || prev!.left?.includes(repoOf(snap, f)));
       roundFiles = [...new Set([...roundFiles, ...late])];
-      const since = before ? [...(await deps.changeDetails(root.projectDir, before, roundFiles.filter((f) => !late.includes(f)))), ...changes.filter((c) => late.includes(c.path))] : changes;
+      const since = before ? [...(await deps.changeDetails(root.projectDir, before, roundFiles.filter((f) => !late.includes(f)))).map((c) => inRepo(snap, c)), ...changes.filter((c) => late.includes(c.path))] : changes;
       if (stale()) return;
       ({ kinds, carried } = planRecheck(prev!, since, root.policy.qa, work, work === "dev" || code));
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
@@ -1762,7 +1763,13 @@ export function createTaskEngine(deps: EngineDeps) {
     return [...out].slice(0, 20);
   }
 
-  /** Files its reports name that are neither in the folder nor known to be unchanged. */
+  const slashed = (p: string): string => joined(p, "");
+  const inRepo = (snap: TreeSnapshot, c: FileChange): FileChange => {
+    const at = repoOf(snap, c.path);
+    return at ? { ...c, at } : c;
+  };
+
+  /** Files its reports name that are neither in the folder nor known to be unchanged. What lies in the folder is named from its top. */
   async function unmeasured(root: Task, snap: TreeSnapshot, files: string[]): Promise<string[]> {
     if ((root.kind ?? "dev") !== "dev") return [];
     const top = (await deps.topOf?.(root.projectDir)) ?? root.projectDir;
@@ -1777,11 +1784,17 @@ export function createTaskEngine(deps: EngineDeps) {
     const own = [...new Set([root, ...workChildren(root)].map((t) => deps.taskDir(t.id)))];
     const out = new Set<string>();
     const dir = snap.git ? realDir(root.projectDir) : root.projectDir;
-    for (const f of root.report?.changedFiles ?? []) {
-      const full = joined(dir, f);
-      if (known.has(full) || out.has(full) || own.some((d) => within(d, full))) continue;
-      const open = unsure(full);
-      if (open ? existsSync(full) || !(snap.cut && within(top, full)) : open === null && path.isAbsolute(f) && existsSync(full)) out.add(full);
+    // What a part did in a folder of its own counts once it is merged.
+    own.push(...workChildren(root).flatMap((t) => (t.worktree ? [t.worktree.path] : [])));
+    for (const f of namedBy(root)) {
+      // Named from the folder of the task, or from the top of its repository.
+      const places = [...new Set([joined(dir, f), joined(top, f)])];
+      if (places.some((p) => known.has(p))) continue;
+      for (const full of places) {
+        if (own.some((d) => within(d, full))) continue;
+        const open = unsure(full);
+        if (open ? existsSync(full) || !(snap.cut && within(top, full)) : open === null && path.isAbsolute(f) && existsSync(full)) out.add(within(top, full) && full !== slashed(top) ? full.slice(slashed(top).length + 1) : full);
+      }
     }
     return [...out].slice(0, 100);
   }
@@ -1959,7 +1972,7 @@ export function createTaskEngine(deps: EngineDeps) {
           return !was || name in was.files || is.head !== was.head || is.files[name] === "gone";
         });
       // A repository that was looked at is not there any more, or is none.
-      const missing = before ? [...new Set(root.qa.flatMap((r) => r.files).map((f) => repoOf(before, f)))].filter((r) => r && !snap.repos?.[r]) : [];
+      const missing = before ? [...new Set(root.qa.flatMap((r) => r.files).map((f) => repoOf(before, f)))].concat(root.repos ?? []).filter((r, i, all) => r && before.repos?.[r] && !snap.repos?.[r] && all.indexOf(r) === i) : [];
       if (root.status !== "checking" || round.verdict) return;
       if (missing.length) edited = [...(edited ?? []), ...missing];
       if (edited?.length) {
