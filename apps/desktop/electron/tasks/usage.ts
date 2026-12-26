@@ -140,10 +140,12 @@ const CLOCK_SLACK_MS = 2000;
  * only tells Drift its id with its first Drift tool call; when the app or the
  * CLI ends before that, this is the only way back to the conversation.
  */
-export function findCodexSession(s: TaskSession, cwd: string, taskId: string): string {
+export function findCodexSession(s: TaskSession, cwd: string, taskId: string, chat?: { goal: string; taken: ReadonlySet<string> }): string {
   if (s.agent !== "codex" || s.remote) return "";
   // How the briefs in shared/task-core.ts begin.
   const briefed = ["task", "subtask", "QA"].map((k) => `"text":"[Drift ${k} ${taskId}]`);
+  // A plain chat begins with the user's words; the same ones may begin another, which has its own session.
+  const said = chat?.goal ? `"text":${JSON.stringify(chat.goal.slice(0, 300)).slice(0, -1)}` : "";
   const buf = Buffer.alloc(HEAD_BYTES);
   for (const file of codexLogsNear(s)) {
     try {
@@ -157,7 +159,7 @@ export function findCodexSession(s: TaskSession, cwd: string, taskId: string): s
       const meta = rec(rec(JSON.parse(head.slice(0, head.indexOf("\n")))).payload);
       const at = Date.parse(String(meta.timestamp ?? ""));
       if (!(at >= s.startedAt - CLOCK_SLACK_MS) || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
-      if (typeof meta.id === "string" && briefed.some((x) => head.includes(x))) return meta.id;
+      if (typeof meta.id === "string" && (briefed.some((x) => head.includes(x)) || (said && !chat!.taken.has(meta.id) && head.includes(said)))) return meta.id;
     } catch {
       /* not a log Drift can read */
     }

@@ -31,7 +31,7 @@ const list = (items: string[]): string =>
   items.length ? `${items.slice(0, MAX_LIST).map((x) => `- ${x}`).join("\n")}${items.length > MAX_LIST ? `\n- … ${items.length - MAX_LIST} more` : ""}` : "";
 const part = (title: string, body: string): string => (body ? `\n\n### ${title}\n${body}` : "");
 
-const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_-]?key/i;
+const SECRET_WORD = /password|passwd|pwd|passphrase|secret|token|credential|(?:api|access|private)[_ -]?key|비밀번호|패스워드|(?:API|시크릿|액세스) ?(?:키|토큰)/i;
 /** Names with such a word in them that are none: what splits text into tokens, and what is said about a token or a password. */
 const PLAIN_WORD = /tokeni[sz](?:er|ed|e|ing|ation)|passwordless|secretar(?:y|ies|iat)|token[_-]?(?:endpoint|ur[il]|audience|scope|issuer|issued)s?(?![a-z])|(?:password|passwd|passphrase|secret|token|credential|key)s?[_-]?(?:min(?:imum)?|max(?:imum)?)?[_-]?(?:length|len|size|count|limit|budget|usage|type|name|expiry|expires|expired|expiration|ttl|lifetime|age|version|policy|rule|strength|attempt|required|enabled)s?(?![a-z])/g;
 export function isSecretName(name: string): boolean {
@@ -41,7 +41,7 @@ export function isSecretName(name: string): boolean {
 }
 const FLAG_WORD = /(?:password|passwd|pwd|passphrase|secrets?|token|credentials?|(?:api|access|secret)[_-]?key)$/i;
 /** Both start only where a name starts, and never look back into it: a long line takes no longer than its length. */
-const FIELD_RE = /(?<![\w-])([\w-]+)(\\?["']?\s*(?:=>|:=|[=:](?![=:]))\s*)/g;
+const FIELD_RE = /(?<![\w-])((?:비밀번호|패스워드|(?:API|시크릿|액세스) ?(?:키|토큰))|(?:(?:[Aa][Pp][Ii]|[Aa]ccess|[Pp]rivate) (?=[Kk]ey))?[\w-]+)(\\?["']?(?:\*{1,3}|`)?\s*(?:=>|:=|[=:](?![=:]))(?:\*{1,3}(?=\s))?\s*)/g;
 const FLAG_RE = /(?<![\w-])(--?[\w-]+)(\\?["'][ \t]*,\s*|[ \t]+(?:\\\n[ \t]*)?)/g;
 /** In quotes (also escaped ones, as in a command inside JSON) it may hold spaces; what was cut off has no end. */
 const QUOTED = /"(?:[^"\\\n]|\\.)*"?|'[^'\n]*'?|\\"(?:(?!\\")[^\n])*(?:\\")?/y;

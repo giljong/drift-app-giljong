@@ -84,4 +84,11 @@ describe("findCodexSession", () => {
     expect(findCodexSession({ ...s, agent: "claude" }, "/p", "T5")).toBe("");
     expect(findCodexSession({ ...s, remote: true }, "/p", "T5")).toBe("");
   });
+  it("finds a plain chat by the words it began with, and not the one of another chat with the same words", () => {
+    const goal = 'Choose a "color"\nplease';
+    log("chat-a", { text: `${goal}\n\nAttached: x` });
+    expect(findCodexSession(s, "/p", "T7", { goal, taken: new Set() })).toBe("chat-a");
+    expect(findCodexSession(s, "/p", "T8", { goal, taken: new Set(["chat-a"]) })).toBe("");
+    expect(findCodexSession(s, "/p", "T7", { goal: "Choose a size", taken: new Set() })).toBe("");
+  });
 });

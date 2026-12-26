@@ -180,7 +180,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** What was open in each project. */
   const openIn = new Map<string, string | null>();
   /** What was being written for a new task in each project. */
-  const goals = new Map<string, { text: string; files: Array<{ name: string; path: string }> }>();
+  const goals = new Map<string, { text: string; files: Array<{ name: string; path: string }>; origin?: TaskOrigin }>();
   /** Folder chosen by hand while a project is selected. */
   let other: string | null = null;
   let leadPicked = false;
@@ -518,6 +518,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const goal = goalEl.value.trim();
     if (!goal || starting) return;
     const cwd = cwdNow();
+    // The user may go on elsewhere while it is being made.
+    const at = project;
+    const asked = origin;
     starting = true;
     startEl.disabled = true;
     const r = await api.create({ goal, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
@@ -531,7 +534,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error === "ai_signed_out" ? t("task.new.signedOut") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : errorLine(r.error) });
       return;
     }
-    if (origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(origin.entryId, cwd);
+    if (asked?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(asked.entryId, cwd);
+    if (project !== at) {
+      goals.delete(at);
+      leavePlace();
+      renderComposer();
+      return;
+    }
     if (cwd && !project) setFolder(cwd);
     goals.delete(project);
     other = null;
@@ -598,9 +607,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       keepList();
     }
     const at = tasks.get(sel ?? "");
+    // Chats that were put away are found again, also where they are all there is of a project.
+    const put = roots().filter((r) => r.archived);
+    if (showArchived || find.trim()) for (const dir of new Set(put.map((r) => projectOf(r)))) if (!all.some((p) => p.dir === dir)) all.push({ dir, roots: [], lastAt: 0 });
     const html = sidebarHtml({
       projects: [...all].sort((a, b) => order.indexOf(a.dir) - order.indexOf(b.dir)),
-      chats: (dir) => all.find((p) => p.dir === dir)!.roots.map((r) => chatRow(r as TaskView)),
+      chats: (dir) => [...(all.find((p) => p.dir === dir)!.roots as TaskView[]), ...put.filter((r) => projectOf(r) === dir)].map(chatRow),
       name: projectName, current: project, open: drawerOpen && view === "task" && at ? at.rootId : null, writing: drawerOpen && view === "new",
       closed: folded, all: unfolded, archived: showArchived, find,
       words: (x) => family(x.id).map((k) => `${k.id} ${k.title} ${k.goal} ${k.addenda.map((a) => a.text).join(" ")} ${k.report?.summary ?? ""}`).join(" "),
@@ -799,7 +811,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ...(x.grants?.length ? [{ id: "grants", label: t("task.chat.clearGrants") }] : []),
       "-",
       ...(ended ? [{ id: x.archived ? "unarchive" : "archive", label: t(`task.act.${x.archived ? "unarchive" : "archive"}`) }] : [{ id: "cancel", label: t("task.act.cancel"), danger: true }]),
-      { id: "delete", label: t("task.chat.delete"), danger: true, ...(ended ? {} : { off: t("task.err.not_finished") }) },
+      { id: "delete", label: t("task.chat.delete"), danger: true, ...(ended && family(id).every((k) => isFinished(k.status) && k.session !== "working") ? {} : { off: t("task.err.not_finished") }) },
     ];
     const what = await askMenu(at, items);
     if (!what) return;
@@ -1562,7 +1574,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function leavePlace(): void {
     if (arrived) openIn.set(project, drawerOpen && view === "task" ? sel : null);
     if (sel && drawnFor === sel) drafts.set(sel, sayEl.value);
-    if (goalEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, files });
+    if (goalEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, files, ...(origin ? { origin } : {}) });
     else goals.delete(project);
     try {
       localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), goals: Object.fromEntries([...goals].filter(([, g]) => g.text).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text])) }));
@@ -1577,13 +1589,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     leavePlace();
     if (sel && sayEl.value) drafts.set(sel, sayEl.value);
     const left = goals.get(project);
-    // Written before the project was chosen, or for a team task: it goes along.
-    if (left && (origin || !project) && !goals.get(dir)?.text) {
+    // Written before the project was chosen: it goes along.
+    if (left && !project && !goals.get(dir)?.text) {
       goals.set(dir, left);
       goals.delete(project);
     }
     goalEl.value = goals.get(dir)?.text ?? "";
     files = goals.get(dir)?.files ?? [];
+    origin = goals.get(dir)?.origin;
+    mode = null;
     growGoal();
     project = dir;
     other = null;
@@ -2118,15 +2132,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     close,
     compose(seed) {
       deps.show();
-      write();
+      // A task for another project than the one on screen goes there; what was being written here stays here.
+      write(project && seed.cwd && allProjects().some((p) => p.dir === seed.cwd) ? seed.cwd : undefined);
       goalEl.value = seed.goal;
       origin = seed.origin;
-      if (seed.cwd) {
-        // A task for another project than the one on screen goes there.
-        if (project && seed.cwd !== project && allProjects().some((p) => p.dir === seed.cwd)) pickProject(seed.cwd);
-        setFolder(seed.cwd);
-      }
-      if (seed.files) files = seed.files;
+      files = seed.files ?? [];
+      if (seed.cwd) setFolder(seed.cwd);
       renderComposer();
       growGoal();
       goalEl.focus();

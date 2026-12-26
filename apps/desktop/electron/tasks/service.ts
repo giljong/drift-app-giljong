@@ -453,7 +453,7 @@ export function createTaskService(deps: Deps) {
       engine.noteAccount(s, end.windows.map((w) => ({ name: `${w.windowMinutes}m`, usedPercent: w.usedPercent, ...(w.resetsAt ? { resetsAt: w.resetsAt * 1000 } : {}) })));
       return end.error;
     },
-    findSession: findCodexSession,
+    findSession,
     sessionTail,
     gitPlace,
     changedFiles,
@@ -828,7 +828,7 @@ export function createTaskService(deps: Deps) {
       return t ? { sessions: t.sessions, working: t.session === "working" } : null;
     },
     changed: (id, live) => void deps.send("tasks:live", { id, live }),
-    find: (s, id) => findCodexSession(s, engine.get(id)?.cwd ?? "", id),
+    find: (s, id) => findSession(s, engine.get(id)?.cwd ?? "", id),
   });
 
   // ── called by the hook server / PTY layer ─────────────────────────────
@@ -1258,6 +1258,13 @@ export function createTaskService(deps: Deps) {
     return r;
   }
 
+  /** The conversation of a Codex session that never told its id: by its brief, or by the words a plain chat began with. */
+  function findSession(s: TaskSession, cwd: string, id: string): string {
+    const t = engine.get(id);
+    const taken = new Set(engine.list().flatMap((o) => (o.id === id ? [] : o.sessions.map((x) => x.sessionId))));
+    return findCodexSession(s, cwd, id, t && t.id === t.rootId ? { goal: t.goal, taken } : undefined);
+  }
+
   /** What the user calls a task and how it is done. */
   function edit(id: string, c: { title?: unknown; mode?: unknown; grants?: unknown }): { ok: true } | { error: string } {
     if (typeof c?.title === "string") return engine.rename(id, c.title);
@@ -1272,7 +1279,9 @@ export function createTaskService(deps: Deps) {
     const kept = root ? [path.join(dir(), "files", root.id), ...engine.family(id).map((t) => envDir(t.id)), ...(root.attachments ?? []).map((a) => path.dirname(a.path)).filter((d) => path.dirname(d) === given)] : [];
     const r = engine.remove(id);
     if ("error" in r) return r;
-    for (const f of new Set(kept)) if (existsSync(f)) await deps.trash(f).catch((err: unknown) => console.warn("[tasks] could not be put in the trash", codeOf(err)));
+    // Somebody may have made a project of what lies there.
+    const used = engine.list().map((t) => t.projectDir);
+    for (const f of new Set(kept)) if (existsSync(f) && !used.some((d) => d === f || d.startsWith(f + path.sep))) await deps.trash(f).catch((err: unknown) => console.warn("[tasks] could not be put in the trash", codeOf(err)));
     return { ok: true, cards: r.cards };
   }
 

@@ -22,6 +22,8 @@ export type Move = {
   text: string;
   /** Verdict, and for a question whether it is still open. */
   state?: "pass" | "fail" | "open" | "unclear";
+  /** An answer nobody gave: the AI was free to settle it. */
+  auto?: true;
   /** The round of review it belongs to. */
   round?: number;
 };
@@ -41,9 +43,9 @@ export function movesOf(root: Task, family: readonly Task[]): Move[] {
     for (const a of x.addenda) if (!answers.has(a.at)) add({ at: a.at, kind: "request", from: "user", to: x.id, text: a.text });
     for (const q of x.questions) {
       add({ at: q.at, kind: "question", from: q.from, to: q.to, text: q.text, ...(q.answer ? {} : { state: "open" as const }) });
-      if (q.answer && q.answer !== "-" && q.answeredAt) add({ at: q.answeredAt, kind: "answer", from: q.to, to: q.from, text: q.answer });
+      if (q.answer && q.answer !== "-" && q.answeredAt) add({ at: q.answeredAt, kind: "answer", from: q.to, to: q.from, text: q.answer, ...(q.by === "ai" ? { auto: true as const } : {}) });
     }
-    for (const m of x.outbox ?? []) if (m.kind === "note" && m.from !== "drift" && m.from !== "user") add({ at: m.at, kind: "message", from: m.from, to: x.id, text: m.text });
+    for (const m of x.outbox ?? []) if (m.from !== "drift" && m.from !== "user" && (m.kind === "note" || (m.kind === "answer" && !x.questions.some((q) => q.to === m.from && q.answer && m.text.includes(q.answer))))) add({ at: m.at, kind: "message", from: m.from, to: x.id, text: m.text.replace(/^\[Drift\] Message from [^\n]*\n/, "") });
     for (const h of x.handoffs) add({ at: h.at, kind: "takeover", from: x.id, to: x.id, text: `${h.from.profileId}|${h.to.profileId}|${h.reason}` });
     if (x.id === root.id || isQaRole(x.role)) continue;
     add({ at: x.createdAt, kind: "delegate", from: root.id, to: x.id, text: x.title });
@@ -93,7 +95,7 @@ export function teamMap(root: Task, family: readonly Task[]): TeamMap {
     if (isQaRole(x.role)) {
       links.push({ from: root.id, to: x.id, kind: "review" });
       const r = [...root.qa].reverse().find((k) => k.results[x.role.slice(3) as QaKind]);
-      if (r?.results[x.role.slice(3) as QaKind]?.verdict === "fail") links.push({ from: x.id, to: root.id, kind: "defects" });
+      if (r?.results[x.role.slice(3) as QaKind]?.verdict === "fail" && root.outbox?.some((m) => m.kind === "defects" && m.at >= (r.finishedAt ?? r.startedAt))) links.push({ from: x.id, to: root.id, kind: "defects" });
       continue;
     }
     const before = x.dependsOn.filter((d) => alive.some((o) => o.id === d));

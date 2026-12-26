@@ -123,7 +123,7 @@ export const ON_PC = "on_pc";
 const CODES: ReadonlySet<string> = new Set(
   // Without words of their own here: states of the engine, and answers that the phone's app has words for.
   ("memory_full team_unknown team_account account_disabled bad_invite bad_login email_taken not_drift not_running offline signed_out sso_failed team_unavailable too_large " +
-    "parent cancelled refused gone level code expired version file binary empty empty_goal too_long ai_signed_out attachment_missing attachment_unreadable attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
+    "parent mode_later cancelled refused gone level code expired version file binary empty empty_goal too_long ai_signed_out attachment_missing attachment_unreadable attachment_too_big bad_address bad_request key_again lost no_base no_before no_folder " +
     "no_key_store no_preview no_reset_time no_session not_failed not_found not_paused not_queued not_usable nothing_to_accept nothing_to_fix other_reason parent_finished review_closed terminal_only " +
     "too_big too_many_tries unknown_action unknown_device unknown_option unknown_result unknown_state left_over submodule").split(" ")
 );

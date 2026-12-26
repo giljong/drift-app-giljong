@@ -7,7 +7,7 @@
  */
 
 import type { TaskMode } from "./task-mode";
-import { classify, type FileChange, type RiskArea } from "./qa-plan";
+import { classify, isGenerated, type FileChange, type RiskArea } from "./qa-plan";
 import { RESULT_MARK } from "./task-origin";
 import { agentOf, normalizeConnections, type Connection } from "./connections";
 import type { Version } from "./task-scope";
@@ -444,6 +444,8 @@ export type Task = {
   mode?: TaskMode;
   /** Root only: the rules changed in the middle of the conversation, and its AI has not been told. */
   tellMode?: true;
+  /** Root only: rules the user chose for this one; they hold when its mode changes. */
+  own?: Partial<TaskPolicy>;
   /** Root only: when the user last said something; what AIs may do by themselves counts from here. */
   askedAt?: number;
   /** Root only: kinds of calls the user allowed for the rest of it (grantsFor). */
@@ -837,6 +839,8 @@ export function planRecheck(
   const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
   const files = changedSince.map(classify);
   const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => isDocumentFile(f.path)) : code && files.some((f) => f.kinds.includes(k) && (work === "dev" || !isDocumentFile(f.path)))));
+  // Every change is to be looked at, also one that no check would be chosen for.
+  if (policy === "always" && !touched.length && files.some((f) => !isGenerated(f.path))) touched.push(work === "dev" ? "func" : "doc");
   const kinds = covered.filter((k) => notPassed.includes(k) || touched.includes(k));
   for (const k of touched) if (!kinds.includes(k) && !covered.includes(k)) kinds.push(k);
   return { kinds, carried: covered.filter((k) => !kinds.includes(k)) };

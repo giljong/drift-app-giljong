@@ -186,7 +186,8 @@ describe("the same secret, written another way", () => {
   it("hides a password that begins like a port", () => {
     for (const mask of [maskCommand, maskSecrets]) expect(mask("curl https://jane.doe:1234,Fake9876@x.test/")).toBe("curl https://jane.doe:[hidden]@x.test/");
   });
+  it.each(["API key: FakeValue123", "**password**: FakeValue123", "**Password:** FakeValue123", "비밀번호: FakeValue123", "API 키는 아래와 같음\nAPI 키: FakeValue123", "`token`: FakeValue123"])("hides it in the words of an AI: %s", (s) => { expect(maskSecrets(s)).not.toContain("FakeValue123"); });
   it("leaves words around it alone", () => {
-    for (const s of ["see http://example.com:3000, mail me@x.com", "Authorization: required for this", "echo 'DB_PASSWORD=[hidden]' && echo 'ok fine'"]) expect(maskSecrets(s)).toBe(s);
+    for (const s of ["see http://example.com:3000, mail me@x.com", "Authorization: required for this", "echo 'DB_PASSWORD=[hidden]' && echo 'ok fine'", "비밀번호: 없음", "**API key:** none", "토큰: 12,345"]) expect(maskSecrets(s)).toBe(s);
   });
 });

@@ -1,4 +1,7 @@
 /** How a piece of work is done: a plain chat, quick work, a team, close review; and what goes with a chat. */
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { grantsFor } from "../src/shared/task-mode";
 import { MAX_AI_MESSAGES } from "../src/shared/task-core";
@@ -72,7 +75,7 @@ describe("a plain chat", () => {
 
 describe("quick work", () => {
   const run = async (file: string, extra = {}): Promise<ReturnType<typeof world>> => {
-    const h = world();
+    const h = world({ deps: { changeDetails: async (_c, _f, files) => files.map((path) => ({ path, added: ["x"], removed: ["y"] })) } });
     const id = await h.start("고쳐줘", { mode: "quick", ...extra });
     await h.work(id);
     change(h, file);
@@ -91,6 +94,15 @@ describe("quick work", () => {
     expect(h.t("T1").status).toBe("checking");
     expect(h.w.prompts["T1.Q1"]).toHaveLength(1);
   });
+  it("is reviewed when nothing is known about what changed, or the project switched reviews off", async () => {
+    const h = world({ settings: { projects: { "/p": { qa: "off" } } } });
+    const id = await h.start("고쳐줘", { mode: "quick" });
+    expect(h.t(id).policy.qa).toBe("risk");
+    await h.work(id);
+    change(h, "src/label.ts");
+    await h.report(id, { changed_files: ["src/label.ts"] });
+    expect(h.t(id).status).toBe("checking");
+  });
   it("is not waved through when the project's own checks fail", async () => {
     const h = world({ verify: { status: "failed", summary: "1 failed" } });
     const id = await h.start("고쳐줘", { mode: "quick" });
@@ -105,6 +117,64 @@ describe("quick work", () => {
     const id = await h.start("고쳐줘", { mode: "quick" });
     await h.work(id);
     expect(await h.call(id, "task_delegate", { tasks: [{ goal: "x", done_criteria: ["y"] }] })).toHaveProperty("error");
+  });
+});
+
+describe("changing the way in the middle", () => {
+  it("goes back to a plain chat only when the work is done: nothing begun by other rules escapes them", async () => {
+    const h = world();
+    const id = await h.start("고쳐줘", { mode: "careful" });
+    await h.work(id);
+    expect(h.e.setMode(id, "chat")).toEqual({ error: "mode_later" });
+    change(h, "src/auth/login.ts");
+    await h.report(id, { changed_files: ["src/auth/login.ts"] });
+    expect(h.t(id).status).toBe("checking");
+  });
+  it("tells the AI with the answer to its question, or with the reminder to report", async () => {
+    const h = world();
+    const id = await h.start("Pick one", { mode: "chat" });
+    await h.work(id);
+    await h.call(id, "task_ask", { to: "user", text: "Blue or red?", options: [{ label: "Blue" }, { label: "Red" }], recommend: "Blue", why: "w", background: "b", impact: "i" });
+    await h.sig(id, "idle");
+    h.e.setMode(id, "careful");
+    const d = h.e.decisions().find((x) => x.taskId === id)!;
+    h.e.decide(d.id, { option: d.options.find((o) => o.label === "Blue")!.id });
+    await h.settle(2000);
+    expect(h.w.sent.at(-1)!.text).toMatch(/Blue[\s\S]*task_report/);
+    const o = world();
+    const other = await o.start("해줘", { mode: "chat" });
+    await o.work(other);
+    o.e.setMode(other, "careful");
+    await o.endTurn(other);
+    await o.settle(2000);
+    expect(o.w.sent.at(-1)!.text).toContain("task_report");
+    expect(o.t(other).tellMode).toBeUndefined();
+  });
+  it("keeps the review the user chose for this one", async () => {
+    const h = world({ settings: { projects: { "/p": { qa: "off" } } } });
+    const id = await h.start("큰 작업", { mode: "chat", policy: { qa: "always" } });
+    await h.work(id);
+    await h.call(id, "task_delegate", { tasks: [{ goal: "Part A", done_criteria: ["x"], scope: ["a"] }] });
+    expect(h.t(id)).toMatchObject({ mode: "team", policy: { qa: "always" } });
+  });
+  it("looks at every new change once it is careful", async () => {
+    const h = world();
+    const id = await h.start("고쳐줘", { mode: "team" });
+    await h.work(id);
+    change(h, "src/a.ts");
+    await h.report(id, { changed_files: ["src/a.ts"] });
+    await h.work(`${id}.Q1`);
+    await h.pass(`${id}.Q1`);
+    await h.settle(1000);
+    await h.endTurn(id);
+    expect(h.t(id).status).toBe("done");
+    h.e.setMode(id, "careful");
+    h.e.instruct(id, "README도");
+    await h.settle(2000);
+    await h.work(id);
+    change(h, "README.md");
+    await h.report(id, { changed_files: ["README.md"] });
+    expect(h.t(id).qa.at(-1)).toMatchObject({ kinds: ["func"], files: ["README.md"] });
   });
 });
 
@@ -168,6 +238,42 @@ describe("allowed for the rest of a task", () => {
   });
 });
 
+describe("what an allowance does not reach", () => {
+  const p = "/w/app";
+  const covers = (first: string, next: string): boolean => { const g = grantsFor("Bash", first, p), n = grantsFor("Bash", next, p); expect(g, first).not.toEqual([]); return n.length > 0 && n.every((x) => g.includes(x)); };
+  it("asks again for another target, another flag or another script argument", () => {
+    for (const [a, b] of [["make lint", "make lint release"], ["npx prettier --check src", "npx prettier --write src"], ["eslint src", "eslint --fix src"], ["vitest run", "vitest run -u"], ["node tool.js", "node tool.js reset"], ["npm test", "npm test -- --fix"], ["git commit -m 'x'", "git commit --amend -m 'x'"]] as const) expect(covers(a, b), b).toBe(false);
+    for (const [a, b] of [["npx vitest run a.test.ts", "npx vitest run b.test.ts"], ["cat a.txt", `cat ${p}/src/b.txt`], ["git commit -m 'one'", 'git commit -m "two"'], ["git log main..next", "git log"], [`cd ${p} && npm test`, "npm test"]] as const) expect(covers(a, b), b).toBe(true);
+  });
+  it("is not offered for what lies elsewhere, holds passwords or cannot be told", () => {
+    for (const s of ["cat ../.env", "cat .env", "cat /etc/passwd", "cat ~/.ssh/id_rsa", 'cat "../a b/x"', "cat src/../../x", "cat $HOME/x", 'echo "$TOKEN"', "grep x --file=/etc/x", "cat .e*", "git show HEAD:../x", "git show HEAD:.env", "for f in ../*; do cat $f; done", "cat {a,../b}", "cat key.pem", "cat \\.\\./x", "git fetch ext::sh"]) expect(grantsFor("Bash", s, p), s).toEqual([]);
+  });
+  it("sees where a link leads", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-link-"));
+    mkdirSync(path.join(dir, "p/.claude"), { recursive: true });
+    writeFileSync(path.join(dir, "secret.txt"), "x");
+    writeFileSync(path.join(dir, "p/a.txt"), "x");
+    symlinkSync("../secret.txt", path.join(dir, "p/linked.txt"));
+    symlinkSync(".claude", path.join(dir, "p/settings"));
+    const h = world();
+    const id = await h.start("일", { cwd: path.join(dir, "p") });
+    await h.work(id);
+    const card = h.w.cards[id]!;
+    const ask = async (tool: string, input: Record<string, string>): Promise<boolean> => {
+      void h.e.askApproval(card, { tool, detail: Object.values(input)[0]!, risks: [] }, { id: JSON.stringify(input), tool, input });
+      await h.settle();
+      return h.e.decisions().at(-1)!.options.some((o) => o.id === "always");
+    };
+    expect(await ask("Edit", { file_path: "a.txt" })).toBe(true);
+    expect(await ask("Edit", { file_path: "new/b.txt" })).toBe(true);
+    expect(await ask("Write", { file_path: "linked.txt" })).toBe(false);
+    expect(await ask("Write", { file_path: "settings/settings.json" })).toBe(false);
+    expect(await ask("Bash", { command: "cat a.txt" })).toBe(true);
+    expect(await ask("Bash", { command: "cat linked.txt" })).toBe(false);
+    rmSync(dir, { recursive: true });
+  });
+});
+
 describe("keeping chats in order", () => {
   it("renames, and deletes only what has ended", async () => {
     const h = world();
@@ -181,7 +287,11 @@ describe("keeping chats in order", () => {
     expect(h.e.remove(id)).toMatchObject({ ok: true, ids: [id] });
     expect(h.e.get(id)).toBeUndefined();
     expect(h.w.saved.tasks).toEqual([]);
+    const w = await h.start("큰 일");
+    await h.work(w);
+    h.e.pause(w);
+    expect(h.e.remove(w)).toEqual({ error: "not_finished" });
     // Its number is not given to another one: links and notes elsewhere still name it.
-    expect(await h.start("다음")).toBe("T2");
+    expect(await h.start("다음")).toBe("T3");
   });
 });

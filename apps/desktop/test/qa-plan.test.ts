@@ -75,3 +75,17 @@ describe("which reviewer", () => {
     expect(plan([ch("a.ts", [], ["x()"])], { policy: "off" })).toMatchObject({ kinds: [], reason: "off" });
   });
 });
+
+describe("work that is only looked at where it is risky", () => {
+  const risk = (changes: Parameters<typeof planQa>[0]["changes"], more = {}) => planQa({ policy: "risk", verify: "passed", changes, ...more });
+  it("reads the whole file when it is not known what changed in it", () => {
+    expect(risk([{ path: "users.ts", text: "export const drop = () => db.users.delete();" }]).kinds).toEqual(["func"]);
+    expect(risk([{ path: "users.ts", text: "export const a = 1;" }]).reason).toBe("lowRisk");
+    expect(risk([{ path: "users.ts" }]).kinds).toEqual(["func"]);
+  });
+  it("sees a page that signs somebody in, also among documents", () => {
+    const added = ['<form action="/login"><input type="password"></form>'];
+    expect(risk([{ path: "login.html", added, removed: [] }], { work: "document", code: true }).kinds.length).toBeGreaterThan(0);
+    expect(risk([{ path: "guide.html", added: ["<p>Hello</p>"], removed: [] }], { work: "document", code: true }).kinds).toEqual([]);
+  });
+});

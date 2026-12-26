@@ -138,7 +138,12 @@ const programOf = (line: string): string => {
   const first = line.trim().split(/\s+/)[0]!;
   return first.includes("://") ? "" : /^[\w.-]+$/.exec(first.split(/[\\/]/).at(-1)!)?.[0] ?? "";
 };
-const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k);
+/** Of a call that went well its words stay; where the files lie, on which computer and as whom does not. */
+const placeless = (line: string): string => line
+  .replace(/\b(?:ssh|sftp|git\+ssh):\/\/\S+/g, "…")
+  .replace(/(^|[\s"'=(])[\w.-]+@[\w.-]+(?::[^\s"')]*)?/g, "$1…")
+  .replace(/(^|[\s"'`=:(,;&|<>[{])(?:~|[A-Za-z]:)?[\\/](?:[^\s"'`\\/:;,|&)]+[\\/])+(?=([^\s"'`\\/;,|&)]*))/g, "$1…/");
+const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail" ? { ...k, note: undefined, text: programOf(k.text), out: t(`task.reason.${ON_PC}`) } : k.kind === "tool" ? { ...k, text: placeless(k.text), ...(k.note ? { note: placeless(k.note) } : {}) } : k);
 
 /**
  * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
@@ -315,7 +320,7 @@ export function createView(raw: () => TasksState) {
       switch (i.k) {
         case "user": return { ...v, text: cut(i.text) };
         case "ai": return { ...v, text: cut(i.text) };
-        case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: k.title.slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
+        case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: maskSecrets(k.title).slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
         case "move": { const m = moveText(i.move, name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
         case "note": return { ...v, text: i.lines.join("\n"), tone: i.tone };
         default: {
@@ -332,7 +337,7 @@ export function createView(raw: () => TasksState) {
     const rows = (list: Move[]): Block => ({ t: "rows", items: [...list].reverse().slice(0, 60).map((m) => {
       const x = moveText(m, name);
       const part = [m.from, m.to].find((id) => id !== "user" && id !== root.id);
-      return { title: x.title, sub: plain(x.body).slice(0, 400), pill: { text: t(`task.collab.group.${groupOf(m.kind)}`), tone: (["ok", "bad", "need"].includes(x.tone) ? x.tone : m.kind === "review" ? "rest" : "work") as Tone }, side: clockTime(m.at), ...(part ? { open: part } : {}) };
+      return { title: x.title, sub: maskSecrets(plain(x.body)).slice(0, 400), pill: { text: t(`task.collab.group.${groupOf(m.kind)}`), tone: (["ok", "bad", "need"].includes(x.tone) ? x.tone : m.kind === "review" ? "rest" : "work") as Tone }, side: clockTime(m.at), ...(part ? { open: part } : {}) };
     }) });
     return all.map((c, i): Block => (i ? { t: "fold", title: `${clockTime(c.at)} · ${plain(c.ask.text).slice(0, 100)}`, blocks: [rows(c.moves)] } : rows(c.moves)));
   }
@@ -362,7 +367,7 @@ export function createView(raw: () => TasksState) {
       const s = state();
       const x = s.tasks.find((k) => k.id === id);
       if (!x) return null;
-      const log = { ...all, steps: all.steps.map(stepForPhone) };
+      const log = { ...all, steps: all.steps.map((k) => stepForPhone(k.kind === "tool" && k.state !== "fail" ? { ...k, text: nearPath(k.text, x.cwd) } : k)) };
       const l = liveOf(log.steps, log.plan);
       const items = flowOf(asTask(x), family(s, x.rootId).map(asTask), log, (k) => `${taskName(k)} · ${profile(s, k as TaskView)}`, (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {

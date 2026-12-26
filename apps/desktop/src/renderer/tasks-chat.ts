@@ -30,9 +30,16 @@ export function chatOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, 
   const root = family.find((o) => o.id === x.rootId) ?? x;
   const out: ChatItem[] = [];
   const files = (list: Task["attachments"]): { files?: string[] } => (list?.length ? { files: list.map((f) => f.path) } : {});
-  if (isRoot) out.push({ k: "user", key: "goal", at: x.createdAt, text: x.goal, ...files(x.attachments) });
+  /** Files sent with later words stand below them, as the AI got them. */
+  const parts = (s: string): { text: string; files?: string[] } => {
+    const m = /(?:^|\n\n)Attached:\n((?:- [^\n]+(?:\n|$))+)$/.exec(s);
+    const sent = m?.[1]!.trim().split("\n").map((l) => l.slice(2)) ?? [];
+    return sent.length && sent.every((f) => root.attachments?.some((a) => a.path === f)) ? { text: s.slice(0, m!.index), files: sent } : { text: s };
+  };
+  const later = new Set(family.flatMap((o) => o.addenda.flatMap((a) => parts(a.text).files ?? [])));
+  if (isRoot) out.push({ k: "user", key: "goal", at: x.createdAt, text: x.goal, ...files(x.attachments?.filter((f) => !later.has(f.path))) });
   const answers = new Set(x.questions.map((q) => q.answeredAt).filter(Boolean));
-  for (const a of x.addenda) if (!answers.has(a.at)) out.push({ k: "user", key: `u${a.at}`, at: a.at, text: a.text });
+  for (const a of x.addenda) if (!answers.has(a.at)) out.push({ k: "user", key: `u${a.at}`, at: a.at, ...parts(a.text) });
 
   // ── its own words and calls ──
   const told = [x.goal, ...x.addenda.map((a) => a.text)];
@@ -104,6 +111,6 @@ export function moveText(m: Move, nameOf: (id: string) => string): { title: stri
   const [a = "", b = "", why = ""] = m.kind === "takeover" ? m.text.split("|") : [];
   const v = { from: nameOf(m.from), to: nameOf(m.to), n: String(m.round ?? "") };
   if (m.kind === "takeover") return { title: t("task.move.takeover", { ...v, from: nameOf(`profile:${a}`), to: nameOf(`profile:${b}`), why: t(`task.handoff.why.${why}`) }), body: "", tone: "rest" };
-  const key = m.kind === "verdict" ? `verdict.${m.state}` : m.kind === "question" && m.to === "user" ? "question.user" : m.kind === "answer" && m.from === "user" ? "answer.user" : m.kind;
+  const key = m.kind === "verdict" ? `verdict.${m.state}` : m.kind === "question" && m.to === "user" ? "question.user" : m.kind === "answer" && m.auto ? "answer.auto" : m.kind === "answer" && m.from === "user" ? "answer.user" : m.kind;
   return { title: t(`task.move.${key}`, v), body: m.text, tone: m.kind === "defects" || m.state === "fail" ? "bad" : m.state === "pass" ? "ok" : m.state === "open" ? "need" : m.state === "unclear" ? "need" : m.kind === "review" ? "review" : m.kind === "result" || m.kind === "final" ? "ok" : "work" };
 }

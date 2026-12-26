@@ -99,6 +99,32 @@ it("tells a phone that a chat has its answer, in the same words as the window", 
   expect(d.who).toMatch(/^Chat/);
 });
 
+it("sends a phone neither folders nor addresses of other computers", async () => {
+  const h = world();
+  const id = await h.start("일", { mode: "chat" });
+  await h.work(id);
+  const s = { tasks: h.w.saved.tasks.map((x) => ({ ...x, session: "idle" })) as unknown as TaskView[], settings: normalizeSettings({}), decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
+  const step = (tool: string, text: string) => ({ kind: "tool" as const, tool, text, at: 5, state: "ok" as const });
+  const log = { source: "log" as const, plan: [], steps: [step("Read", "/srv/mock/app/x.ts"), step("Bash", "git fetch dev@fake.example:/srv/mock/app"), step("Edit", "src/a/b.ts")] };
+  const out = JSON.stringify(createView(() => s).activity(id, log as never));
+  expect(out).not.toMatch(/srv\/mock|fake\.example/);
+  expect(out).toContain("x.ts");
+  expect(out).toContain("src/a/b.ts");
+});
+it("shows files with the words they came with, and a choice the AI made as its own", async () => {
+  const h = world();
+  const id = await h.start("일", { mode: "chat" });
+  await h.work(id);
+  await h.endTurn(id);
+  h.e.instruct(id, "이것도 봐줘", false, [{ name: "a.txt", path: "/f/a.txt", size: 1 }]);
+  const x = h.t(id);
+  x.questions.push({ id: "q", from: id, to: "user", text: "Which?", at: 1, answer: "Blue", answeredAt: 2, by: "ai" });
+  const users = chatOf(x, [x], { steps: [] }).filter((i) => i.k === "user");
+  expect(users).toMatchObject([{ text: "일" }, { text: "이것도 봐줘", files: ["/f/a.txt"] }]);
+  expect(users[0]).not.toHaveProperty("files");
+  expect(movesOf(x, [x]).find((m) => m.kind === "answer")).toMatchObject({ auto: true });
+});
+
 describe("projects with their chats", () => {
   const x = (n: number, o: object = {}): TaskView => ({ id: `T${n}`, rootId: `T${n}`, title: `<b>chat ${n}</b>`, status: "done", ...o }) as unknown as TaskView;
   const chat = (n: number, o: object = {}): Chat => ({ x: x(n, o), tone: "ok", status: "Done", on: false, line: "", at: n });

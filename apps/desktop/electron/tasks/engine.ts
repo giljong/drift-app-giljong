@@ -7,7 +7,7 @@
  */
 import { grantsFor, isGranted, modeOf, modePolicy, type TaskMode } from "../../src/shared/task-mode";
 import { createHash } from "node:crypto";
-import { existsSync, statSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, statSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ToolCallRef } from "./tool-call";
@@ -249,6 +249,14 @@ const SHORT_CHECK_MS = 15_000;
 const realDir = (dir: string): string => {
   try { return realpathSync.native(dir); } catch { return dir; }
 };
+/** Where a file really is, or would be: also when it, or the folders on the way, do not exist yet. Null: a link into nowhere. */
+function realAt(p: string): string | null {
+  try { return realpathSync.native(p); } catch { /* not there */ }
+  try { lstatSync(p); return null; } catch { /* nor a link */ }
+  const up = path.dirname(p);
+  const at = up === p ? p : realAt(up);
+  return at === null ? null : path.join(at, path.basename(p));
+}
 /** The whole list of files was kept here before, half a megabyte per round. */
 const hashOf = (fingerprint: string): string => (/^[0-9a-f]{64}$/.test(fingerprint) ? fingerprint : createHash("sha256").update(fingerprint).digest("hex"));
 
@@ -1057,6 +1065,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const wasPrompt = t.status === "waiting" && t.waitingFor === "approval";
       // The user picked the session up by hand: follow what actually happens.
       const byHand = ["delegated", "paused", "blocked", "failed", "waiting"].includes(t.status) || (t.mode === "chat" && t.status === "done" && Boolean(s.prompt));
+      if (byHand && s.prompt && !wasPrompt) heardUser(t);
       if (wasPrompt || byHand) move(t, "running");
       else touch(t);
       return;
@@ -1140,7 +1149,7 @@ export function createTaskEngine(deps: EngineDeps) {
       return;
     }
     if (t.nudges < 1) {
-      t.outbox.push({ id: deps.newId(), from: "drift", kind: "nudge", text: NUDGE_TEXT, at: now() });
+      t.outbox.push({ id: deps.newId(), from: "drift", kind: "nudge", text: [NUDGE_TEXT, takeTold(t)].filter(Boolean).join("\n\n"), at: now() });
       log(t, "nudge");
       await deliver(t);
       t.nudges = 1; // deliver() clears it for real messages
@@ -2311,10 +2320,20 @@ export function createTaskEngine(deps: EngineDeps) {
     if (typeof file === "string") {
       if (isQaRole(t.role)) return [];
       const full = path.resolve(t.cwd, file);
-      // Settings of the AI's own program say what it may do: those stay a question each time.
-      return within(realDir(t.cwd), joined(realDir(path.dirname(full)), path.basename(full))) && !/(^|[\\/])(\.git|\.claude|\.codex|\.husky|\.env[^\\/]*|\.mcp\.json)([\\/]|$)/.test(full) ? grantsFor(a.tool, full) : [];
+      const real = realAt(full);
+      // Settings of the AI's own program say what it may do: those stay a question each time, also through a link.
+      return real && within(realDir(t.cwd), joined("", real)) && ![full, real].some((p) => /(^|[\\/])(\.git|\.claude|\.codex|\.husky|\.env[^\\/]*|\.mcp\.json)([\\/]|$)/.test(p)) ? grantsFor(a.tool, full) : [];
     }
-    return typeof i.command === "string" ? grantsFor(a.tool, i.command) : [];
+    if (typeof i.command !== "string") return [];
+    // A link in the folder may lead out of it.
+    const home = realDir(t.cwd);
+    const leads = i.command.split(/[\s"'=;|&]+/).slice(0, 200).some((w) => {
+      if (!w || w.startsWith("-") || w.length > 1000) return false;
+      const full = path.resolve(t.cwd, w);
+      const real = realAt(full);
+      return !real || (real !== full && !within(home, joined("", real)));
+    });
+    return leads ? [] : grantsFor(a.tool, i.command, t.cwd);
   }
 
   /** One completed call can close only one prompt. Prefer its ID, then the
@@ -2433,12 +2452,21 @@ export function createTaskEngine(deps: EngineDeps) {
     heardUser(t);
     t.addenda.push({ at: now(), text: `${q.text.split("\n")[0]!.slice(0, 300)} → ${answer}` });
     const text = `Answer to "${q.text.split("\n")[0]!.slice(0, 200)}": ${answer}`;
-    if (t.questions.some((k) => k.to === "user" && !k.answer)) {
+    const more = t.questions.some((k) => k.to === "user" && !k.answer);
+    const told = more ? "" : takeTold(t);
+    if (more) {
       // The AI goes on once it has all the answers it asked for.
       t.outbox.push({ id: deps.newId(), from: "user", kind: "answer", text, at: now() });
       touch(t);
-    } else post(t, "user", "answer", text);
+    } else post(t, "user", "answer", [text, told].filter(Boolean).join("\n\n"));
     return { ok: true };
+  }
+
+  /** The rules of a mode the user changed to, once, for a session that began with others. A new one gets them with its brief. */
+  function takeTold(t: Task): string {
+    const told = t.tellMode && t.sessions.some((x) => !x.dead) ? modeText(t, briefOf(t)) : "";
+    delete t.tellMode;
+    return told;
   }
 
   async function acceptReport(t: Task, r: TaskReport): Promise<{ text: string } | { error: string }> {
@@ -2536,6 +2564,7 @@ export function createTaskEngine(deps: EngineDeps) {
         ...(input.project && input.project !== input.cwd ? { project: input.project, ...(input.projectSet ? { projectSet: true as const } : {}) } : {}),
         ...(input.main !== undefined ? { main: input.main } : {}),
         policy,
+        ...(input.policy && Object.keys(input.policy).length ? { own: input.policy } : {}),
         relatedIds: (input.relatedIds ?? []).filter((id) => tasks.has(id)),
         ...(input.worktree ? { workspace: "worktree" as const } : {}),
         ...(input.origin ? { origin: { ...input.origin, takenAt: now() } } : {}),
@@ -2573,8 +2602,7 @@ export function createTaskEngine(deps: EngineDeps) {
     t.addenda.push({ at: now(), text });
     if (t.addenda.length > MAX_ADDENDA) t.addenda.shift();
     heardUser(t);
-    const told = t.tellMode && t.sessions.some((x) => x.sessionId && !x.dead) ? modeText(t, briefOf(t)) : "";
-    delete t.tellMode;
+    const told = takeTold(t);
     delete t.autoFinish;
     // The last result does not answer this: no review of it, and no yes to it, may end the task.
     shelve(t);
@@ -2876,8 +2904,9 @@ export function createTaskEngine(deps: EngineDeps) {
   function applyMode(root: Task, mode: TaskMode): void {
     root.mode = mode;
     const policy = modePolicy(mode, settingsFor(deps.settings(), projectOf(root)).policy);
-    root.policy = { ...root.policy, qa: policy.qa, delegation: policy.delegation };
-    for (const x of family(root.id)) if (x.id !== root.id && !isFinished(x.status)) x.policy = { ...x.policy, qa: policy.qa };
+    const qa = mode !== "careful" && root.own?.qa ? normalizePolicy(root.own, policy).qa : policy.qa;
+    root.policy = { ...root.policy, qa, delegation: policy.delegation };
+    for (const x of family(root.id)) if (x.id !== root.id && !isFinished(x.status)) x.policy = { ...x.policy, qa };
   }
   function setMode(id: string, raw: string): Result {
     const root = get(id);
@@ -2885,6 +2914,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!root || root.role !== "lead" || !mode) return { error: "not_found" };
     if (root.mode === mode) return { ok: true };
     if (root.status === "checking") return { error: "busy" };
+    // A plain chat ends with the answer: what was begun by other rules is first brought to its end by them.
+    if (mode === "chat" && !root.tellMode && !isFinished(root.status)) return { error: "mode_later" };
     const talked = root.mode === "chat" || mode === "chat";
     applyMode(root, mode);
     if (talked) root.tellMode = true;
@@ -2920,7 +2951,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (tidying.has(id)) return { error: "tidying" };
     const all = family(id);
     // At work: stopping it is a decision of its own.
-    if (all.some((x) => !isFinished(x.status) && x.status !== "paused" && x.status !== "blocked")) return { error: "not_finished" };
+    if (all.some((x) => !isFinished(x.status) || x.session === "working" || x.session === "starting")) return { error: "not_finished" };
     if (all.some((x) => x.worktree && !x.worktree.removed)) return { error: "has_folder" };
     const cards = all.flatMap((x) => x.sessions.map((s) => s.cardId));
     for (const x of all) {

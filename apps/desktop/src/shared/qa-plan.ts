@@ -62,6 +62,7 @@ const DOC_RE = /(^|\/)(license|changelog|readme|authors|notice)(\.[^/]*)?$|\.(md
 const HOUSEKEEPING_RE = /(^|\/)(\.gitignore|\.gitattributes|\.editorconfig|\.prettierrc[^/]*|\.prettierignore|\.vscode\/.*|\.idea\/.*)$/i;
 /** Written by tools, not by the task. */
 const GENERATED_RE = /(^|\/)(node_modules|dist|build|out|coverage|\.next|\.cache|__pycache__|target)\//i;
+export const isGenerated = (p: string): boolean => GENERATED_RE.test(slash(p));
 const ASSET_RE = /\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|mp[34]|pdf)$/i;
 const TEST_RE = /(^|\/)(tests?|__tests__|spec|e2e)\/|[._-](test|spec)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rb)$/i;
 const STYLE = new Set(["css", "scss", "sass", "less", "styl"]);
@@ -175,7 +176,8 @@ export function classify(c: FileChange): ClassifiedFile {
   }
   if (TEST_RE.test(own)) return out("tests");
 
-  const risks = risksOf(path, lines);
+  // What changed is not known: then all of it may have.
+  const risks = risksOf(path, known ? lines : (c.text ?? "").split("\n"));
   if (ASSET_RE.test(path)) return out("value", ["ui"]);
   if (STYLE.has(e)) return out("behaviour", ["ui"]);
   if (MARKUP.has(e)) {
@@ -227,8 +229,10 @@ export function planQa(input: QaInput): QaPlan {
   const none = (reason: string): QaPlan => ({ kinds: [], reason, risks: [] });
   if (input.policy === "off") return none("off");
   if (input.work && input.work !== "dev") {
-    const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(placeOf(c)));
-    const code = input.code ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
+    // A page that signs somebody in is more than something to read; where only risks are looked at, it is one.
+    const acts = (c: FileChange): boolean => input.policy === "risk" && MARKUP.has(ext(slash(c.path))) && classify(c).risks.length > 0;
+    const written = input.changes.filter((c) => isDocumentFile(slash(c.path)) && !GENERATED_RE.test(placeOf(c)) && !acts(c));
+    const code = input.code || input.changes.some(acts) ? planQa({ ...input, work: "dev", changes: input.changes.filter((c) => !written.includes(c)) }) : none("noChanges");
     // An answer without a file is judged by its reader, unless they asked for a check.
     const look = (written.length > 0 && input.policy !== "risk") || input.policy === "always" || asksForCheck(input.goal ?? "");
     if (!look) return code;
@@ -242,7 +246,9 @@ export function planQa(input: QaInput): QaPlan {
     const kinds = order(uniq<QaKind>(["func", ...files.flatMap((f) => f.kinds)]));
     return { kinds, reason: "always", risks };
   }
-  if (input.policy === "risk" && input.verify !== "failed" && input.verify !== "error" && !risks.length && !asksForCheck(input.goal ?? "")) return none("lowRisk");
+  // Nothing is known about what changed in it: that it is harmless cannot be said.
+  const unread = input.changes.some((c) => c.added === undefined && c.text === undefined && classify(c).weight === "behaviour");
+  if (input.policy === "risk" && input.verify !== "failed" && input.verify !== "error" && !risks.length && !unread && !asksForCheck(input.goal ?? "")) return none("lowRisk");
   const failed = input.verify === "failed" || input.verify === "error";
   const asked = asksForCheck(input.goal ?? "");
   const full = (list: ClassifiedFile[], reason?: string): QaPlan => {
