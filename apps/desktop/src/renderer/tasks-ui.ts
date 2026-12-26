@@ -39,7 +39,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictTone, versionLines } from "./tasks-format.js";
+import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
@@ -1119,10 +1119,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   function roundHtml(root: TaskView, r: QaRound, latest: boolean): string {
-    const verdict = r.verdict ?? "running";
+    const verdict = verdictOf(asTask(root), r);
     const kind = (k: QaKind): string => {
       const res = r.results[k];
-      const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
+      const v = kindVerdictOf(asTask(root), r, k);
       const reviewer = children(root.id).find((x) => x.role === qaRole(k));
       if (!res) return `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div>${v === "running" && latest && reviewer && liveOf(reviewer) ? `<p class="tv-live">${esc(liveOf(reviewer))}</p>` : ""}</div>`;
       return `
@@ -1187,7 +1187,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${reviewHtml(root)}
       <h3 class="tk-h">${esc(t("task.review.history"))}</h3>
       ${roundHtml(root, last!, true)}
-      ${past.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${past.slice(0, 8).map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict ?? "running"}`)}`)).join(" · ")}${past.length > 8 ? ` ${esc(t("task.stand.more", { n: String(past.length - 8) }))}` : ""}</summary>${past.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}
+      ${past.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${past.slice(0, 8).map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${verdictOf(asTask(root), r)}`)}`)).join(" · ")}${past.length > 8 ? ` ${esc(t("task.stand.more", { n: String(past.length - 8) }))}` : ""}</summary>${past.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}
       ${skipped ? `<p class="tk-hint">${esc(t("task.review.skipped", { n: String(skipped) }))}</p>` : ""}`;
   }
 
@@ -1989,7 +1989,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ${plan ? `<small>${esc(plan)}</small>` : ""}
         ${kids.length ? `<span class="tk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.done}"><i style="width:${Math.round((p.done / p.total) * 100)}%"></i></span><small>${p.done}/${p.total}</small>` : ""}
         ${last?.verify && (last.verify.status === "failed" || last.verify.status === "error") ? `<span class="tk-mini tk-bad" title="${esc(last.verify.summary)}">${esc(t("task.qa.verify"))} ✕</span>` : ""}
-        ${old ? `<span class="tk-mini tk-${old.tone}">${esc(old.text)}</span>` : last && last.verdict !== "skipped" ? [...last.carried, ...last.kinds].map((k) => { const v = last.carried.includes(k) ? "pass" : (last.results[k]?.verdict ?? (last.verdict ? "unverified" : "running")); return `<span class="tk-mini tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}">${esc(t(`task.role.qa-${k}`))} ${v === "pass" ? "✓" : v === "fail" ? "✕" : v === "running" ? "…" : "?"}</span>`; }).join("") : ""}
+        ${old ? `<span class="tk-mini tk-${old.tone}">${esc(old.text)}</span>` : last && last.verdict !== "skipped" ? [...last.carried, ...last.kinds].map((k) => { const v = last.carried.includes(k) ? "pass" : kindVerdictOf(asTask(x), last, k); return `<span class="tk-mini tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}">${esc(t(`task.role.qa-${k}`))} ${v === "pass" ? "✓" : v === "fail" ? "✕" : v === "running" ? "…" : v === "stopped" ? "–" : "?"}</span>`; }).join("") : ""}
         ${x.sessions.length ? `<button type="button" class="ghost tk-btn" data-session>${esc(t("task.act.session"))}</button>` : ""}
       </div>`;
     body.querySelector("[data-session]")?.addEventListener("click", (e) => {

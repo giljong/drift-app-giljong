@@ -55,6 +55,10 @@ type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReaso
 const outdated = (x: Checked): boolean => Boolean(x.qa.length) && roundState(x, x.qa.at(-1)!) === "earlier";
 /** Checking has begun and there is no new round yet: the last verdict is about older work. */
 export const preparing = (x: Pick<Task, "status" | "qa">): boolean => x.status === "checking" && (!x.qa.length || Boolean(x.qa.at(-1)!.verdict));
+/** What a review came to. One without a verdict goes on only while its task does, and no later one has begun. */
+export const verdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound): string => r.verdict ?? (isFinished(x.status) || x.status === "paused" || r.n !== x.qa.at(-1)?.n ? "stopped" : "running");
+/** The same for one of its reviewers. */
+export const kindVerdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string => (r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict ? "unverified" : verdictOf(x, r))));
 /** Every check of the current round by itself: the project's own, and each reviewer's. */
 export function checksOf(x: Checked): Array<Said & { name: string }> {
   if (preparing(x)) return [{ name: t("task.qa.verify"), text: t("task.verdict.running"), tone: "review" }];
@@ -64,7 +68,7 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
   return [
     ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
     ...[...r.carried, ...r.kinds].map((k) => {
-      const s = r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict ? "unverified" : "running"));
+      const s = kindVerdictOf(x, r, k);
       return { name: t(`task.role.qa-${k}`), text: t(`task.verdict.${s}`), tone: verdictTone(s) };
     }),
   ];
@@ -90,7 +94,7 @@ export function qaShort(x: Checked): Said | null {
   if (r?.verdict === "skipped" && verifyFailed(r) && !outdated(x)) return { text: `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}`, tone: "need" };
   if (!r || r.verdict === "skipped" || outdated(x)) return null;
   if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "review" };
-  const v = r.verdict ?? "running";
+  const v = verdictOf(x, r);
   const bad = verifyFailed(r);
   return {
     text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "", qaNotes(x)].filter(Boolean).join(" · "),
@@ -168,7 +172,7 @@ export function verdictTone(v: string): Tone {
   if (v === "pass" || v === "carried") return "ok";
   if (v === "fail") return "bad";
   if (v === "running") return "review";
-  return v === "skipped" ? "rest" : "need";
+  return v === "skipped" || v === "stopped" ? "rest" : "need";
 }
 
 /** Everything that is not one of our codes: said without what it was. */

@@ -102,7 +102,8 @@ export function mountSpace(deps: SpaceDeps) {
     const kept = dir ? notesOf(dir).filter((n) => has(n.text)) : [];
     const review = (r: TaskView): string => {
       const last = r.qa.filter((k) => k.verdict && k.verdict !== "skipped").at(-1)!;
-      const state = reviewNow(deps.asTask(r)) === last ? "" : roundStateText(roundState(deps.asTask(r), last));
+      // Files that changed since are said also when the check of them was stopped.
+      const state = reviewNow(deps.asTask(r)) === last && !r.qaStale ? "" : roundStateText(roundState(deps.asTask(r), last));
       return line({
         data: `data-open="${esc(r.id)}"`, title: r.title, tone: verdictTone(last.verdict!),
         subs: [esc(where(r, dir)), `<span class="tk-tone-${verdictTone(last.verdict!)}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${last.verdict!}`)}`)}</span>`, state ? `<span class="tk-tone-need">${esc(state)}</span>` : "", esc(versionLines(last)[0] ?? "")],

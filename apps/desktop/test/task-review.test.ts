@@ -5,7 +5,7 @@ import { setLocale } from "../src/renderer/i18n";
 import { renderMarkdown } from "../src/renderer/markdown";
 import { chatOf, movesText } from "../src/renderer/tasks-chat";
 import { mapHtml, movesHtml, type CollabDeps } from "../src/renderer/tasks-collab";
-import { checksOf, dayTime, elapsed, qaShort, reviewOf, sessionText } from "../src/renderer/tasks-format";
+import { checksOf, dayTime, elapsed, qaShort, reviewOf, sessionText, verdictOf } from "../src/renderer/tasks-format";
 import { tellApart } from "../src/renderer/tasks-projects";
 import { tipPlace } from "../src/renderer/tips";
 import { movesOf } from "../src/shared/collab";
@@ -61,6 +61,16 @@ describe("who has checked a task", () => {
     expect(reviewOf(x, true)).toMatchObject({ next: "업무가 사용자의 결정을 기다리고 있습니다." });
     expect(reviewOf(x, true)!.rows[2]).toMatchObject({ text: "지금 필요", tone: "need" });
     expect(reviewOf(task({ status: "waiting", waitingFor: "decision", hold: { auto: true } as never, qa: [round({})] }))!.rows[2]!.tone).not.toBe("need");
+  });
+  it("a reviewer that was stopped is not at work any more", () => {
+    const open = round({ verdict: undefined, finishedAt: undefined, results: {} });
+    for (const status of ["paused", "cancelled"] as const) {
+      const x = task({ status, qa: [open] });
+      expect(qaShort(x)).toMatchObject({ text: expect.stringContaining("끝나지 않음"), tone: "rest" });
+      expect(checksOf(x).map((c) => c.text)).not.toContain("진행 중");
+    }
+    expect(checksOf(task({ status: "checking", qa: [open] })).map((c) => c.text)).toContain("진행 중");
+    expect(verdictOf(task({ status: "checking", qa: [open, round({ n: open.n + 1 })] }), open)).toBe("stopped");
   });
   it("failed checks show although nobody was asked to review", () => {
     const x = task({ status: "waiting", waitingFor: "decision", qa: [round({ kinds: [], results: {}, verdict: "skipped", verify: { status: "failed", summary: "typecheck" } })], report: report() });

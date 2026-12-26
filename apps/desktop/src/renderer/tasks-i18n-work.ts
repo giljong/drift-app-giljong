@@ -189,6 +189,7 @@ export const workEn: Record<string, string> = {
   "task.review.stopped": "Not finished",
   "task.collab.fromWait": "Waits for {name}{more}",
   "task.peek.auto": "Its own recommendation",
+  "task.verdict.stopped": "Not finished",
 };
 
 export const workKo: Record<string, string> = {
@@ -381,4 +382,5 @@ export const workKo: Record<string, string> = {
   "task.review.stopped": "끝나지 않음",
   "task.collab.fromWait": "{name}{more} 결과를 기다림",
   "task.peek.auto": "추천안으로 직접 결정",
+  "task.verdict.stopped": "끝나지 않음",
 };

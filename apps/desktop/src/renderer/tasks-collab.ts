@@ -10,7 +10,7 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { moveIcon, moveText } from "./tasks-chat-view.js";
-import { clockTime, dayTime, elapsed, esc, plain, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { clockTime, dayTime, elapsed, esc, kindVerdictOf, plain, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 
 export type CollabDeps = {
   family: (rootId: string) => TaskView[];
@@ -33,7 +33,7 @@ const isPast = (x: TaskView, since: number): boolean => isFinished(x.status) && 
 function roundsOf(root: TaskView, x: TaskView): Array<{ text: string; tone: Tone }> {
   const kind = qaKindOf(x.role);
   return root.qa.filter((r) => r.kinds.includes(kind)).map((r) => {
-    const v = r.results[kind]?.verdict ?? (r.verdict ? "unverified" : "running");
+    const v = kindVerdictOf(root as Task, r, kind);
     return { text: `${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${v}`)}`, tone: verdictTone(v) };
   });
 }

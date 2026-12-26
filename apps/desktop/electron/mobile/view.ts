@@ -19,7 +19,7 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
-  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
   roundStateText, standingText, timeRows, versionLines,
 } from "../../src/renderer/tasks-format.js";
@@ -161,6 +161,8 @@ export function forPhone(s: TasksState): TasksState {
     const why = (r: string): string => (own.has(r) || r === "answered" ? r : bareReason(r));
     return {
       ...x,
+      // Without a title of its own a part is called by the first line it was given, and that may name a folder.
+      ...(x.id === x.rootId ? {} : { title: placeless(x.title) }),
       ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
       ...(x.hold ? { hold: { ...x.hold, text: t(`task.reason.${ON_PC}`) } } : {}),
       ...(x.env ? { env: {
@@ -182,8 +184,9 @@ export function forPhone(s: TasksState): TasksState {
     tasks,
     hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
     live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l && nearby(l, s.tasks.find((x) => x.id === id)?.cwd ?? "")])),
-    decisions: s.decisions.map((d) => {
-      const x = tasks.find((k) => k.id === d.taskId);
+    decisions: s.decisions.map((o) => {
+      const x = tasks.find((k) => k.id === o.taskId);
+      const d = o.taskId === o.rootId ? o : { ...o, taskTitle: placeless(o.taskTitle) };
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
       if (d.kind === "stuck") return { ...d, text: x?.report?.summary ?? bareReason(d.text) };
       if (d.kind !== "qa") return d;
@@ -258,7 +261,7 @@ export function createView(raw: () => TasksState) {
     }
     for (const k of kinds) {
       const res = r.results[k];
-      const v = r.carried.includes(k) ? "carried" : (res?.verdict ?? (r.verdict ? "unverified" : "running"));
+      const v = kindVerdictOf(asTask(root), r, k);
       out.push({ t: "rows", items: [{ title: t(`task.role.qa-${k}`), ...(res ? { sub: foundText(res) } : {}), pill: { text: t(`task.verdict.${v}`), tone: verdictTone(v) } }] });
       if (!res) continue;
       if (res.adjusted) out.push({ t: "hint", text: t(`task.adjusted.${res.adjusted}`) });
@@ -272,7 +275,7 @@ export function createView(raw: () => TasksState) {
     }
     return out;
   }
-  const roundTitle = (x: TaskView, r: QaRound): string => [t("task.qa.round", { n: String(r.n) }), t(`task.verdict.${r.verdict ?? "running"}`), roundStateText(roundState(asTask(x), r))].filter(Boolean).join(" · ");
+  const roundTitle = (x: TaskView, r: QaRound): string => [t("task.qa.round", { n: String(r.n) }), t(`task.verdict.${verdictOf(asTask(x), r)}`), roundStateText(roundState(asTask(x), r))].filter(Boolean).join(" · ");
 
   function actions(s: TasksState, x: TaskView, root: TaskView): ActionView[] {
     const isRoot = x.id === x.rootId;

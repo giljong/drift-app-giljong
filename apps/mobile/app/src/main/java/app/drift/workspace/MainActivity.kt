@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import app.drift.workspace.ui.forgetExcept
 import app.drift.workspace.link.Conn
+import app.drift.workspace.ui.StaleNote
 import app.drift.workspace.ui.titles
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -236,7 +237,10 @@ class MainActivity : FragmentActivity() {
             "licenses" -> LicensesScreen()
             "pair" -> key(pairLink) { PairScreen(app, pairLink) { go("tasks") } }
             "new" -> { val s = p.getOrNull(1).orEmpty(); val team by app.team.state.collectAsStateWithLifecycle(); NewTask(app, pcs, draft, s, team.spaces.find { it.id == s }?.tasks?.find { it.id == p.getOrNull(2) }, { go("tasks"); go(it) }, open) }
-            else -> if (pc == null) Hint(stringResource(R.string.pc_gone), Modifier.padding(16.dp)) else when (p[0]) {
+            else -> if (pc == null) Hint(stringResource(R.string.pc_gone), Modifier.padding(16.dp))
+            // It has given this phone up: whatever page was open, what it had read goes with it.
+            else if (pc.state.conn == Conn.Removed) Column(Modifier.padding(16.dp, 4.dp)) { StaleNote(pc) }
+            else when (p[0]) {
                 "task" -> TaskScreen(pc, p[2], open)
                 "log" -> LogScreen(pc, p[2])
                 "changes" -> ChangesScreen(pc, p[2])

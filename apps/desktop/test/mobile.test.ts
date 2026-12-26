@@ -498,6 +498,13 @@ describe("new work and project notes from a phone", () => {
     const moves = sub.sections.find((k) => k.id === "moves")!;
     expect(JSON.stringify(moves)).toContain("Page");
     expect(JSON.stringify(team) + JSON.stringify(moves) + JSON.stringify(d.sections.find((k) => k.id === "collab"))).not.toContain("/Users/secret");
+    // Called by the first line it was given, alone and next to others.
+    const named = { ...s, tasks: [lead, part("T1.1", "/Users/secret/place0 check"), part("T1.3", "Fix (/Users/secret/place1) now"), part("T1.2", "~/secret/place2", ["T1.1"])].map((x) => ({ ...x, goal: "" })) } as unknown as TasksState;
+    for (const tasks of [named.tasks, named.tasks.slice(0, 2)]) for (const id of ["T1", "T1.1"]) {
+      const said = JSON.stringify(createView(() => ({ ...named, tasks })).detail(id, () => ""));
+      expect(said).not.toContain("secret");
+      expect(said).toContain("place0 check");
+    }
     // The lead is the page it was opened from: no way in circles.
     expect(JSON.stringify(moves)).not.toContain('"open":"T1"');
     expect(d.sections.some((k) => k.id === "goal")).toBe(false);
