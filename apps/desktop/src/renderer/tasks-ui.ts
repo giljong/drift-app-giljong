@@ -39,7 +39,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, checksOf, clockTime, decisionLine, elapsed, errorLine, esc, foundText, plain, preparing, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictTone, versionLines } from "./tasks-format.js";
+import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictTone, versionLines } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
@@ -52,14 +52,14 @@ import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
 import { envFacts, envHtml, placeLabel, projectEnvProblems } from "./tasks-env.js";
 import { mountSpace } from "./tasks-space.js";
-import { alsoRow, folderName, joinOptions, moved, projectMark, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
+import { tellApart, alsoRow, folderName, joinOptions, moved, projectMark, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
 import type { Live } from "../shared/activity.js";
-import type { MoveGroup } from "../shared/collab.js";
+import { movesOf, type MoveGroup } from "../shared/collab.js";
 import { modePolicy, TASK_MODES, type TaskMode } from "../shared/task-mode.js";
 import { mountChat } from "./tasks-chat-view.js";
-import { collabHtml, type CollabDeps } from "./tasks-collab.js";
+import { collabHtml, drawLinks, movesHtml, type CollabDeps } from "./tasks-collab.js";
 import { askMenu, sidebarHtml, type Chat, type MenuItem } from "./tasks-sidebar.js";
 import { showToast } from "./toast.js";
 
@@ -233,7 +233,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const profileLabel = (x: TaskView): string => labelOf(x);
   const list_ = (): Task[] => [...tasks.values()] as Task[];
   const allProjects = () => projectsOf(roots() as Task[], ownProjects(settings?.projects ?? {}));
-  const projectName = (dir: string): string => settings?.projects[dir]?.name || folderName(dir);
+  const plainName = (dir: string): string => settings?.projects[dir]?.name || folderName(dir);
+  /** Two folders called the same are told apart by the folder they lie in. */
+  let twins: ReadonlyMap<string, string> | null = null;
+  const projectName = (dir: string): string => (twins ??= tellApart(allProjects().map((p) => ({ dir: p.dir, name: plainName(p.dir) })))).get(dir) ?? plainName(dir);
   /** Status with the task that is in the way named, where one is. */
   const noted = (x: TaskView) => {
     const s = statusOf(asTask(x), tasks.get(x.rootId));
@@ -618,6 +621,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let listDrawn = "";
   let listAt = "";
   function renderList(): void {
+    twins = null;
     const all = allProjects();
     const news = arrived ? all.filter((p) => !order.includes(p.dir)).map((p) => p.dir) : [];
     if (news.length) {
@@ -867,6 +871,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     <div class="ib-drawer-grip" data-grip></div>
     <div class="tk-pane">
       <header class="tk-head" data-head></header>
+      <div class="tk-split"><div class="tk-main">
       <div class="tk-body" data-body tabindex="-1"></div>
       <form class="tk-say hidden" data-say>
         <textarea rows="1" data-say-text spellcheck="false"></textarea>
@@ -878,10 +883,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           <button type="submit" class="primary" data-say-send></button>
         </div>
       </form>
+      </div><aside class="tk-peek hidden" data-peek-pane tabindex="-1"></aside></div>
     </div>`;
   const d = <T extends HTMLElement>(s: string): T => deps.stageHost.querySelector<T>(s)!;
   attachDrawerResize(deps.stageHost, d("[data-grip]"), WIDTH_KEY);
   const bodyEl = d("[data-body]");
+  const peekEl = d("[data-peek-pane]");
+  /** Another AI of the same task, read beside what is open. */
+  let peek: string | null = null;
   const sayEl = d<HTMLTextAreaElement>("[data-say-text]");
   const usageView = mountUsageView({ api, tasks: () => [...tasks.values()], settings: () => settings, limits: deps.limits, project: () => project, projectName });
   const progress = mountProgress({
@@ -913,7 +922,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     onLog: (id, log) => progress.know(id, log),
     redraw: () => { if (view === "task" && drawerOpen) renderDrawer(); },
   });
-  const collab: CollabDeps = { family, nameOf, who: profileLabel, status: (x) => noted(x), live: liveOf, waits: (x) => { const w = waitOf(asTask(x), list_()); return w ? waitLine(w) : ""; }, toggled };
+  const collab: CollabDeps = { family, nameOf, who: profileLabel, status: (x) => noted(x), live: liveOf, waits: (x) => { const w = waitOf(asTask(x), list_()); return w ? waitLine(w) : ""; }, toggled, peeked: () => peek };
 
   /** What goes on now, and what waits for the user: the end of the conversation. */
   function tailHtml(x: TaskView): string {
@@ -922,7 +931,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const beside = isFinished(x.status) ? undefined : roots().find((r) => r.id !== x.rootId && !isFinished(r.status) && family(r.id).some((k) => k.session === "working" && k.cwd === x.cwd));
     const now = x.status === "queued" || isFinished(x.status) ? "" : `${decisionsFor(x.id).length ? "" : standHtml(x)}${progress.nowHtml(x)}`;
     const other = beside && x.session === "working" ? `<p class="tk-hint tk-warn">${esc(t("task.chat.sameFolder", { name: beside.title }))}</p>` : "";
-    return `${now}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-open="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
+    return `${now}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-peek="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
   }
 
   /** The board, a file or a page is to be seen: the chat steps beside it. */
@@ -950,13 +959,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** A redraw would close a list under the user's hand or drop the text they are marking. */
   const held = (): boolean => {
     const marked = window.getSelection();
-    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && bodyEl.contains(marked.anchorNode)));
+    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
   };
 
   const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])]);
   memoryView.wire(bodyEl);
   wireOutputs(bodyEl, api, () => sel);
   const answers = wireDecisions(bodyEl, api, {
+    taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
+    onSession: (id) => void act("session", id),
+  });
+
+  const peekAnswers = wireDecisions(peekEl, api, {
     taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
     onSession: (id) => void act("session", id),
   });
@@ -989,7 +1003,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `
       <div class="tk-need tk-need-rest" role="status">
         <b>${esc(statusText(asTask(x)))}</b><p>${esc(w.by.length ? w.short : w.line)}</p>
-        ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" data-open="${esc(v.id)}"><i class="tk-dot tk-${s.tone}"></i><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
+        ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" ${x.rootId === v.rootId ? "data-peek" : "data-open"}="${esc(v.id)}"><i class="tk-dot tk-${s.tone}"></i><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
         ${w.how.length ? `<ul class="tk-how">${w.how.map((h, i) => `<li>${btn(h.id, i ? "ghost" : "primary", h.label)}<span>${esc(h.detail)}</span></li>`).join("")}</ul>` : ""}
         <p class="tk-hint">${esc(w.hint)}${why === "slots" ? ` <button type="button" class="tk-link" data-parallel>${esc(t("task.waitFor.slots.setting", { n: String(settings?.maxParallel ?? "") }))}</button>` : ""}</p>
       </div>`;
@@ -997,7 +1011,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   function needHtml(x: TaskView): string {
     const cards = decisionsFor(x.id);
-    if (cards.length) return cards.map((d) => decisionHtml(d, { draft: answers.draftOf(d.id) })).join("");
+    if (cards.length) return cards.map((d) => decisionHtml(d, { draft: answers.draftOf(d.id) || peekAnswers.draftOf(d.id) })).join("");
     const wait = waitHtml(x);
     if (wait) return wait;
     const mine = needsUser(x) || x.hold || x.status === "paused";
@@ -1022,7 +1036,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `
       <div class="tk-need tk-need-${statusTone(asTask(x))}" role="status">
         <b>${esc(statusText(asTask(x)))}</b>
-        ${ask.length ? ask.map((k) => `<div class="msg-body md">${renderMarkdown(k.text)}</div>`).join("") : `<p>${esc(reasonText(asTask(x)))}</p>`}
+        ${ask.length ? ask.map((k) => `<div class="msg-body md">${renderMarkdown(k.text)}</div>`).join("") : `<p>${esc([reasonText(asTask(x)), x.status === "paused" ? t("task.stand.paused.then") : ""].filter(Boolean).join(" · "))}</p>`}
         ${actions ? `<div class="tk-actions">${actions}</div>` : ""}
       </div>`;
   }
@@ -1059,7 +1073,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       return [liveOf(x) ? `<small class="tv-live">${esc(liveOf(x))}</small>` : why ? `<small>${esc(why)}</small>` : "", crew.ended.includes(x as Task) && !isQaRole(x.role) && x.report ? `<small class="tk-said">${esc(plain(x.report.summary.split("\n").find((l) => l.trim()) ?? ""))}</small>` : "", runs.length > 1 ? `<small>${esc(t("task.team.goes", { n: String(runs.length) }))}</small>` : ""].join("");
     };
     const line = (k: Task): string => { const x = tasks.get(k.id)!; return `
-      <button type="button" class="tk-member" data-open="${esc(x.id)}">
+      <button type="button" class="tk-member" data-peek="${esc(x.id)}">
         <i class="tk-dot tk-${shownStatus(x).tone}"></i>
         <span class="tk-member-main">
           <b>${esc(isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>
@@ -1145,15 +1159,36 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </div>`;
   }
 
+  /** Who has checked what, what it means now, and the one thing to do about it. */
+  function reviewHtml(x: TaskView, more = false): string {
+    const r = reviewOf(asTask(x));
+    if (!r) return "";
+    const files = r.changed.split(", ").filter(Boolean);
+    const acts = [
+      r.ask ? btn("recheck", "primary", t(r.ask === "again" ? "task.act.recheck" : "task.act.firstcheck")) : "",
+      r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
+      more ? `<button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button>` : "",
+    ].join("");
+    return `<div class="tk-review"><dl>${r.rows.map((k) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}"><i class="tk-dot tk-${k.tone}"></i>${esc(k.text)}</dd></div>`).join("")}</dl>
+      ${r.next ? `<p>${esc(r.next)}</p>` : ""}
+      ${r.open.length ? `<p class="tk-hint">${esc(t("task.review.open", { list: r.open.slice(0, 3).map((k) => plain(k).slice(0, 120)).join(" / ") }))}${r.open.length > 3 ? ` ${esc(t("task.stand.more", { n: String(r.open.length - 3) }))}` : ""}</p>` : ""}
+      ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: files.slice(0, 3).join(", ") }))}${files.length > 3 ? ` ${esc(t("task.stand.more", { n: String(files.length - 3) }))}` : ""}</p>` : ""}
+      ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>`;
+  }
+
   function qaHtml(root: TaskView): string {
-    if (!root.qa.length) return root.report || isSettled(root.status) ? "" : `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`;
+    if (!root.qa.length) return root.status === "checking" ? reviewHtml(root) : root.report || isSettled(root.status) ? "" : `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`;
     const [last, ...older] = [...root.qa].reverse();
+    // Several rounds in which nobody looked say one thing.
+    const idle = (r: QaRound): boolean => r.verdict === "skipped";
+    const past = older.filter((r) => !idle(r));
+    const skipped = older.length - past.length;
     return `
-      ${root.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}
-      ${!preparing(root) && roundState(asTask(root), last!) === "earlier" ? `<p class="tk-hint tk-warn">${esc(t("task.qa.earlierNote"))}</p>` : ""}
-      ${preparing(root) ? `<p class="tk-hint">${esc(t("task.qa.preparing"))}</p>` : ""}
+      ${reviewHtml(root)}
+      <h3 class="tk-h">${esc(t("task.review.history"))}</h3>
       ${roundHtml(root, last!, true)}
-      ${older.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${older.map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict ?? "running"}`)}`)).join(" · ")}</summary>${older.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}`;
+      ${past.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${past.slice(0, 8).map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict ?? "running"}`)}`)).join(" · ")}${past.length > 8 ? ` ${esc(t("task.stand.more", { n: String(past.length - 8) }))}` : ""}</summary>${past.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}
+      ${skipped ? `<p class="tk-hint">${esc(t("task.review.skipped", { n: String(skipped) }))}</p>` : ""}`;
   }
 
   function resultHtml(x: TaskView, r = x.report): string {
@@ -1233,7 +1268,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const o = x.origin;
     const qs = x.questions.filter((k) => k.answer && k.answer !== "-");
     return `
-      ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), x.status === "checking" ? checksHtml(x) : x.qa.at(-1)!.verdict ? qaLine(x) : "") : ""}
+      ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), reviewHtml(x, true)) : ""}
       ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
@@ -1290,20 +1325,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
   }, 5000);
 
-  const seeQa = (): string => `<div class="tk-actions"><button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button></div>`;
-  function checksHtml(x: TaskView): string {
-    const r = checksOf(x);
-    return r.length ? `<ul class="tk-checks">${r.map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>${seeQa()}` : "";
-  }
-  /** The last check in short; its own tab has all of it. */
-  function qaLine(x: TaskView): string {
-    const r = x.qa.at(-1)!;
-    const s = qaShort(x);
-    if (!s && roundState(asTask(x), r) === "earlier") return `<p class="tk-hint">${esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${r.verdict!}`)} · ${t("task.qa.state.earlier")}`)}</p><p class="tk-hint">${esc(t("task.qa.earlierNote"))}</p>${seeQa()}`;
-    return `<p>${s ? tone(s.text, s.tone) : tone(t(`task.verdict.${r.verdict!}`), verdictTone(r.verdict!))} ${esc([t("task.qa.round", { n: String(r.n) }), r.verdict === "skipped" ? t(`task.qaWhy.${r.reason}`) : ""].filter(Boolean).join(" · "))}</p>${s ? `<ul class="tk-checks">${checksOf(x).map((c) => `<li><b>${esc(c.name)}</b>${tone(c.text, c.tone)}</li>`).join("")}</ul>` : ""}${x.qaStale ? `<p class="tk-hint tk-warn">${esc(t("task.qa.stale"))}</p>` : ""}${seeQa()}`;
-  }
-
-  const when = clockTime;
+  const when = dayTime;
 
   function headHtml(x: TaskView): string {
     const root = tasks.get(x.rootId);
@@ -1328,6 +1350,64 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${tabsHtml(x)}`;
   }
 
+  /** One AI of the task beside the page: what goes on, what it was asked, gave and got. */
+  function peekHtml(x: TaskView): string {
+    const root = tasks.get(x.rootId) ?? x;
+    const qa = isQaRole(x.role);
+    const s = noted(x);
+    const mine = movesOf(asTask(root), family(root.id).map(asTask)).filter((m) => m.kind !== "final" && (m.from === x.id || m.to === x.id));
+    const goalKey = `pk-goal:${x.id}`;
+    const rounds = qa ? root.qa.filter((r) => r.kinds.includes(qaKindOf(x.role))).reverse() : [];
+    const live = liveOf(x);
+    const stand = x.id === root.id ? standHtml(x) : "";
+    const need = needHtml(x).replace(/data-act="/g, `data-for="${esc(x.id)}" data-act="`);
+    const now = `${stand}${live ? `<p class="tv-live">${esc(live)}</p>` : ""}${need}`;
+    return `<header><div class="tk-head-row"><span class="tk-crumb">${esc(t(`task.role.${x.role}`))} · ${esc(profileLabel(x))}${x.model ? ` · ${esc(x.model)}` : ""}</span>
+        <span class="tk-head-tools">${x.id === sel ? "" : `<button type="button" class="ghost tk-btn" data-open="${esc(x.id)}">${icons.zoomFit(12)} ${esc(t("task.peek.open"))}</button>`}<button type="button" class="icon ghost" data-peek-close title="${esc(t("task.peek.close"))}" aria-label="${esc(t("task.peek.close"))}">${icons.close(14)}</button></span></div>
+        <h2>${esc(qa || x.id === root.id ? `${t(`task.role.${x.role}`)}` : x.title)}</h2>
+        <div class="tk-head-meta">${tone(s.text, s.tone)}${taskClock(asTask(x)) ? `<span>${esc(`${t("task.time.worked")} ${taskClock(asTask(x))}`)}</span>` : ""}${x.finishedAt ? `<span>${esc(t("task.team.endedAt", { time: dayTime(x.finishedAt) }))}</span>` : ""}</div></header>
+      <div class="tk-peek-body tk-text">
+        ${now.trim() ? section(t("task.peek.now"), now) : ""}
+        ${qa ? section(t("task.peek.rounds"), rounds.map((r, i) => roundHtml(root, { ...r, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, i === 0)).join("")) : section(t("task.sec.result"), x.report ? resultHtml(x) : `<p class="tk-hint">${esc(t("task.peek.noResult"))}</p>`)}
+        ${qa ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
+        ${qa || !x.goal ? "" : section(t("task.peek.job"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}`, goalKey, !x.report && x.id !== root.id)}
+        ${mine.length ? section(t("task.peek.moves"), movesHtml(mine.slice(-40), collab, `pk:${x.id}`, x.id)) : ""}
+      </div>`;
+  }
+  let peeking = "";
+  function renderPeek(): void {
+    const x = peek && view === "task" ? tasks.get(peek) : undefined;
+    if (!x || x.rootId !== tasks.get(sel ?? "")?.rootId) peek = null;
+    peekEl.classList.toggle("hidden", !peek);
+    peekEl.setAttribute("aria-label", t("task.peek.title"));
+    if (!peek || !x) return void (peekEl.innerHTML = peeking = "");
+    // Nobody loses the answer they are writing, nor the place they read at.
+    if (peeking === x.id && peekEl.contains(document.activeElement) && document.activeElement!.matches("input, textarea, select")) return;
+    const top = peeking === x.id ? (peekEl.querySelector(".tk-peek-body")?.scrollTop ?? 0) : 0;
+    peekEl.innerHTML = peekHtml(x);
+    peekEl.querySelector(".tk-peek-body")!.scrollTop = top;
+    peeking = x.id;
+  }
+  function openPeek(id: string | null): void {
+    const was = peek;
+    peek = id;
+    renderDrawer();
+    if (id) peekEl.focus({ preventScroll: true });
+    else if (was) bodyEl.querySelector<HTMLElement>(`[data-peek="${CSS.escape(was)}"]`)?.focus();
+  }
+  /** Lines of the map: of the card somebody points at, else of the one that is open. */
+  function links(id: string | null = peek): void {
+    const map = bodyEl.querySelector<HTMLElement>(".cb-map");
+    if (map) drawLinks(map, id);
+  }
+  for (const type of ["pointerover", "focusin"] as const)
+    bodyEl.addEventListener(type, (e) => {
+      const node = (e.target as Element).closest<HTMLElement>(".cb-node");
+      if (node || (e.target as Element).closest(".cb-map")) links(node?.dataset.node ?? peek);
+    });
+  bodyEl.addEventListener("pointerout", (e) => { if ((e.target as Element).closest(".cb-map") && !(e.relatedTarget as Element | null)?.closest?.(".cb-map")) links(); });
+  new ResizeObserver(() => links()).observe(bodyEl);
+
   function loadTab(x: TaskView, fresh = false): void {
     const tab = tabOf(x);
     if (tab === "chat") void chat.load(x.id);
@@ -1340,6 +1420,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!drawerOpen) return;
     const say = d<HTMLFormElement>("[data-say]");
     if (view !== "task") {
+      renderPeek();
       say.classList.add("hidden");
       d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : view === "new" ? "" : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
       if (view === "new") {
@@ -1378,9 +1459,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     bodyEl.classList.toggle("is-chat", tabOf(x) === "chat");
     if (tabOf(x) === "chat") chat.paint(x, anew);
     else {
+      const focus = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-node]");
+      const at = focus && bodyEl.contains(focus) ? focus.dataset.node! : "";
       bodyEl.innerHTML = tabHtml(x);
       bodyEl.scrollTop = top;
+      if (at) bodyEl.querySelector<HTMLElement>(`[data-node="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
+      if (tabOf(x) === "team") links();
     }
+    renderPeek();
     // A reviewer is briefed by Drift only, so nobody steers its verdict.
     say.classList.toggle("hidden", isQaRole(x.role) || Boolean(x.archived));
     const clip = d("[data-say-attach]");
@@ -1429,7 +1515,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   function loadImages(): void {
-    for (const img of bodyEl.querySelectorAll<HTMLImageElement>("img[data-img]")) {
+    for (const img of deps.stageHost.querySelectorAll<HTMLImageElement>("img[data-img]")) {
       const key = img.dataset.img!;
       const cached = evidenceCache.get(key);
       if (cached) {
@@ -1442,7 +1528,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       void api.evidence(key.slice(0, cut), key.slice(cut + 1)).then((r) => {
         if (!("kind" in r) || r.kind !== "image") return;
         evidenceCache.set(key, r.dataUrl);
-        for (const el of bodyEl.querySelectorAll<HTMLImageElement>("img[data-img]")) if (el.dataset.img === key) el.src = r.dataUrl;
+        for (const el of deps.stageHost.querySelectorAll<HTMLImageElement>("img[data-img]")) if (el.dataset.img === key) el.src = r.dataUrl;
       });
     }
   }
@@ -1712,6 +1798,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       else close();
       deps.onChange();
     });
+    else if (el.matches("[data-peek-close]")) openPeek(null);
+    else if (el.dataset.peek) openPeek(peek === el.dataset.peek ? null : el.dataset.peek === sel && tabOf(tasks.get(sel)!) !== "team" ? null : el.dataset.peek);
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
@@ -1719,10 +1807,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.dataset.attached && sel) void api.openOutput(sel, el.dataset.attached);
     else if (el.dataset.file && sel) {
       const f = el.dataset.file;
+      const from = tasks.get((peekEl.contains(el) && peek) || sel)!;
       if (/^https?:\/\//.test(f)) void window.cursorTerm.openExternal(f);
       else {
         aside();
-        deps.openFile(/^([A-Za-z]:|[\\/])/.test(f) ? f : `${tasks.get(sel)!.cwd}/${f}`);
+        deps.openFile(/^([A-Za-z]:|[\\/])/.test(f) ? f : `${from.cwd}/${f}`);
       }
     } else if (el.dataset.proposal && sel) {
       void api.takeProposal(tasks.get(sel)!.rootId, el.dataset.proposal).then((r) => {
@@ -1795,6 +1884,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !drawerOpen || deps.stageHost.classList.contains("hidden")) return;
     if (!deps.stageHost.contains(document.activeElement)) return;
+    if (peek) return openPeek(null);
     close();
   });
 
@@ -1951,6 +2041,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   // ── events ────────────────────────────────────────────────────────────
 
   function apply(p: TasksChange): void {
+    twins = null;
     accounts = p.accounts;
     decisions = p.decisions;
     if (signedOut.join() !== p.signedOut.join() || missing.join() !== p.missing.join()) {
@@ -2018,6 +2109,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     wide = fill;
     if (sel && sayEl.value) drafts.set(sel, sayEl.value);
     if (sel !== taskId) envLogs.clear();
+    peek = null;
     sel = taskId;
     view = "task";
     drawerOpen = true;
@@ -2031,6 +2123,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function close(): void {
     drawerOpen = false;
     envLogs.clear();
+    peek = null;
     sel = null;
     deps.stageHost.classList.remove("open");
     renderList();

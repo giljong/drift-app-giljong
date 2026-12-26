@@ -43,9 +43,10 @@ describe("what a list says", () => {
   it("a pass does not hide failing project checks, open points or later changes", () => {
     expect(qaShort(round({}))).toEqual({ text: "검수 통과", tone: "ok" });
     const bad = round({ verify: { status: "failed", summary: "typecheck ✗" } });
-    expect(qaShort(bad)).toEqual({ text: "검수 통과 · 프로젝트 검사 실패", tone: "need" });
+    expect(qaShort(bad)).toEqual({ text: "검수 통과 · 자동 검사 실패", tone: "need" });
     expect(checksOf(bad).map((c) => [c.text, c.tone])).toEqual([["실패: typecheck ✗", "bad"], ["통과", "ok"]]);
-    expect(qaShort({ ...round({}), qaStale: true })?.tone).toBe("need");
+    // An AI can look again: that is not asking for the user.
+    expect(qaShort({ ...round({}), qaStale: true })).toEqual({ text: "AI 재검수 필요", tone: "review" });
     const open = round({});
     open.qa[0]!.results.func!.unverified = ["a", "b"];
     expect(qaShort(open)?.text).toContain("미확인 2개");
@@ -55,7 +56,7 @@ describe("what a list says", () => {
     expect(preparing(again)).toBe(true);
     expect(qaShort(again)).toEqual({ text: "검수 진행 중", tone: "review" });
     expect(checksOf(again).map((c) => c.text)).toEqual(["진행 중"]);
-    expect(eventText({ type: "qa:pass", text: "failed" })).toBe("독립 검수 종합: 통과 · 프로젝트 검사 실패");
+    expect(eventText({ type: "qa:pass", text: "failed" })).toBe("독립 검수 종합: 통과 · 자동 검사 실패");
   });
   it("names whoever works, with their own task", () => {
     const root = task({ status: "delegated", session: "idle" });

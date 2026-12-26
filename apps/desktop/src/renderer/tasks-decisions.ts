@@ -3,7 +3,7 @@ import type { TasksBridge } from "../../electron/preload";
 import type { Decision, DecisionOption } from "../shared/decisions.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { clockTime, decisionBody, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
+import { clockTime, dayTime, decisionBody, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
 export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: string } = {}): string {
@@ -23,7 +23,7 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
     <article class="tk-dec tk-dec-${d.kind}" data-decision="${esc(d.id)}">
       <header><b>${esc(decisionTitle(d))}</b>
         ${o.showTask ? `<button type="button" class="tk-link" data-open="${esc(d.taskId)}">${esc(d.taskTitle)}</button>` : ""}
-        <time>${esc(clockTime(d.at))}</time></header>
+        <time title="${esc(clockTime(d.at))}">${esc(dayTime(d.at))}</time></header>
       ${body}
       ${d.tool?.risks.length ? `<p class="tk-dec-risk">${d.tool.risks.map((r) => esc(t(`task.dec.risk.${r}`))).join(" · ")}</p>` : ""}
       ${facts ? `<dl class="tk-dec-facts">${facts}</dl>` : ""}

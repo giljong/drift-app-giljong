@@ -11,8 +11,8 @@ import { copyText } from "./clipboard.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { chatOf, reportText, stepsText, type ChatItem, moveText } from "./tasks-chat.js";
-import { clockTime, elapsed, esc, plain } from "./tasks-format.js";
+import { chatOf, reportText, stepsText, type ChatItem, movesText, moveText } from "./tasks-chat.js";
+import { clockTime, dayTime, elapsed, esc, plain } from "./tasks-format.js";
 import { diffHtml } from "./tasks-progress.js";
 import { showToast } from "./toast.js";
 
@@ -60,7 +60,7 @@ export function mountChat(deps: ChatDeps) {
   }, { passive: true });
 
   function itemHtml(x: TaskView, i: ChatItem): string {
-    const time = `<time title="${esc(clockTime(i.at))}">${esc(clockTime(i.at))}</time>`;
+    const time = `<time title="${esc(clockTime(i.at))}">${esc(dayTime(i.at))}</time>`;
     switch (i.k) {
       case "user":
         sources.set(i.key, i.text);
@@ -76,10 +76,11 @@ export function mountChat(deps: ChatDeps) {
           <ol>${i.items.map((s) => { const line = `<span>${esc(s.title)}</span>${s.state === "fail" ? `<b class="tk-tone-bad">${esc(t("task.flow.failed"))}</b>` : ""}${(s.ms ?? 0) >= 1000 ? `<small>${esc(elapsed(s.ms!))}</small>` : ""}`; return s.body ? `<li><details><summary>${line}</summary>${s.diff ? diffHtml(s.body, true) : `<pre>${esc(s.body)}</pre>`}</details></li>` : `<li><div>${line}</div></li>`; }).join("")}</ol></details>`;
       }
       case "move": {
-        const m = moveText(i.move, deps.nameOf);
-        const other = [i.move.from, i.move.to].find((id) => id !== x.id && id !== "user" && !id.startsWith("profile:"));
+        const m = movesText(i, deps.nameOf);
+        const other = i.more ? undefined : [i.move.from, i.move.to].find((id) => id !== x.id && id !== "user" && !id.startsWith("profile:"));
+        if (i.more) return `<div class="cv-move tk-edge-${m.tone}">${moveIcon(i.move)}<div><b>${esc(m.title)}</b><p class="cv-parts">${[i.move, ...i.more].map((k) => `<button type="button" class="cb-who" data-peek="${esc(k.to)}">${esc(deps.nameOf(k.to))}</button>`).join("")}</p></div>${time}</div>`;
         const long = m.body.length > 160 || m.body.includes("\n");
-        return `<div class="cv-move tk-edge-${m.tone}">${moveIcon(i.move)}<div><b>${esc(m.title)}</b>${m.body ? (long ? `<details><summary>${esc(plain(m.body.split("\n").find((l) => l.trim()) ?? "").slice(0, 160))}</summary><div class="msg-body md">${renderMarkdown(m.body)}</div></details>` : `<p>${esc(plain(m.body))}</p>`) : ""}</div>${other ? `<button type="button" class="ghost tk-btn" data-open="${esc(other)}">${esc(t("task.chat.see"))}</button>` : ""}${time}</div>`;
+        return `<div class="cv-move tk-edge-${m.tone}">${moveIcon(i.move)}<div><b>${esc(m.title)}</b>${m.body ? (long ? `<details><summary>${esc(plain(m.body.split("\n").find((l) => l.trim()) ?? "").slice(0, 160))}</summary><div class="msg-body md">${renderMarkdown(m.body)}</div></details>` : `<p>${esc(plain(m.body))}</p>`) : ""}</div>${other ? `<button type="button" class="ghost tk-btn" data-peek="${esc(other)}">${esc(t("task.chat.see"))}</button>` : ""}${time}</div>`;
       }
       case "note":
         return i.lines.length > 2 ? `<details class="cv-note"><summary>${esc(i.lines[0]!)} ${esc(t("task.chat.notes", { n: String(i.lines.length - 1) }))}</summary>${i.lines.slice(1).map((l) => `<p>${esc(l)}</p>`).join("")}</details>` : `<div class="cv-note${i.tone ? ` tk-tone-${i.tone}` : ""}">${i.lines.map((l) => `<p>${esc(l)}</p>`).join("")}</div>`;

@@ -40,7 +40,8 @@ export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason
 
 /** The session in words that say what it rests for; nothing where the state says it all. */
 export function sessionText(x: Pick<Task, "status" | "session">): string {
-  if (isFinished(x.status)) return "";
+  // Paused or not begun, that there is no session says nothing new.
+  if (isFinished(x.status) || x.status === "paused" || x.status === "queued") return "";
   if (x.session !== "idle") return t(`task.session.${x.session}`);
   if (x.status === "delegated") return t("task.session.forParts");
   if (x.status === "checking") return t("task.session.forCheck");
@@ -83,14 +84,63 @@ export function qaNotes(x: Checked): string {
 export function qaShort(x: Checked): Said | null {
   if (preparing(x)) return { text: `${t("task.sec.qa")} ${t("task.verdict.running")}`, tone: "review" };
   const r = x.qa.at(-1);
-  if (r?.verdict === "skipped" && x.qaStale && !outdated(x)) return { text: t("task.qa.again"), tone: "need" };
+  // Not the user's turn: an AI can look again. Never looked at is something else than looked at too early.
+  if (r?.verdict === "skipped" && x.qaStale && !outdated(x)) return { text: t("task.qa.unseen"), tone: "review" };
   if (!r || r.verdict === "skipped" || outdated(x)) return null;
-  if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "need" };
+  if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "review" };
   const v = r.verdict ?? "running";
   const bad = verifyFailed(r);
   return {
     text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "", qaNotes(x)].filter(Boolean).join(" · "),
     tone: bad && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
+  };
+}
+
+export type Review = {
+  /** Automatic checks, the independent AI, the user: three different things that "reviewed" could mean. */
+  rows: Array<Said & { name: string }>;
+  /** What the state means and who does something about it. */
+  next: string;
+  /** "again": an AI can review what is there now. */
+  ask: "again" | "first" | "";
+  /** Files that changed after the review, as far as they were noted. */
+  changed: string;
+  /** What no AI could check, in its own words. */
+  open: string[];
+};
+/** Where the check of a task stands, told apart by who checks. All of it from its rounds, report and events. */
+export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "events">): Review | null {
+  const r = x.qa.at(-1);
+  if (!r && x.status !== "checking") return null;
+  const running = preparing(x) || (x.status === "checking" && !r?.verdict);
+  const old = outdated(x) && !running;
+  const stale = Boolean(x.qaStale) && !old && !running;
+  const seen = Boolean(r && (r.kinds.length || r.carried.length));
+  const v = r?.verdict;
+  const checks = ((): Said => {
+    if (preparing(x)) return { text: t("task.verdict.running"), tone: "review" };
+    const k = r?.verify?.status;
+    if (!k || k === "skipped") return { text: t("task.review.notRun"), tone: "rest" };
+    const s: Said = { text: t(`task.verdict.${k === "passed" ? "pass" : k === "failed" ? "fail" : "error"}`), tone: k === "passed" ? "ok" : "bad" };
+    return stale || old ? { text: t("task.review.old", { text: s.text }), tone: "rest" } : s;
+  })();
+  const ai = ((): Said => {
+    if (running) return { text: preparing(x) ? t("task.status.queued") : t("task.verdict.running"), tone: "review" };
+    if (!seen || v === "skipped") return { text: t("task.review.notDone"), tone: "rest" };
+    if (old) return { text: t("task.review.onlyEarlier"), tone: "rest" };
+    if (stale) return v === "pass" ? { text: t("task.review.void"), tone: "review" } : { text: t("task.review.old", { text: t(`task.verdict.${v}`) }), tone: "rest" };
+    return v === "fail" ? { text: t("task.review.fail"), tone: "bad" } : { text: t(`task.verdict.${v ?? "running"}`), tone: verdictTone(v ?? "running") };
+  })();
+  const asks = x.status === "waiting" && x.waitingFor !== "peer";
+  const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
+  const user: Said = asks ? { text: t("task.review.user.now"), tone: "need" } : open.length ? { text: t("task.review.user.some", { n: String(open.length) }), tone: "rest" } : { text: t(isFinished(x.status) ? "task.review.user.no" : "task.review.user.later"), tone: "rest" };
+  const next = asks ? "user" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
+  return {
+    rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
+    next: next ? t(`task.review.next.${next}`) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
+    ask: x.status === "done" && x.report && stale ? (seen && v !== "skipped" ? "again" : "first") : "",
+    changed: stale ? ([...x.events].reverse().find((e) => /^qa:(stale|moved|missed)$/.test(e.type))?.text ?? "") : "",
+    open,
   };
 }
 
@@ -187,14 +237,22 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
 export const clockTime = (at: number): string =>
   new Date(at).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" });
 
+const sameDay = (a: number, b: number): boolean => new Date(a).toDateString() === new Date(b).toDateString();
+/** For the window: today's things say only the time. The phone may show its texts days later, so it keeps the date. */
+export const dayTime = (at: number, now = Date.now()): string =>
+  sameDay(at, now) ? new Date(at).toLocaleTimeString(getLocale() === "ko" ? "ko-KR" : "en-US", { hour: "numeric", minute: "2-digit" }) : clockTime(at);
+
 /** One-line previews: an AI's Markdown marks are noise there. */
 export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, "$1").replace(/`+|\*\*/g, "");
 
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return `${s}s`;
+  const ko = getLocale() === "ko";
+  const two = (a: number, x: string, b: number, y: string): string => (b ? `${a}${x} ${b}${y}` : `${a}${x}`);
+  if (s < 60) return ko ? `${s}초` : `${s}s`;
   const m = Math.floor(s / 60);
-  return m < 60 ? `${m}m ${s % 60}s` : `${Math.floor(m / 60)}h ${m % 60}m`;
+  if (m < 60) return ko ? two(m, "분", s % 60, "초") : `${m}m ${s % 60}s`;
+  return ko ? two(Math.floor(m / 60), "시간", m % 60, "분") : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
 /** Time an AI really worked on this task. */
@@ -260,6 +318,11 @@ export function eventText(e: { type: string; text: string }, said?: string): str
     return t("task.event.route", { text: `${name} (${why.split(",").map((w) => t(`task.route.${w}`)).join(", ")})` });
   }
   if (e.type === "project") return t("task.event.project", { text: /^(?:[A-Za-z]:)?[\\/]/.test(e.text) ? (e.text.split(/[\\/]/).filter(Boolean).at(-1) ?? e.text) : e.text });
+  // Which files, by name: whole paths are in the list of changes.
+  if (/^qa:(stale|moved|missed)$/.test(e.type)) {
+    const all = e.text.split(", ").filter(Boolean).map((f) => f.split("/").at(-1)!);
+    return t(`task.event.${e.type}`, { text: `${all.slice(0, 3).join(", ")}${all.length > 3 ? ` ${t("task.stand.more", { n: String(all.length - 3) })}` : ""}` });
+  }
   const key = `task.event.${e.type}`;
   // These carry a reason; in the others the words are somebody's own.
   const s = t(key, { text: /:(error|kept)$/.test(e.type) && e.text ? plain(e.type !== "folder:kept" && /^(env|place):/.test(e.text) ? whyText(e.text) : errorLine(e.text)).split("\n")[0]! : e.text });
@@ -298,9 +361,10 @@ export function decisionLine(d: Decision): string {
 /** The longer text below the line; "" when the line says it all. */
 export function decisionBody(d: Decision): string {
   if (d.kind === "stuck") {
-    if (d.said) return d.text;
-    const [first = "", ...rest] = whyText(d.text).split("\n");
-    return first === d.text.split("\n")[0] ? d.text : rest.join("\n");
+    // Its first line stands above as the line of the decision.
+    const line = decisionLine(d);
+    const [first = "", ...rest] = (d.said ? d.text : whyText(d.text)).split("\n");
+    return first === line ? rest.join("\n").trim() : d.said ? d.text : rest.join("\n");
   }
   // What a check says is its own words, unless it could not run: then it is a code.
   if (d.kind === "qa") return d.text.split("\n").map((l) => known(`task.reason.${l.trim()}`) || l).join("\n");

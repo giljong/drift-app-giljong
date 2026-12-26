@@ -385,7 +385,10 @@ describe("what a phone sees", () => {
     const d = (text: string): Decision => ({ id: "T-1:stuck:blocked:1", kind: "stuck", taskId: "T-1", rootId: "T-1", taskTitle: "One", at: 1, text, reason: "blocked", options: [{ id: "retry" }] });
     expect(decisionView(d("no_report")).line).not.toContain("no_report");
     expect(decisionView(d("no_report")).text).toBe("");
-    expect(decisionView(d("No access to the folder")).text).toBe("No access to the folder");
+    // Said once: as the line, not again below it.
+    expect(decisionView(d("No access to the folder")).line).toBe("No access to the folder");
+    expect(decisionView(d("No access to the folder")).text).toBe("");
+    expect(decisionView(d("No access to the folder\nAsk the owner")).text).toBe("Ask the owner");
   });
 
   it("never offers what only the terminal can answer", () => {
@@ -474,7 +477,8 @@ describe("new work and project notes from a phone", () => {
     // What the check printed stays on the computer.
     expect(JSON.stringify(createView(() => s).detail("T1", () => ""))).not.toMatch(/Users|abc|qa\.internal/);
     x.qaStale = true;
-    expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("Run it again") });
+    expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("does not cover the current files") });
+    expect(JSON.stringify(sections()[0])).toContain("Passed, but no longer valid");
   });
 
   it("sends reasons as words and codes, never folders or names of other computers", () => {

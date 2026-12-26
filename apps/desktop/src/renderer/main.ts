@@ -1,6 +1,7 @@
 import { mountCrew, type CrewState } from "./crew";
 import { mascotSvg } from "./agent-mascot";
 import "./styles.css";
+import "./controls.css";
 import { extractEditHunks } from "./claude-conflicts.js";
 import { claudeModelLabel, refreshClaudeModelCatalog } from "./claude-model-catalog.js";
 import { detectClaudePermissionMode } from "./claude-mode-screen.js";
@@ -43,6 +44,7 @@ import {
 import { mountGitChanges } from "./git-changes.js";
 import { createActivityTracker } from "./agent-activity.js";
 import { calmMotion } from "./calm-motion.js";
+import { mountTips } from "./tips.js";
 import { guardTerminalKeys, guardWindowKeys } from "./stray-guard.js";
 import { inFolderProject, inTeamProject, type ScopeCard, type TeamLinks } from "../shared/board-scope.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
@@ -4710,7 +4712,7 @@ async function renderSettingsPermissions(): Promise<void> {
   host.innerHTML = rows
     .map(
       (r) => `<div class="settings-update-row">
-        <span class="settings-about-label">${r.label}</span>
+        <span class="settings-perm"><b>${r.label}</b><small>${t(`settings.perm.${r.kind}.hint`)}</small></span>
         ${
           r.ok
             ? `<span class="settings-version">${t("settings.perm.granted")}</span>`
@@ -4874,7 +4876,10 @@ tasksUi = mountTasksUi({
     tasksUi?.close();
     board.addWeb(url, { taskId: task.id, sourceCardId: task.cardId });
   },
-  onOpenDrawer: () => gitPane?.close(),
+  onOpenDrawer: () => {
+    gitPane?.close();
+    if (workMode === "team") document.getElementById("task-stage")?.classList.remove("hidden");
+  },
   showSessionCard: (cardId) => {
     const card = board.findCard(cardId);
     if (card?.kind !== "claude") return;
@@ -5370,7 +5375,8 @@ function setNav(id: NavId): void {
   const meetings = id === "meetings";
   const inbox = id === "inbox";
   const team = id === "team";
-  document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox || team);
+  // A chat of the personal mode does not lie over the team's board; it is there again in its own mode.
+  document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox || team || (workMode === "team" && id !== "tasks"));
   teamPane?.setActive(team);
   tasksUi?.setActive(id === "tasks");
   // 수신함은 보드 위 창으로 뜬다. 보드는 그대로 둔다.
@@ -8574,6 +8580,7 @@ document.querySelectorAll<HTMLButtonElement>(".rail-btn[data-nav]").forEach((btn
 api.onShortcut((payload) => handleShortcut(payload));
 guardWindowKeys(strayKeyToast);
 calmMotion();
+mountTips();
 api.onSeen((seen) => document.documentElement.classList.toggle("unseen", !seen));
 
 window.addEventListener("keydown", (e) => {

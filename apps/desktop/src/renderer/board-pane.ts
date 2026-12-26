@@ -1410,6 +1410,7 @@ export function createBoardPane(
   }
 
   root.innerHTML = `
+    <p class="board-none hidden" data-i18n="board.empty"></p>
     <div class="board-viewport" id="board-viewport" tabindex="-1">
       <div class="board-grid" id="board-grid" aria-hidden="true"></div>
       <div class="board-surface" id="board-surface">
@@ -2577,6 +2578,7 @@ export function createBoardPane(
   }
 
   function updateMinimap(): void {
+    noneEl.classList.toggle("hidden", shownCards().length > 0);
     if (mapCollapsed) return;
     if (minimapDirty) rebuildMinimapCards();
 
@@ -3463,6 +3465,7 @@ export function createBoardPane(
     updateLinks();
   }
 
+  const noneEl = root.querySelector(".board-none") as HTMLElement;
   function markMinimapDirty(): void {
     minimapDirty = true;
     updateMinimap();

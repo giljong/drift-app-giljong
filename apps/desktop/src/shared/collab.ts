@@ -48,7 +48,7 @@ export function movesOf(root: Task, family: readonly Task[]): Move[] {
     for (const m of x.outbox ?? []) if (m.from !== "drift" && m.from !== "user" && (m.kind === "note" || (m.kind === "answer" && !x.questions.some((q) => q.to === m.from && q.answer && m.text.includes(q.answer))))) add({ at: m.at, kind: "message", from: m.from, to: x.id, text: m.text.replace(/^\[Drift\] Message from [^\n]*\n/, "") });
     for (const h of x.handoffs) add({ at: h.at, kind: "takeover", from: x.id, to: x.id, text: `${h.from.profileId}|${h.to.profileId}|${h.reason}` });
     if (x.id === root.id || isQaRole(x.role)) continue;
-    add({ at: x.createdAt, kind: "delegate", from: root.id, to: x.id, text: x.title });
+    add({ at: x.createdAt, kind: "delegate", from: root.id, to: x.id, text: x.goal });
     if (x.startedAt !== undefined) for (const d of x.dependsOn) add({ at: x.startedAt, kind: "input", from: d, to: x.id, text: "" });
     for (const e of x.events) if (e.type === "reported") add({ at: e.at, kind: "result", from: x.id, to: root.id, text: e.text });
   }

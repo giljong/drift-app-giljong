@@ -146,6 +146,11 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     return act ? `<button type="button" class="tk-btn ghost tv-quick${always ? "" : " is-quiet"}" data-act="${act}" data-for="${esc(x.id)}">${esc(t(`task.act.${act}`))}</button>` : "";
   }
   const empty = (text: string): string => `<p class="tv-none">${esc(text)}</p>`;
+  /** Nothing to show because what has ended is hidden: said, with the way to see it. */
+  const noTask = (): string => {
+    const hidden = !filter.ended && !filter.text && deps.roots().some((r) => isFinished(r.status) && (!deps.project() || projectOf(r) === deps.project()));
+    return hidden ? `<div class="tv-none"><p>${esc(t("task.view.endedHidden"))}</p><button type="button" class="tk-btn" data-show-ended>${esc(t("task.view.showEnded"))}</button></div>` : empty(t("task.view.none"));
+  };
   const on = (r: TaskView): string => (deps.selected() === r.id ? " on" : "");
 
   // ── overview ────────────────────────────────────────────────────────────
@@ -266,7 +271,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   // ── list ────────────────────────────────────────────────────────────────
 
   function table(list: TaskView[]): string {
-    if (!list.length) return empty(t("task.view.none"));
+    if (!list.length) return noTask();
     const order = [...list].sort((p, q) => STAGES.indexOf(stage(p)) - STAGES.indexOf(stage(q)) || q.updatedAt - p.updatedAt);
     const cols = ["task", "state", "who", "subs", "qa", "out", "time", "tokens", "moved"];
     const row = (x: TaskView, r: TaskView, sub: boolean): string => {
@@ -326,14 +331,14 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     return `<div class="tv-time">
       <div class="tv-time-head"><div class="ib-seg ib-seg-inline" role="radiogroup" aria-label="${esc(t("task.view.range"))}">${RANGES.map((h) => `<button type="button" role="radio" aria-checked="${h === hours}" class="${h === hours ? "on" : ""}" data-hours="${h}">${esc(t(`task.view.range.${h}`))}</button>`).join("")}</div>
         <p class="tv-key">${(["work", "check", "need", "rest"] as const).map((k) => `<span><i class="tv-span is-${k}"></i>${esc(t(`task.span.${k}`))}</span>`).join("")}</p></div>
-      ${rows.length ? `<div class="tv-axis"><span></span><div>${ticks.join("")}<b>${esc(t("task.view.nowMark"))}</b></div></div>${rows.map((r) => row(r, false) + deps.family(r.id).filter((x) => x.id !== r.id && seen(x)).map((x) => row(x, true)).join("")).join("")}` : empty(t("task.view.noneRange"))}
+      ${rows.length ? `<div class="tv-axis"><span></span><div>${ticks.join("")}<b>${esc(t("task.view.nowMark"))}</b></div></div>${rows.map((r) => row(r, false) + deps.family(r.id).filter((x) => x.id !== r.id && seen(x)).map((x) => row(x, true)).join("")).join("")}` : list.length || filter.ended ? empty(t("task.view.noneRange")) : noTask()}
     </div>`;
   }
 
   // ── who works for whom ──────────────────────────────────────────────────
 
   function chain(list: TaskView[]): string {
-    if (!list.length) return empty(t("task.view.none"));
+    if (!list.length) return noTask();
     return `<div class="tv-chains">${list
       .map((r) => {
         const fam = famTasks(r);

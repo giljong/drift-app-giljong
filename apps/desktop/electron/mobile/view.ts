@@ -19,7 +19,7 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
-  agentName, clockTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
+  agentName, clockTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, type Tone,
   bareReason, foundText, ON_PC, whyText,
   roundStateText, standingText, timeRows, versionLines,
 } from "../../src/renderer/tasks-format.js";
@@ -32,7 +32,7 @@ import { projectsOf } from "../../src/shared/task-waits";
 import { envFacts, placeLabel, type EnvFacts } from "../../src/renderer/tasks-env.js";
 import { busyLine, familyLive, flowOf, nearPath, helpersOf, liveLine, planLine, taskName, waitView, type FlowKind } from "../../src/renderer/tasks-flow.js";
 
-import { chatOf, moveText, reportText, stepsText } from "../../src/renderer/tasks-chat.js";
+import { chatOf, moveText, movesText, reportText, stepsText } from "../../src/renderer/tasks-chat.js";
 import { chaptersOf, groupOf, movesOf, type Move } from "../../src/shared/collab";
 import { TASK_MODES } from "../../src/shared/task-mode";
 
@@ -324,7 +324,7 @@ export function createView(raw: () => TasksState) {
         case "user": return { ...v, text: cut(i.text) };
         case "ai": return { ...v, text: cut(i.text) };
         case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: maskSecrets(k.title).slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
-        case "move": { const m = moveText(i.move, name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
+        case "move": { const m = movesText(i, name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
         case "note": return { ...v, text: i.lines.join("\n"), tone: i.tone };
         default: {
           const p = x === root ? qaShort(asTask(x)) : null;
@@ -426,8 +426,9 @@ export function createView(raw: () => TasksState) {
         const kept = new Set((last?.files ?? []).map((f) => f.name));
         const checks = isRoot ? checksOf(asTask(x)) : [];
         const notes = qaNotes(asTask(x));
+        const review = isRoot ? reviewOf(asTask(x)) : null;
         // What was checked stands before what the AI says about its own work.
-        if (checks.length) add("checks", t("task.sec.qa"), [...(x.qaStale ? [{ t: "p", text: t("task.qa.stale") } as Block] : []), { t: "rows", items: checks.map((c) => ({ title: c.name, pill: { text: c.text, tone: c.tone } })) }, ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
+        if (checks.length || review?.ask) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: review.rows.map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i === 2 ? "" : checks.filter((c) => (c.name === k.name) === (i === 0) && c.text !== k.text).map((c) => (i ? `${c.name}: ${c.text}` : c.text)).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),

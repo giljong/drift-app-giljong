@@ -13,7 +13,7 @@ export type ChatItem = { key: string; at: number } & (
   | { k: "user"; text: string; files?: string[]; /** Said to a part, not to the whole. */ to?: string }
   | { k: "ai"; text: string }
   | { k: "steps"; items: FlowItem[] }
-  | { k: "move"; move: Move }
+  | { k: "move"; move: Move; /** Given out in the same breath: one line, not one each. */ more?: Move[] }
   | { k: "note"; lines: string[]; tone: "" | "bad" | "need" }
   | { k: "report"; report: TaskReport; earlier: boolean }
 );
@@ -88,6 +88,7 @@ export function chatOf(x: Task, family: readonly Task[], log: Pick<ActivityLog, 
   return out.reduce<ChatItem[]>((all, i) => {
     const p = all.at(-1);
     if (i.k === "note" && p?.k === "note" && !i.tone && !p.tone) p.lines.push(...i.lines);
+    else if (i.k === "move" && p?.k === "move" && i.move.kind === "delegate" && p.move.kind === "delegate") (p.more ??= []).push(i.move);
     else all.push(i.k === "note" ? { ...i, lines: [...i.lines] } : i);
     return all;
   }, []);
@@ -104,6 +105,13 @@ export function stepsText(items: readonly FlowItem[]): string {
   const n = new Map<string, number>();
   for (const i of items) for (const [k, c] of Object.entries(i.tools ?? {})) n.set(k, (n.get(k) ?? 0) + c);
   return [...n].map(([k, c]) => `${t(`task.tool.${k}`)} ${c}`).join(" · ");
+}
+
+/** A row of the conversation: several parts given out at once are told together. */
+export function movesText(i: { move: Move; more?: Move[] }, nameOf: (id: string) => string): { title: string; body: string; tone: string } {
+  if (!i.more?.length) return moveText(i.move, nameOf);
+  const all = [i.move, ...i.more];
+  return { title: t("task.move.delegates", { n: String(all.length) }), body: all.map((m) => `- ${nameOf(m.to)}`).join("\n"), tone: "work" };
 }
 
 /** One step between AIs in words, with who and to whom. */

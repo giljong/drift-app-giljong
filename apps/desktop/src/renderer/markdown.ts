@@ -61,6 +61,13 @@ function safeHref(href: string): string | null {
 const md = new Marked({
   gfm: true,
   breaks: true,
+  tokenizer: {
+    // "6~7초, 11~14초": one tilde is a range in Korean, only two strike something out.
+    del(src: string): Tokens.Del | undefined {
+      const m = /^~~(?=[^\s~])([\s\S]*?[^\s~])~~(?=[^~]|$)/.exec(src);
+      return m ? { type: "del", raw: m[0], text: m[1]!, tokens: this.lexer.inlineTokens(m[1]!) } : undefined;
+    },
+  },
   renderer: {
     html({ text }: Tokens.HTML | Tokens.Tag) {
       return escapeHtml(text);

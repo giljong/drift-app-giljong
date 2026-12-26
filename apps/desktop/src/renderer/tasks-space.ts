@@ -125,13 +125,14 @@ export function mountSpace(deps: SpaceDeps) {
   /** The latest steps of all tasks here, newest first. */
   function activity(dir: string, n = 8): string {
     const rows = mine(dir)
-      .flatMap((r) => deps.family(r.id).flatMap((x) => x.events.slice(-n).map((e) => ({ e, x, r }))))
+      .flatMap((r) => deps.family(r.id).flatMap((x) => x.events.slice(-3 * n).map((e) => ({ e, x, r }))))
       .sort((p, q) => q.e.at - p.e.at)
       .map((k) => ({ ...k, text: eventText(k.e.type === "project" ? { ...k.e, text: deps.projectName(k.e.text) } : k.e, k.x.report?.summary) }))
-      .filter((k) => k.text)
+      // "At work", "done": the lists above say that. Here is what was said, decided or went wrong.
+      .filter((k) => k.text && !(/^status:(running|delegated|checking|queued|done)$/.test(k.e.type)))
       .slice(0, n);
     return rows.length
-      ? `<ul class="tv-feed">${rows.map(({ e, x, r, text }) => `<li><button type="button" data-open="${esc(x.id)}"><time title="${esc(clockTime(e.at))}">${esc(ago(e.at))}</time><span>${esc(plain(text).slice(0, 160))}<small>${esc([where(r, dir), x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`].filter(Boolean).join(" · "))}</small></span></button></li>`).join("")}</ul>`
+      ? `<ul class="tv-feed">${rows.map(({ e, x, r, text }) => `<li><button type="button" data-open="${esc(x.id)}"><time title="${esc(clockTime(e.at))}">${esc(ago(e.at))}</time><span><b>${esc(plain(text).slice(0, 200))}</b><small>${esc([where(r, dir), x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`].filter(Boolean).join(" · "))}</small></span></button></li>`).join("")}</ul>`
       : none(t("space.activityNone"));
   }
 

@@ -1,0 +1,75 @@
+/**
+ * Controls that look and behave the same wherever they stand. Sizes are even pixels: text 12 / 14 / 16,
+ * space 2 / 4 / 6 / 8 / 12 / 16 / 24, controls 24 / 28 / 32 / 36 high.
+ */
+:root {
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.5L6 8l3.5-3.5' stroke='%238b95a1' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --c-work: #6aa8e0;
+  --c-review: #a78bdf;
+}
+
+/* ── select: the arrow stands inside, with the same space on every size ── */
+/* `:not(#_)` outweighs the rules of single places, which set their own padding and background. */
+html select:not([multiple], [size]):not(#_) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+select:disabled { cursor: not-allowed; opacity: 0.5; }
+
+/* ── one-line fields that grow: the text stands in the middle until there is a second line ── */
+textarea[rows="1"] { display: block; box-sizing: border-box; min-height: 40px; padding: 10px 12px; line-height: 18px; }
+
+input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
+
+:where(button, a, summary, select, [tabindex]):focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent); outline-offset: 1px; }
+
+/* ── folded parts: one arrow everywhere, not the system's triangle ── */
+:where(.task-stage, .tv-stage, .settings-form, .modal, .inbox-stage) details > summary { list-style: none; }
+:where(.task-stage, .tv-stage, .settings-form, .modal, .inbox-stage) details > summary::-webkit-details-marker { display: none; }
+:where(.task-stage, .tv-stage, .settings-form, .modal, .inbox-stage) details > summary:not(:has(.tp-more))::before {
+  content: "";
+  display: inline-block;
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  background: var(--chevron) center / 12px no-repeat;
+  transform: rotate(-90deg);
+  transition: transform 120ms ease;
+}
+:where(.task-stage, .tv-stage, .settings-form, .modal, .inbox-stage) details[open] > summary:not(:has(.tp-more))::before { transform: none; }
+
+/* ── tooltip ── */
+.tip {
+  position: fixed;
+  z-index: 100000;
+  top: 0;
+  left: 0;
+  max-width: 320px;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #262d39;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  pointer-events: none;
+}
+.tip[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { details > summary::before { transition: none !important; } }
+.tk-sec > summary { display: flex; align-items: center; cursor: pointer; }
+.settings-perm { display: grid; flex: 1; gap: 2px; min-width: 0; }
+.settings-perm b { font-size: 12px; }
+.settings-perm small { color: var(--text-2); font-size: 12px; line-height: 18px; }

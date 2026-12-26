@@ -11,6 +11,22 @@ import { icons } from "./icons.js";
 import { esc, shortPath } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
+/** Names for projects that share one, with the nearest folder above that differs. */
+export function tellApart(all: ReadonlyArray<{ dir: string; name: string }>): Map<string, string> {
+  const same = new Map<string, string[]>();
+  for (const p of all) same.set(p.name, [...(same.get(p.name) ?? []), p.dir]);
+  const out = new Map<string, string>();
+  for (const [name, dirs] of same) {
+    if (dirs.length < 2) continue;
+    const up = dirs.map((d) => d.split(/[\\/]/).filter(Boolean).slice(0, -1).reverse());
+    const deep = Math.max(...up.map((u) => u.length));
+    let k = 0;
+    while (k < deep - 1 && new Set(up.map((u) => u[k] ?? "")).size < dirs.length) k++;
+    dirs.forEach((d, i) => out.set(d, up[i]![k] ? `${name} · ${up[i]![k]}` : name));
+  }
+  return out;
+}
+
 export type ProjectRow = { id: string; name: string; path: string; need: number; live: number };
 /** What the switch works on: folders in personal mode, the server's projects in team mode. */
 export type ProjectSource = {
@@ -168,8 +184,7 @@ export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSourc
     if (!s) return close();
     const rows = s.rows();
     const now = rows.find((r) => r.id === s.current());
-    const elsewhere = rows.reduce((n, r) => n + (now && r.id !== now.id ? r.need : 0), 0);
-    host.innerHTML = `<button type="button" class="pj-switch" aria-haspopup="dialog" aria-expanded="${Boolean(pop)}" title="${esc(now ? now.path || now.name : t("project.switchTip"))}">${now ? icons.folder(13) : icons.layers(13)}<span>${esc(now?.name ?? t("project.all"))}</span>${elsewhere ? `<em class="is-need" title="${esc(t("project.elsewhere", { n: String(elsewhere) }))}">${elsewhere}</em>` : ""}${icons.chevronDown(11)}</button>`;
+    host.innerHTML = `<button type="button" class="pj-switch" aria-haspopup="dialog" aria-expanded="${Boolean(pop)}" title="${esc(now ? now.path || now.name : t("project.switchTip"))}">${now ? icons.folder(13) : icons.layers(13)}<span>${esc(now?.name ?? t("project.all"))}</span>${icons.chevronDown(11)}</button>`;
     host.querySelector("button")!.onclick = () => (pop ? close() : open());
     if (pop) list();
   }
