@@ -1,5 +1,6 @@
 /** Turns the records Claude Code and Codex keep of a session into steps, a few lines at a time. */
 import type { PlanItem, Step } from "../../src/shared/activity";
+import { KnownSecrets, maskCommand, maskData } from "../../src/shared/secrets";
 import { maskSecrets } from "../../src/shared/task-handoff";
 
 export type Row = Record<string, unknown>;
@@ -13,7 +14,6 @@ const MAX_OUT = 1600;
 const cap = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
 /** Errors and summaries stand at the end of an output. */
 const tail = (s: string): string => (s.length > MAX_OUT ? `…${s.slice(-MAX_OUT)}` : s);
-const clean = (s: string): string => maskSecrets(s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\s+$/, ""));
 /** Commands are kept as they were written; whoever shows one line makes it one. */
 const MAX_CALL = 4000;
 const whole = (s: string): string => cap(s.trim(), MAX_CALL);
@@ -34,6 +34,11 @@ const PLAN_STATE = (s: unknown): PlanItem["state"] => (s === "completed" || s ==
 
 export function createStepReader(codex: boolean, max = 400): StepReader {
   let list: Step[] = [];
+  /** What a command was given may come back in its output, or in what the AI says of it. */
+  const secrets = new KnownSecrets();
+  const clean = (s: string): string => maskSecrets(secrets.hide(s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/\s+$/, "")));
+  /** Before it is cut: half a command is read as another one. */
+  const run = (s: string): string => { secrets.learn(s); return whole(maskCommand(s)); };
   let plan: Array<PlanItem & { id?: string }> = [];
   const open = new Map<string, Step>();
   /** Claude's task list: the call that made an entry, until its number is known. */
@@ -83,7 +88,7 @@ export function createStepReader(codex: boolean, max = 400): StepReader {
     const what = ["file_path", "notebook_path", "command", "pattern", "url", "query", "description", "skill"].map((k) => str(i[k])).find(Boolean) ?? "";
     const edits = Array.isArray(i.edits) ? arr(i.edits) : [i];
     const change = str(i.command) ? [] : [...edits.flatMap((e) => [...signed("-", e.old_string), ...signed("+", e.new_string)]), ...signed("+", i.content), ...signed("+", i.new_source)];
-    add({ kind: "tool", tool: name, text: whole(what), at, state: "run", ...(str(i.command) && str(i.description) ? { note: str(i.description) } : {}), ...(change.length ? { out: [...change.slice(0, 60), ...(change.length > 60 ? ["…"] : [])].join("\n") } : {}) }, id);
+    add({ kind: "tool", tool: name, text: str(i.command) && str(i.command) === what ? run(what) : whole(what), at, state: "run", ...(str(i.command) && str(i.description) ? { note: str(i.description) } : {}), ...(change.length ? { out: [...change.slice(0, 60), ...(change.length > 60 ? ["…"] : [])].join("\n") } : {}) }, id);
   }
 
   function claude(o: Row): void {
@@ -135,7 +140,7 @@ export function createStepReader(codex: boolean, max = 400): StepReader {
       }
       case "CommandExecution": {
         const cmd = arr(i.parsed_cmd).map((c) => str(c.cmd)).filter(Boolean).join(" && ") || (Array.isArray(i.command) ? String(i.command.at(-1) ?? "") : str(i.command));
-        return add({ kind: "tool", tool: "exec", text: whole(cmd), at, state: done, ...took, out: str(i.aggregated_output) });
+        return add({ kind: "tool", tool: "exec", text: run(cmd), at, state: done, ...took, out: str(i.aggregated_output) });
       }
       case "FileChange": {
         const all = Object.entries(rec(i.changes));
@@ -145,7 +150,7 @@ export function createStepReader(codex: boolean, max = 400): StepReader {
         const name = `mcp__${str(i.server)}__${str(i.tool)}`;
         if (ownTool(name)) return;
         const a = rec(i.arguments);
-        return add({ kind: "tool", tool: name, text: whole(str(a.url) || str(a.query) || str(a.path) || (Object.keys(a).length ? JSON.stringify(a) : "")), at, state: done, ...took });
+        return add({ kind: "tool", tool: name, text: whole(str(a.url) || str(a.query) || str(a.path) || (Object.keys(a).length ? JSON.stringify(maskData(a)) : "")), at, state: done, ...took });
       }
       case "WebSearch": return add({ kind: "tool", tool: "web_search", text: whole(str(i.query)), at, state: done, ...took });
     }
@@ -196,7 +201,7 @@ export function createStepReader(codex: boolean, max = 400): StepReader {
     const inner = /\bcmd:\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1/.exec(raw)?.[2]?.replace(/\\(.)/g, "$1");
     if (items && !patched.length && !inner) return;
     const what = patched.join(", ") || (Array.isArray(a.command) ? a.command.join(" ") : str(a.command) || str(a.cmd)) || inner || raw;
-    add({ kind: "tool", tool: name, text: whole(what), at, state: "run" }, str(p.call_id));
+    add({ kind: "tool", tool: name, text: patched.length ? whole(what) : run(what), at, state: "run" }, str(p.call_id));
   }
 
   return {

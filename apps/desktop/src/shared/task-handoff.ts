@@ -55,6 +55,10 @@ const PROGRAM = /^[\s{[("'`$>\\]*(?:[\w-]+\\?["']\s*:\s*[\\"'[]+)?(?=[^\s"']*[A-
 
 const read = (re: RegExp, s: string, at: number): string => { re.lastIndex = at; return re.exec(s)?.[0] ?? ""; };
 
+const HIDDEN_ALREADY = /^\\?["']?\[hidden\]/;
+/** A variable or the output of a command: the text does not hold the value. */
+const REFERENCE = /^\\?["']?\$(?:\(|\{|[A-Z_][A-Z\d_]*\\?["']?$)/;
+
 /** Goes from name to name; `secret` says whether the value after it is hidden. What stands in a value that is not may be a name again. */
 function hideValues(s: string, names: RegExp, secret: (name: string, sign: string, value: string, quoted: boolean, at: number) => boolean): string {
   let out = "";
@@ -62,10 +66,10 @@ function hideValues(s: string, names: RegExp, secret: (name: string, sign: strin
   names.lastIndex = 0;
   for (let m = names.exec(s); m; m = names.exec(s)) {
     const from = names.lastIndex;
-    if (!isSecretName(m[1]!) || s.startsWith("[hidden]", from)) continue;
+    if (!isSecretName(m[1]!) || HIDDEN_ALREADY.test(s.slice(from, from + 12))) continue;
     const quoted = read(QUOTED, s, from);
     const value = quoted || read(BARE, s, from);
-    if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
+    if (!value || /^\\?["']{1,2}$/.test(value) || LITERAL.test(value) || REFERENCE.test(value) || !secret(m[1]!, m[2]!, value, Boolean(quoted), m.index)) continue;
     out += `${s.slice(done, from)}[hidden]`;
     done = names.lastIndex = from + value.length;
   }

@@ -255,4 +255,8 @@
     <string name="flow_failed">Failed</string>
     <string name="flow_running">Running</string>
     <string name="flow_none">Nothing recorded yet.</string>
+    <string name="all_short">All</string>
+    <string name="page_work">Tasks</string>
+    <string name="page_sessions">Sessions</string>
+    <string name="page_results">Results</string>
 </resources>

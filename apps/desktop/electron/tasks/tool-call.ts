@@ -1,5 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { maskCommand, maskData } from "../../src/shared/secrets";
 import { maskSecrets } from "../../src/shared/task-handoff";
 
 const MAX_DETAIL = 4000;
@@ -57,8 +58,8 @@ export function toolCallRef(raw: unknown): ToolCallRef {
 export function toolCall(raw: unknown, cwd?: string): { tool: string; target: string; detail: string } {
   const { tool, input: i } = toolCallRef(raw);
   const field = ["command", "file_path", "notebook_path", "url", "query", "path"].find((k) => typeof i[k] === "string" && i[k]);
-  const main = field ? (i[field] as string) : JSON.stringify(i);
-  const target = maskSecrets(main);
+  const main = field ? (i[field] as string) : JSON.stringify(maskData(i));
+  const target = field === "command" ? maskCommand(main) : maskSecrets(main);
   const isPath = field === "file_path" || field === "notebook_path" || field === "path";
   const heading = isPath ? maskSecrets(displayPath(main, cwd)) : target;
   const edits = Array.isArray(i.edits) ? i.edits.map(rec) : [i];

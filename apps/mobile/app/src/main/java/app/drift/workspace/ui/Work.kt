@@ -35,6 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,7 +70,9 @@ import app.drift.workspace.link.Decision
 import app.drift.workspace.link.Pill
 import app.drift.workspace.link.ProjectRow
 import app.drift.workspace.link.STAGES
+import app.drift.workspace.link.Section
 import app.drift.workspace.link.TaskRow
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonPrimitive
 
 @Composable
@@ -103,6 +108,7 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     var words by rememberSaveable { mutableStateOf("") }
     var archived by rememberSaveable { mutableStateOf(false) }
     var allProjects by rememberSaveable { mutableStateOf(false) }
+    var page by rememberSaveable { mutableStateOf("work") }
     val every = pcs.flatMap { p -> p.state.snapshot.allProjects.map { p to it } }
     val project = every.find { (p, x) -> p.pc.id == saved.settings.projectPc && x.dir == saved.settings.projectDir }
     fun pick(x: Pair<PcView, ProjectRow>?) { words = ""; archived = false; app.settings { it.copy(projectPc = x?.first?.pc?.id.orEmpty(), projectDir = x?.second?.dir.orEmpty()) } }
@@ -123,6 +129,14 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     BackHandler(project != null && selected == "tasks") { pick(null) }
     LazyColumn(Modifier.fillMaxSize(), at, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item("project") { ProjectBar(every, project, pcs.size > 1, open, ::pick) }
+        item("page") { Pages(page) { page = it } }
+        if (page != "work") {
+            for (p in shown) {
+                if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
+                item("page-$page-${p.pc.id}-${project?.second?.dir}") { SpacePage(p, page, project?.second?.dir.orEmpty(), shown.size > 1) { open("task/${p.pc.id}/$it") } }
+            }
+            return@LazyColumn
+        }
         if (project == null && pcs.size > 1) item("filter") {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
                 FilterChip(only.isEmpty(), { only = "" }, { Text(stringResource(R.string.all_pcs)) })
@@ -162,6 +176,35 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     }
 }
 
+/** The same pages as in the window: the tasks, who is in session, and what came out. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Pages(now: String, pick: (String) -> Unit) = SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+    val all = listOf("work" to R.string.page_work, "sessions" to R.string.page_sessions, "results" to R.string.page_results)
+    all.forEachIndexed { i, (id, label) -> SegmentedButton(now == id, { pick(id) }, SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) { Text(stringResource(label), maxLines = 1) } }
+}
+
+/** Read again whenever something moves on the computer, so it never tells of an earlier state. */
+@Composable
+private fun SpacePage(p: PcView, page: String, project: String, withPc: Boolean, open: (String) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var sections by remember(page, project) { mutableStateOf<List<Section>?>(null) }
+    var failed by remember(page, project) { mutableStateOf<Throwable?>(null) }
+    val moved = p.state.snapshot.rows.filter { project.isEmpty() || it.folder == project }.map { listOf(it.id, it.updatedAt, it.pulse) }.hashCode()
+    LaunchedEffect(page, project, p.state.conn, moved) {
+        if (p.state.conn != Conn.Online) return@LaunchedEffect
+        // Steps come in bursts: one look after the last of them is enough.
+        if (sections != null) delay(700)
+        try { sections = p.link.space(page, project); failed = null } catch (e: java.io.IOException) { failed = e }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (withPc) Text(p.pc.name, style = MaterialTheme.typography.titleSmall)
+        val s = sections
+        if (s == null) { if (p.state.conn == Conn.Online) failed?.let { Text(stringResource(errorText(it))) } ?: Loading() else Hint(stringResource(R.string.needs_connection)) }
+        else for (x in s) Panel { Text(x.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall); Blocks(x.blocks, p.link, scope, open) }
+    }
+}
+
 /** Which project the list is of; the others are one tap away, also when one of them needs the user. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -169,6 +212,15 @@ private fun ProjectBar(every: List<Pair<PcView, ProjectRow>>, now: Pair<PcView, 
     var choosing by rememberSaveable { mutableStateOf(false) }
     if (every.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // One tap from project to project; the sheet below has all of them with how they stand.
+        if (every.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            FilterChip(now == null, { pick(null) }, { Text(stringResource(R.string.all_short)) })
+            for (x in every.sortedBy { it.second.name.lowercase() }) {
+                val (p, r) = x
+                FilterChip(now?.second?.dir == r.dir && now.first.pc.id == p.pc.id, { pick(x) }, { Text(r.name, maxLines = 1) },
+                    trailingIcon = if (r.need > 0) ({ PillView(Pill(r.need.toString(), "need")) }) else if (r.working > 0) ({ PillView(Pill(r.working.toString(), "work")) }) else null)
+            }
+        }
         Surface({ choosing = true }, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {

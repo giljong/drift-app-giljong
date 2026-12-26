@@ -254,4 +254,8 @@
     <string name="flow_failed">실패</string>
     <string name="flow_running">실행 중</string>
     <string name="flow_none">아직 기록이 없습니다.</string>
+    <string name="all_short">전체</string>
+    <string name="page_work">업무</string>
+    <string name="page_sessions">세션</string>
+    <string name="page_results">결과</string>
 </resources>

@@ -5,7 +5,7 @@ import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import type { Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
-import { AUTO_PROFILE, homeOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
+import { AUTO_PROFILE, homeOf, projectOf, isFinished, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
 import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
@@ -88,7 +88,7 @@ export function createMobileService(deps: MobileDeps) {
   };
   /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
   const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> =>
-    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(deps.tasks.state().settings.projects).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).map(homeOf)])].slice(0, 60).map((p) => ({ path: p, name: deps.tasks.state().settings.projects[p]?.name || path.basename(p) }));
+    [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(deps.tasks.state().settings.projects).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])])].slice(0, 60).map((p) => ({ path: p, name: deps.tasks.state().settings.projects[p]?.name || path.basename(p) }));
 
   const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
   const memoryOf = (folder: string): Reply => ({
@@ -231,6 +231,10 @@ export function createMobileService(deps: MobileDeps) {
         setLocale(deps.locale());
         const r = await deps.tasks.changeDiff(q.get("id") ?? "", q.get("path") ?? "");
         return "error" in r ? { diff: "", truncated: false, note: view.diffError(r.error) } : r;
+      },
+      space: async (q) => {
+        setLocale(deps.locale());
+        return { sections: view.space(q.get("page") === "results" ? "results" : "sessions", q.get("project") ?? "") };
       },
       usage: async (q) => {
         setLocale(deps.locale());

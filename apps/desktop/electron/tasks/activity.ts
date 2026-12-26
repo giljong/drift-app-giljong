@@ -7,6 +7,7 @@ import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs
 import { open, stat } from "node:fs/promises";
 import { liveOf, type ActivityLog, type Live, type PlanItem, type Step } from "../../src/shared/activity";
 import { speaksAcp, type TaskSession } from "../../src/shared/task-core";
+import { maskCommand } from "../../src/shared/secrets";
 import { maskSecrets } from "../../src/shared/task-handoff";
 import { createStepReader, rec, type Row, type StepReader } from "./steps";
 import { sessionFiles } from "./usage";
@@ -170,6 +171,7 @@ export function createActivity(deps: ActivityDeps) {
       const now = was.split("\n").filter(Boolean).map((line) => {
         try {
           const step = JSON.parse(line, (_k, v: unknown) => (typeof v === "string" ? maskSecrets(v) : v)) as Step;
+          if (step.kind === "tool" && /^(?:Bash|exec|shell)/i.test(step.tool ?? "")) step.text = maskCommand(step.text);
           steps.push(step);
           return `${JSON.stringify(step)}\n`;
         } catch {

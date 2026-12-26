@@ -214,6 +214,8 @@ class PcLink(
     suspend fun preview(id: String): String = get<PreviewAt>("preview", "id" to id).let { "https://$host:${it.port}${it.path}" }
     /** Whether the page that was opened still works: not after the computer has been restarted. */
     suspend fun previewOpen(id: String): Boolean = get<PreviewOpen>("preview", "id" to id, "still" to "1").open
+    /** What an AI is at, or what came out, in one project or ("") in all. `page`: sessions, results. */
+    suspend fun space(page: String, project: String): List<Section> = get<Usage>("space", "page" to page, "project" to project).sections
     suspend fun usage(project: String): List<Section> = get<Usage>("usage", "project" to project).sections
     suspend fun download(task: String, ref: String, into: File) = send(slow, "file", mapOf("id" to task, "ref" to ref)) { res ->
         into.parentFile?.mkdirs()
