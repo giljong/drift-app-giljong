@@ -91,8 +91,8 @@ export function decisionView(d: Decision): DecisionView {
   for (const [k, v] of [["background", d.background], ["why", d.why], ["impact", d.impact]] as const) if (v) facts.push([t(`task.dec.${k}`), v]);
   return {
     id: d.id, kind: d.kind, taskId: d.taskId, rootId: d.rootId, title: decisionTitle(d), task: d.taskTitle, at: d.at,
-    // A question is shown whole; its first line again would only repeat it.
-    line: d.kind === "question" ? "" : plain(decisionLine(d)),
+    // A question and a command are shown whole; their first line again would only repeat it.
+    line: d.kind === "question" || d.tool?.detail ? "" : plain(decisionLine(d)),
     text: decisionBody(d),
     code: d.tool?.detail ?? "",
     risks: (d.tool?.risks ?? []).map((r) => t(`task.dec.risk.${r}`)).join(" · "),

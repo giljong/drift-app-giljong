@@ -144,7 +144,7 @@ fun PillView(p: Pill) {
 }
 
 @Composable
-fun Hint(text: String, modifier: Modifier = Modifier) = Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+fun Hint(text: String, modifier: Modifier = Modifier, lines: Int = Int.MAX_VALUE) = Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = lines, overflow = TextOverflow.Ellipsis)
 
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
@@ -239,7 +239,7 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
             val rows = b.itemsAs<RowItem>()
             rows.forEachIndexed { i, r ->
                 Row(Modifier.fillMaxWidth().then(if (r.open.isEmpty()) Modifier else Modifier.clickable { open(r.open) }).padding(vertical = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(r.title, style = MaterialTheme.typography.bodyMedium); if (r.sub.isNotEmpty()) Hint(r.sub) }
+                    Column(Modifier.weight(1f)) { Text(r.title, style = MaterialTheme.typography.bodyMedium); if (r.sub.isNotEmpty()) Hint(r.sub, lines = 3) }
                     if (r.side.isNotEmpty()) Hint(r.side)
                     r.pill?.let { PillView(it) }
                 }
