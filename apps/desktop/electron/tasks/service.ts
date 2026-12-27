@@ -414,6 +414,8 @@ export function createTaskService(deps: Deps) {
           const cause = !existsSync(req.cwd) ? "folder_gone" : !speaksAcp(req.agent) && !deps.agentInstalled(req.agent) ? "no_cli" : "";
           resolve("error" in r && cause ? { error: cause } : r);
         });
+        // Opened to work, not only to be looked at: also a conversation that goes on is at something new.
+        if (engine.get(req.taskId)?.session === "starting") activity.renew(req.taskId);
         const payload: TaskOpenRequest = { ...req, reqId };
         if (!deps.send("tasks:open", payload)) {
           opening.get(reqId)?.({ error: "The Drift window is not open." });
