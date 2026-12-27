@@ -454,7 +454,7 @@ describe("new work and project notes from a phone", () => {
         begin: async (input: Record<string, unknown>) => { began.push(input); return { ok: true, id: "T-1" }; },
         memory: { list: (d: string) => notes.filter((n) => n.dir === d).map((n) => ({ id: "n", kind: "rule", text: n.text, at: 1, from: "user" })), add: (d: string, _k: unknown, text: string) => { notes.push({ dir: d, text }); return { ok: true }; }, edit: () => [] },
       } as unknown as MobileDeps["tasks"],
-      hostName: "PC", appVersion: "1", locale: () => "en", changed: () => undefined, settings: () => undefined, teamRequest: () => ({ error: "team_unknown" }), pickFolder: async () => opened,
+      hostName: "PC", appVersion: "1", locale: () => "en", changed: () => undefined, settings: () => undefined, teamRequest: async () => ({ error: "team_unknown" }), pickFolder: async () => opened,
     });
     service.registerIpc({ handle: (n: string, f: never) => void ipc.set(n, f) } as never);
     const ask = (n: string, p?: unknown): Promise<unknown> => Promise.resolve(ipc.get(n)!(null, p));

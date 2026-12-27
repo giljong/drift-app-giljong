@@ -6,6 +6,8 @@ export function issueCalls(s: IssuesService) {
   return {
     state: s.view,
     connect: s.connect,
+    cancelConnect: s.cancelConnect,
+    setAccount: s.setAccount,
     disconnect: s.disconnect,
     check: s.check,
     setWrite: s.setWrite,

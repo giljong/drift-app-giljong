@@ -2740,6 +2740,15 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  /** In whose name the issue of a task is read and written, where nothing said so before. */
+  function setOriginAccount(id: string, who: { connectionId: string; account: string }): Result {
+    const t = get(id);
+    if (!t?.origin?.ext || t.id !== t.rootId) return { error: "not_found" };
+    t.origin = { ...t.origin, ext: { ...t.origin.ext, ...who } };
+    log(t, "origin:account", "");
+    return { ok: true };
+  }
+
   /** Extra instruction, or an answer to an open question. */
   function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = []): Result {
     const t = get(id);
@@ -3369,6 +3378,7 @@ export function createTaskEngine(deps: EngineDeps) {
     takeProposal,
     markShared,
     setOrigin,
+    setOriginAccount,
     handoff,
     waitForReset,
     noteAccount,

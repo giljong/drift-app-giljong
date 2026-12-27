@@ -48,7 +48,7 @@ export class AccountController {
 
   @Open() @Get("info")
   info(): ServerInfo {
-    return { name: this.config.name, version: VERSION, protocol: PROTOCOL, auth: { password: this.config.passwordLogin, oidc: this.config.oidc ? { label: this.config.oidc.label } : null }, maxFileBytes: this.config.maxFileBytes, features: ["external"] };
+    return { name: this.config.name, version: VERSION, protocol: PROTOCOL, auth: { password: this.config.passwordLogin, oidc: this.config.oidc ? { label: this.config.oidc.label } : null }, maxFileBytes: this.config.maxFileBytes, features: ["external", "external-mcp"] };
   }
   @Open() @Post("auth/login")
   login(@Body() b: unknown, @Ip() ip: string) {

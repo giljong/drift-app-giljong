@@ -1,5 +1,5 @@
 import { ago, clockTime } from "../../src/renderer/tasks-format.js";
-import { accountOf, errorText } from "../../src/renderer/issues-format.js";
+import { accountOf, errorText, whoOfIssue } from "../../src/renderer/issues-format.js";
 import { t } from "../../src/renderer/i18n.js";
 import { passesByItself, refOf, SERVICE_NAMES, type Issue, type IssueRef } from "../../src/shared/issues";
 import type { Task } from "../../src/shared/task-core";
@@ -36,7 +36,7 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
       linked,
       items: r.issues.map((x) => ({
         uid: x.uid, key: x.key, title: x.title, pill: pill(x), task: taskOf(x.uid),
-        sub: [SERVICE_NAMES[x.service], x.project.name, x.priority, x.due ? t("ext.due", { date: x.due }) : "", inFolder ? x.people.map((p) => p.name).join(", ") || t("ext.nobody") : "", ago(x.updatedAt)].filter(Boolean).join(" · "),
+        sub: [SERVICE_NAMES[x.service], x.project.name, x.priority, x.due ? t("ext.due", { date: x.due }) : "", whoOfIssue(x, !inFolder), ago(x.updatedAt)].filter(Boolean).join(" · "),
       })),
       more: Object.keys(r.next).length ? JSON.stringify(r.next) : "",
       problems: r.problems.map((p) => t("ext.failed", { name: SERVICE_NAMES[p.service], why: errorText(p.error, p.detail) })),
@@ -52,7 +52,7 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
     if ("error" in r) return { uid, key: ref.key, url: ref.url, task: taskOf(uid), problem: errorText(r.error, r.detail) };
     const x = r.issue;
     const sec = (id: string, title: string, blocks: Block[], open = true): Section[] => (blocks.length ? [{ id, title, open, blocks }] : []);
-    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(s.view(), x)]];
+    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["from", x.from ?? ""], ["people", x.from ? "" : whoOfIssue(x)], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(s.view(), x)]];
     return {
       uid, key: x.key, title: x.title, url: x.url, task: taskOf(uid), problem: "",
       dir: r.link && deps.known(r.link.dir) ? r.link.dir : "",
@@ -75,7 +75,7 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
     const r = await s.draft(id);
     if ("error" in r) return { problem: errorText(r.error, r.detail) };
     return {
-      problem: "", key: r.key, text: r.text, now: r.now.id, nowName: r.now.name, suggest: r.suggest,
+      problem: "", key: r.key, text: r.text, max: r.max, now: r.now.id, nowName: r.now.name, suggest: r.suggest,
       states: r.states.filter((k) => k.id !== r.now.id).map((k) => ({ id: k.id, label: k.name })),
       last: r.last ? t("ext.sheetLast", { time: clockTime(r.last.at) }) : "",
     };

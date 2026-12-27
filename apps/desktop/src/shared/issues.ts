@@ -1,5 +1,6 @@
 /**
- * Work that is kept in another service (Jira, Asana, GitHub, GitLab). Drift reads it, hands it to an AI and
+ * Work and messages kept in another service (Jira, GitHub, GitLab over their API; Asana, Slack, Linear, Notion over
+ * their own MCP server). Drift reads it, hands it to an AI and
  * writes back only what the user agreed to. Plain rules without input or output: the window, the phone and
  * the tests share them; the calls are in electron/issues.
  */
@@ -7,15 +8,38 @@ import { maskSecrets } from "./task-handoff";
 import type { Task, TaskOrigin } from "./task-core";
 import { cleanServerUrl } from "./team-sync";
 
-export const ISSUE_SERVICES = ["jira", "asana", "github", "gitlab"] as const;
+export const ISSUE_SERVICES = ["asana", "slack", "jira", "github", "gitlab", "linear", "notion"] as const;
 export type IssueService = (typeof ISSUE_SERVICES)[number];
-export const SERVICE_NAMES: Record<IssueService, string> = { jira: "Jira", asana: "Asana", github: "GitHub", gitlab: "GitLab" };
+export const SERVICE_NAMES: Record<IssueService, string> = { jira: "Jira", asana: "Asana", github: "GitHub", gitlab: "GitLab", slack: "Slack", linear: "Linear", notion: "Notion" };
+/** Services Drift reaches through the MCP server they run themselves, signed in to in the browser. */
+export const MCP_SERVICES = ["asana", "slack", "linear", "notion"] as const;
+export type McpService = (typeof MCP_SERVICES)[number];
+export const isMcp = (s: IssueService): s is McpService => (MCP_SERVICES as readonly string[]).includes(s);
+/** These take no client that was not registered with them before: the user or the company makes an app there once. */
+export const OWN_APP: Partial<Record<McpService, { /** Signs in with a secret of the app as well. */ secret: boolean }>> = { asana: { secret: true }, slack: { secret: false } };
+/** Where the browser comes back to. Registered with the app, so it is always the same one. */
+export const CALLBACK_PORT = 47831;
+export const CALLBACK_URL = `http://localhost:${CALLBACK_PORT}/callback`;
+/** Slack: what is asked for, and nothing more. Writing and direct messages only when the user wants them. */
+export const slackScopes = (o: { write: boolean; dm: boolean }): string[] => [
+  "search:read.public", "search:read.private", "channels:read", "groups:read", "channels:history", "groups:history", "users:read",
+  ...(o.dm ? ["search:read.im", "search:read.mpim", "im:read", "mpim:read", "im:history", "mpim:history"] : []),
+  ...(o.write ? ["chat:write"] : []),
+];
+/** Settings of a Slack app for one workspace, to paste when making it. Holds nothing secret. */
+export const slackManifest = (o: { write: boolean; dm: boolean }): string => JSON.stringify({
+  display_information: { name: "Drift" },
+  oauth_config: { redirect_urls: [CALLBACK_URL], scopes: { user: slackScopes(o) }, pkce_enabled: true },
+  settings: { org_deploy_enabled: false, socket_mode_enabled: false, token_rotation_enabled: true, is_mcp_enabled: true },
+}, null, 2);
 /** Where the service itself runs. "": every customer has an address of their own. */
-export const SERVICE_SITES: Record<IssueService, string> = { jira: "", asana: "https://app.asana.com", github: "https://github.com", gitlab: "https://gitlab.com" };
-/** The service's own page for making a token. */
+export const SERVICE_SITES: Record<IssueService, string> = { jira: "", asana: "https://app.asana.com", github: "https://github.com", gitlab: "https://gitlab.com", slack: "https://app.slack.com", linear: "https://linear.app", notion: "https://www.notion.so" };
+/** The service's own page for making a token, or the app to sign in through. */
 export function tokenPage(s: IssueService, site: string): string {
   if (s === "jira") return /\.atlassian\.net$/i.test(hostOf(site)) || !site ? "https://id.atlassian.com/manage-profile/security/api-tokens" : `${site}/secure/ViewProfile.jspa`;
   if (s === "asana") return "https://app.asana.com/0/my-apps";
+  if (s === "slack") return "https://api.slack.com/apps?new_app=1";
+  if (isMcp(s)) return SERVICE_SITES[s];
   if (s === "github") return `${site || SERVICE_SITES.github}/settings/personal-access-tokens`;
   return `${site || SERVICE_SITES.gitlab}/-/user_settings/personal_access_tokens`;
 }
@@ -24,11 +48,20 @@ export function tokenPage(s: IssueService, site: string): string {
  * What each service can do here. Shown to the user as it is: nothing is offered that a service does not have.
  * `search`: it looks for words itself; otherwise Drift looks through what was loaded.
  */
-export const SERVICE_CAN: Record<IssueService, { priority: boolean; due: boolean; blocks: boolean; files: boolean; states: "workflow" | "sections" | "open-closed"; selfHosted: boolean; readOnlyToken: boolean }> = {
+export const SERVICE_CAN: Record<IssueService, {
+  priority: boolean; due: boolean; blocks: boolean; files: boolean; states: "workflow" | "sections" | "open-closed" | "none"; selfHosted: boolean; readOnlyToken: boolean;
+  /** Messages people write to each other, not entries with a state. */
+  talk?: boolean;
+  /** Longest text it takes as one comment. */
+  text?: number;
+}> = {
   jira: { priority: true, due: true, blocks: true, files: true, states: "workflow", selfHosted: true, readOnlyToken: true },
   asana: { priority: false, due: true, blocks: true, files: true, states: "sections", selfHosted: false, readOnlyToken: false },
   github: { priority: false, due: false, blocks: true, files: false, states: "open-closed", selfHosted: true, readOnlyToken: true },
   gitlab: { priority: false, due: true, blocks: true, files: true, states: "open-closed", selfHosted: true, readOnlyToken: true },
+  slack: { priority: false, due: false, blocks: false, files: false, states: "none", selfHosted: false, readOnlyToken: true, talk: true, text: 4500 },
+  linear: { priority: true, due: true, blocks: true, files: false, states: "workflow", selfHosted: false, readOnlyToken: true },
+  notion: { priority: false, due: false, blocks: false, files: false, states: "none", selfHosted: false, readOnlyToken: false, text: 1900 },
 };
 
 export type IssueErrorCode =
@@ -43,7 +76,15 @@ export type IssueErrorCode =
   /** The account the issue was read with is not connected any more; another one does not take its place. */
   | "account_gone"
   /** Several accounts could write there and nothing says which. */
-  | "which_account";
+  | "which_account"
+  /** The browser's sign-in was closed or refused by the user. */
+  | "cancelled"
+  /** The app (client id, secret) is not one the service knows. */
+  | "bad_client"
+  | "port_busy"
+  /** The service's MCP server has no such tool, or not for this account. */
+  | "unsupported"
+  | "too_long";
 /** The same request may work later. */
 export const passesByItself = (e: string): boolean => ["network", "server", "limit"].includes(e);
 
@@ -53,7 +94,16 @@ export type IssueConnection = {
   /** Address people open in a browser, without a slash at the end. */
   site: string;
   /** `gh`: the sign-in of the GitHub CLI on this computer; Drift keeps no token of its own. */
-  auth: "token" | "gh";
+  /** `oauth`: signed in at the service itself, for its MCP server. */
+  auth: "token" | "gh" | "oauth";
+  /** Id of the app the user registered there. Not a secret. */
+  clientId?: string;
+  /** One sign-in sees one workspace. */
+  space?: { id: string; name: string };
+  /** Slack: direct messages as well, which the user has to ask for. */
+  dm?: boolean;
+  /** What the MCP server does not offer this account, of what Drift would use. */
+  lacks?: string[];
   /** Jira Cloud signs in with an address and a token. */
   email?: string;
   /** Jira: a server of the company's own, which speaks another version of the API. */
@@ -86,6 +136,8 @@ export type IssueLink = {
   auto: { comment: boolean; states: boolean };
   /** Which state over there an own one stands for. Missing: that one is left alone. */
   states: { working?: string; done?: string };
+  /** An AI at work in this folder may look things up in this project. Off unless the user switched it on. */
+  ai?: boolean;
 };
 
 export type IssueState = { id: string; name: string; group: "todo" | "doing" | "done" };
@@ -113,6 +165,8 @@ export type Issue = {
   mine: boolean;
   project: IssueProject;
   updatedAt: number;
+  /** A message: who wrote it. */
+  from?: string;
 };
 export type IssueComment = { id: string; author: string; mine: boolean; text: string; at: number };
 export type IssueFile = { id: string; name: string; size: number; url: string };
@@ -126,12 +180,16 @@ export const isJiraCloud = (site: string): boolean => /\.(atlassian\.net|jira\.c
 /** Address of a server, or null. Encrypted unless it is in the own network. */
 export function cleanSite(service: IssueService, raw: string): string | null {
   const s = raw.trim() || SERVICE_SITES[service];
+  // There is one of each, and a workspace of it at most; never an address from outside.
+  if (service === "slack") return /^https:\/\/app\.slack\.com(\/client\/[A-Z0-9]{2,20})?$/.exec(s)?.[0] ?? null;
+  if (service === "linear") return /^https:\/\/linear\.app(\/[\w-]{1,80})?$/.exec(s)?.[0] ?? null;
+  if (service === "notion") return s === SERVICE_SITES.notion ? s : null;
   if (!s) return null;
   const url = cleanServerUrl(service === "jira" && /^[\w-]+$/.test(s) ? `${s}.atlassian.net` : s);
   if (!url) return null;
-  // People paste the page they are looking at. "/jira" is a page in the cloud, but where a company's own server often lives.
-  const cut = { jira: isJiraCloud(url) ? /\/(browse|jira|projects|secure|issues|rest)(\/.*)?$/ : /\/(browse|projects|secure|issues|rest)(\/.*)?$/, asana: /\/.*$/, github: /^(https?:\/\/[^/]+)\/.*$/, gitlab: /\/(-|api|groups|dashboard|users)(\/.*)?$/ }[service];
   if (service === "asana") return hostOf(url).endsWith("asana.com") ? SERVICE_SITES.asana : null;
+  // People paste the page they are looking at. "/jira" is a page in the cloud, but where a company's own server often lives.
+  const cut = { jira: isJiraCloud(url) ? /\/(browse|jira|projects|secure|issues|rest)(\/.*)?$/ : /\/(browse|projects|secure|issues|rest)(\/.*)?$/, github: /^(https?:\/\/[^/]+)\/.*$/, gitlab: /\/(-|api|groups|dashboard|users)(\/.*)?$/ }[service];
   return service === "github" ? url.replace(cut, "$1") : url.replace(cut, "");
 }
 export const issueUid = (service: IssueService, site: string, id: string): string => `${service}:${site.replace(/^https?:\/\//, "").toLowerCase()}:${id}`;
@@ -144,6 +202,9 @@ export const issueEntryId = (uid: string): string => `ext:${uid}`;
 export type IssueRef = Pick<Issue, "uid" | "service" | "site" | "id" | "at" | "key" | "url"> & { project: IssueProject } & Partial<Pick<Issue, "connectionId" | "account">>;
 /** For others: whose sign-in it is here means nothing to them. */
 export const sharedRef = (x: IssueRef): IssueRef => ({ uid: x.uid, service: x.service, site: x.site, id: x.id, at: x.at, key: x.key, url: x.url, project: { id: x.project.id, key: x.project.key, name: x.project.name, url: x.project.url } });
+/** One person can be signed in to several workspaces of a service. */
+export const whoOf = (c: Pick<IssueConnection, "account" | "space">): string => (c.space ? `${c.account.id}@${c.space.id}` : c.account.id);
+export const samePerson = (c: Pick<IssueConnection, "account" | "space">, account: string): boolean => account === whoOf(c) || (!account.includes("@") && account === c.account.id);
 const signIn = (id: unknown, account: unknown): Partial<IssueRef> => (typeof id === "string" && id ? { connectionId: id.slice(0, 100), ...(typeof account === "string" && account ? { account: account.slice(0, 200) } : {}) } : {});
 export const refOf = (x: IssueRef): IssueRef => ({ ...sharedRef(x), ...signIn(x.connectionId, x.account) });
 
@@ -181,7 +242,7 @@ export function requestText(x: IssueDetail, o: { comments: boolean; ko?: boolean
   const ko = o.ko ?? true;
   const say = (k: string, e: string): string => (ko ? k : e);
   const facts: Array<[string, string]> = [
-    [say("상태", "State"), x.state.name], [say("우선순위", "Priority"), x.priority], [say("마감일", "Due"), x.due], [say("담당자", "Assignees"), x.people.map((p) => p.name).join(", ")], [say("라벨", "Labels"), x.labels.join(", ")],
+    [say("작성자", "From"), x.from ?? ""], [say("상태", "State"), x.state.name], [say("우선순위", "Priority"), x.priority], [say("마감일", "Due"), x.due], [say("담당자", "Assignees"), x.people.map((p) => p.name).join(", ")], [say("라벨", "Labels"), x.labels.join(", ")],
   ];
   const rel: Record<IssueRelation["kind"], string> = { parent: say("상위 업무", "Parent"), sub: say("하위 업무", "Sub-task"), blocked_by: say("먼저 끝나야 하는 업무", "Blocked by"), blocks: say("이 업무를 기다리는 업무", "Blocks"), related: say("관련 업무", "Related") };
   let room = MAX_COMMENTS;

@@ -1,6 +1,6 @@
 /** Settings › External issues: who is signed in where, and which project belongs to which folder. */
 import type { IssuesBridge } from "../../electron/preload";
-import { ISSUE_SERVICES, SERVICE_CAN, SERVICE_NAMES, SERVICE_SITES, SYNC_MODES, tokenPage, type IssueConnection, type IssueLink, type IssueProject, type IssueService, type IssueState, type IssuesView } from "../shared/issues.js";
+import { CALLBACK_URL, ISSUE_SERVICES, isMcp, OWN_APP, SERVICE_CAN, SERVICE_NAMES, SERVICE_SITES, slackManifest, SYNC_MODES, tokenPage, type IssueConnection, type IssueLink, type IssueProject, type IssueService, type IssueState, type IssuesView, type McpService } from "../shared/issues.js";
 import { askFsConfirm } from "./files-tree.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -23,6 +23,7 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     const s = form.service;
     const old = v?.connections.find((c) => c.id === form!.id);
     const gh = s === "github" && v?.gh;
+    if (isMcp(s)) return mcpHtml(s, old);
     return `<form class="tk-profile xi-form" data-xs-form>
       <label class="tk-field"><span>${esc(t("ext.set.service"))}</span>${old ? `<output>${SERVICE_NAMES[s]}</output>` : `<select data-xs="service">${options(ISSUE_SERVICES.map((k) => [k, SERVICE_NAMES[k]]), s)}</select>`}</label>
       <label class="tk-field"><span>${esc(t("ext.set.site"))}</span>${old || !SERVICE_CAN[s].selfHosted ? `<output>${esc((old?.site ?? SERVICE_SITES[s]).replace(/^https?:\/\//, ""))}</output>` : `<input name="site" spellcheck="false" placeholder="${esc(t(`ext.set.siteHint.${s}`))}" />`}</label>
@@ -39,6 +40,26 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     </form>`;
   }
 
+  /** Signing in at the service itself. Where it wants an app made first, the steps for that. */
+  function mcpHtml(s: McpService, old?: IssueConnection): string {
+    const app = OWN_APP[s];
+    return `<form class="tk-profile xi-form" data-xs-form>
+      <label class="tk-field"><span>${esc(t("ext.set.service"))}</span>${old ? `<output>${SERVICE_NAMES[s]}</output>` : `<select data-xs="service">${options(ISSUE_SERVICES.map((k) => [k, SERVICE_NAMES[k]]), s)}</select>`}</label>
+      <small>${esc(t(`ext.set.mcp.${s}`))}</small>
+      ${s === "slack" ? `<label class="tk-check"><input type="checkbox" name="dm"${old?.dm ? " checked" : ""} />${esc(t("ext.set.dm"))}</label>` : ""}
+      <label class="tk-check"><input type="checkbox" name="write"${old?.write ? " checked" : ""} />${esc(t("ext.set.write"))}</label>
+      <small>${esc(t("ext.set.writeHint"))}</small>
+      ${app ? `<ol class="xi-steps">${[1, 2, 3].map((n) => `<li>${esc(t(`ext.set.app.${s}.${n}`))}</li>`).join("")}</ol>
+      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-xs="make">${esc(t("ext.set.app.open"))}</button>${s === "slack" ? `<button type="button" class="ghost tk-btn" data-xs="manifest">${esc(t("ext.set.app.manifest"))}</button>` : ""}<button type="button" class="ghost tk-btn" data-xs="callback" title="${esc(CALLBACK_URL)}">${esc(t("ext.set.app.callback"))}</button></div>
+      <label class="tk-field"><span>Client ID</span><input name="clientId" autocomplete="off" spellcheck="false" value="${esc(old?.clientId ?? "")}" /></label>
+      ${app.secret ? `<label class="tk-field"><span>Client secret</span><input name="clientSecret" type="password" autocomplete="off" spellcheck="false" placeholder="${old?.clientId ? esc(t("ext.set.tokenKept")) : ""}" /></label>` : ""}` : ""}
+      ${form!.error ? `<small class="tk-warn" role="alert">${esc(form!.error)}</small>` : ""}
+      ${form!.busy ? `<small role="status">${esc(t("ext.set.browser"))}</small>` : ""}
+      <button type="submit" class="primary tk-btn"${form!.busy ? " disabled" : ""}>${esc(t(form!.busy ? "ext.set.connecting" : "ext.set.signIn"))}</button>
+      <button type="button" class="ghost tk-btn" data-xs="cancel">${esc(t("files.dialogCancel"))}</button>
+    </form>`;
+  }
+
   function linkHtml(l: IssueLink, c: IssueConnection): string {
     const all = deps.projects();
     const own = l.dir && !all.some((p) => p.dir === l.dir) ? [{ dir: l.dir, name: l.dir }] : [];
@@ -50,8 +71,9 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
         <select data-xl="dir" aria-label="${esc(t("ext.set.dir"))}">${options([["", t("ext.set.noDir")], ...[...own, ...all].map((p): [string, string] => [p.dir, p.name]), ["+", t("ext.set.pickDir")]], l.dir)}</select></label>
       <label class="tk-field"><span>${esc(t("ext.set.sync"))}</span><select data-xl="sync"${may ? "" : " disabled"}>${options(SYNC_MODES.map((m) => [m, t(`ext.set.sync.${m}`)]), may ? l.sync : "read")}</select></label>
       <button type="button" class="icon ghost" data-xs="unlink" data-arg="${esc(l.id)}" title="${esc(t("ext.set.removeLink"))}" aria-label="${esc(t("ext.set.removeLink"))}">${icons.trash(13)}</button>
-      ${may && l.sync !== "read" ? `<div class="xi-states">${pick("working")}${pick("done")}</div>` : ""}
-      ${may && l.sync === "auto" ? `<label class="tk-check"><input type="checkbox" data-xl="comment"${l.auto.comment ? " checked" : ""} />${esc(t("ext.set.auto.comment"))}</label><label class="tk-check"><input type="checkbox" data-xl="states"${l.auto.states ? " checked" : ""} />${esc(t("ext.set.auto.states"))}</label><small>${esc(t("ext.set.autoHint"))}</small>` : ""}
+      ${may && l.sync !== "read" && SERVICE_CAN[c.service].states !== "none" ? `<div class="xi-states">${pick("working")}${pick("done")}</div>` : ""}
+      ${may && l.sync === "auto" ? `<label class="tk-check"><input type="checkbox" data-xl="comment"${l.auto.comment ? " checked" : ""} />${esc(t("ext.set.auto.comment"))}</label>${SERVICE_CAN[c.service].states === "none" ? "" : `<label class="tk-check"><input type="checkbox" data-xl="states"${l.auto.states ? " checked" : ""} />${esc(t("ext.set.auto.states"))}</label>`}<small>${esc(t("ext.set.autoHint"))}</small>` : ""}
+      ${l.dir ? `<label class="tk-check" title="${esc(t("ext.set.aiHint"))}"><input type="checkbox" data-xl="ai"${l.ai ? " checked" : ""} />${esc(t("ext.set.ai"))}</label>${l.ai ? `<small>${esc(t("ext.set.aiHint"))}</small>` : ""}` : ""}
     </div>`;
   }
 
@@ -60,10 +82,11 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     const links = v!.links.filter((l) => l.connectionId === c.id);
     const soon = c.expiresAt && c.expiresAt - Date.now() < 14 * 86_400_000;
     return `<section class="xi-conn" data-conn="${esc(c.id)}">
-      <div class="xi-conn-head"><i class="tk-dot tk-${ok ? "ok" : "bad"}"></i><span><b>${SERVICE_NAMES[c.service]} · ${esc(c.account.name)}</b><small>${esc([c.site.replace(/^https?:\/\//, ""), ok ? t("ext.set.ok") : errorText(c.state), t("ext.set.calls", { n: String(v!.calls[c.id] ?? 0) })].join(" · "))}</small>${c.expiresAt ? `<small class="${soon ? "tk-warn" : ""}">${esc(t("ext.set.expires", { date: day(c.expiresAt) }))}</small>` : ""}</span>
+      <div class="xi-conn-head"><i class="tk-dot tk-${ok ? "ok" : "bad"}"></i><span><b>${SERVICE_NAMES[c.service]} · ${esc(c.account.name)}</b><small>${esc([c.space?.name || c.site.replace(/^https?:\/\//, ""), isMcp(c.service) ? t("ext.set.viaMcp") : "", ok ? t("ext.set.ok") : errorText(c.state), t("ext.set.calls", { n: String(v!.calls[c.id] ?? 0) })].filter(Boolean).join(" · "))}</small>${c.expiresAt ? `<small class="${soon ? "tk-warn" : ""}">${esc(t("ext.set.expires", { date: day(c.expiresAt) }))}</small>` : ""}</span>
         <div class="tk-actions"><button type="button" class="ghost tk-btn" data-xs="check">${esc(t("ext.set.check"))}</button><button type="button" class="ghost tk-btn" data-xs="renew">${esc(t("ext.set.renew"))}</button><button type="button" class="ghost tk-btn" data-xs="remove">${esc(t("ext.set.remove"))}</button></div></div>
       <label class="tk-check"><input type="checkbox" data-xs="write"${c.write && c.mayWrite !== false ? " checked" : ""}${c.mayWrite === false ? " disabled" : ""} />${esc(t("ext.set.write"))}</label>
       <small class="tk-hint">${esc(t(c.mayWrite === false ? "ext.set.cannotWrite" : "ext.set.writeHint"))}</small>
+      ${c.lacks?.length ? `<small class="tk-hint">${esc(t("ext.set.lacks", { parts: c.lacks.map((k) => t(`ext.lack.${k}`)).join(", ") }))}</small>` : ""}
       ${form?.id === c.id ? formHtml() : ""}
       <h4>${esc(t("ext.set.links"))}</h4>${links.length ? "" : `<small class="tk-hint">${esc(t("ext.set.linksHint"))}</small>`}
       ${links.map((l) => linkHtml(l, c)).join("")}
@@ -100,7 +123,7 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
   async function loadStates(): Promise<void> {
     for (const l of v?.links ?? []) {
       const c = v!.connections.find((x) => x.id === l.connectionId);
-      if (states.has(l.id) || l.sync === "read" || !c?.write || c.state !== "ok") continue;
+      if (states.has(l.id) || l.sync === "read" || (c && SERVICE_CAN[c.service].states === "none") || !c?.write || c.state !== "ok") continue;
       states.set(l.id, []);
       const r = await api.call("states", l.connectionId, l.project);
       if ("ok" in r) states.set(l.id, r.states);
@@ -130,12 +153,14 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     if (!form || form.busy) return;
     const data = new FormData(e.target as HTMLFormElement);
     const get = (k: string): string => String(data.get(k) ?? "").trim();
-    const input = { ...(form.id ? { id: form.id } : {}), service: form.service, site: get("site"), auth: form.service === "github" && form.gh ? ("gh" as const) : ("token" as const), email: get("email"), token: get("token"), write: data.get("write") === "on" };
+    const input = { ...(form.id ? { id: form.id } : {}), service: form.service, site: get("site"), auth: isMcp(form.service) ? ("oauth" as const) : form.service === "github" && form.gh ? ("gh" as const) : ("token" as const), clientId: get("clientId"), clientSecret: get("clientSecret"), dm: data.get("dm") === "on", email: get("email"), token: get("token"), write: data.get("write") === "on" };
     form = { ...form, busy: true, error: "" };
     render();
     void api.call("connect", input).then((r) => {
       if ("error" in r) {
-        if (form) form = { ...form, busy: false, error: errorText(r.error, r.detail) };
+        // Given up here, or another try has taken its place.
+        if (form && form.service === input.service && r.error !== "cancelled") form = { ...form, busy: false, error: errorText(r.error, r.detail) };
+        else if (form?.service === input.service) form = { ...form, busy: false };
       } else {
         form = null;
         showToast(t("ext.set.connected", { name: v?.connections.find((c) => c.id === r.id)?.account.name ?? "" }), "ok");
@@ -153,8 +178,16 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     const id = el.closest<HTMLElement>("[data-conn]")?.dataset.conn ?? "";
     const c = v.connections.find((x) => x.id === id);
     switch (el.dataset.xs) {
-      case "add": form = { service: "jira", gh: v.gh, error: "", busy: false }; return render();
-      case "cancel": form = null; return render();
+      case "add": form = { service: "asana", gh: v.gh, error: "", busy: false }; return render();
+      case "cancel":
+        if (form?.busy) void api.call("cancelConnect");
+        form = null;
+        return render();
+      case "callback": return void navigator.clipboard.writeText(CALLBACK_URL).then(() => showToast(t("ext.set.app.copied"), "ok", { detail: CALLBACK_URL }));
+      case "manifest": {
+        const on = (name: string): boolean => host.querySelector<HTMLInputElement>(`[data-xs-form] input[name="${name}"]`)?.checked === true;
+        return void navigator.clipboard.writeText(slackManifest({ write: on("write"), dm: on("dm") })).then(() => showToast(t("ext.set.app.copied"), "ok"));
+      }
       case "make": {
         const site = host.querySelector<HTMLInputElement>('[data-xs-form] input[name="site"]')?.value.trim() ?? "";
         return void window.cursorTerm.openExternal(tokenPage(form!.service, c?.site ?? (site && !/^https?:\/\//.test(site) ? `https://${site}` : site)));
@@ -195,6 +228,7 @@ export function mountIssuesSettings(host: HTMLElement, api: IssuesBridge, deps: 
     if (el.dataset.xl === "dir" && el.value === "+") void deps.pickFolder().then((dir) => { if (dir) save({ dir }); else { drawn = ""; render(); } });
     else if (el.dataset.xl === "dir") save({ dir: el.value });
     else if (el.dataset.xl === "sync") save({ sync: el.value as IssueLink["sync"] });
+    else if (el.dataset.xl === "ai") save({ ai: el.checked });
     else if (el.dataset.xl === "comment") save({ auto: { ...l.auto, comment: el.checked } });
     else if (el.dataset.xl === "states") save({ auto: { ...l.auto, states: el.checked } });
     else if (el.dataset.xlState) save({ states: { ...l.states, [el.dataset.xlState]: el.value || undefined } });

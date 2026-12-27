@@ -4,7 +4,7 @@ import { refOf, SERVICE_NAMES, type Issue, type IssueDetail, type IssueLink, typ
 import type { TaskOrigin } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { accountOf, errorText } from "./issues-format.js";
+import { accountOf, errorText, whoOfIssue } from "./issues-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { ago, clockTime, esc, type Tone } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -77,7 +77,7 @@ export function mountIssues(deps: IssuesDeps) {
 
   function row(x: Issue): string {
     const task = linked(x.uid);
-    const sub = [SERVICE_NAMES[x.service], x.project.name, x.state.name, x.priority, x.due ? t("ext.due", { date: x.due }) : "", x.mine && scope === "mine" ? "" : x.people.map((p) => p.name).join(", ") || t("ext.nobody")].filter(Boolean).join(" · ");
+    const sub = [SERVICE_NAMES[x.service], x.project.name, x.state.name, x.priority, x.due ? t("ext.due", { date: x.due }) : "", whoOfIssue(x, x.mine && scope === "mine")].filter(Boolean).join(" · ");
     return `<li><button type="button" class="tv-line${at?.uid === x.uid ? " on" : ""}" data-x="look" data-arg="${esc(x.uid)}"><i class="tk-dot tk-${toneOf(x)}"></i><span><b>${esc(x.key)} ${esc(x.title)}</b><small>${esc(sub)}</small></span></button>${task ? `<button type="button" class="tk-btn ghost" data-x="task" data-arg="${esc(task)}">${esc(t("ext.linked", { id: task }))}</button>` : ""}<time>${esc(ago(x.updatedAt))}</time></li>`;
   }
   let linked: (uid: string) => string = () => "";
@@ -145,7 +145,7 @@ export function mountIssues(deps: IssuesDeps) {
     if (!at) return "";
     if (!got) return problem ? `<p class="tk-warn">${esc(problem)}</p><div class="tk-actions">${at.url ? `<button type="button" class="ghost tk-btn" data-x="url" data-arg="${esc(at.url)}">${esc(t("ext.original"))}</button>` : ""}<button type="button" class="ghost tk-btn" data-x="again">${esc(t("ext.refresh"))}</button></div>` : `<p class="tk-hint">${esc(t("ext.loading"))}</p>`;
     const x: IssueDetail = got.issue;
-    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(view, x)], ["updated", ago(x.updatedAt)]];
+    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["from", x.from ?? ""], ["people", x.from ? "" : whoOfIssue(x)], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(view, x)], ["updated", ago(x.updatedAt)]];
     const task = linked(x.uid);
     const dir = pick.dir ?? (got.link?.dir || deps.project());
     const all = deps.projects();

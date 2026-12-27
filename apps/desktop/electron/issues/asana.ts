@@ -1,117 +1,127 @@
 import type { IssueComment, IssueProject, IssueRelation, IssueState } from "../../src/shared/issues";
 import { issueUid, matchesText } from "../../src/shared/issues";
 import { isPrivateHost } from "../../src/shared/connections";
-import { arr, part, rec, str, time, type Adapter, type AdapterInput, type Found } from "./adapter";
+import { arr, lacking, part, rec, rows, str, thing, time, type Adapter, type Found, type McpInput } from "./adapter";
 import { IssueError } from "./http";
 
-/** https://developers.asana.com/reference — there is no server of one's own. */
-export const ASANA_BASE = "https://app.asana.com/api/1.0";
-export const asanaHeaders = (token: string): Record<string, string> => ({ authorization: `Bearer ${token}` });
+/** https://developers.asana.com/docs/mcp-tools-reference — only these are ever called. */
+export const ASANA_TOOLS = { read: ["get_me", "get_my_tasks", "get_tasks", "get_task", "get_task_stories", "get_projects", "get_project", "get_attachments", "search_tasks"], write: ["add_comment", "update_tasks"] };
 
 const FIELDS = "name,completed,due_on,modified_at,permalink_url,assignee.name,tags.name,projects.name,projects.permalink_url,memberships.project.gid,memberships.section.name,memberships.section.gid";
 const DONE = "done";
 const OPEN = "open";
 
-export function asana({ http, site, connection }: AdapterInput): Adapter {
+export function asana({ mcp, site, connection, http }: McpInput): Adapter {
   const gid = (v: string): string => { if (!/^\d+$/.test(v)) throw new IssueError("bad_request", v); return v; };
-  type List = { data: unknown; next_page?: { offset?: string } | null };
-  const toProject = (p: Record<string, unknown>): IssueProject => ({ id: str(p.gid), key: str(p.name), name: str(p.name), url: str(p.permalink_url) || `${site}/0/${str(p.gid)}` });
+  const idOf = (o: Record<string, unknown>): string => str(o.gid) || str(o.id);
+  const nextOf = (v: unknown): string => { const n = rec(v).next_page ?? rec(rec(v).data).next_page; return str(rec(n).offset) || str(n) || str(rec(v).next_offset); };
+  const toProject = (p: Record<string, unknown>): IssueProject => ({ id: idOf(p), key: str(p.name), name: str(p.name), url: str(p.permalink_url) || (idOf(p) ? `${site}/0/${idOf(p)}` : "") });
   /** A task has no states of its own: it is done or not, and stands in a section of each of its projects. */
   const issue = (o: Record<string, unknown>, within = ""): Found => {
-    const m = arr(o.memberships).find((x) => !within || str(rec(x.project).gid) === within);
+    const m = arr(o.memberships).find((x) => !within || idOf(rec(x.project)) === within);
     const section = rec(m?.section);
-    const p = arr(o.projects).find((x) => !within || str(x.gid) === within) ?? {};
+    const p = arr(o.projects).find((x) => !within || idOf(x) === within) ?? {};
     const who = rec(o.assignee);
-    const state: IssueState = o.completed ? { id: DONE, name: "Done", group: "done" } : section.gid ? { id: str(section.gid), name: str(section.name), group: "todo" } : { id: OPEN, name: "Open", group: "todo" };
+    const id = idOf(o);
+    const state: IssueState = o.completed ? { id: DONE, name: "Done", group: "done" } : idOf(section) ? { id: idOf(section), name: str(section.name), group: "todo" } : { id: OPEN, name: "Open", group: "todo" };
     return {
-      uid: issueUid("asana", site, str(o.gid)), service: "asana", site, id: str(o.gid), at: str(o.gid), key: `#${str(o.gid).slice(-6)}`, title: str(o.name), url: str(o.permalink_url),
+      uid: issueUid("asana", site, id), service: "asana", site, id, at: id, key: `#${id.slice(-6)}`, title: str(o.name), url: str(o.permalink_url) || `${site}/0/0/${id}`,
       state, priority: "", due: str(o.due_on), labels: arr(o.tags).map((t) => str(t.name)).filter(Boolean),
-      people: who.gid ? [{ id: str(who.gid), name: str(who.name) }] : [], mine: str(who.gid) === connection.account.id, project: toProject(p), updatedAt: time(o.modified_at),
+      people: idOf(who) ? [{ id: idOf(who), name: str(who.name) }] : [], mine: idOf(who) === connection.account.id, project: toProject(p), updatedAt: time(o.modified_at),
     };
   };
-  const data = async (at: string, query?: Record<string, string | number | boolean | undefined>): Promise<Record<string, unknown>> => rec((await http.get<{ data: unknown }>(at, query)).data);
-  const all = async (at: string, query: Record<string, string | number | boolean | undefined>, pages: number): Promise<{ list: Array<Record<string, unknown>>; next?: string }> => {
-    const list: Array<Record<string, unknown>> = [];
-    let offset = query.offset as string | undefined;
-    for (let n = 0; n < pages; n++) {
-      const r = await http.get<List>(at, { limit: 100, ...query, offset });
-      list.push(...arr(r.data));
-      offset = r.next_page?.offset;
-      if (!offset) break;
-    }
-    return { list, ...(offset ? { next: offset } : {}) };
+  const one = async (at: string, fields: string, more: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+    const o = thing(await mcp.read("get_task", { "task_id|task_gid!": gid(at), opt_fields: fields, include_comments: false, include_subtasks: false, ...more }), "task");
+    if (!idOf(o)) throw new IssueError("gone");
+    return o;
   };
-  let spaces: string[] | null = null;
-  const workspaces = async (): Promise<string[]> => (spaces ??= arr((await data("/users/me", { opt_fields: "workspaces.gid" })).workspaces).map((w) => str(w.gid)));
 
   async function talk(at: string): Promise<{ list: IssueComment[]; more: boolean }> {
-    // Newest first is not on offer everywhere: the pages are read to the end, as far as that is reasonable.
-    const r = await all(`/tasks/${gid(at)}/stories`, { opt_fields: "text,created_at,created_by.name,type" }, 5);
-    const said = r.list.filter((s) => s.type === "comment").map((s): IssueComment => ({ id: str(s.gid), author: str(rec(s.created_by).name), mine: str(rec(s.created_by).gid) === connection.account.id, text: str(s.text), at: time(s.created_at) }));
-    return { list: said.slice(-100), more: said.length > 100 || Boolean(r.next) };
+    const v = await mcp.read("get_task_stories", { "task_id|task_gid!": gid(at), resource_subtype: "comment_added", sort_ascending: false, limit: 100, opt_fields: "text,created_at,created_by.name,type,resource_subtype" });
+    const said = rows(v, "stories").filter((s) => str(s.type) === "comment" || str(s.resource_subtype) === "comment_added" || (!s.type && !s.resource_subtype))
+      .map((s): IssueComment => ({ id: idOf(s), author: str(rec(s.created_by).name), mine: idOf(rec(s.created_by)) === connection.account.id, text: str(s.text), at: time(s.created_at) })).sort((a, b) => a.at - b.at);
+    return { list: said, more: Boolean(nextOf(v)) };
+  }
+  /** Whether a task can be put into a section, and with which words: the server's own description of the tool says so. */
+  async function intoSection(): Promise<{ project: string; section: string } | null> {
+    const t = await mcp.schema("update_tasks");
+    const item = rec(rec(rec(t?.inputSchema?.properties).tasks).items);
+    const names = Object.keys(rec(rec(rec(rec(item.properties).add_projects).items).properties));
+    const section = names.find((x) => /section/i.test(x));
+    const project = names.find((x) => /project/i.test(x));
+    return section && project ? { project, section } : null;
+  }
+  async function update(at: string, change: Record<string, unknown>): Promise<void> {
+    const r = await mcp.write("update_tasks", { "tasks!": [{ task: gid(at), ...change }] });
+    // It answers "fine" and lists what was not done.
+    const failed = rows(rec(r).failed ?? rec(rec(r).data).failed);
+    if (failed.length) throw new IssueError("bad_request", JSON.stringify(failed[0]?.errors ?? failed[0]).slice(0, 200));
   }
 
   return {
     async me() {
-      const u = await data("/users/me", { opt_fields: "name,workspaces.gid" });
-      spaces = arr(u.workspaces).map((w) => str(w.gid));
-      // A personal token can do all its owner can.
-      return { account: { id: str(u.gid), name: str(u.name) }, mayWrite: true };
+      const u = thing(await mcp.read("get_me"), "user");
+      const spaces = arr(u.workspaces).map((w) => ({ id: idOf(w), name: str(w.name) }));
+      const now = thing(rec(u).workspace);
+      const space = idOf(now) ? { id: idOf(now), name: str(now.name) } : spaces.length === 1 ? spaces[0] : undefined;
+      const lacks = await lacking(mcp, { comments: ["get_task_stories"], files: ["get_attachments"], write: ["add_comment"], states: ["update_tasks"] });
+      return { account: { id: idOf(u), name: str(u.name) || str(u.email) }, ...(space ? { space } : {}), mayWrite: !lacks.includes("write"), lacks };
     },
     async projects(text) {
+      const words = text.trim().toLowerCase();
       const out: IssueProject[] = [];
-      for (const w of (await workspaces()).slice(0, 5)) out.push(...(await all(`/workspaces/${gid(w)}/projects`, { archived: false, opt_fields: "name,permalink_url" }, 5)).list.map(toProject));
-      return out.filter((p) => p.name.toLowerCase().includes(text.trim().toLowerCase()));
+      let offset = "";
+      for (let i = 0; i < 5; i++) {
+        const v = await mcp.read("get_projects", { limit: 100, offset, opt_fields: "name,permalink_url,archived" });
+        out.push(...rows(v, "projects").filter((p) => p.archived !== true).map(toProject));
+        offset = nextOf(v);
+        if (!offset) break;
+      }
+      return out.filter((p) => p.id && p.name.toLowerCase().includes(words));
     },
     async list(q) {
-      // "now": without anything that was completed before.
       const since = q.open ? { completed_since: "now" } : {};
       const fits = (x: Found): boolean => (x.state.group === "done") !== q.open && (!q.text || matchesText(x, q.text));
-      if (q.project) {
-        const p = gid(q.project.id);
-        const r = await all("/tasks", { project: p, ...since, opt_fields: FIELDS, offset: q.cursor }, 1);
-        return { issues: r.list.map((o) => issue(o, p)).filter(fits), ...(r.next ? { next: r.next } : {}) };
-      }
-      const [w, from] = (q.cursor ?? "").split("|");
-      const list = await workspaces();
-      const i = Math.max(0, list.indexOf(w ?? ""));
-      const out: Found[] = [];
-      for (let k = i; k < list.length; k++) {
-        const r = await all("/tasks", { assignee: "me", workspace: gid(list[k]!), ...since, opt_fields: FIELDS, offset: k === i ? from || undefined : undefined }, 1);
-        out.push(...r.list.map((o) => issue(o)).filter(fits));
-        if (r.next) return { issues: out, next: `${list[k]}|${r.next}` };
-      }
-      return { issues: out };
+      const p = q.project ? gid(q.project.id) : "";
+      const v = await mcp.read(p ? "get_tasks" : "get_my_tasks", { ...(p ? { "project!": p } : {}), ...since, limit: 100, offset: q.cursor, opt_fields: FIELDS });
+      const next = nextOf(v);
+      return { issues: rows(v, "tasks").map((o) => issue(o, p)).filter((x) => x.id && fits(x)), ...(next ? { next } : {}) };
     },
-    head: async (at) => issue(await data(`/tasks/${gid(at)}`, { opt_fields: FIELDS })),
+    head: async (at) => issue(await one(at, FIELDS)),
     async detail(at) {
-      const o = await data(`/tasks/${gid(at)}`, { opt_fields: `${FIELDS},notes,num_subtasks,parent.name,parent.permalink_url,parent.completed` });
+      const o = await one(at, `${FIELDS},notes,num_subtasks,parent.name,parent.permalink_url,parent.completed,dependencies.name,dependencies.completed,dependencies.permalink_url`, { include_subtasks: true });
       const missing: string[] = [];
-      const rel = (kind: IssueRelation["kind"]) => (x: Record<string, unknown>): IssueRelation => ({ kind, key: `#${str(x.gid).slice(-6)}`, title: str(x.name), url: str(x.permalink_url), done: x.completed === true });
-      const f = { opt_fields: "name,completed,permalink_url" };
+      const rel = (kind: IssueRelation["kind"]) => (x: Record<string, unknown>): IssueRelation => ({ kind, key: `#${idOf(x).slice(-6)}`, title: str(x.name), url: str(x.permalink_url) || `${site}/0/0/${idOf(x)}`, done: x.completed === true });
       const said = await part("comments", missing, { list: [], more: false }, () => talk(at));
-      const subs = Number(o.num_subtasks ?? 0) ? await part("subs", missing, [], async () => (await all(`/tasks/${at}/subtasks`, f, 1)).list.map(rel("sub"))) : [];
-      const blocked = await part("blocks", missing, [], async () => (await all(`/tasks/${at}/dependencies`, f, 1)).list.map(rel("blocked_by")));
-      const files = await part("files", missing, [], async () => (await all("/attachments", { parent: at, opt_fields: "name,size,permanent_url,host" }, 1)).list.map((a) => ({ id: str(a.gid), name: str(a.name), size: Number(a.size ?? 0), url: str(a.permanent_url) })));
-      return { ...issue(o), body: str(o.notes), comments: said.list, moreComments: said.more, relations: [...(rec(o.parent).gid ? [rel("parent")(rec(o.parent))] : []), ...subs, ...blocked], files, missing };
+      const files = await part("files", missing, [], async () => rows(await mcp.read("get_attachments", { "parent!": gid(at), limit: 100, opt_fields: "name,size,permanent_url,host" }), "attachments").map((a) => ({ id: idOf(a), name: str(a.name), size: Number(a.size ?? 0), url: str(a.permanent_url) || str(a.view_url) })));
+      return {
+        ...issue(o), body: str(o.notes), comments: said.list, moreComments: said.more,
+        relations: [...(idOf(rec(o.parent)) ? [rel("parent")(rec(o.parent))] : []), ...rows(o.subtasks).map(rel("sub")), ...arr(o.dependencies).map(rel("blocked_by"))], files, missing,
+      };
     },
     async states(project) {
-      const r = await all(`/projects/${gid(project.id)}/sections`, { opt_fields: "name" }, 1);
-      return [...r.list.map((s): IssueState => ({ id: str(s.gid), name: str(s.name), group: "todo" })), { id: DONE, name: "Done", group: "done" }];
+      const done: IssueState = { id: DONE, name: "Done", group: "done" };
+      const open: IssueState = { id: OPEN, name: "Open", group: "todo" };
+      if (!project.id || !(await intoSection())) return [open, done];
+      const v = await mcp.read("get_project", { "project_id|project_gid!": gid(project.id), include_sections: true, opt_fields: "name" });
+      const found = rows(rec(v).sections ?? rec(thing(v, "project")).sections);
+      return [...(found.length ? found.map((s): IssueState => ({ id: idOf(s), name: str(s.name), group: "todo" })) : [open]), done];
     },
-    async setState(at, state) {
-      if (state === DONE || state === OPEN) return void (await http.ask("PUT", `/tasks/${gid(at)}`, { body: { data: { completed: state === DONE } } }));
-      if ((await data(`/tasks/${gid(at)}`, { opt_fields: "completed" })).completed === true) await http.ask("PUT", `/tasks/${gid(at)}`, { body: { data: { completed: false } } });
-      await http.ask("POST", `/sections/${gid(state)}/addTask`, { body: { data: { task: at } } });
+    async setState(at, state, project) {
+      if (state === DONE || state === OPEN) return update(at, { completed: state === DONE });
+      const names = await intoSection();
+      if (!names || !project.id) throw new IssueError("unsupported", "section");
+      if ((await one(at, "completed")).completed === true) await update(at, { completed: false });
+      await update(at, { add_projects: [{ [names.project]: gid(project.id), [names.section]: gid(state) }] });
     },
     async comment(at, text) {
-      await http.ask("POST", `/tasks/${gid(at)}/stories`, { body: { data: { text } } });
+      await mcp.write("add_comment", { "task_id|task_gid!": gid(at), "text!": text });
     },
     comments: async (at) => (await talk(at)).list,
-    async file(_at, id, max) {
-      const a = await data(`/attachments/${gid(id)}`, { opt_fields: "download_url,parent.gid" });
+    async file(at, id, max) {
       // The id came from outside: only a file of this very task.
-      if (str(rec(a.parent).gid) !== _at || !a.download_url) throw new IssueError("not_found");
+      const a = rows(await mcp.read("get_attachments", { "parent!": gid(at), limit: 100, opt_fields: "name,download_url" }), "attachments").find((x) => idOf(x) === gid(id));
+      if (!a?.download_url) throw new IssueError("not_found");
       return http.file(str(a.download_url), max, { elsewhere: true, open: (h) => !isPrivateHost(h) && h.includes(".") });
     },
   };

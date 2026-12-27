@@ -60,6 +60,7 @@ function world(fetch: ReturnType<typeof mock>["fetch"], o: { dir?: string; tasks
         return { ok: true, id };
       },
       setOrigin: (id, origin) => { const t = tasks.find((x) => x.id === id)!; if (origin) t.origin = origin; else delete t.origin; return { ok: true }; },
+      setOriginAccount: (id, who) => { const t = tasks.find((x) => x.id === id)!; const o = t.origin as { ext: object }; t.origin = { ...o, ext: { ...o.ext, ...who } }; return { ok: true }; },
       markShared: () => ({ ok: true }),
     },
     locale: () => "ko",
@@ -68,6 +69,8 @@ function world(fetch: ReturnType<typeof mock>["fetch"], o: { dir?: string; tasks
     changed: () => undefined,
     onRequests: (l) => news.push(l),
     notify: (n) => notices.push(n.error),
+    open: () => undefined,
+    version: "0",
   });
   open.push(s);
   return { s, dir, secrets, tasks, news, begun, notices };
@@ -292,38 +295,6 @@ describe("GitLab", () => {
   });
 });
 
-describe("Asana", () => {
-  const A = "/api/1.0";
-  const t = (o: Record<string, unknown> = {}): Record<string, unknown> => ({ gid: "500", name: "Write", completed: false, permalink_url: "https://app.asana.com/0/1/500", modified_at: "2026-12-01T00:00:00Z", assignee: { gid: "2", name: "Me" }, tags: [], projects: [{ gid: "1", name: "P" }], memberships: [{ project: { gid: "1" }, section: { gid: "77", name: "Doing" } }], ...o });
-  const base = { [`GET ${A}/users/me`]: () => ({ json: { data: { gid: "2", name: "Me", workspaces: [{ gid: "9" }] } } }), [`GET ${A}/tasks`]: () => ({ json: { data: [t()], next_page: null } }), [`GET ${A}/tasks/500`]: () => ({ json: { data: t() } }) };
-  it("takes a section for the state, and moves between sections", async () => {
-    const m = mock({ ...base, [`POST ${A}/tasks/500/stories`]: () => ({ status: 201, json: { data: {} } }), [`POST ${A}/sections/78/addTask`]: () => ({ json: { data: {} } }), [`GET ${A}/projects/1/sections`]: () => ({ json: { data: [{ gid: "77", name: "Doing" }, { gid: "78", name: "Review" }] } }) });
-    const w = world(m.fetch);
-    await signedIn(w, { service: "asana", site: "", auth: "token", token: "1/x", write: true });
-    const l = await w.s.list({ scope: "mine", open: true, text: "" });
-    expect(l.issues).toMatchObject([{ title: "Write", state: { id: "77", name: "Doing" }, project: { id: "1" }, mine: true }]);
-    expect(m.asked("/tasks")[0]!.url.searchParams.get("completed_since")).toBe("now");
-    w.tasks.push(task("T1", { ...done(), origin: { kind: "ext", ext: refOf(l.issues[0]!) } }));
-    expect(await w.s.send({ taskId: "T1", text: "끝", to: "78", from: "77" })).toMatchObject({ ok: true });
-    expect(m.asked("/sections/78/addTask")[0]!.body).toEqual({ data: { task: "500" } });
-  });
-  it("fetches a file of this task only, without the token and never from the own network", async () => {
-    let url = "https://files.example/x";
-    let parent = "500";
-    const m = mock({ ...base, [`GET ${A}/tasks/500/stories`]: () => ({ json: { data: [] } }), [`GET ${A}/tasks/500/dependencies`]: () => ({ status: 402 }), [`GET ${A}/attachments`]: () => ({ json: { data: [{ gid: "8", name: "x.txt" }] } }), [`GET ${A}/attachments/8`]: () => ({ json: { data: { download_url: url, parent: { gid: parent } } } }), "GET https://files.example/x": () => ({ bytes: new Uint8Array([1]) }) });
-    const w = world(m.fetch);
-    await signedIn(w, { service: "asana", site: "", auth: "token", token: "1/x", write: false });
-    const r = (await w.s.list({ scope: "mine", open: true, text: "" })).issues[0]!;
-    expect(await w.s.prepare({ ref: r, files: ["8"] })).toMatchObject({ files: [{ name: "x.txt" }] });
-    expect(m.seen.find((s) => s.url.host === "files.example")!.headers.has("authorization")).toBe(false);
-    url = "https://192.168.0.1/admin";
-    expect(await w.s.prepare({ ref: r, files: ["8"] })).toMatchObject({ files: [], lost: ["x.txt"] });
-    url = "https://files.example/x";
-    parent = "501";
-    expect(await w.s.prepare({ ref: r, files: ["8"] })).toMatchObject({ lost: ["x.txt"] });
-  });
-});
-
 describe("taking work over", () => {
   const routes = { ...ghUser, "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1) }) };
   it("makes one task of an issue, that starts nothing by itself", async () => {
@@ -437,8 +408,10 @@ describe("several accounts at one service", () => {
   it("asks which one when a task does not say, as with work of the team", async () => {
     const { w, m, said, home } = await two({ tasks: [task("T1", { ...done(), origin: { kind: "team", ext: ref() } })] });
     expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ error: "which_account" });
+    // Not even when only one is left: it need not be the one the team means.
+    expect(await w.s.draft("T1")).toEqual({ error: "which_account", accounts: [{ id: expect.any(String), name: "work" }, { id: home, name: "home" }] });
     expect(m.asked("POST")).toHaveLength(0);
-    w.s.saveLink({ connectionId: home, project: ref().project });
+    w.s.setAccount("T1", home);
     expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ ok: true, waiting: false });
     expect(said).toEqual(["home"]);
   });
@@ -478,7 +451,7 @@ describe("reports", () => {
     });
     return { m, said };
   };
-  const linked = { ...done(), origin: { kind: "ext", ext: ref() } };
+  const linked = { ...done(), origin: { kind: "ext", ext: { ...ref(), connectionId: "before", account: "7" } } };
   it("writes nothing where it was not allowed", async () => {
     const { m } = setup();
     const w = world(m.fetch, { tasks: [task("T1", linked)] });

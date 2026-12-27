@@ -40,7 +40,7 @@ export type MobileDeps = {
   /** A team task as this computer knows it; a phone only names it. `userId`: who the phone is signed in as. */
   /** The user picks a folder on this computer; a phone never names one. */
   pickFolder: () => Promise<string | null>;
-  teamRequest: (workspaceId: string, taskId: string, userId: string) => { goal: string; origin: TaskOrigin } | { error: string };
+  teamRequest: (workspaceId: string, taskId: string, userId: string) => Promise<{ goal: string; origin: TaskOrigin } | { error: string }>;
   /** Work of other services, read and written with the accounts of this computer. */
   issues?: () => IssuesService | null;
 };
@@ -185,7 +185,7 @@ export function createMobileService(deps: MobileDeps) {
         const { kind, mode, worktree, policy } = optionsOf(args.options);
         const profileId = str(args.profileId, 80);
         const team = args.team as { workspaceId?: unknown; taskId?: unknown; userId?: unknown } | undefined;
-        const req = team ? deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
+        const req = team ? await deps.teamRequest(str(team.workspaceId, 80), str(team.taskId, 80), str(team.userId, 80)) : null;
         if (req && "error" in req) return req;
         const own = str(args.goal, Infinity).trim();
         if (tooLong(own)) return { error: "too_long" };

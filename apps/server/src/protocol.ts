@@ -19,7 +19,7 @@ export type ServerInfo = {
  * Work that is kept in another service (Jira, GitHub …). Only what it is called and where it lies: the server
  * holds no account there and asks nothing of it. Everybody reads and writes there with their own.
  */
-export const EXTERNAL_SERVICES = ["jira", "asana", "github", "gitlab"] as const;
+export const EXTERNAL_SERVICES = ["jira", "asana", "github", "gitlab", "slack", "linear", "notion"] as const;
 export type ExternalProject = { service: (typeof EXTERNAL_SERVICES)[number]; site: string; id: string; key: string; name: string; url: string };
 /** `uid` is the same for everybody who looks at the issue. */
 export type ExternalRef = { uid: string; service: ExternalProject["service"]; site: string; id: string; at: string; key: string; url: string; project: Omit<ExternalProject, "service" | "site"> };

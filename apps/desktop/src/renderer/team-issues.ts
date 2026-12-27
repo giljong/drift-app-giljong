@@ -3,10 +3,11 @@
  * issue a task stands for; everything else is read by each member with their own connection.
  */
 import type { IssuesBridge } from "../../electron/preload";
-import { refOf, SERVICE_NAMES, sharedRef, type Issue, type IssueList, type IssueProject, type IssuesView } from "../shared/issues.js";
+import { isMcp, refOf, SERVICE_NAMES, sharedRef, type Issue, type IssueList, type IssueProject, type IssuesView } from "../shared/issues.js";
 import type { ExternalProject, TeamCopy, TeamProject, TeamTask } from "../shared/team-sync.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
+import { whoOfIssue } from "./issues-format.js";
 import { errorText } from "./issues-pane.js";
 import { ago, esc } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -23,6 +24,8 @@ type Deps = {
   render: () => void;
   openTask: (id: string) => void;
   settings: () => void;
+  /** The server knows the services that came later as well. */
+  wide: () => boolean;
   people: (w: TeamCopy, now: string | null) => string;
 };
 const same = (a: ExternalProject, b: Pick<ExternalProject, "service" | "site" | "id">): boolean => a.service === b.service && a.site === b.site && a.id === b.id;
@@ -41,6 +44,8 @@ export function mountTeamIssues(deps: Deps) {
   let body: string | null = null;
   let problem = "";
   let busy = false;
+  /** The user lets everyone in the workspace read the description too. */
+  let withBody = false;
   /** Choosing a project of another service for a team project. */
   let linking: { projectId: string; connectionId: string; list: IssueProject[] | null; error: string } | null = null;
   let typing = 0;
@@ -94,18 +99,19 @@ export function mountTeamIssues(deps: Deps) {
         const task = taskOf(w, x.uid);
         return `<button type="button" class="tk-row${at?.uid === x.uid ? " on" : ""}" data-do="tx-look" data-arg="${esc(x.uid)}">
           <span class="tk-row-top"><i class="tk-dot tm-${x.state.group === "done" ? "ok" : x.state.group === "doing" ? "work" : "rest"}"></i><b>${esc(x.key)} ${esc(x.title)}</b></span>
-          <span class="tk-row-sub"><span>${esc(x.state.name)}</span><span>${esc(x.people.map((p) => p.name).join(", ") || t("ext.nobody"))}</span>${task ? `<span class="tk-tone-ok">${esc(t("tx.has", { n: task.number ? `#${task.number}` : "" }))}</span>` : ""}</span></button>`;
+          <span class="tk-row-sub"><span>${esc(x.state.name)}</span><span>${esc(whoOfIssue(x))}</span>${task ? `<span class="tk-tone-ok">${esc(t("tx.has", { n: task.number ? `#${task.number}` : "" }))}</span>` : ""}</span></button>`;
       }).join("") || `<div class="tk-empty"><p>${esc(t(loading || !found ? "ext.loading" : "ext.none"))}</p></div>`}
       ${found && Object.keys(found.next).length ? `<button type="button" class="ghost tk-btn" data-do="tx-more"${loading ? " disabled" : ""}>${esc(t("ext.more"))}</button>` : ""}</div>`;
   }
 
+  const named = (x: Issue): string => `${x.key} ${x.title}`.replace(/\s+/g, " ").trim().slice(0, 200);
   /** One issue: what it says, and making a team task of it. */
   function detailHtml(w: TeamCopy, close: string): string {
     if (!at) return "";
     const x = at;
     const task = taskOf(w, x.uid);
     const here = w.projects.filter((p) => !p.archived && p.links?.some((l) => same(l, { service: x.service, site: x.site, id: x.project.id })));
-    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", place({ service: x.service, ...x.project })], ["updated", ago(x.updatedAt)]];
+    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", whoOfIssue(x)], ["labels", x.labels.join(", ")], ["project", place({ service: x.service, ...x.project })], ["updated", ago(x.updatedAt)]];
     const off = deps.online() && body !== null && !busy ? "" : " disabled";
     return `
       <header class="tk-head"><div class="tk-head-row"><div class="tk-crumb"><span>${esc(w.name)}</span><span>${esc(x.key)}</span></div>${close}</div><h2 class="xi-title">${esc(x.title)}</h2></header>
@@ -114,9 +120,13 @@ export function mountTeamIssues(deps: Deps) {
           <div class="tk-actions">${task ? `<button type="button" class="primary tk-btn" data-do="tx-task" data-arg="${esc(task.id)}">${esc(t("tx.open"))}</button>` : ""}<button type="button" class="ghost tk-btn" data-do="tx-url" data-arg="${esc(x.url)}">${esc(t("ext.original"))}</button></div></section>
         ${problem ? `<p class="tk-warn">${esc(problem)}</p>` : ""}
         ${task ? "" : `<section class="tk-sec"><h3>${esc(t("tx.make"))}</h3><div class="tm-fields">
+          <label class="tk-field"><span>${esc(t("tx.title"))}</span><input data-keep="tx-title-${esc(x.uid)}" data-from="${esc(named(x))}" maxlength="200" value="${esc(named(x))}" /></label>
           <label class="tk-field"><span>${esc(t("team.field.assigneeId"))}</span><select data-keep="tx-who-${esc(x.uid)}">${deps.people(w, x.mine ? deps.me() : null)}</select></label>
           ${here.length > 1 ? `<label class="tk-field"><span>${esc(t("team.field.projectId"))}</span><select data-keep="tx-project-${esc(x.uid)}">${here.map((p) => `<option value="${esc(p.id)}"${p.id === deps.project() ? " selected" : ""}>${esc(p.name)}</option>`).join("")}</select></label>` : ""}</div>
-          <div class="tk-actions"><button type="button" class="primary tk-btn" data-do="tx-make"${off}>${esc(t("tx.make"))}</button></div><p class="tk-hint">${esc(t("tx.makeHint"))}</p></section>`}
+          <p class="tk-hint">${esc(t("tx.shares", { place: place({ service: x.service, ...x.project }) }))}</p>
+          ${body?.trim() ? `<label class="tk-check"><input type="checkbox" data-tx="body"${withBody ? " checked" : ""} />${esc(t("tx.withBody"))}</label>` : ""}
+          <p class="tk-hint">${esc(t(withBody ? "tx.bodyShared" : "tx.bodyKept"))}</p>
+          <div class="tk-actions"><button type="button" class="primary tk-btn" data-do="tx-make"${off}>${esc(t("tx.make"))}</button></div></section>`}
         <section class="tk-sec"><h3>${esc(t("ext.body"))}</h3>${body === null ? (problem ? "" : `<p class="tk-hint">${esc(t("ext.loading"))}</p>`) : body.trim() ? `<p class="tx-body">${esc(body)}</p>` : `<p class="tk-hint">${esc(t("ext.noBody"))}</p>`}</section>
       </div>`;
   }
@@ -127,11 +137,13 @@ export function mountTeamIssues(deps: Deps) {
     if (linking?.projectId !== p.id) return `${rows}<button type="button" class="tk-link tx-add" data-do="tx-link" data-arg="${esc(p.id)}" ${off}>${esc(t("tx.link"))}</button>`;
     const have = linking.list?.filter((k) => !p.links?.some((l) => same(l, { ...conn()!, id: k.id })));
     return `${rows}<div class="xi-find">
-      ${view!.connections.length > 1 ? `<select data-tx="connection" aria-label="${esc(t("ext.set.service"))}">${view!.connections.map((c) => `<option value="${esc(c.id)}"${c.id === linking!.connectionId ? " selected" : ""}>${esc(`${SERVICE_NAMES[c.service]} · ${c.account.name}`)}</option>`).join("")}</select>` : ""}
+      ${usable().length > 1 ? `<select data-tx="connection" aria-label="${esc(t("ext.set.service"))}">${usable().map((c) => `<option value="${esc(c.id)}"${c.id === linking!.connectionId ? " selected" : ""}>${esc(`${SERVICE_NAMES[c.service]} · ${c.account.name}`)}</option>`).join("")}</select>` : ""}
       <label class="tv-search">${icons.search(13)}<input type="search" data-keep="tx-projects" data-tx="projects" placeholder="${esc(t("ext.set.findProject"))}" aria-label="${esc(t("ext.set.findProject"))}" spellcheck="false" /></label>
       ${linking.error ? `<p class="tk-warn">${esc(linking.error)}</p>` : !have ? `<p class="tk-hint">${esc(t("ext.loading"))}</p>` : have.length ? `<ul class="xi-found">${have.slice(0, 50).map((k) => `<li><button type="button" class="ghost" data-do="tx-add" data-arg="${esc(k.id)}"><b>${esc(k.name)}</b>${k.key !== k.name ? `<small>${esc(k.key)}</small>` : ""}</button></li>`).join("")}</ul>` : `<p class="tk-hint">${esc(t("ext.none"))}</p>`}
       <button type="button" class="tk-link" data-do="tx-cancel">${esc(t("files.dialogCancel"))}</button></div>`;
   }
+  /** An older server refuses what it does not know. */
+  const usable = (): IssuesView["connections"] => view?.connections.filter((c) => !isMcp(c.service) || c.service === "asana" || deps.wide()) ?? [];
   const conn = () => view?.connections.find((c) => c.id === linking?.connectionId);
 
   /** On a team task that stands for an issue. */
@@ -150,6 +162,7 @@ export function mountTeamIssues(deps: Deps) {
     if (!x) return;
     at = x;
     body = null;
+    withBody = false;
     problem = "";
     deps.render();
     const r = await deps.api.call("look", refOf(x));
@@ -167,11 +180,13 @@ export function mountTeamIssues(deps: Deps) {
     const x = at;
     const value = (keep: string): string => host.querySelector<HTMLSelectElement>(`[data-keep="${CSS.escape(`${keep}-${x.uid}`)}"]`)?.value ?? "";
     const home = w.projects.find((p) => p.id === (value("tx-project") || deps.project()) && p.links?.some((l) => same(l, { ...x, id: x.project.id }))) ?? w.projects.find((p) => !p.archived && p.links?.some((l) => same(l, { ...x, id: x.project.id })));
+    const title = (host.querySelector<HTMLInputElement>(`[data-keep="${CSS.escape(`tx-title-${x.uid}`)}"]`)?.value ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+    if (!title) return;
     busy = true;
     deps.render();
     const r = (await deps.ask("importTask", {
       workspaceId: w.id,
-      body: { id: crypto.randomUUID(), title: `${x.key} ${x.title}`.replace(/\s+/g, " ").trim().slice(0, 200), body: body.slice(0, 100_000), projectId: home?.id ?? null, assigneeId: value("tx-who") || null, external: sharedRef(x) },
+      body: { id: crypto.randomUUID(), title, body: withBody ? body.slice(0, 100_000) : "", projectId: home?.id ?? null, assigneeId: value("tx-who") || null, external: sharedRef(x) },
     })) as TeamTask | undefined;
     busy = false;
     if (r) {
@@ -196,7 +211,7 @@ export function mountTeamIssues(deps: Deps) {
       case "tx-make": void make(host); break;
       case "tx-cancel": linking = null; deps.render(); break;
       case "tx-link": {
-        const c = view?.connections[0];
+        const c = usable()[0];
         if (!c) { deps.settings(); break; }
         linking = { projectId: arg, connectionId: c.id, list: null, error: "" };
         deps.render();
@@ -224,6 +239,7 @@ export function mountTeamIssues(deps: Deps) {
     switch (el.dataset.tx) {
       case "person": person = el.value; return deps.render();
       case "open": openOnly = el.value === "1"; found = null; return void load();
+      case "body": withBody = el.checked; return deps.render();
       case "connection": linking = { ...linking!, connectionId: el.value, list: null, error: "" }; deps.render(); return void find("");
     }
   }

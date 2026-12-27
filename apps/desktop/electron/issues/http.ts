@@ -15,13 +15,13 @@ export type Http = ReturnType<typeof createHttp>;
 const HOUR = 3_600_000;
 /** Longest wait a service may ask for; a wrong clock over there must not silence a connection for days. */
 const MAX_REST = HOUR;
-const MAX_JSON = 20 * 1024 * 1024;
+export const MAX_JSON = 20 * 1024 * 1024;
 
 const TLS = /CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER/i;
 const NET = /ENOTFOUND|EAI_AGAIN|ECONN|ENETUNREACH|EHOSTUNREACH|ENETDOWN|ETIMEDOUT|ERR_INTERNET|ERR_NAME|ERR_ADDRESS|ERR_NETWORK|ERR_CONNECTION|ERR_EMPTY_RESPONSE|ERR_PROXY|ERR_TUNNEL|ERR_TIMED|TimeoutError|aborted due to timeout|fetch failed/i;
 
 /** The service's words for what is wrong, without the page of HTML a proxy may answer with. */
-function reasonOf(raw: string): string {
+export function reasonOf(raw: string): string {
   try {
     const o = JSON.parse(raw) as Record<string, unknown>;
     const list = [o.errorMessages, o.errors, o.message, o.error_description, o.error].flatMap((x): unknown[] => (Array.isArray(x) ? x : x && typeof x === "object" ? Object.values(x) : [x]));
@@ -29,6 +29,39 @@ function reasonOf(raw: string): string {
   } catch {
     return "";
   }
+}
+
+/** When a service that asked for a rest may be asked again. */
+export function restFrom(h: Headers, now: number): number {
+  const after = h.get("retry-after");
+  const s = Number(after);
+  let at: number;
+  if (after && Number.isFinite(s)) at = now + Math.max(1, s) * 1000;
+  else if (after && Date.parse(after)) at = Date.parse(after);
+  else {
+    const reset = Number(h.get("x-ratelimit-reset") ?? h.get("ratelimit-reset"));
+    at = reset > 1e9 ? reset * 1000 : now + 60_000;
+  }
+  return Math.min(at, now + MAX_REST);
+}
+/** One request, with what can go wrong on the way told apart. */
+export async function sendOut(fetch: Fetch, url: string, init: RequestInit, ms: number): Promise<Response> {
+  try {
+    // A redirect could carry the token to another server.
+    return await fetch(url, { redirect: "error", credentials: "omit", cache: "no-store", ...init, signal: AbortSignal.timeout(ms) });
+  } catch (err) {
+    const e = err as { name?: string; message?: string; cause?: { code?: string } };
+    const words = `${e.cause?.code ?? ""} ${e.name ?? ""} ${e.message ?? ""}`;
+    throw new IssueError(TLS.test(words) ? "tls" : NET.test(words) ? "network" : "server", (e.cause?.code ?? e.message ?? "").slice(0, 200));
+  }
+}
+/** What a refusal means, whichever service it comes from. */
+export function refusal(r: Response, raw: string, now: number): IssueError {
+  const why = reasonOf(raw);
+  const spent = r.status === 403 && (r.headers.get("x-ratelimit-remaining") === "0" || r.headers.has("retry-after") || /rate limit/i.test(why));
+  if (r.status === 429 || spent) return new IssueError("limit", why, restFrom(r.headers, now));
+  const code: IssueErrorCode = r.status === 401 ? "auth" : r.status === 402 ? "paid" : r.status === 403 ? "denied" : r.status === 404 || r.status === 410 ? "gone" : r.status === 413 ? "too_large" : r.status >= 500 || r.status === 408 ? "server" : "bad_request";
+  return new IssueError(code, why || `HTTP ${r.status}`);
 }
 
 /**
@@ -47,26 +80,6 @@ export function createHttp(base: string, headers: () => Promise<Record<string, s
     while (calls.length && calls[0]! < now() - HOUR) calls.shift();
     return calls.length;
   }
-  function restFrom(h: Headers): number {
-    const after = h.get("retry-after");
-    const s = Number(after);
-    if (after && Number.isFinite(s)) return now() + Math.max(1, s) * 1000;
-    if (after && Date.parse(after)) return Date.parse(after);
-    const reset = Number(h.get("x-ratelimit-reset") ?? h.get("ratelimit-reset"));
-    return reset > 1e9 ? reset * 1000 : now() + 60_000;
-  }
-
-  async function send(url: string, init: RequestInit, ms: number): Promise<Response> {
-    try {
-      // A redirect could carry the token to another server.
-      return await deps.fetch(url, { redirect: "error", credentials: "omit", cache: "no-store", ...init, signal: AbortSignal.timeout(ms) });
-    } catch (err) {
-      const e = err as { name?: string; message?: string; cause?: { code?: string } };
-      const words = `${e.cause?.code ?? ""} ${e.name ?? ""} ${e.message ?? ""}`;
-      throw new IssueError(TLS.test(words) ? "tls" : NET.test(words) ? "network" : "server", (e.cause?.code ?? e.message ?? "").slice(0, 200));
-    }
-  }
-
   async function once(method: string, at: string, o: Ask): Promise<Answer<unknown>> {
     if (rest > now()) throw new IssueError("limit", "", rest);
     const url = new URL(`${base}${at}`);
@@ -75,7 +88,7 @@ export function createHttp(base: string, headers: () => Promise<Record<string, s
     const old = method === "GET" ? kept.get(url.href) : undefined;
     calls.push(now());
     count();
-    const r = await send(url.href, {
+    const r = await sendOut(deps.fetch, url.href, {
       method,
       headers: { accept: "application/json", ...(await headers()), ...o.headers, ...(old ? { "if-none-match": old.etag } : {}), ...(o.body === undefined ? {} : { "content-type": "application/json" }) },
       ...(o.body === undefined ? {} : { body: JSON.stringify(o.body) }),
@@ -84,7 +97,7 @@ export function createHttp(base: string, headers: () => Promise<Record<string, s
     const raw = await r.text();
     if (raw.length > MAX_JSON) throw new IssueError("too_large");
     if (!r.ok) throw refused(r, raw);
-    if (Number(r.headers.get("x-ratelimit-remaining") ?? r.headers.get("ratelimit-remaining") ?? 1) === 0) rest = Math.min(restFrom(r.headers), now() + MAX_REST);
+    if (Number(r.headers.get("x-ratelimit-remaining") ?? r.headers.get("ratelimit-remaining") ?? 1) === 0) rest = restFrom(r.headers, now());
     let data: unknown = null;
     try {
       data = raw ? JSON.parse(raw) : null;
@@ -103,14 +116,9 @@ export function createHttp(base: string, headers: () => Promise<Record<string, s
   }
 
   function refused(r: Response, raw: string): IssueError {
-    const why = reasonOf(raw);
-    const spent = r.status === 403 && (r.headers.get("x-ratelimit-remaining") === "0" || r.headers.has("retry-after") || /rate limit/i.test(why));
-    if (r.status === 429 || spent) {
-      rest = Math.min(restFrom(r.headers), now() + MAX_REST);
-      return new IssueError("limit", why, rest);
-    }
-    const code: IssueErrorCode = r.status === 401 ? "auth" : r.status === 402 ? "paid" : r.status === 403 ? "denied" : r.status === 404 || r.status === 410 ? "gone" : r.status === 413 ? "too_large" : r.status >= 500 || r.status === 408 ? "server" : "bad_request";
-    return new IssueError(code, why || `HTTP ${r.status}`);
+    const e = refusal(r, raw, now());
+    if (e.until) rest = e.until;
+    return e;
   }
 
   /** One at a time: two of them at once are what services count as misuse. */
@@ -133,7 +141,7 @@ export function createHttp(base: string, headers: () => Promise<Record<string, s
         const url = o.elsewhere ? new URL(at) : new URL(`${base}${at}`);
         if (o.elsewhere ? url.protocol !== "https:" || !(o.open?.(url.hostname) ?? false) : url.origin !== new URL(base).origin) throw new IssueError("bad_address");
         calls.push(now());
-        const r = await send(url.href, { method: "GET", headers: o.elsewhere ? {} : await headers() }, 120_000);
+        const r = await sendOut(deps.fetch, url.href, { method: "GET", headers: o.elsewhere ? {} : await headers() }, 120_000);
         if (!r.ok) throw refused(r, "");
         if (Number(r.headers.get("content-length") ?? 0) > max) throw new IssueError("too_large");
         const parts: Uint8Array[] = [];

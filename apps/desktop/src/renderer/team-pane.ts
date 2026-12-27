@@ -12,6 +12,7 @@ import { askFsConfirm } from "./files-tree.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
+import { errorText as issueError } from "./issues-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { clockTime, esc } from "./tasks-format.js";
 import { mountTeamIssues } from "./team-issues.js";
@@ -236,6 +237,7 @@ export function mountTeamPane(deps: {
     render: () => render(),
     openTask: (id) => show({ kind: "task", id }),
     settings: deps.issueSettings,
+    wide: () => Boolean(v?.server?.features?.includes("external-mcp")),
     people: peopleOptions,
   });
 
@@ -569,8 +571,11 @@ export function mountTeamPane(deps: {
         if (!w || !x) return;
         // The folder this computer used last for the same project. It is known here only.
         const before = issues.dirOf(x) || (x.projectId ?w.tasks.filter((k) => k.projectId === x.projectId).map((k) => deps.linkedTask(teamEntryId(k.id))?.dir).find(Boolean) : undefined);
+        // The team has only the title unless somebody shared more. The rest is read with the own account, on this computer.
+        const own = x.external && !x.body.trim() ? await window.cursorTerm.issues.call("prepare", { ref: x.external, comments: false, files: [] }) : null;
+        if (own && "error" in own && own.error !== "linked") showToast(t("tx.unread"), "info", { detail: issueError(own.error, own.detail) });
         return deps.delegate({
-          goal: teamGoal(x, getLocale() !== "en"),
+          goal: own && "goal" in own ? own.goal : teamGoal(x, getLocale() !== "en"),
           ...(before ? { cwd: before } : {}),
           origin: originOf(w, x, crypto.randomUUID()),
         });

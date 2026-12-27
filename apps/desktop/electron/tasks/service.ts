@@ -121,6 +121,8 @@ type Deps = {
   closeCard: (cardId: string) => void;
   verify: (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
+  /** What the user opened of other services for the work in a folder (electron/issues). */
+  external?: { offers: (taskId: string) => boolean; lookUp: (taskId: string, what: { text?: string; id?: string }) => Promise<ToolResult> };
   agentInstalled: (agent: TaskAgent) => boolean;
   /** Environment of the user's terminal, without what a surrounding AI session left in it. */
   shellEnv: () => Record<string, string>;
@@ -1059,6 +1061,7 @@ export function createTaskService(deps: Deps) {
         // The server runs here, with files that come back from another computer only at the end of a turn.
         server: Boolean(envOf(t)?.dev) && !t.sessions.at(-1)?.remote,
         checks: (rootOf(t).kind ?? "dev") === "dev" && !t.sessions.at(-1)?.remote,
+        external: deps.external?.offers(t.id) ?? false,
       }) : null,
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.
@@ -1084,6 +1087,13 @@ export function createTaskService(deps: Deps) {
           return r;
         }
         if (name === "dev_server" && t) return serverTool(t, args);
+        if (name.startsWith("external_") && t) {
+          if (!deps.external || !engine.mayRun(token)) return { error: "Not available now." };
+          const a = (args && typeof args === "object" ? args : {}) as { text?: unknown; id?: unknown };
+          if (name === "external_read" && !a.id) return { error: "id is required" };
+          const r = await deps.external.lookUp(t.id, name === "external_read" ? { id: String(a.id) } : { text: String(a.text ?? "") });
+          return over() ? { error: "This session is no longer attached to a Drift task." } : r;
+        }
         if (!name.startsWith("web_")) return engine.callTool(token, name, args);
         const card = t?.sessions.at(-1)?.cardId;
         if (!t || !card) return { error: "No session." };
@@ -1500,6 +1510,7 @@ export function createTaskService(deps: Deps) {
     decide: engine.decide,
     handoff: engine.handoff,
     setOrigin: engine.setOrigin,
+    setOriginAccount: engine.setOriginAccount,
     markShared: engine.markShared,
     takeProposal: engine.takeProposal,
     /** A file of the task by the name its AI gave it; nothing else of this computer. */

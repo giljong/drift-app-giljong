@@ -12,24 +12,29 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import path from "node:path";
 import {
   asked, cleanSite, goalOf, hasTag, isJiraCloud, issueEntryId,matchesText, originFrom, passesByItself, readRef, refOf, reportText, requestText, settledWell, sortIssues, tagged, webUrl,
-  ISSUE_SERVICES, SYNC_MODES,
-  type Issue, type IssueConnection, type IssueDetail, type IssueErrorCode, type IssueLink, type IssueList, type IssueProject, type IssuePush, type IssueQuery, type IssueRef, type IssueSent, type IssueService, type IssueState, type IssuesView,
+  ISSUE_SERVICES, isMcp, OWN_APP, quoted, samePerson, SERVICE_CAN, SERVICE_NAMES, SYNC_MODES, whoOf,
+  type Issue, type IssueConnection, type IssueDetail, type IssueErrorCode, type IssueLink, type IssueList, type IssueProject, type IssuePush, type IssueQuery, type IssueRef, type IssueSent, type IssueService, type IssueState, type IssuesView, type McpService,
 } from "../../src/shared/issues";
 import type { RequestList } from "../../src/shared/task-origin";
 import { isFinished, projectOf, type Task, type TaskOrigin } from "../../src/shared/task-core";
 import type { SecretStore } from "../secret-store";
 import type { TaskService, TaskView } from "../tasks/service";
 import type { Adapter, Found, Page } from "./adapter";
-import { asana, ASANA_BASE, asanaHeaders } from "./asana";
+import { asana, ASANA_TOOLS } from "./asana";
 import { github, githubBase, githubHeaders } from "./github";
 import { gitlab, gitlabBase, gitlabHeaders } from "./gitlab";
 import { createHttp, IssueError, type Fetch, type Http } from "./http";
 import { jira, jiraBase, jiraHeaders } from "./jira";
+import { linear, LINEAR_TOOLS } from "./linear";
+import { createMcp } from "./mcp";
+import { notion, NOTION_TOOLS } from "./notion";
+import { PLACES, renew as renewGrant, revoke, signIn, type Grant, type Hint } from "./oauth";
+import { slack, SLACK_TOOLS } from "./slack";
 
 export type Failed = { error: IssueErrorCode | string; detail?: string };
-export type ConnectInput = { id?: string; service: IssueService; site: string; auth: "token" | "gh"; email?: string; token?: string; write: boolean };
+export type ConnectInput = { id?: string; service: IssueService; site: string; auth: "token" | "gh" | "oauth"; email?: string; token?: string; write: boolean; /** Of the app the user made at the service. */ clientId?: string; clientSecret?: string; dm?: boolean };
 export type SendInput = { taskId: string; text: string; to?: string; /** State the user saw when deciding. */ from?: string };
-type Tasks = Pick<TaskService["client"], "state" | "begin" | "setOrigin" | "markShared">;
+type Tasks = Pick<TaskService["client"], "state" | "begin" | "setOrigin" | "setOriginAccount" | "markShared">;
 
 export type IssuesDeps = {
   dir: () => string;
@@ -40,6 +45,9 @@ export type IssuesDeps = {
   /** Token of the GitHub CLI's own sign-in. Asked for each time and never written down. */
   ghToken: (host: string) => Promise<string | null>;
   hasGh: () => boolean;
+  /** Shows the service's sign-in page in the user's browser. */
+  open: (url: string) => void;
+  version: string;
   changed: () => void;
   /** Issues of open tasks as they are now. */
   onRequests: (list: RequestList) => void;
@@ -55,6 +63,9 @@ const POLL_MS = 5 * 60_000;
 const LIST_MS = 60_000;
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_TRIES = 8;
+const MCP = { asana: { make: asana, may: ASANA_TOOLS }, slack: { make: slack, may: SLACK_TOOLS }, linear: { make: linear, may: LINEAR_TOOLS }, notion: { make: notion, may: NOTION_TOOLS } };
+/** Of any request to a service, for those that count them. */
+type Line = { calls: () => number; again?: () => void };
 const failure = (err: unknown): { error: IssueErrorCode; detail?: string } => (err instanceof IssueError ? { error: err.code, ...(err.message && err.message !== err.code ? { detail: err.message } : {}) } : { error: "server", detail: (err as Error)?.name });
 
 export function createIssuesService(deps: IssuesDeps) {
@@ -64,7 +75,10 @@ export function createIssuesService(deps: IssuesDeps) {
   try {
     Object.assign(store, JSON.parse(readFileSync(file(), "utf8")));
   } catch { /* first use */ }
-  const live = new Map<string, { http: Http; adapter: Adapter }>();
+  // Asana was reached with a personal token before. Its account, projects and rules stay; the user signs in once more.
+  const old = store.connections.filter((c) => isMcp(c.service) && c.auth !== "oauth");
+  store.connections = store.connections.map((c) => (old.includes(c) ? { ...c, auth: "oauth", state: "auth" } : c));
+  const live = new Map<string, { http: Line; adapter: Adapter }>();
   const lists = new Map<string, { at: number; page: Page }>();
   const details = new Map<string, { at: number; value: IssueDetail }>();
   const states = new Map<string, { at: number; value: IssueState[] }>();
@@ -89,6 +103,9 @@ export function createIssuesService(deps: IssuesDeps) {
     deps.changed();
   }
   const keyOf = (id: string): string => `issues-${id}`;
+  const grantOf = (id: string): Grant | null => {
+    try { return JSON.parse(deps.secrets.get(keyOf(id))) as Grant; } catch { return null; }
+  };
   const connection = (id: string): IssueConnection => {
     const c = store.connections.find((x) => x.id === id);
     if (!c) throw new IssueError("not_connected");
@@ -100,22 +117,43 @@ export function createIssuesService(deps: IssuesDeps) {
 
   // ── one connection ────────────────────────────────────────────────────
 
-  function open(c: Pick<IssueConnection, "service" | "site" | "auth" | "email" | "own" | "cloudId" | "account">, token: () => Promise<string>): { http: Http; adapter: Adapter } {
-    const make = { jira, asana, github, gitlab }[c.service];
-    const base = { jira: jiraBase(c.site, c.cloudId), asana: ASANA_BASE, github: githubBase(c.site), gitlab: gitlabBase(c.site) }[c.service];
+  /** Through the service's MCP server. `keep` gets a token that was made anew, before it is used. */
+  function openMcp(c: Pick<IssueConnection, "site" | "account" | "space" | "dm"> & { service: McpService }, grant: () => Promise<Grant | null>, keep: (g: Grant) => Promise<void>, hint?: Hint): { http: Line; adapter: Adapter } {
+    let scope = "";
+    const token = async (fresh: boolean): Promise<string> => {
+      let g = await grant();
+      if (!g) throw new IssueError("auth");
+      // Requests go one after the other, so a refresh token is never used twice at once.
+      if (fresh || (g.until && g.until - now() < 60_000)) await keep((g = await renewGrant(c.service, g, deps.fetch, now())));
+      scope = g.scope ?? "";
+      return g.access;
+    };
+    const mcp = createMcp(PLACES[c.service].url, token, MCP[c.service].may, { fetch: deps.fetch, version: deps.version, now });
+    const http = createHttp(PLACES[c.service].url, () => ({}), { fetch: deps.fetch, now });
+    return { http: { calls: () => mcp.calls() + http.calls(), again: mcp.again }, adapter: MCP[c.service].make({ mcp, site: c.site, connection: c, granted: () => scope, http, ...(hint ? { hint } : {}) }) };
+  }
+  function open(c: Pick<IssueConnection, "site" | "auth" | "email" | "own" | "cloudId" | "account"> & { service: Exclude<IssueService, McpService> }, token: () => Promise<string>): { http: Http; adapter: Adapter } {
+    const make = { jira, github, gitlab }[c.service];
+    const base = { jira: jiraBase(c.site, c.cloudId), github: githubBase(c.site), gitlab: gitlabBase(c.site) }[c.service];
     const headers = async (): Promise<Record<string, string>> => {
       const secret = await token();
       if (!secret) throw new IssueError(c.auth === "gh" ? "no_gh" : "auth");
-      return c.service === "jira" ? jiraHeaders(secret, c.own ? undefined : c.email) : c.service === "asana" ? asanaHeaders(secret) : c.service === "github" ? githubHeaders(secret, c.site) : gitlabHeaders(secret);
+      return c.service === "jira" ? jiraHeaders(secret, c.own ? undefined : c.email) : c.service === "github" ? githubHeaders(secret, c.site) : gitlabHeaders(secret);
     };
     const http = createHttp(base, headers, { fetch: deps.fetch, now });
     return { http, adapter: make({ http, site: c.site, connection: c }) };
   }
-  function use(id: string): { http: Http; adapter: Adapter } {
+  function use(id: string): { http: Line; adapter: Adapter } {
     const c = connection(id);
     let x = live.get(id);
     if (!x) {
-      x = open(c, c.auth === "gh" ? ghOf(c.site) : async () => { await deps.secrets.ready(); return deps.secrets.get(keyOf(id)); });
+      const s = c.service;
+      if (isMcp(s)) x = openMcp({ ...c, service: s }, async () => { await deps.secrets.ready(); return grantOf(id); }, async (g) => {
+        // Disconnected meanwhile: nothing of it comes back.
+        if (!store.connections.some((k) => k.id === id)) throw new IssueError("not_connected");
+        if (!(await deps.secrets.set(keyOf(id), JSON.stringify(g)))) throw new IssueError("no_secret_store");
+      });
+      else x = open({ ...c, service: s }, c.auth === "gh" ? ghOf(c.site) : async () => { await deps.secrets.ready(); return deps.secrets.get(keyOf(id)); });
       live.set(id, x);
     }
     return x;
@@ -148,6 +186,7 @@ export function createIssuesService(deps: IssuesDeps) {
     if (!service) return { error: "bad_request" };
     const old = p.id ? store.connections.find((c) => c.id === p.id) : undefined;
     if (p.id && !old) return { error: "not_connected" };
+    if (isMcp(service)) return connectMcp({ ...p, service: old && isMcp(old.service) ? old.service : service }, old);
     const site = old?.site ?? cleanSite(service, String(p.site ?? ""));
     if (!site) return { error: "bad_address" };
     const auth = service === "github" && p.auth === "gh" ? "gh" : "token";
@@ -196,6 +235,53 @@ export function createIssuesService(deps: IssuesDeps) {
       return f.error === "gone" ? { ...f, error: "bad_address" } : f;
     }
   }
+  /** The user signing in to a service's MCP server, one at a time. */
+  let signing: AbortController | null = null;
+  async function connectMcp(p: ConnectInput & { service: McpService }, old?: IssueConnection): Promise<{ ok: true; id: string } | Failed> {
+    await deps.secrets.ready();
+    if (!(await deps.secrets.available())) return { error: "no_secret_store" };
+    const app = OWN_APP[p.service];
+    const clientId = app ? String(p.clientId ?? "").trim() || (old?.clientId ?? "") : "";
+    const clientSecret = app ? String(p.clientSecret ?? "").trim() || (old && old.clientId === clientId ? (grantOf(old.id)?.clientSecret ?? "") : "") : "";
+    if (app && (!/^[\w.-]{4,200}$/.test(clientId) || (app.secret && !clientSecret) || /[^\x21-\x7e]/.test(clientSecret))) return { error: "bad_client" };
+    const dm = p.service === "slack" && p.dm === true;
+    signing?.abort();
+    const mine = (signing = new AbortController());
+    let grant: Grant | null = null;
+    const give = async (error: string, detail?: string): Promise<Failed> => { if (grant) await revoke(grant, deps.fetch); return { error, ...(detail ? { detail } : {}) }; };
+    try {
+      const got = await signIn({ service: p.service, ...(clientId ? { clientId } : {}), ...(clientSecret ? { clientSecret } : {}), write: p.write === true, dm }, { fetch: deps.fetch, open: deps.open, ko, now }, mine.signal);
+      grant = got.grant;
+      const seed = { service: p.service, site: old?.site ?? cleanSite(p.service, "")!, account: { id: "", name: "" }, ...(dm ? { dm } : {}) };
+      const me = await openMcp(seed, async () => grant, async (g) => { grant = g; }, got.hint).adapter.me();
+      const site = me.site ? cleanSite(p.service, me.site) : seed.site;
+      if (!me.account.id || !site) return await give("bad_address");
+      const c: IssueConnection = {
+        id: old?.id ?? randomUUID(), service: p.service, site, auth: "oauth", ...(clientId ? { clientId } : {}), ...(me.space ? { space: me.space } : {}), ...(dm ? { dm } : {}), account: me.account,
+        write: p.write === true, ...(me.mayWrite === undefined ? {} : { mayWrite: me.mayWrite }), ...(me.lacks?.length ? { lacks: me.lacks } : {}), state: "ok", checkedAt: now(),
+      };
+      // Another workspace is another account as well: its projects and issues are not these.
+      if (old && (old.account.id !== c.account.id || (old.space && old.space.id !== c.space?.id))) return await give("other_account", [me.account.name, me.space?.name].filter(Boolean).join(" · "));
+      if (store.connections.some((x) => x.id !== c.id && x.service === c.service && x.site === c.site && whoOf(x) === whoOf(c))) return await give("twice");
+      if (mine.signal.aborted) return await give("cancelled");
+      if (!(await deps.secrets.set(keyOf(c.id), JSON.stringify(grant)))) return await give("no_secret_store");
+      store.connections = store.connections.some((x) => x.id === c.id) ? store.connections.map((x) => (x.id === c.id ? c : x)) : [...store.connections, c];
+      forget(c.id);
+      save();
+      deps.changed();
+      kick(old ? 0 : 1000);
+      return { ok: true, id: c.id };
+    } catch (err) {
+      const f = failure(err);
+      return await give(f.error, f.detail);
+    } finally {
+      if (signing === mine) signing = null;
+    }
+  }
+  function cancelConnect(): { ok: true } {
+    signing?.abort();
+    return { ok: true };
+  }
   /** What was read with a connection; its token and links stay. */
   function forget(id: string): void {
     live.delete(id);
@@ -203,23 +289,29 @@ export function createIssuesService(deps: IssuesDeps) {
   }
   /** Takes the token and everything that was read with it off this computer. Tasks and their files stay. */
   async function disconnect(id: string): Promise<{ ok: true } | Failed> {
-    if (!store.connections.some((c) => c.id === id)) return { error: "not_connected" };
+    const gone = store.connections.find((c) => c.id === id);
+    if (!gone) return { error: "not_connected" };
     const mine = (r: IssueRef): boolean => connectionFor(r)?.id === id;
     store.pushes = store.pushes.filter((p) => !mine(p.ref));
     store.connections = store.connections.filter((c) => c.id !== id);
     store.links = store.links.filter((l) => l.connectionId !== id);
     forget(id);
+    const g = isMcp(gone.service) ? grantOf(id) : null;
     rmSync(path.join(deps.dir(), "files", id), { recursive: true, force: true });
     await deps.secrets.set(keyOf(id), "");
     save();
     deps.changed();
+    // Gone from here whether or not the service can be told.
+    if (g) await revoke(g, deps.fetch);
     return { ok: true };
   }
   async function check(id: string): Promise<{ ok: true } | Failed> {
     try {
+      // What the server offers may have changed: it is asked again.
+      live.get(id)?.http.again?.();
       const me = await on(id, (a) => a.me());
-      const { mayWrite: _m, expiresAt: _e, ...c } = connection(id);
-      store.connections = store.connections.map((x) => (x.id === id ? { ...c, account: me.account, state: "ok", checkedAt: now(), ...(me.mayWrite === undefined ? {} : { mayWrite: me.mayWrite }), ...(me.expiresAt ? { expiresAt: me.expiresAt } : {}) } : x));
+      const { mayWrite: _m, expiresAt: _e, lacks: _l, ...c } = connection(id);
+      store.connections = store.connections.map((x) => (x.id === id ? { ...c, account: me.account, state: "ok", checkedAt: now(), ...(me.mayWrite === undefined ? {} : { mayWrite: me.mayWrite }), ...(me.expiresAt ? { expiresAt: me.expiresAt } : {}), ...(me.lacks?.length ? { lacks: me.lacks } : {}) } : x));
       touch();
       return { ok: true };
     } catch (err) {
@@ -262,6 +354,7 @@ export function createIssuesService(deps: IssuesDeps) {
       dir: typeof raw.dir === "string" ? raw.dir : (old?.dir ?? ""), sync,
       auto: { comment: raw.auto?.comment ?? old?.auto.comment ?? false, states: raw.auto?.states ?? old?.auto.states ?? false },
       states: { ...(raw.states ?? old?.states ?? {}) },
+      ...((raw.ai ?? old?.ai) === true ? { ai: true } : {}),
     };
     // Rules begin with what happens from now on, not with what lies there from before.
     if (sync === "auto" && old?.sync !== "auto") for (const t of roots()) if (t.origin?.ext && isFinished(t.status)) store.told[`${t.uid ?? t.id}:done`] = String(t.report?.at ?? 0);
@@ -291,10 +384,11 @@ export function createIssuesService(deps: IssuesDeps) {
    */
   const connectionFor = (r: Pick<IssueRef, "service" | "site"> & Partial<IssueRef>, sure = false): IssueConnection | undefined => {
     const all = store.connections.filter((c) => sameSite(c, r));
-    if (r.connectionId) return all.find((c) => c.id === r.connectionId) ?? (r.account ? all.find((c) => c.account.id === r.account) : undefined);
+    if (r.connectionId) return all.find((c) => c.id === r.connectionId) ?? (r.account ? all.find((c) => samePerson(c, r.account!)) : undefined);
     const own = all.filter((c) => r.project && store.links.some((l) => l.connectionId === c.id && joins(l, r.project!)));
-    const few = own.length ? own : all;
-    return few.length === 1 ? few[0] : sure ? undefined : own[0] ?? all.find((c) => c.state === "ok") ?? all[0];
+    // To write in somebody's name it is not enough that nobody else is signed in just now.
+    if (sure) return own.length === 1 ? own[0] : undefined;
+    return own[0] ?? all.find((c) => c.state === "ok") ?? all[0];
   };
   const mustFor = (r: IssueRef, sure = false): IssueConnection => {
     const c = connectionFor(r, sure);
@@ -338,7 +432,7 @@ export function createIssuesService(deps: IssuesDeps) {
       const take = (r: { at: number; page: Page }): Issue[] => {
         if (r.page.next) next[s.key] = r.page.next;
         at = Math.min(at, r.at);
-        return r.page.issues.map((x) => ({ ...x, connectionId: s.c.id, account: s.c.account.id }));
+        return r.page.issues.map((x) => ({ ...x, connectionId: s.c.id, account: whoOf(s.c) }));
       };
       try {
         return take(await page(s.c, ask, q.fresh === true));
@@ -361,7 +455,7 @@ export function createIssuesService(deps: IssuesDeps) {
     const key = `${c.id} ${ref.uid}`;
     const old = details.get(key);
     if (old && !fresh && now() - old.at < LIST_MS) return old.value;
-    const d = { ...(await on(c.id, (a) => a.detail(ref.at))), connectionId: c.id, account: c.account.id };
+    const d = { ...(await on(c.id, (a) => a.detail(ref.at))), connectionId: c.id, account: whoOf(c) };
     // An address can be given to another issue; the number tells.
     if (d.uid !== ref.uid) throw new IssueError("gone");
     details.delete(key);
@@ -387,6 +481,17 @@ export function createIssuesService(deps: IssuesDeps) {
     } catch (err) {
       return failure(err);
     }
+  }
+  /** Whose account a piece of work belongs to, said by the user where nothing tells. */
+  function setAccount(taskId: string, connectionId: string): { ok: true } | Failed {
+    const t = roots().find((x) => x.id === taskId);
+    const ref = t?.origin?.ext;
+    const c = store.connections.find((x) => x.id === connectionId);
+    if (!t || !ref || !c || !sameSite(c, ref)) return { error: "not_found" };
+    if (ref.connectionId && connectionFor(ref)) return { error: "bad_request" };
+    const r = deps.tasks.setOriginAccount(taskId, { connectionId: c.id, account: whoOf(c) });
+    touch();
+    return r;
   }
   const mayWrite = (c: IssueConnection, l: IssueLink | null | undefined): boolean => c.write && c.mayWrite !== false && l?.sync !== "read";
   const taskOf = (uid: string): { id: string } | undefined => {
@@ -455,10 +560,51 @@ export function createIssuesService(deps: IssuesDeps) {
     return r;
   }
 
+  /**
+   * What an AI at work may look up: only in projects linked with its folder that the user opened for this, only by
+   * reading, and only through here, so that it never sees a sign-in. What comes back is marked as written by others.
+   */
+  const lent = new Map<string, { ref: IssueRef; link: string }>();
+  const openLinks = (taskId: string): IssueLink[] => {
+    const t = deps.tasks.state().tasks.find((x) => x.id === taskId);
+    const root = t && roots().find((x) => x.id === t.rootId);
+    const dir = root && projectOf(root as Task);
+    return dir ? store.links.filter((l) => l.ai === true && l.dir === dir && store.connections.some((c) => c.id === l.connectionId)) : [];
+  };
+  async function lookUp(taskId: string, what: { text?: string; id?: string }): Promise<{ text: string } | Failed> {
+    const t = deps.tasks.state().tasks.find((x) => x.id === taskId);
+    const root = t && roots().find((x) => x.id === t.rootId);
+    const open = openLinks(taskId);
+    if (!open.length) return { error: "not_allowed" };
+    try {
+      if (what.id) {
+        const it = lent.get(`${root!.id} ${what.id}`);
+        if (!it || !open.some((l) => l.id === it.link)) return { error: "not_found" };
+        const d = await detail(it.ref);
+        return { text: quoted(d, requestText(d, { comments: true, ko: ko() }).slice(0, 40_000), ko()) };
+      }
+      const words = String(what.text ?? "").trim().slice(0, 200);
+      const lines: string[] = [];
+      for (const l of open) {
+        const c = connection(l.connectionId);
+        const got = (await page(c, { project: l.project, open: true, text: words }, false)).page.issues.slice(0, 20);
+        for (const x of got) {
+          lent.set(`${root!.id} ${x.uid}`, { ref: refOf({ ...x, connectionId: c.id, account: whoOf(c) }), link: l.id });
+          lines.push(`- id: ${x.uid}\n  ${[SERVICE_NAMES[x.service], x.key, x.state.name, x.from].filter(Boolean).join(" · ")}\n  ${x.title.replace(/\s+/g, " ").slice(0, 200)}`);
+        }
+      }
+      while (lent.size > 1000) lent.delete(lent.keys().next().value!);
+      const first = connection(open[0]!.connectionId);
+      return { text: lines.length ? quoted({ service: first.service, key: "", url: "" }, lines.join("\n"), ko()) : "Nothing found." };
+    } catch (err) {
+      return failure(err);
+    }
+  }
+
   // ── writing ───────────────────────────────────────────────────────────
 
   /** What the user is shown before anything goes out: the text, the states there are, and how the issue stands. */
-  async function draft(taskId: string): Promise<{ ok: true; text: string; key: string; url: string; now: IssueState; states: IssueState[]; suggest: string; last: IssueSent | null; pending: IssuePush | null } | Failed> {
+  async function draft(taskId: string): Promise<{ ok: true; text: string; key: string; url: string; now: IssueState; states: IssueState[]; suggest: string; last: IssueSent | null; pending: IssuePush | null; max: number } | (Failed & { /** For "which_account". */ accounts?: Array<{ id: string; name: string }> })> {
     try {
       const t = roots().find((x) => x.id === taskId);
       const ref = t?.origin?.ext;
@@ -470,9 +616,12 @@ export function createIssuesService(deps: IssuesDeps) {
       if (head.uid !== ref.uid) throw new IssueError("gone");
       const all = await statesOf(c.id, head.project).catch((): IssueState[] => []);
       const suggest = settledWell(t as Task) ? (l?.states.done ?? "") : !isFinished(t.status) ? (l?.states.working ?? "") : "";
-      return { ok: true, text: reportText(t as Task, { ko: ko() }), key: head.key, url: head.url, now: head.state, states: all, suggest: suggest === head.state.id ? "" : suggest, last: store.sent.filter((s) => s.taskId === taskId).at(-1) ?? null, pending: store.pushes.find((p) => p.taskId === taskId) ?? null };
+      const max = SERVICE_CAN[ref.service].text ?? 30_000;
+      return { ok: true, max, text: reportText(t as Task, { ko: ko() }).slice(0, max), key: head.key || head.title.slice(0, 60), url: head.url, now: head.state, states: all, suggest: suggest === head.state.id ? "" : suggest, last: store.sent.filter((s) => s.taskId === taskId).at(-1) ?? null, pending: store.pushes.find((p) => p.taskId === taskId) ?? null };
     } catch (err) {
-      return failure(err);
+      const f = failure(err);
+      const ref = roots().find((x) => x.id === taskId)?.origin?.ext;
+      return f.error === "which_account" && ref ? { ...f, accounts: store.connections.filter((c) => sameSite(c, ref)).map((c) => ({ id: c.id, name: [c.account.name, c.space?.name].filter(Boolean).join(" · ") })) } : f;
     }
   }
 
@@ -483,6 +632,7 @@ export function createIssuesService(deps: IssuesDeps) {
     if (!t || !ref) return { error: "not_found" };
     const text = String(p.text ?? "").trim().slice(0, 30_000);
     if (!text && !p.to) return { error: "empty" };
+    if (text.length > (SERVICE_CAN[ref.service].text ?? 30_000)) return { error: "too_long", detail: String(SERVICE_CAN[ref.service].text) };
     try {
       if (!mayWrite(mustFor(ref, true), linkOf(ref))) return { error: "read_only" };
     } catch (err) {
@@ -591,7 +741,7 @@ export function createIssuesService(deps: IssuesDeps) {
         news = true;
       };
       if (["running", "delegated", "checking"].includes(t.status) && !isFinished(t.status) && t.startedAt) queue("working", "1", l.auto.states && l.states.working ? { to: l.states.working, begins: true } : {});
-      if (settledWell(t as Task)) queue("done", String(t.report!.at), { ...(l.auto.comment ? { text: reportText(t as Task, { brief: true, ko: ko() }) } : {}), ...(l.auto.states && l.states.done ? { to: l.states.done } : {}) });
+      if (settledWell(t as Task)) queue("done", String(t.report!.at), { ...(l.auto.comment ? { text: reportText(t as Task, { brief: true, ko: ko() }).slice(0, SERVICE_CAN[ref.service].text ?? 30_000) } : {}), ...(l.auto.states && l.states.done ? { to: l.states.done } : {}) });
     }
     if (!news) return;
     touch();
@@ -653,15 +803,16 @@ export function createIssuesService(deps: IssuesDeps) {
   });
 
   return {
-    view, connect, disconnect, check, setWrite, projects, saveLink, removeLink, list, look, prepare, take, join, part, draft, send, settle, tasksChanged, poll,
+    view, connect, cancelConnect, setAccount, lookUp, offers: (taskId: string): boolean => openLinks(taskId).length > 0, disconnect, check, setWrite, projects, saveLink, removeLink, list, look, prepare, take, join, part, draft, send, settle, tasksChanged, poll,
     states: async (id: string, project: IssueProject): Promise<{ ok: true; states: IssueState[] } | Failed> => {
       try { return { ok: true, states: await statesOf(id, project) }; } catch (err) { return failure(err); }
     },
-    start: (): void => { rmSync(path.join(deps.dir(), "files"), { recursive: true, force: true }); if (store.connections.length) kick(15_000); },
+    start: (): void => { for (const c of old) void deps.secrets.ready().then(() => deps.secrets.set(keyOf(c.id), "")).catch(() => undefined); if (old.length) save(); rmSync(path.join(deps.dir(), "files"), { recursive: true, force: true }); if (store.connections.length) kick(15_000); },
     /** The computer woke up or the network is back. */
     refresh: (): void => { if (store.connections.length) kick(2000); },
     dispose(): void {
       closed = true;
+      signing?.abort();
       if (timer) clearTimeout(timer);
       if (saver) save();
     },
