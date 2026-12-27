@@ -23,8 +23,8 @@ android {
         applicationId = "app.drift.workspace.mobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.0.0-beta.6"
+        versionCode = 7
+        versionName = "1.0.0-beta.7"
     }
     signingConfigs {
         if (signing.isNotEmpty()) create("release") {
