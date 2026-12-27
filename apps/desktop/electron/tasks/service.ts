@@ -11,6 +11,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import {
   normalizeSettings,
+  settingsFromDisk,
   AGENT_NAMES,
   shareText,
   type AccountState,
@@ -303,11 +304,13 @@ export function createTaskService(deps: Deps) {
   }
 
   let pending: EngineState | null = null;
+  let saved: unknown;
   try {
-    settings = withHomes(normalizeSettings(JSON.parse(readFileSync(settingsFile(), "utf8"))));
+    saved = JSON.parse(readFileSync(settingsFile(), "utf8"));
   } catch {
     /* first run */
   }
+  settings = withHomes(settingsFromDisk(saved, load().tasks));
   let saveTimer: NodeJS.Timeout | null = null;
   function flushSave(): void {
     if (saveTimer) clearTimeout(saveTimer);

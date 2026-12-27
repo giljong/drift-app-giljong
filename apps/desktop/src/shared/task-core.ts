@@ -321,6 +321,8 @@ export type QaRound = {
   verdict?: QaVerdict | "skipped";
   /** Broken off, by a pause or a new instruction: its verdict is nobody's judgement. */
   stopped?: true;
+  /** Files changed while the reviewers looked: none of its passes counts for the next round. */
+  moved?: true;
   startedAt: number;
   finishedAt?: number;
   /** Working tree the verdict is about, as a hash. */
@@ -371,7 +373,7 @@ export type TaskMessage = {
   id: string;
   /** "drift", "user" or a task id. */
   from: string;
-  kind: "instruction" | "result" | "question" | "answer" | "defects" | "nudge" | "note";
+  kind: "instruction" | "result" | "question" | "answer" | "defects" | "early" | "nudge" | "note";
   text: string;
   at: number;
   sentAt?: number;
@@ -842,7 +844,7 @@ export function planRecheck(
   code = work === "dev"
 ): { kinds: QaKind[]; carried: QaKind[] } {
   const covered = [...new Set([...last.kinds, ...last.carried])];
-  const notPassed = last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
+  const notPassed = last.moved ? covered : last.kinds.filter((k) => last.results[k]?.verdict !== "pass");
   const files = changedSince.map((c) => ({ ...classify(c), acts: work !== "dev" && actingPage(c, policy) }));
   const touched = policy === "off" ? [] : QA_KINDS.filter((k) => (k === "doc" ? work !== "dev" && files.some((f) => (!f.acts || covered.includes("doc")) && isDocumentFile(f.path)) : files.some((f) => f.kinds.includes(k) && (f.acts || (code && (work === "dev" || !isDocumentFile(f.path)))))));
   // Every change is to be looked at, also one that no check would be chosen for.
@@ -1052,6 +1054,18 @@ export function builtinProfiles(): AgentProfile[] {
     { id: "cursor", label: "Cursor", agent: "cursor", runtime: { kind: "local" } },
     { id: "opencode", label: "OpenCode", agent: "opencode", runtime: { kind: "local" } },
   ];
+}
+
+/**
+ * The settings as an earlier start left them. What to do at a usage limit was "ask" before it became "wait" for new
+ * installations: whoever never saved a choice keeps what their tasks have done so far.
+ */
+export function settingsFromDisk(raw: unknown, tasks: ReadonlyArray<Pick<Task, "role" | "policy">>): TaskSettings {
+  const s = normalizeSettings(raw ?? {});
+  const saved = (raw as { policy?: { handoff?: unknown } } | undefined)?.policy?.handoff;
+  if (HANDOFF_MODES.some((m) => m === saved)) return s;
+  const used = tasks.filter((t) => t.role === "lead").at(-1)?.policy?.handoff ?? (raw ? "ask" : undefined);
+  return used ? { ...s, policy: { ...s.policy, handoff: used } } : s;
 }
 
 export function normalizeSettings(raw: unknown): TaskSettings {
@@ -1547,16 +1561,23 @@ export function combinedReport(children: Task[], now: number): TaskReport {
   };
 }
 
-export function defectsText(round: QaRound): string {
-  const all = blockingDefects(round);
-  const later = roundDefects(round).filter((d) => !all.includes(d) && !all.some((x) => x.title === d.title && x.kind === d.kind));
-  const items = all
+const defectList = (all: ReturnType<typeof roundDefects>): string =>
+  all
     .map(
       (d, i) =>
         `${i + 1}. [${d.kind === "ui" ? "screen" : d.kind === "doc" ? "content" : "functional"}, ${d.severity}] ${d.title}\n   Steps: ${d.steps || "-"}\n   Expected: ${d.expected || "-"}\n   Actual: ${d.actual || "-"}${d.evidence ? `\n   Evidence: ${d.evidence}` : ""}${d.cause ? `\n   Likely cause: ${d.cause}` : ""}`
     )
     .join("\n");
-  return `[Drift] Independent QA found defects (round ${round.n}).\n\n${items}${later.length ? `\n\nNot blocking, kept by Drift as suggestions for the user. Leave them, unless one of them is part of a fix above:\n${bullets(later.map((d) => d.title))}` : ""}\n\nFix ${later.length ? "the numbered ones" : "them"}, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the result.`;
+
+/** What one reviewer found while another still looks at the same files: to be thought about, not to be acted on. */
+export function earlyDefectsText(round: QaRound): string {
+  return `[Drift] Independent QA has found defects (round ${round.n}), and another reviewer is still looking at the same files.\n\n${defectList(blockingDefects(round))}\n\nPrepare the fix meanwhile: read the code, find the cause of each, decide what to change. Until Drift's next message change no file, run no build, test or server, and do not report: that would make the review that is still running worthless. End your turn when the plan is ready; the complete list follows.`;
+}
+
+export function defectsText(round: QaRound, early = false): string {
+  const all = blockingDefects(round);
+  const later = roundDefects(round).filter((d) => !all.includes(d) && !all.some((x) => x.title === d.title && x.kind === d.kind));
+  return `[Drift] Independent QA found defects (round ${round.n}).${early ? " All reviewers are through and you may change files again. This is the complete list, with what you were told before." : ""}\n\n${defectList(all)}${later.length ? `\n\nNot blocking, kept by Drift as suggestions for the user. Leave them, unless one of them is part of a fix above:\n${bullets(later.map((d) => d.title))}` : ""}\n\nFix ${later.length ? "the numbered ones" : "them"}, check your fix, then call task_report again; its summary describes the whole result, not only this fix. If a finding is wrong, say why in the report instead of changing the result.`;
 }
 
 const NARROW_RULE = "Do not widen the review: something new that lies elsewhere is low, unless data is lost or something secret gets out.";

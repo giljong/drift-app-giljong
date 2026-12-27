@@ -36,6 +36,7 @@ import {
   decideStarts,
   againText,
   defectsText,
+  earlyDefectsText,
   followUps,
   REVIEW_AGAIN,
   fingerprintOf,
@@ -245,6 +246,8 @@ const STOP_MS = 3_000;
 const MAX_EVENTS = 200;
 /** After the reset time the service names, so the first request is not early. */
 const RESET_SLACK_MS = 30_000;
+/** A wait for a reset looks at the clock this often: timers stand still while the computer sleeps, and overflow after 24 days. */
+const HOLD_CHECK_MS = 60_000;
 const TRANSIENT_WAIT_MS = 60_000;
 const MAX_TRANSIENT = 2;
 const MAX_FINISHED_ROOTS = 200;
@@ -561,7 +564,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (s && !stuck.has(s.cardId) && deps.halfTyped?.(s.cardId)) {
         // Theirs first: it goes on by itself once they have sent or emptied the line (lineFree).
         setTimer(`line:${t.id}`, LINE_MS, () => {
-          if (t.session === "idle" && hasPending(t) && deps.halfTyped?.(s.cardId) && !["paused", "cancelled", "queued"].includes(t.status)) move(t, "waiting", "attention:typing", "approval");
+          if (t.session === "idle" && hasPending(t) && deps.halfTyped?.(s.cardId) && !["paused", "cancelled", "queued", "checking"].includes(t.status)) move(t, "waiting", "attention:typing", "approval");
         });
         return;
       }
@@ -1184,6 +1187,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const profile = profileOf(t);
     const s = cur(t);
     if (s && error.kind !== "transient") stuck.add(s.cardId);
+    // Its result is with the reviewers: what it thinks meanwhile may break off without stopping them.
+    if (t.role === "lead" && t.status === "checking") return;
     if (error.kind === "transient") {
       const n = (hiccups.get(t.id) ?? 0) + 1;
       hiccups.set(t.id, n);
@@ -1231,7 +1236,14 @@ export function createTaskEngine(deps: EngineDeps) {
   function armHold(t: Task): void {
     const h = t.hold;
     if (!h?.auto || !h.resetsAt) return;
-    setTimer(`hold:${t.id}`, Math.max(0, h.resetsAt - now()) + RESET_SLACK_MS, () => void continueHeld(t));
+    const left = Math.max(0, h.resetsAt + RESET_SLACK_MS - now());
+    setTimer(`hold:${t.id}`, Math.min(left, HOLD_CHECK_MS), () => {
+      if (t.hold !== h) return;
+      if (left > HOLD_CHECK_MS || h.resetsAt! + RESET_SLACK_MS > now()) return armHold(t);
+      // The user has not let the whole task go on yet: resume() comes back here.
+      if (t.id !== t.rootId && rootOf(t).status === "paused") return;
+      void continueHeld(t);
+    });
   }
 
   /** Go on with the same account after a limit or an account problem. */
@@ -1652,6 +1664,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const run = (gates.get(root.id) ?? 0) + 1;
     gates.set(root.id, run);
     const stale = (): boolean => gates.get(root.id) !== run || root.status !== "checking";
+    dropEarly(root);
     // The checks run on the folder as a session would find it: there, and prepared.
     if (needsReady(root)) {
       if (!move(root, "checking", "preparing")) return;
@@ -2006,7 +2019,7 @@ export function createTaskEngine(deps: EngineDeps) {
   async function finishRound(root: Task): Promise<void> {
     const round = root.qa.at(-1);
     if (!round || round.verdict || root.status !== "checking") return;
-    if (round.kinds.some((k) => !round.results[k])) return;
+    if (round.kinds.some((k) => !round.results[k])) return tellEarly(root, round);
     const run = gates.get(root.id);
     let verdict: QaVerdict = aggregateQa(round);
     try {
@@ -2034,6 +2047,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (edited?.length) {
         if (verdict === "pass") verdict = "unverified";
         root.qaStale = true;
+        round.moved = true;
         log(root, "qa:moved", edited.slice(0, 10).join(", "));
       }
     } catch {
@@ -2041,6 +2055,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     round.verdict = verdict;
     round.finishedAt = now();
+    dropEarly(root);
     // The verdict is the reviewers'; failing project checks are said next to it.
     log(root, `qa:${verdict}`, round.verify?.status === "failed" || round.verify?.status === "error" ? round.verify.status : "");
     void tick();
@@ -2067,6 +2082,25 @@ export function createTaskEngine(deps: EngineDeps) {
     }
   }
 
+  /**
+   * One reviewer has found what must be fixed, another is still at work: the lead thinks about the fix meanwhile.
+   * It changes nothing yet, so all of them judge the same files. Not when a fix would not be asked for anyway.
+   */
+  function tellEarly(root: Task, round: QaRound): void {
+    if (aggregateQa({ kinds: round.kinds.filter((k) => round.results[k]), results: round.results }) !== "fail") return;
+    if (root.outbox.some((m) => m.kind === "early" && m.at >= round.startedAt)) return;
+    const fails = root.qa.filter((r) => r.verdict === "fail");
+    if (!root.policy.autoFix || root.autoFinish || fails.length >= root.policy.maxFixRounds || (fails.length && sameDefects(fails.at(-1)!, round))) return;
+    // Only to a conversation that is open and well: nothing is started or asked for this.
+    const s = cur(root);
+    if (!s || root.hold || stuck.has(s.cardId) || !["idle", "working"].includes(root.session)) return;
+    post(root, "drift", "early", earlyDefectsText(round));
+  }
+  /** Not read yet, and no longer true. */
+  function dropEarly(root: Task): void {
+    root.outbox = root.outbox.filter((m) => m.kind !== "early" || m.sentAt);
+  }
+
   /** What a passed review leaves to do is offered as work of its own instead of making this one longer. */
   function suggest(root: Task, round: QaRound): void {
     const known = new Set(root.proposals.map((p) => normGoal(p.title)));
@@ -2083,7 +2117,9 @@ export function createTaskEngine(deps: EngineDeps) {
     // A lead that was not woken for the results has not seen them yet.
     const unseen = root.autoFinish ? `[Drift] Your subtasks delivered this:\n${root.report?.summary ?? ""}\n\n` : "";
     delete root.autoFinish;
-    post(root, "drift", "defects", unseen + defectsText(round));
+    post(root, "drift", "defects", unseen + defectsText(round, root.outbox.some((m) => m.kind === "early" && m.at >= round.startedAt)));
+    // It came to a stop while it prepared: nobody was told as long as the review ran.
+    if (root.session === "attention") onAttention(root, "prompt");
   }
 
   function settledRoot(root: Task): void {
@@ -2723,6 +2759,7 @@ export function createTaskEngine(deps: EngineDeps) {
       putAway(q);
       move(q, "cancelled");
     }
+    dropEarly(root);
     const round = root.qa.at(-1);
     if (round && !round.verdict) {
       round.verdict = "unverified";
@@ -2802,8 +2839,13 @@ export function createTaskEngine(deps: EngineDeps) {
       return { ok: true };
     }
     if (t.status !== "paused") return { error: "not_paused" };
-    const targets = t.role === "lead" ? [t, ...family(t.id).filter((x) => x.id !== t.id && x.status === "paused")] : [t];
+    const targets = t.role === "lead" ? [t, ...family(t.id).filter((x) => x.id !== t.id && (x.status === "paused" || x.hold))] : [t];
     for (const x of targets) {
+      if (x.hold && !isQaRole(x.role)) {
+        // Still out of quota, or its reset passed while the task was stopped.
+        armHold(x);
+        continue;
+      }
       const from = pausedFrom(x);
       if (from === "checking" && x.report) {
         void runGate(x);
@@ -2812,6 +2854,9 @@ export function createTaskEngine(deps: EngineDeps) {
       if (isQaRole(x.role)) {
         // The gate decides which reviewers run again.
         putAway(x);
+        clearTimer(`hold:${x.id}`);
+        delete x.hold;
+        delete x.waitingFor;
         x.status = "cancelled";
         log(x, "status:cancelled");
         continue;
@@ -2957,6 +3002,9 @@ export function createTaskEngine(deps: EngineDeps) {
       return { error: "nothing_to_accept" };
     }
     log(t, "accepted");
+    // Taken as it is: the remarks of its last review are kept like those of one that passed.
+    const last = t.qa.at(-1);
+    if (last?.verdict && !last.stopped) suggest(t, last);
     move(t, "done", "accepted");
     settled(t);
     if (t.role === "lead") settledRoot(t);
