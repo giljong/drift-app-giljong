@@ -22,7 +22,8 @@
 - **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다. 휴대폰에 beta.3을 설치했다면 앱을 지우고 beta.2를 설치한 뒤 다시 연결해야 한다.
 - **5차 버전:** `beta.3`. 설치 파일은 `~/Dev/drift-releases/5th-beta.3/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.4`(Android versionCode 4). 설치 파일은 `~/Dev/drift-releases/5th-beta.4/`에 있다.
-- **지금 버전:** `beta.6`(Android versionCode 6). 중복 검수와 중복 검사를 없애고, 검수 중에 수정을 준비하고, 한도 대기를 고쳤다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27), 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-10-beta6-설치-파일-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.6/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱은 beta.6이다(2026-12-27 확인). 6차는 시작하지 않았다. 그 뒤 실제 휴대폰으로 검증하며 결함 3건을 고쳤고, 이 수정은 설치 파일에 아직 없다([PROGRESS.md](PROGRESS.md#5차-11-beta6-실기기-검증-2026-12-27)).
+- **지금 버전:** `beta.7`(Android versionCode 7). 실제 휴대폰 검증에서 나온 결함을 고치고 Codex의 승인을 Drift와 휴대폰에서 답할 수 있게 했다. 고친 것과 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-12-실기기-검증의-마무리와-beta7-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.7/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱은 beta.6 그대로다. 시험한 Galaxy S21에는 beta.7이 설치되어 있다. 6차는 시작하지 않았다.
+- **앞 버전:** `beta.6`(Android versionCode 6). 중복 검수와 중복 검사를 없애고, 검수 중에 수정을 준비하고, 한도 대기를 고쳤다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27), 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-10-beta6-설치-파일-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.6/`에 있다. 배포하지 않았다. 실제 휴대폰으로 검증한 기록은 [PROGRESS.md](PROGRESS.md#5차-11-beta6-실기기-검증-2026-12-27)에 있다.
 - **앞 버전:** `beta.5`(Android versionCode 5). 협업·검수 화면, 공통 컨트롤, 휴대폰 사용 흐름을 정리했다. 설치 파일과 전후 화면은 `~/Dev/drift-releases/5th-beta.5/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 안정 버전도 바꾸지 않았다.
 - 모든 변경은 푸시되어 있다.
 - 1~3차는 Windows 11에서 개발했다. 4차부터 macOS(Apple Silicon)에서 이어 간다. macOS에서 확인한 것은 [PROGRESS.md](PROGRESS.md#macos-개발-환경-2026-12-24)에 있다.
@@ -122,13 +123,14 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | 항목 | 이유 | 확인 방법 |
 | --- | --- | --- |
 | 내려받은 `.dmg`를 처음 여는 절차, macOS의 업데이트 적용 | 사용자가 직접 여는 단계가 있음 | [7장](#7-macos-설정-실행-빌드) |
-| 휴대폰의 음성 입력, USB를 뽑고 몇 시간 방치한 뒤의 알림, 실제 휴대폰에서 PC가 등록을 해제한 뒤의 안내 문구(에뮬레이터에서는 확인) | 시간이 걸리거나 사용자가 직접 말해야 함 | [8장](#8-android-앱-빌드와-pc-연결) |
-| beta.6 앱으로 모바일 데이터 전환과 Tailscale 외부 연결 | 시험한 휴대폰에 SIM과 Tailscale이 없음. 4차에서는 확인([PROGRESS.md](PROGRESS.md#4차-8-외부-네트워크-2026-12-25)) | SIM과 Tailscale이 있는 휴대폰에서 Wi-Fi를 끄고 채팅 하나 |
+| 휴대폰의 음성 입력, USB를 뽑고 몇 시간 방치한 뒤의 알림(USB를 꽂고 41분은 확인) | 시간이 걸리거나 사용자가 직접 말해야 함 | [8장](#8-android-앱-빌드와-pc-연결) |
+| beta.6 이후 앱으로 모바일 데이터 전환과 Tailscale 외부 연결 | 시험한 휴대폰에 SIM과 Tailscale이 없음. 4차에서는 확인([PROGRESS.md](PROGRESS.md#4차-8-외부-네트워크-2026-12-25)) | SIM과 Tailscale이 있는 휴대폰에서 Wi-Fi를 끄고 채팅 하나 |
 | 협업 모드의 팀 업무·수신함 화면의 새 모양 | 서버 없이 연결 화면까지만 봄 | 서버를 띄우고 팀 업무 하나를 열어 본다 |
 | **4차 변경의 Windows 동작** | 4차는 macOS에서만 개발하고 확인함 | Windows에서 `./scripts/verify.sh`, 베타 빌드, 실제 업무 하나 |
 | Windows 설치 파일의 설치·업데이트 적용·제거 | 스마트 앱 컨트롤이 서명 없는 파일을 막음 | 코드 서명을 하거나 이 기능이 꺼진 PC에서 [BETA.md](BETA.md) 순서대로 |
 | AI의 계획 목록 표시 | 시험한 세션에 할 일 도구가 없었음 | [PROGRESS.md](PROGRESS.md#4차-10-진행-상황-표시와-프로젝트-화면-2026-12-25) |
 | Cursor | 개발 PC의 정책이 CLI를 막음 | 로그인한 Cursor CLI로 업무 하나 실행 |
+| 실제 Codex 모델로 받은 승인 | 요금이 들고, 사용자가 자기 Codex에서 훅을 신뢰해야 함. 실제 CLI와 모의 모델로는 확인 | 보드의 Codex 카드에서 훅을 신뢰하고, 권한을 묻는 업무 하나를 휴대폰에서 승인 |
 | Gemini CLI | 설치하지 않음 | 설치와 로그인 뒤 업무 하나 실행 |
 | DeepSeek 등 유료 서비스 | 키 없음. 요금이 든다 | 사용자 승인 뒤 `설정 → AI 팀 → 직접 연결한 AI 서비스`에서 키 입력 → `확인하고 저장` → "도구 ✓" 확인 |
 | 실제 AI 한도 소진 | 비용 | 한도에 닿았을 때 대기와 인계를 관찰 |
@@ -145,6 +147,7 @@ Android 앱 ──HTTPS+SSE(인증서 고정)──▶ 데스크톱 앱 ──PT
 | --- | --- | --- |
 | 결함(Windows) | Visual Studio C++ 도구가 없으면 `npm install`이 `node-pty` 재빌드에서 실패한다. 우회 방법은 [10장](#10-환경별-설정과-주의사항) | 루트 `package.json`의 `postinstall` |
 | 제한 | 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있다. 외부 푸시를 쓰지 않기로 한 결과다 | `apps/mobile` |
+| 제한 | Codex의 폴더 신뢰와 Claude의 모델 전환 질문은 PC에서만 답한다. 앞의 것은 답이 계속 저장되고 폴더의 설정이 코드를 실행할 수 있게 된다. 둘 다 밖에서 답하는 공식 방법이 없다 | `electron/tasks/launch.ts`, `claude-state.ts` |
 | 제한 | 협업 서버는 한 대로만 운영한다 | `apps/server` |
 | 제한 | 팀 프로젝트는 폴더와 이어져 있지 않다. 보드는 팀 업무에서 시작한 개인 업무로 카드를 고르므로, 협업 모드에서 연 일반 터미널은 연 때 고른 프로젝트에 속한다 | `src/shared/board-scope.ts` |
 | 주의 | 끝없이 도는 CSS 애니메이션은 `calm-motion.ts`가 초당 12번으로 묶는다. 새 애니메이션도 이 방식을 따르는지 CPU로 확인한다 | `src/renderer/calm-motion.ts` |
