@@ -80,6 +80,20 @@ describe("reviews", () => {
     expect(h.t(id)).toMatchObject({ status: "done", proposals: [{ title: "Odd spacing", reason: "1\nExpected: a\nActual: b" }] });
   });
 
+  it("gives the reviewer its scope and what was checked already, so that neither the product nor a test is gone through twice", async () => {
+    const h = world();
+    const id = await changed(h);
+    await h.report(id, { checks: ["login.test.ts: 12 passed"] });
+    const brief = h.w.prompts[`${id}.Q1`]![0]!;
+    expect(brief).toMatch(/implementer says it ran\n- login\.test\.ts: 12 passed[^]*not your evidence/);
+    expect(brief).toContain("Set the scope before you start, from the difference");
+    expect(brief).toContain("has nothing to do with it, is low, unless it seriously endangers data or security");
+    const none = world();
+    const other = await changed(none);
+    await none.report(other);
+    expect(none.w.prompts[`${other}.Q1`]![0]).not.toContain("implementer says it ran");
+  });
+
   it("sees the same defect again although the remarks differ", async () => {
     const h = world();
     const id = await changed(h);

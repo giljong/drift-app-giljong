@@ -1320,7 +1320,7 @@ export function languageRule(userText: string): string {
 
 /** What a reviewer may hold work up for; the same for Drift's own and for one the lead asked. */
 const SEVERITY_RULE =
-  "Tell what blocks from what can follow. high and medium block: what was asked does not work, data or work is lost, something secret or not allowed gets out, or something that worked before is broken. low is everything real that can be done later, also what was already so before this change.";
+  "Tell what blocks from what can follow. high and medium block: what was asked does not work, data or work is lost, something secret or not allowed gets out, or something that worked before is broken. low is everything real that can be done later. Judge by what it does to this task, not by how bad it looks alone: what was already so before this change, or has nothing to do with it, is low, unless it seriously endangers data or security.";
 
 const COMMON_RULES = [
   "A command may have to wait for the user's permission, and that costs more time than anything else. Write files with your file tools, never through the shell; run checks as short single commands, and put test code in a file instead of on the command line.",
@@ -1381,7 +1381,7 @@ function leadRules(t: Task, ctx: BriefContext): string {
     ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
     ...(ctx.remote ? REMOTE_RULES : []),
     ...delegation,
-    `Do not start separate QA sessions, review subtasks or subagents for your own work, and no other AI from the shell: after your report Drift has it reviewed independently when the change needs it, also when the user asked for an independent review.${work === "dev" ? ` While you work run only the tests you need. ${ctx.remote ? "" : " When finished, call project_checks once instead of running the whole suite yourself: Drift takes that result over and does not run it again."}` : " Do read your result once through as its reader."}`,
+    `Do not start separate QA sessions, review subtasks or subagents for your own work, and no other AI from the shell: after your report Drift has it reviewed independently when the change needs it, also when the user asked for an independent review.${work === "dev" ? ` While you work run only the tests you need: for what you changed and what that can affect, not for the whole product. ${ctx.remote ? "" : " When finished, call project_checks once instead of running the whole suite yourself: Drift takes that result over and does not run it again."}` : " Do read your result once through as its reader."}`,
     `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
     CONSENT_RULE,
     "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
@@ -1496,7 +1496,7 @@ export function qaBrief(id: string, q: QaBriefInput): string {
 ${q.goal}${section("Done when", q.doneCriteria)}${section("Asked later (newer wins)", q.addenda ?? [])}${attached(q.attachments)}
 
 ## What the implementer says
-${q.report.summary}${section("Delivered", q.artifacts ?? [])}${versionText(q.target)}${section("Changed files", q.files.slice(0, 60))}${
+${q.report.summary}${q.report.checks.length ? `${section("Checks the implementer says it ran", q.report.checks.slice(0, 30))}\n(Do not go through these once more: spend your cases on what they leave out. Repeat one only where its result is doubtful or much depends on it. They are its word, not your evidence.)` : ""}${section("Delivered", q.artifacts ?? [])}${versionText(q.target)}${section("Changed files", q.files.slice(0, 60))}${
     q.verify && q.verify.status !== "skipped"
       ? `\n\n## Project checks Drift already ran\n${q.verify.status}: ${q.verify.summary}${q.verify.detail ? `\n${q.verify.detail}` : ""}\n(Do not run these again. If one failed, find out whether this change caused it.)`
       : ""
@@ -1533,7 +1533,9 @@ ${bullets([
   "Finish with qa_report: verdict pass / fail / unverified / error, the cases you executed with evidence, and for each defect steps, expected, actual, evidence and likely cause.",
   "pass needs executed cases. Could not test something: list it in unverified. Tooling broke: verdict error.",
   `${SEVERITY_RULE} Low ones alone pass; style opinions and wishes are no defects.`,
-  "Stay with what was asked and what this change can affect. The rest of the product is not under review.",
+  doc
+    ? "Stay with what was asked and what this change can affect. The rest is not under review."
+    : "Set the scope before you start, from the difference: what changed, what directly uses it, shared parts that changed, and the user flows through them. A big change makes that list longer; it does not put the whole product under review. What this change cannot reach needs no look. Leave out nothing that is in scope.",
   languageRule(q.goal),
 ])}`;
 }
