@@ -28,7 +28,7 @@ suite("collaboration server", () => {
     const project = { id: "10", key: "ADMIN", name: "Admin", url: "https://acme.atlassian.net/browse/ADMIN" };
     const issue = (n: string) => ({ uid: `jira:acme.atlassian.net:${n}`, service: "jira", site: "https://acme.atlassian.net", id: n, at: n, key: `ADMIN-${n}`, url: `https://acme.atlassian.net/browse/ADMIN-${n}`, project });
     it("makes one task of an issue, also when two people bring it in at once", async () => {
-      expect((await w.call(null, "GET", "/api/info")).body.features).toEqual(["external"]);
+      expect((await w.call(null, "GET", "/api/info")).body.features).toEqual(["external", "external-mcp"]);
       const [a, b] = await Promise.all([ann, bob].map((p) => task(p, { title: "Login", external: issue("1") })));
       expect(a!.id).toBe(b!.id);
       expect(a!.external).toEqual(issue("1"));
@@ -36,6 +36,8 @@ suite("collaboration server", () => {
       // Another workspace knows nothing of it and has its own.
       expect((await task(eve, { external: issue("1") })).id).not.toBe(a!.id);
       expect((await task(ann)).external).toBeNull();
+      const slack = { ...issue("3"), service: "slack", uid: "slack:T1:C1:3" };
+      expect((await task(ann, { external: slack })).external).toEqual(slack);
     });
     it("keeps which projects belong together, and no address that is not one of the web", async () => {
       const p = (await ann.post(`${ann.at}/projects`, { id: uid(), name: "Shop" })).body;

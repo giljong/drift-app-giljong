@@ -93,7 +93,7 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: Laun
       );
       const effort = service.connection.effort;
       if (effort) out.args.push("-c", `model_reasoning_effort="${effort === "max" ? "xhigh" : effort}"`);
-    }
+    } else if (spec.profile.effort) out.args.push("-c", `model_reasoning_effort=${tomlString(spec.profile.effort)}`);
     if (model) out.args.push("-m", model);
     if (spec.permission === "ask") out.args.push("-s", "read-only", "-a", "on-request");
     if (spec.permission === "edits") out.args.push("-s", "workspace-write", "-a", "on-request");

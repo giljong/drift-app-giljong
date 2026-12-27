@@ -111,6 +111,8 @@ export type ClaudeCard = BoardCardBase & {
   sessionId: string;
   /** Runs Codex / Gemini CLI instead of Claude Code (absent = Claude). */
   agent?: CardAgent;
+  /** Gemini card: model picked on the card (absent = the CLI's own default). */
+  agentModel?: string;
   agentStatus?: ClaudeAgentStatus;
   usage?: ClaudeUsageSnapshot;
   /**

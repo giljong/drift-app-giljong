@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildTaskLaunch, claudePathRule, codexState, geminiTaskSettings } from "../electron/tasks/launch";
 import { handleRpc, toolsFor } from "../electron/tasks/tools";
-import { TASK_AGENTS } from "../src/shared/task-core";
+import { normalizeSettings, TASK_AGENTS } from "../src/shared/task-core";
 import type { Connection } from "../src/shared/connections";
 
 type Spec = Parameters<typeof buildTaskLaunch>[0];
@@ -44,6 +44,12 @@ describe("buildTaskLaunch", () => {
     const p = (agent: string) => ({ id: "p", label: "P", agent, configDir: "/acc/work", runtime: { kind: "local" } });
     expect(buildTaskLaunch(spec({ profile: p("claude") }), URL_).env.CLAUDE_CONFIG_DIR).toBe("/acc/work");
     expect(buildTaskLaunch(spec({ agent: "codex", profile: p("codex") }), URL_).env.CODEX_HOME).toBe("/acc/work");
+  });
+
+  it("starts Codex with the profile's reasoning effort", () => {
+    const p = { id: "p", label: "P", agent: "codex", model: "gpt-x", effort: "high", runtime: { kind: "local" } };
+    expect(buildTaskLaunch(spec({ agent: "codex", profile: p }), URL_).args).toEqual(expect.arrayContaining(['model_reasoning_effort="high"', "-m", "gpt-x"]));
+    expect(normalizeSettings({ profiles: [p, { ...p, id: "q", effort: 'x"y' }, { ...p, id: "r", agent: "claude" }] }).profiles.filter((x) => x.effort).map((x) => x.id)).toEqual(["p"]);
   });
 
   it("runs a connected service through the local relay, without its key", () => {

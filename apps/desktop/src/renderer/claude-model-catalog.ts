@@ -52,7 +52,34 @@ const FALLBACK_MORE: ClaudeModelOption[] = [
   { id: "default", label: "Default", match: ["default"] },
 ];
 
-/** Turn the CLI's `/model` rows into picker rows: aliases on top, pinned ids under “More”. */
+const FAMILIES = ["opus", "sonnet", "fable", "haiku"] as const;
+
+function modelFamily(o: ClaudeModelOption): string | null {
+  const hay = `${o.label} ${o.id}`.toLowerCase();
+  return FAMILIES.find((f) => hay.includes(f)) ?? null;
+}
+
+/** `Opus 5.6` / `claude-opus-5-6` → [5, 6]; dated suffixes are ignored. */
+function modelVersion(o: ClaudeModelOption): number[] {
+  const fromLabel = o.label.match(/(\d+(?:\.\d+)*)/);
+  if (fromLabel) return fromLabel[1].split(".").map(Number);
+  const fromId = o.id.replace(/-\d{8}$/, "").match(/-(\d+(?:-\d+)*)$/);
+  return fromId ? fromId[1].split("-").map(Number) : [];
+}
+
+function compareVersion(a: number[], b: number[]): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}
+
+/**
+ * Turn the CLI's `/model` rows into picker rows: the newest model of each
+ * family on top (a pinned id wins when it is newer than the family alias,
+ * e.g. Opus 5.6 before `opus` moves to it), everything else under “More”.
+ */
 export function claudeModelOptionsFromCli(rows: ClaudeCliModelRow[]): {
   primary: ClaudeModelOption[];
   more: ClaudeModelOption[];
@@ -84,17 +111,27 @@ export function claudeModelOptionsFromCli(rows: ClaudeCliModelRow[]): {
     });
   }
   if (!opts.length) return null;
-  const isAlias = (o: ClaudeModelOption) =>
-    !o.id.startsWith("claude-") && o.id !== "default" && o.id !== "opusplan";
-  let primary = opts.filter(isAlias);
-  if (!primary.length) {
-    primary = opts.filter((o) => o.id !== "default").slice(0, 4);
+  const isAlias = (o: ClaudeModelOption) => !o.id.startsWith("claude-");
+  const pickable = opts.filter((o) => o.id !== "default" && o.id !== "opusplan");
+  const newest = new Map<string, ClaudeModelOption>();
+  for (const o of pickable) {
+    const f = modelFamily(o);
+    if (!f) continue;
+    const cur = newest.get(f);
+    const d = cur ? compareVersion(modelVersion(o), modelVersion(cur)) : 1;
+    if (d > 0 || (d === 0 && isAlias(o) && !isAlias(cur!))) newest.set(f, o);
   }
+  // Family order follows the CLI's list.
+  let primary = pickable.filter((o) => {
+    const f = modelFamily(o);
+    return f ? newest.get(f) === o : isAlias(o);
+  });
+  if (!primary.length) primary = pickable.slice(0, 4);
   const rest = opts.filter((o) => !primary.includes(o));
   const def = rest.filter((o) => o.id === "default");
   const more = rest.filter((o) => o.id !== "default");
   // `/model opusplan` is a CLI alias the list doesn't advertise.
-  if (!seen.has("opusplan") && primary.some((o) => o.id === "opus")) {
+  if (!seen.has("opusplan") && seen.has("opus")) {
     more.push(OPUSPLAN);
   }
   more.push(...def);
@@ -111,6 +148,13 @@ export function claudeModelsPrimary(): ClaudeModelOption[] {
 
 export function claudeModelsMore(): ClaudeModelOption[] {
   return moreRows;
+}
+
+/** Main pushes a fresh list when a background CLI query finds a change. */
+if (typeof window !== "undefined") {
+  window.cursorTerm?.onClaudeModelsChanged?.((catalog) =>
+    applyClaudeModelRows(catalog?.models)
+  );
 }
 
 export function applyClaudeModelRows(rows: ClaudeCliModelRow[] | null | undefined): void {

@@ -24,6 +24,7 @@ export type SubagentMetaPatch = Partial<
     | "subagentReturnedAt"
     | "subagentWorktree"
     | "subagentBranch"
+    | "agentModel"
     | "verify"
   >
 >;

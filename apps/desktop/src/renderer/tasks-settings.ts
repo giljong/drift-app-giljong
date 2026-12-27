@@ -11,6 +11,9 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { agentName, clockTime, esc, whyText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
+import { claudeModelsMore, claudeModelsPrimary, refreshClaudeModelCatalog } from "./claude-model-catalog.js";
+import { codexModels, refreshCodexModels } from "./codex-model.js";
+import { geminiModels, refreshGeminiModels } from "./gemini-model.js";
 
 export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
   let s: TaskSettings | null = null;
@@ -99,6 +102,24 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     if (late) render();
   });
 
+  /** Levels the picked model takes; those every model has while it is not known. */
+  function codexEfforts(p: AgentProfile): string[] {
+    const known = codexModels().find((m) => m.id === p.model)?.efforts ?? [];
+    const list = known.length ? known : ["low", "medium", "high", "xhigh"];
+    return p.effort && !list.includes(p.effort) ? [...list, p.effort] : list;
+  }
+  const effortName = (e: string): string => (["low", "medium", "high", "xhigh", "max"].includes(e) ? t(`task.ai.effort.${e}`) : e);
+
+  /** Suggestions only: any other name can still be typed. */
+  function modelLists(): string {
+    const lists: Array<[TaskAgent, ReadonlyArray<{ id: string; label: string }>]> = [
+      ["claude", [...claudeModelsPrimary(), ...claudeModelsMore()].filter((m) => m.id !== "default")],
+      ["codex", codexModels().filter((m) => !m.hidden)],
+      ["gemini", geminiModels()],
+    ];
+    return lists.map(([agent, rows]) => `<datalist id="tk-models-${agent}">${rows.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</datalist>`).join("");
+  }
+
   function profileHtml(p: AgentProfile): string {
     const conn = s!.connections.find((c) => c.id === p.connection);
     const builtin = (TASK_AGENTS as readonly string[]).includes(p.id);
@@ -106,7 +127,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       <div class="tk-profile" data-profile="${esc(p.id)}">
         <label class="tk-field"><span>${esc(t("task.set.label"))}</span><input data-f="label" maxlength="60" value="${esc(p.label)}" /></label>
         <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-runs>${options([...TASK_AGENTS.map((a): [string, string] => [a, agentName(a)]), ...s!.connections.map((c): [string, string] => [`c:${c.id}`, c.label])], p.connection ? `c:${p.connection}` : p.agent)}</select>`}</label>
-        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
+        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" ${p.connection ? "" : `list="tk-models-${esc(p.agent)}"`} spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
+        ${p.agent === "codex" && !p.connection ? `<label class="tk-field"><span>${esc(t("task.ai.effort"))}</span><select data-f="effort">${options([["", t("task.set.modelHint")], ...codexEfforts(p).map((e): [string, string] => [e, effortName(e)])], p.effort ?? "")}</select></label>` : ""}
         <label class="tk-field"><span>${esc(t("task.set.strength"))}</span><select data-f="strength">${options([["", t(`task.set.strength.auto`)], ...STRENGTHS.map((x): [string, string] => [x, t(`task.set.strength.${x}`)])], p.strength ?? "")}</select></label>
         ${p.connection || !hasAccounts(p.agent) ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
         ${profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "", images.get(p.id))}
@@ -132,6 +154,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <h3>${esc(t("task.set.profiles"))}</h3>
         <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
         ${s.profiles.map(profileHtml).join("")}
+        ${modelLists()}
         <datalist id="tk-acp-commands">${ACP_COMMANDS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
         <button type="button" class="ghost tk-btn" data-add>${icons.plus(12)} ${esc(t("task.set.add"))}</button>
         <h3>${esc(t("task.ai.title"))}</h3>
@@ -195,7 +218,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         profiles: s.profiles.map((p) => {
           if (p.id !== id) return p;
           // Account and model belong to what it ran on before, and so does the leave to choose it automatically.
-          const { connection: _c, configDir: _d, model: _m, command: _k, auto: _a, ...old } = p;
+          const { connection: _c, configDir: _d, model: _m, effort: _e, command: _k, auto: _a, ...old } = p;
           for (const m of [checked, picked, images]) m.delete(id);
           const rest = { ...old, runtime: { kind: "local" as const } };
           return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
@@ -219,6 +242,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     } else if (id && el.dataset.f) {
       checked.delete(id);
       const f = el.dataset.f;
+      // Another model may not take the effort that was picked: the CLI would refuse to start.
+      if (f === "model") s = { ...s, profiles: s.profiles.map((p) => (p.id === id && p.effort && !codexModels().find((m) => m.id === el.value.trim())?.efforts.includes(p.effort) ? { ...p, effort: undefined } : p)) };
       s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? (f === "command" ? elsewhere(p, { command: el.value.trim() || undefined }) : { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) }) : p)) };
     } else if (el.matches("[data-default]")) s = { ...s, defaultProfileId: el.value };
     else if (el.dataset.role) {
@@ -272,6 +297,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
 
   return {
     async show(): Promise<void> {
+      // What the installed tools offer; the fields work without it.
+      const before = modelLists();
+      void Promise.all([refreshClaudeModelCatalog(), refreshCodexModels(), refreshGeminiModels()]).then(() => { if (modelLists() !== before) render(); });
       const st = await api.state();
       // On its way to being saved: shown again it must not be the state before.
       s = s && stored ? mergeSettings(st.settings, stored, s) : st.settings;

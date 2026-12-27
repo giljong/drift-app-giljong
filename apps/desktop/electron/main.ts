@@ -83,6 +83,9 @@ import {
 import { runClaudePrint } from "./claude-print";
 import { detectExternalEditors, launchExternalEditor } from "./external-editors";
 import { createClaudeModelStore } from "./claude-models";
+import { queryCodexModels } from "./codex-models";
+import { queryGeminiModels } from "./gemini-models";
+import { createModelStore } from "./model-store";
 import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
@@ -679,9 +682,18 @@ function dataDir(): string {
   return path.join(app.getPath("userData"), "drift");
 }
 
+/** Models the installed `codex` / `gemini` CLIs offer. */
+const codexModels = createModelStore(queryCodexModels);
+const geminiModels = createModelStore(queryGeminiModels);
+
 /** `/model` list read from the installed `claude` CLI (cached on disk). */
-const claudeModels = createClaudeModelStore(() =>
-  path.join(dataDir(), "claude-models.json")
+const claudeModels = createClaudeModelStore(
+  () => path.join(dataDir(), "claude-models.json"),
+  (catalog) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      win.webContents.send("claude:models-changed", catalog);
+    }
+  }
 );
 
 function brandAsset(...parts: string[]): string {
@@ -2544,6 +2556,8 @@ function registerIpc(): void {
       : { ok: false as const, error: "unknown agent", install: "" }
   );
   ipcMain.handle("claude:models", async () => claudeModels.get());
+  ipcMain.handle("codex:models", async () => codexModels.get());
+  ipcMain.handle("gemini:models", async () => geminiModels.get());
   ipcMain.handle("claude:get-usage-cache", async () => loadClaudeUsageCache());
 
   ipcMain.handle(
@@ -2560,6 +2574,7 @@ function registerIpc(): void {
         initialPrompt?: string;
         addDirs?: string[];
         agent?: string;
+        agentModel?: string;
       }
     ) => {
       const host = ensureClaudeHost();
@@ -2592,6 +2607,7 @@ function registerIpc(): void {
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,
         agent,
+        agentModel: typeof payload.agentModel === "string" ? payload.agentModel : undefined,
       });
       if (!opened.ok) return { error: opened.error };
       if (task && !task.wanted()) {

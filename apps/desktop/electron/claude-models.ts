@@ -150,7 +150,11 @@ const REFRESH_MS = 30 * 60_000;
  * Cached model list: memory → disk, refreshed in the background.
  * `get()` answers right away with what it has and refreshes when stale.
  */
-export function createClaudeModelStore(cacheFile: () => string) {
+export function createClaudeModelStore(
+  cacheFile: () => string,
+  /** Called when a refresh brings a model list different from the one served. */
+  onChange?: (catalog: ClaudeModelCatalog) => void
+) {
   let current: ClaudeModelCatalog | null = null;
   let inflight: Promise<ClaudeModelCatalog | null> | null = null;
   let lastAttempt = 0;
@@ -173,7 +177,10 @@ export function createClaudeModelStore(cacheFile: () => string) {
     inflight = queryClaudeCliModels()
       .then((res) => {
         if (!res) return current;
+        const changed =
+          JSON.stringify(current?.models) !== JSON.stringify(res.models);
         current = { ...res, fetchedAt: Date.now() };
+        if (changed) onChange?.(current);
         try {
           mkdirSync(path.dirname(cacheFile()), { recursive: true });
           writeFileSync(cacheFile(), JSON.stringify(current), "utf8");

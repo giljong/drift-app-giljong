@@ -27,6 +27,7 @@ import {
 import { ownCliPath } from "./cli-paths";
 import { mayAskDrift } from "./codex-hooks";
 import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
+import { isGeminiModel } from "../src/shared/gemini-models";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -644,7 +645,8 @@ let cachedClaudeCli: Extract<ClaudeCliDetect, { ok: true }> | undefined;
  * Prefer a PATH-installed `claude` (what Terminal `which claude` finds).
  * Fast path: well-known installs (e.g. ~/.local/bin) without spawning a shell.
  * Fallback: interactive-login PATH so Dock-launched Drift sees nvm / fnm.
- * Result is cached for the process lifetime.
+ * Result is cached, but re-detected when the cached binary disappears
+ * (e.g. a Claude Code update or reinstall removed ~/.local/bin/claude).
  */
 export function detectClaudeCli(): ClaudeCliDetect {
   const own = ownCliPath("claude");
@@ -1216,6 +1218,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     addDirs?: string[];
     /** Run Codex / Gemini instead of Claude. */
     agent?: AgentKind;
+    /** Gemini card: model picked on the card. */
+    agentModel?: string;
     task?: TaskSessionInput;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
@@ -1286,6 +1290,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     initialPrompt?: string;
     addDirs?: string[];
     agent: AgentKind;
+    /** Gemini card: model picked on the card. */
+    agentModel?: string;
     task?: TaskSessionInput;
   }): Promise<
     | { ok: true; tabId: string; sessionId: string; backend: LocalPtyBackend }
@@ -1299,7 +1305,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     }
     await startServer();
     const hookCommand = agentHookCommand(process.execPath, agentRelayPath());
-    const extra: string[] = [];
+    const extra: string[] = input.agent === "gemini" && !input.task && isGeminiModel(input.agentModel) ? ["--model", input.agentModel] : [];
     if (input.agent === "gemini") {
       try {
         ensureGeminiHooks(hookCommand);

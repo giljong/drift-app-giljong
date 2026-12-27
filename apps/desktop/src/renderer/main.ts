@@ -47,6 +47,12 @@ import { calmMotion } from "./calm-motion.js";
 import { mountTips } from "./tips.js";
 import { guardTerminalKeys, guardWindowKeys } from "./stray-guard.js";
 import { inFolderProject, inTeamProject, type ScopeCard, type TeamLinks } from "../shared/board-scope.js";
+import { codexModels, refreshCodexModels } from "./codex-model.js";
+import { codexModelCommand, detectCodexModel, type CodexLiveModel } from "../shared/codex-models.js";
+import { refreshGeminiModels } from "./gemini-model.js";
+import { createGeminiWatch } from "./gemini-watch.js";
+import { isGeminiModel } from "../shared/gemini-models.js";
+import { createTerminalOutput } from "./terminal-output.js";
 import { mountGitPane, type GitPaneController } from "./git-pane.js";
 import { escapeHtml } from "./html.js";
 import { createJournalSidebar } from "./journal-sidebar.js";
@@ -1905,11 +1911,15 @@ function renderCodexStrip(): void {
   if (!host) return;
   const recent = codexUsage && Date.now() - codexUsage.updatedAt < CODEX_RECENT_MS;
   if (!hasCodexCard() && !recent) {
+    if (claudePopAnchor && host.contains(claudePopAnchor)) closeClaudeUsagePop();
     host.classList.add("hidden");
     host.replaceChildren();
     return;
   }
   host.classList.remove("hidden");
+  // Re-rendering replaces the buttons, so an open popover has to move to the new one.
+  const openMinutes =
+    claudePopAnchor && host.contains(claudePopAnchor) ? claudePopAnchor.dataset.codexMinutes : undefined;
   const nowSec = Date.now() / 1000;
   // A window whose reset already passed says nothing about now.
   const windows = (codexUsage?.windows ?? []).map((w) =>
@@ -1918,8 +1928,12 @@ function renderCodexStrip(): void {
   const shown = windows.length ? windows : [{ usedPercent: 0, windowMinutes: 300, stale: true }];
   host.replaceChildren(
     ...shown.map((w, i) => {
-      const el = document.createElement("div");
-      el.className = "strip-metric strip-codex-metric";
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "strip-metric strip-claude-btn strip-codex-metric";
+      el.dataset.codexMinutes = String(w.windowMinutes);
+      el.setAttribute("aria-haspopup", "dialog");
+      el.setAttribute("aria-expanded", "false");
       el.innerHTML = `${i === 0 ? `<span class="strip-metric-ico">${icons.terminal(13)}</span>` : ""}<span class="strip-metric-label"></span><span class="strip-bar"><span></span><i class="strip-pace"></i></span><span class="strip-metric-val"></span>`;
       const label = codexWindowLabel(w.windowMinutes);
       (el.querySelector(".strip-metric-label") as HTMLElement).textContent = label;
@@ -1937,9 +1951,19 @@ function renderCodexStrip(): void {
       el.title = reset
         ? t("strip.codexTitleReset", { window: label, reset })
         : t("strip.codexTitle", { window: label });
+      el.setAttribute("aria-label", el.title);
+      el.addEventListener("click", () => {
+        if (claudePopAnchor === el) closeClaudeUsagePop();
+        else openClaudeUsagePop(el);
+      });
       return el;
     })
   );
+  if (openMinutes !== undefined) {
+    const next = host.querySelector<HTMLElement>(`[data-codex-minutes="${openMinutes}"]`);
+    if (next) openClaudeUsagePop(next);
+    else closeClaudeUsagePop();
+  }
 }
 
 function refreshClaudeStripUsage(): void {
@@ -1961,7 +1985,7 @@ function refreshClaudeStripUsage(): void {
   if (!claudeFocused && !claudeStripUsage) {
     els.stripClaude5h.classList.add("hidden");
     els.stripClaude7d.classList.add("hidden");
-    closeClaudeUsagePop();
+    if (!claudePopAnchor?.dataset.codexMinutes) closeClaudeUsagePop();
     return;
   }
   els.stripClaude5h.classList.remove("hidden");
@@ -1987,7 +2011,7 @@ function refreshClaudeStripUsage(): void {
   if (claudePopAnchor) renderClaudeUsagePop();
 }
 
-// ── Claude usage popover: click 5h/Wk in the strip → when each window resets ──
+// ── Usage popover: click a Claude or Codex meter in the strip → when that window resets ──
 type ClaudePopWindow = { usedPercent: number; resetsAt?: number } | undefined;
 let claudePopData: { fiveHour?: ClaudePopWindow; sevenDay?: ClaudePopWindow; fromCache?: boolean } | null = null;
 let claudePopAnchor: HTMLElement | null = null;
@@ -2024,12 +2048,32 @@ function formatClaudeInMins(mins: number): string {
     : t("claude.usage.inM", { m: String(m) });
 }
 
+/** The limit window behind the meter the popover is open on. */
+function usagePopTarget(): { w: ClaudePopWindow; windowSec: number; pendingTip: string; cached: boolean } {
+  const minutes = Number(claudePopAnchor?.dataset.codexMinutes);
+  if (minutes > 0) {
+    const found = codexUsage?.windows.find((c) => c.windowMinutes === minutes);
+    const stale = typeof found?.resetsAt === "number" && found.resetsAt * 1000 < Date.now();
+    return {
+      w: stale ? undefined : found,
+      windowSec: minutes * 60,
+      pendingTip: t("strip.codexTitle", { window: codexWindowLabel(minutes) }),
+      cached: false,
+    };
+  }
+  const weekly = claudePopAnchor === els.stripClaude7d;
+  return {
+    w: weekly ? claudePopData?.sevenDay : claudePopData?.fiveHour,
+    windowSec: weekly ? CLAUDE_SEVEN_DAY_SEC : CLAUDE_FIVE_HOUR_SEC,
+    pendingTip: t("strip.claudePendingTip"),
+    cached: !!claudePopData?.fromCache,
+  };
+}
+
 function renderClaudeUsagePop(): void {
-  const w = claudePopAnchor === els.stripClaude7d ? claudePopData?.sevenDay : claudePopData?.fiveHour;
+  const { w, windowSec, pendingTip, cached } = usagePopTarget();
   const reset = w?.resetsAt ? formatClaudeResetAt(w.resetsAt) : null;
-  const pace = w
-    ? claudePaceInfo(w, claudePopAnchor === els.stripClaude7d ? CLAUDE_SEVEN_DAY_SEC : CLAUDE_FIVE_HOUR_SEC)
-    : null;
+  const pace = w ? claudePaceInfo(w, windowSec) : null;
   const paceHtml = pace
     ? pace.exhaustMin != null
       ? `<div class="scp-pace is-fast">${escapeHtml(t("claude.usage.paceFast", { t: formatClaudeInMins(pace.exhaustMin) }))}</div>`
@@ -2038,8 +2082,8 @@ function renderClaudeUsagePop(): void {
   claudePop.innerHTML =
     (reset
       ? `<div class="scp-when">${escapeHtml(reset.when)}</div><div class="scp-left">${escapeHtml(reset.left)}</div>${paceHtml}`
-      : `<div class="scp-note">${escapeHtml(t(w ? "claude.usage.resetUnknown" : "strip.claudePendingTip"))}</div>`) +
-    (w && claudePopData?.fromCache ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
+      : `<div class="scp-note">${escapeHtml(w ? t("claude.usage.resetUnknown") : pendingTip)}</div>`) +
+    (w && cached ? `<div class="scp-note">${escapeHtml(t("strip.claudeCachedTip"))}</div>` : "");
   positionClaudeUsagePop();
 }
 
@@ -2080,6 +2124,7 @@ document.addEventListener("pointerdown", (e) => {
   if (!claudePopAnchor) return;
   const target = e.target as Node;
   if (claudePop.contains(target) || els.stripClaude5h.contains(target) || els.stripClaude7d.contains(target)) return;
+  if (document.getElementById("strip-codex")?.contains(target)) return;
   closeClaudeUsagePop();
 }, true);
 document.addEventListener("keydown", (e) => {
@@ -2908,8 +2953,14 @@ board = createBoardPane(els.boardStage, {
   onClaudeSetModel(cardId, model) {
     void setClaudeModel(cardId, model);
   },
+  onGeminiSetModel(cardId, model) {
+    void setGeminiModel(cardId, model);
+  },
   onClaudeSetEffort(cardId, effort) {
     void setClaudeEffort(cardId, effort);
+  },
+  onCodexSetModel(cardId, model, effort) {
+    void setCodexModel(cardId, model, effort);
   },
   onClaudeInsertFiles(cardId, files) {
     void insertPathsIntoClaude(cardId, files);
@@ -6546,6 +6597,8 @@ async function openClaudeSession(input: {
     probeEl.remove();
 
     const title = input.title || basenamePath(input.cwd);
+    const agentModel =
+      input.agent === "gemini" ? input.meta?.agentModel ?? lastGeminiModel() : undefined;
     const opened = await api.openClaude({
       cwd: input.cwd,
       sessionId: input.sessionId,
@@ -6556,6 +6609,7 @@ async function openClaudeSession(input: {
       initialPrompt: input.initialPrompt,
       addDirs: input.addDirs,
       agent: input.agent,
+      agentModel,
     });
     if ("error" in opened) {
       input.onError?.(opened.error);
@@ -6584,7 +6638,7 @@ async function openClaudeSession(input: {
       h: input.layout?.h,
       minimized: input.layout?.minimized,
       z: input.layout?.z,
-      meta: input.agent ? { ...input.meta, agent: input.agent } : input.meta,
+      meta: input.agent ? { ...input.meta, agent: input.agent, ...(agentModel ? { agentModel } : {}) } : input.meta,
     });
     const view = mountClaudeTabView(opened.tabId, opened.title, card.id, {
       activate: input.activate !== false,
@@ -6592,7 +6646,10 @@ async function openClaudeSession(input: {
     if (input.agent) {
       agentActivity.watch(card.id);
       agentCardByTab.set(opened.tabId, card.id);
-      if (input.agent === "codex") void loadCodexUsage();
+      if (input.agent === "codex") {
+        void loadCodexUsage();
+        void refreshCodexModels().then(() => syncCodexModel(card.id));
+      } else if (input.agent === "gemini") void refreshGeminiModels();
       // Not on restore at launch: only when the user opens one.
       if (input.activate !== false && input.agent !== "opencode" && input.agent !== "acp") showAgentIntroOnce(input.agent);
     }
@@ -6793,6 +6850,7 @@ async function restoreSavedClaude(saved: BoardPersistedState): Promise<void> {
       },
       activate: false,
       meta: {
+        ...(isGeminiModel(raw.agentModel) ? { agentModel: raw.agentModel } : {}),
         ...(raw.sourceCardId ? { sourceCardId: raw.sourceCardId } : {}),
         ...(raw.parentCardId ? { parentCardId: raw.parentCardId } : {}),
         ...(raw.childCardIds?.length ? { childCardIds: raw.childCardIds } : {}),
@@ -6860,6 +6918,18 @@ async function writeClaudeShiftTabs(tabId: string, count: number): Promise<void>
     await api.writeTerminal(tabId, "\x1b[Z");
     if (i + 1 < count) await sleepMs(90);
   }
+}
+
+/** What the card's terminal shows now (bottom screen, not the scroll position). */
+function readTabScreen(tabId: string): string {
+  const tab = state.tabs.get(tabId);
+  if (!tab) return "";
+  const buf = tab.term.buffer.active;
+  let screen = "";
+  for (let i = 0; i < tab.term.rows; i++) {
+    screen += (buf.getLine(buf.baseY + i)?.translateToString(true) ?? "") + "\n";
+  }
+  return screen;
 }
 
 /** Live Shift+Tab mode read from the Claude card's footer; null = can't tell. */
@@ -6942,6 +7012,129 @@ async function setClaudeModel(cardId: string, model: string): Promise<void> {
     modelLabel: claudeModelLabel(model),
     updatedAt: Date.now(),
   });
+}
+
+/** Keep a Codex card's model chip in step with the footer; null = no prompt on screen. */
+function syncCodexModel(cardId: string): CodexLiveModel | null {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude" || card.agent !== "codex") return null;
+  const live = detectCodexModel(readTabScreen(card.tabId), codexModels());
+  if (live && (live.id !== card.usage?.modelId || live.effort !== card.usage?.effortLevel)) {
+    board.setClaudeUsage(cardId, {
+      modelId: live.id,
+      modelLabel: live.label,
+      effortLevel: live.effort,
+      updatedAt: Date.now(),
+    });
+  }
+  return live;
+}
+
+const codexModelTimers = new Set<string>();
+/** Codex redraws many times a second while working: read the footer at most twice a second. */
+function scheduleCodexModelSync(cardId: string): void {
+  if (codexModelTimers.has(cardId)) return;
+  codexModelTimers.add(cardId);
+  window.setTimeout(() => {
+    codexModelTimers.delete(cardId);
+    syncCodexModel(cardId);
+  }, 500);
+}
+
+async function setCodexModel(cardId: string, modelId: string, effort?: string): Promise<void> {
+  const card = board.findCard(cardId);
+  const model = codexModels().find((m) => m.id === modelId);
+  if (card?.kind !== "claude" || card.agent !== "codex" || !model) return;
+  // Without the footer Codex is asking something (approval, sign-in, folder
+  // trust), and keys typed now would answer it.
+  const before = syncCodexModel(cardId);
+  if (!before) {
+    showToast(t("codex.model.busy"), "info");
+    return;
+  }
+  const want = effort && model.efforts.includes(effort) ? effort : model.defaultEffort;
+  if (before.id === model.id && before.effort === want) return;
+  await focusClaudeTab(card.tabId);
+  // Enter goes alone after the paste landed, or Codex takes it as pasted text.
+  await api.writeTerminal(card.tabId, `\x15\x1b[200~${codexModelCommand(model, effort)}\x1b[201~`);
+  await sleepMs(400);
+  await api.writeTerminal(card.tabId, "\r");
+  for (let i = 0; i < 25; i++) {
+    await sleepMs(200);
+    const live = syncCodexModel(cardId);
+    if (live?.id === model.id && (!want || live.effort === want)) return;
+  }
+  showToast(t("codex.model.failed"), "error");
+}
+
+const GEMINI_MODEL_KEY = "drift.geminiModel";
+
+/** Model last picked on a Gemini card: new cards start with it. */
+function lastGeminiModel(): string | undefined {
+  try {
+    const v = localStorage.getItem(GEMINI_MODEL_KEY);
+    return isGeminiModel(v) ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Cards waiting for the CLI's "Model set to …" after a pick. */
+const geminiModelPending = new Map<string, () => void>();
+
+async function setGeminiModel(cardId: string, model: string): Promise<void> {
+  const card = board.findCard(cardId);
+  if (card?.kind !== "claude" || card.agent !== "gemini") return;
+  if (geminiModelPending.has(cardId)) return;
+  const remember = () => {
+    try {
+      localStorage.setItem(GEMINI_MODEL_KEY, model);
+    } catch {
+      /* storage blocked: only this card keeps it */
+    }
+  };
+  // No hook yet: the CLI may be asking to trust the folder or sign in, and keys
+  // typed now would answer that. Keep the choice for the next start instead.
+  if (!agentActivity.isHooked(cardId)) {
+    remember();
+    board.updateClaude(cardId, { agentModel: model });
+    scheduleBoardSave();
+    showToast(t("gemini.model.later"), "info");
+    return;
+  }
+  const cancel = geminiWatch.isSlow(cardId);
+  if (!cancel && (card.agentStatus === "running" || card.agentStatus === "waiting")) {
+    showToast(t("gemini.model.busy"), "info");
+    return;
+  }
+  const { tabId } = card;
+  const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+  const confirmed = new Promise<boolean>((resolve) => {
+    geminiModelPending.set(cardId, () => resolve(true));
+    window.setTimeout(() => resolve(false), 8000);
+  });
+  await focusClaudeTab(tabId);
+  if (cancel) {
+    await api.writeTerminal(tabId, "\x1b");
+    geminiWatch.settle(cardId);
+    handleClaudeHook({ cardId, event: "activity", status: "idle", agent: "gemini" });
+    await wait(1200);
+  }
+  // The trailing space closes the CLI's model suggestions; without it Enter
+  // only accepts the suggestion. Enter goes alone, after the paste landed.
+  await api.writeTerminal(tabId, `\x15\x1b[200~/model set ${model} \x1b[201~`);
+  await wait(400);
+  await api.writeTerminal(tabId, "\r");
+  const ok = await confirmed;
+  geminiModelPending.delete(cardId);
+  if (!ok) {
+    showToast(t("gemini.model.failed"), "error");
+    return;
+  }
+  remember();
+  if (cancel) {
+    showToast(t("gemini.model.resend"), "ok", { detail: t("gemini.model.resend.detail") });
+  }
 }
 
 async function setClaudeEffort(
@@ -7253,6 +7446,7 @@ async function closeTab(
   tab.stray.dispose();
   tab.search.clearDecorations();
   tab.findBar.remove();
+  terminalOutput.forget(tabId);
   tab.term.dispose();
   tab.el.remove();
   state.tabs.delete(tabId);
@@ -8095,6 +8289,14 @@ document.getElementById("btn-local")!.onclick = () => void openLocal();
 
 type ClaudeHookEvent = Parameters<Parameters<typeof api.onClaudeHook>[0]>[0];
 
+const terminalOutput = createTerminalOutput({
+  write: (tabId, data) => state.tabs.get(tabId)?.term.write(data),
+  isFocused: (tabId) => {
+    const input = state.tabs.get(tabId)?.term.textarea;
+    return !!input && document.activeElement === input;
+  },
+});
+
 /** Codex / Gemini cards: status from terminal activity until a hook arrives. */
 const agentActivity = createActivityTracker({
   quietMs: 4000,
@@ -8115,6 +8317,18 @@ const agentCardByTab = new Map<string, string>();
  */
 const AGENT_STALL_MS = 15_000;
 const agentStallTimers = new Map<string, number>();
+
+/** Gemini cards: no answer for this long after a prompt → offer another model. */
+const GEMINI_SLOW_MS = 30_000;
+const geminiWatch = createGeminiWatch({
+  slowMs: GEMINI_SLOW_MS,
+  onSlow: (cardId, slow) => board.setGeminiSlow(cardId, slow),
+  onModel: (cardId, model) => {
+    board.updateClaude(cardId, { agentModel: model });
+    scheduleBoardSave();
+    geminiModelPending.get(cardId)?.();
+  },
+});
 function armAgentStall(cardId: string): void {
   const prev = agentStallTimers.get(cardId);
   if (prev) window.clearTimeout(prev);
@@ -8139,6 +8353,7 @@ function handleClaudeHook(payload: ClaudeHookEvent): void {
   // alerts and no verify run, since a quiet CLI may just be asking for approval.
   const fromActivity = payload.event === "activity";
   if (payload.agent && !fromActivity) agentActivity.noteHook(payload.cardId);
+  if (payload.agent === "gemini") geminiWatch.noteHook(payload.cardId, payload.event);
   if (payload.agent) {
     if (payload.status === "running") armAgentStall(payload.cardId);
     else clearAgentStall(payload.cardId);
@@ -9258,10 +9473,13 @@ document.getElementById("btn-toggle-nav")!.onclick = () => {
 };
 
 api.onTerminalData(({ tabId, data }) => {
-  state.tabs.get(tabId)?.term.write(data);
+  terminalOutput.push(tabId, data);
   const agentCard = agentCardByTab.get(tabId);
   if (agentCard) {
     agentActivity.noteOutput(agentCard);
+    const c = board.findCard(agentCard);
+    if (c?.kind === "claude" && c.agent === "gemini") geminiWatch.noteOutput(agentCard, data);
+    else if (c?.kind === "claude" && c.agent === "codex") scheduleCodexModelSync(agentCard);
     if (agentStallTimers.has(agentCard)) armAgentStall(agentCard);
   }
 });

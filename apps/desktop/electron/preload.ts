@@ -16,6 +16,8 @@ import type { TaskUsage } from "./tasks/usage";
 import type { TaskChanges } from "./tasks/git-tree";
 import type { ActivityLog, Live } from "../src/shared/activity";
 import type { TaskAgent, TaskSettings } from "../src/shared/task-core";
+import type { CodexModel } from "../src/shared/codex-models";
+import type { GeminiModelOption } from "../src/shared/gemini-models";
 import type {
   AppLocale,
   AppSettings,
@@ -70,6 +72,11 @@ export type DesktopApi = {
   >;
   /** Models the installed `claude` CLI offers in `/model`; null if unknown. */
   getClaudeModels: () => Promise<ClaudeModelCatalog | null>;
+  /** Models the installed `codex` CLI offers; empty if unknown. */
+  getCodexModels: () => Promise<CodexModel[]>;
+  /** Models the installed `gemini` CLI offers; empty if unknown. */
+  getGeminiModels: () => Promise<GeminiModelOption[]>;
+  onClaudeModelsChanged: (cb: (catalog: ClaudeModelCatalog) => void) => () => void;
   openClaude: (input: {
     cwd: string;
     cardId?: string;
@@ -83,6 +90,8 @@ export type DesktopApi = {
     addDirs?: string[];
     /** Run Codex / Gemini CLI in the card instead of Claude Code. */
     agent?: "codex" | "gemini" | "cursor" | "opencode" | "acp";
+    /** Gemini card: model to start with. */
+    agentModel?: string;
   }) => Promise<
     | {
         tabId: string;
@@ -1278,6 +1287,14 @@ const api: DesktopApi = {
     ipcRenderer.invoke("term:open-ssh", sessionId, size),
   detectClaude: () => ipcRenderer.invoke("claude:detect"),
   getClaudeModels: () => ipcRenderer.invoke("claude:models"),
+  getCodexModels: () => ipcRenderer.invoke("codex:models"),
+  getGeminiModels: () => ipcRenderer.invoke("gemini:models"),
+  onClaudeModelsChanged: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, catalog: ClaudeModelCatalog) =>
+      cb(catalog);
+    ipcRenderer.on("claude:models-changed", listener);
+    return () => ipcRenderer.removeListener("claude:models-changed", listener);
+  },
   openClaude: (input) => ipcRenderer.invoke("claude:open", input),
   detectAgent: (agent) => ipcRenderer.invoke("agent:detect", agent),
   getCodexUsage: () => ipcRenderer.invoke("codex:usage"),

@@ -47,12 +47,16 @@ describe("parseClaudeInitModels", () => {
 });
 
 describe("claudeModelOptionsFromCli", () => {
-  it("puts aliases on top and pinned ids, opusplan, default under More", () => {
+  it("puts the newest model of each family on top and the rest, opusplan, default under More", () => {
     const built = claudeModelOptionsFromCli(rows)!;
-    expect(built.primary.map((o) => o.id)).toEqual(["opus", "sonnet", "fable"]);
+    expect(built.primary.map((o) => o.id)).toEqual([
+      "opus",
+      "sonnet",
+      "fable",
+      "claude-haiku-4-5-20251001",
+    ]);
     expect(built.more.map((o) => o.id)).toEqual([
       "claude-opus-5-5",
-      "claude-haiku-4-5-20251001",
       "claude-opus-4-6",
       "opusplan",
       "default",
@@ -69,6 +73,29 @@ describe("claudeModelOptionsFromCli", () => {
     expect(claudeModelOptionFor("claude-opus-4-6", undefined)?.effortLevels).not.toContain("xhigh");
     expect(claudeModelLabel("opus")).toBe("Opus 5.6");
     expect(claudeModelLabel("unknown-x")).toBe("unknown-x");
+  });
+
+  it("lifts a pinned id above its family alias when it is newer (CLI 2.1.358)", () => {
+    const built = claudeModelOptionsFromCli([
+      { value: "default", resolvedModel: "claude-opus-5-5", displayName: "Default (recommended)" },
+      { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5" },
+      { value: "claude-opus-5-6", resolvedModel: "claude-opus-5-6", displayName: "Opus 5.6" },
+      { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+      { value: "claude-sonnet-5-6", resolvedModel: "claude-sonnet-5-6", displayName: "Sonnet 5.6" },
+      { value: "fable", resolvedModel: "claude-fable-5-2", displayName: "Fable 5.2" },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5" },
+      { value: "claude-fable-5-1", resolvedModel: "claude-fable-5-1", displayName: "Fable 5.1" },
+      { value: "claude-opus-4-8", resolvedModel: "claude-opus-4-8", displayName: "Opus 4.8" },
+    ])!;
+    expect(built.primary.map((o) => o.label)).toEqual(["Opus 5.6", "Sonnet 5.6", "Fable 5.2", "Haiku 5.5"]);
+    expect(built.more.map((o) => o.id)).toEqual([
+      "opus",
+      "sonnet",
+      "claude-fable-5-1",
+      "claude-opus-4-8",
+      "opusplan",
+      "default",
+    ]);
   });
 
   it("keeps the built-in rows when the CLI gives nothing", () => {

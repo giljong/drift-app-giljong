@@ -14677,12 +14677,19 @@ button.git-session:hover {
   background: color-mix(in srgb, var(--claude) 14%, var(--panel));
 }
 .board-card-claude[data-agent] [data-claude-mode],
-.board-card-claude[data-agent] [data-claude-model],
+.board-card-claude[data-agent]:not([data-agent="codex"], [data-agent="gemini"]) [data-claude-model],
 .board-card-claude[data-agent] [data-claude-subagent],
 .board-card-claude[data-agent] [data-claude-return],
 .board-card-claude[data-agent] [data-claude-next],
 .board-card-claude[data-agent] [data-claude-usage] {
   display: none !important;
+}
+
+.gemini-slow {
+  color: var(--warn, #d4a35a);
+}
+.gemini-slow.is-hidden {
+  display: none;
 }
 
 /* Codex / Gemini cards: own accent everywhere the card uses --claude.

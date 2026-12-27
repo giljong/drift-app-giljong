@@ -72,6 +72,8 @@ export type AgentProfile = {
   label: string;
   agent: TaskAgent;
   model?: string;
+  /** Codex on its own login: reasoning effort, one of those the model takes. Empty = the CLI's own. */
+  effort?: string;
   /** Separate login: CLAUDE_CONFIG_DIR / CODEX_HOME. Empty = the CLI's default. */
   configDir?: string;
   /** ACP agents: the program with its arguments. Empty = `opencode acp`. */
@@ -1100,6 +1102,7 @@ export function normalizeSettings(raw: unknown): TaskSettings {
       label: cleanText(x.label, 60) || id,
       agent: connection ? agentOf(connection.api) : agent,
       ...(model && /^[\w.:\-\[\]/]+$/.test(model) ? { model } : {}),
+      ...(agent === "codex" && !connection && typeof x.effort === "string" && /^[a-z]{2,20}$/.test(x.effort) ? { effort: x.effort } : {}),
       ...(connection ? { connection: connection.id } : configDir ? { configDir } : {}),
       ...(command ? { command } : {}),
       ...(STRENGTHS.some((s) => s === x.strength) ? { strength: x.strength as Strength } : {}),
