@@ -1,5 +1,6 @@
 // 업데이트 바: 새 버전이 있으면 창 위쪽에 얇은 바로 알린다. 받기를 누르면 뒤에서 받고(작업은 계속),
 // 다 받으면 재시작 버튼. 바는 작업을 가리지 않고, 변경 내용은 펼쳐서 본다.
+import { askFsConfirm } from "./files-tree.js";
 import { icons } from "./icons.js";
 import { t } from "./i18n.js";
 
@@ -21,7 +22,7 @@ export type UpdateBarState = {
 
 type UpdaterApi = {
   downloadUpdate: () => Promise<{ ok: true } | { ok: false; reason: string; message?: string }>;
-  installUpdate: () => Promise<{ ok: true } | { ok: false; reason: string; message?: string }>;
+  installUpdate: (anyway?: boolean) => Promise<{ ok: true } | { ok: false; reason: string; message?: string }>;
   onUpdateAvailable: (cb: (p: UpdateInfo) => void) => () => void;
   onUpdateProgress: (cb: (p: { percent: number }) => void) => () => void;
   onUpdateDownloaded: (cb: (p: { version: string; currentVersion: string }) => void) => () => void;
@@ -146,7 +147,12 @@ export function mountUpdateBar(opts: {
   async function install() {
     if (st.phase !== "ready") return;
     goBtn.disabled = true;
-    const r = await api.installUpdate();
+    let r = await api.installUpdate();
+    if (!r.ok && r.reason === "busy") {
+      // The version stays ready: it is installed later with the same button, or when the app is closed.
+      if (!(await askFsConfirm({ title: t("update.busyTitle", { n: r.message ?? "" }), body: t("update.busyBody"), okLabel: t("update.restart"), cancelLabel: t("update.later") }))) { goBtn.disabled = false; return; }
+      r = await api.installUpdate(true);
+    }
     goBtn.disabled = false;
     if (!r.ok) {
       visible = true;

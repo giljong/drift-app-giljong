@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain } from "electron";
 import { edition } from "./edition";
+import { checkFile, findRelease, signedSums, type Found } from "./update-source";
 import { autoUpdater, type UpdateInfo } from "electron-updater";
 import { createHash } from "node:crypto";
 import {
@@ -48,6 +49,34 @@ let downloadedZipPath: string | null = null;
 /** 같은 버전을 두 번 받지 않게 진행 중인 다운로드를 공유한다 */
 let downloading: { version: string; promise: Promise<void> } | null = null;
 let installStarted = false;
+/** The release that the last check found, for a build that follows the releases of its own repository. */
+let found: Found | null = null;
+const FEED = process.platform === "darwin" ? "latest-mac.yml" : "latest.yml";
+/** Address of the folder with the files of the update. null: the original's releases. */
+const feedUrl = (): string | null => (edition.updates.kind === "feed" ? edition.updates.url : edition.updates.kind === "releases" ? (found?.base ?? "") : null);
+
+/** Points the updater at the newest release. false: there is nothing newer. */
+async function aim(): Promise<boolean> {
+  if (edition.updates.kind !== "releases") return true;
+  const next = await findRelease(fetch, edition.updates, app.getVersion(), FEED);
+  // What is being downloaded, or waits for a restart, stays what it is.
+  if (downloading) return true;
+  found = next;
+  if (found) autoUpdater.setFeedURL({ provider: "generic", url: found.base, channel: "latest" });
+  return Boolean(found);
+}
+const notesOf = (info: UpdateInfo): string | null => toPlainReleaseNotes(edition.updates.kind === "releases" ? found?.notes : info.releaseNotes);
+/** Only what the publisher signed is ever installed. */
+async function checkSigned(file: string, name: string, version: string): Promise<void> {
+  if (edition.updates.kind !== "releases") return;
+  try {
+    if (!found || found.version !== version) throw new Error("The release has changed. Check for updates again.");
+    checkFile(await signedSums(fetch, edition.updates, found), name, version, await hashFile(file, "sha256", "hex"));
+  } catch (err) {
+    rmSync(file, { force: true });
+    throw err;
+  }
+}
 
 function dismissedPath(): string {
   return path.join(app.getPath("userData"), "drift", "update-dismissed.json");
@@ -156,8 +185,8 @@ function parseMacYmlZip(yml: string): { fileName: string; sha512: string; size?:
 
 async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string; sha512: string; size?: number } | null> {
   const urls = [
-    ...(edition.updates.kind === "feed"
-      ? [`${edition.updates.url}/latest-mac.yml?t=${Date.now()}`]
+    ...(feedUrl() !== null
+      ? [`${feedUrl()}/latest-mac.yml?t=${Date.now()}`]
       : [
           `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest/download/latest-mac.yml?t=${Date.now()}`,
           `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/latest-mac.yml?t=${Date.now()}`,
@@ -184,15 +213,16 @@ async function fetchLiveMacZipMeta(version: string): Promise<{ fileName: string;
 }
 
 function releaseAssetUrl(version: string, fileName: string): string {
-  if (edition.updates.kind === "feed") return `${edition.updates.url}/${fileName}`;
+  if (feedUrl() !== null) return `${feedUrl()}/${fileName}`;
   return `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/v${version}/${fileName}`;
 }
 
-async function sha512File(filePath: string): Promise<string> {
-  const hash = createHash("sha512");
+const sha512File = (filePath: string): Promise<string> => hashFile(filePath, "sha512", "base64");
+async function hashFile(filePath: string, kind: "sha512" | "sha256", as: "base64" | "hex"): Promise<string> {
+  const hash = createHash(kind);
   const { createReadStream } = await import("node:fs");
   await pipeline(createReadStream(filePath), hash);
-  return hash.digest("base64");
+  return hash.digest(as);
 }
 
 async function downloadToFile(
@@ -272,6 +302,8 @@ async function downloadMacUpdate(
       throw new Error("Update archive checksum mismatch");
     }
   }
+
+  await checkSigned(dest, fileName, version);
 
   downloadedZipPath = dest;
   downloadedVersion = version;
@@ -362,7 +394,7 @@ function installMacUpdate(): void {
 export function initAutoUpdater(
   getWindow: () => BrowserWindow | null,
   /** The user's or the organisation's switch for update checks. */
-  opts: { allowed: () => boolean; onError: (err: unknown) => void }
+  opts: { allowed: () => boolean; onError: (err: unknown) => void; /** AI tasks at work that a restart would stop. */ busy: () => number }
 ): void {
   if (started) return;
   started = true;
@@ -378,6 +410,7 @@ export function initAutoUpdater(
     const why = off();
     if (why) return { ok: false as const, reason: why };
     try {
+      if (!(await aim())) return { ok: true as const, versionInfo: app.getVersion(), available: false, update: null };
       const result = await autoUpdater.checkForUpdates();
       const info = result?.updateInfo ?? null;
       const version = info?.version ?? null;
@@ -387,7 +420,7 @@ export function initAutoUpdater(
             version: info.version,
             currentVersion: app.getVersion(),
             releaseName: info.releaseName,
-            releaseNotes: toPlainReleaseNotes(info.releaseNotes),
+            releaseNotes: notesOf(info),
           } satisfies UpdateAvailablePayload)
         : null;
       return {
@@ -417,7 +450,14 @@ export function initAutoUpdater(
       if (!downloading || downloading.version !== version) {
         const promise = process.platform === "darwin"
           ? downloadMacUpdate(getWindow)
-          : autoUpdater.downloadUpdate().then(() => undefined);
+          : autoUpdater.downloadUpdate().then(async (files) => {
+              if (edition.updates.kind !== "releases") return;
+              await checkSigned(files[0]!, path.basename(pendingInfo?.files?.[0]?.url ?? ""), version);
+              downloadedVersion = version;
+              autoUpdater.autoInstallOnAppQuit = true;
+              clearDismissed();
+              send(getWindow(), "updater:downloaded", { version, currentVersion: app.getVersion() });
+            });
         downloading = { version, promise };
         promise.finally(() => { if (downloading?.promise === promise) downloading = null; }).catch(() => {});
       }
@@ -432,8 +472,10 @@ export function initAutoUpdater(
     }
   });
 
-  ipcMain.handle("updater:install", async () => {
+  ipcMain.handle("updater:install", async (_e, anyway?: unknown) => {
     if (!app.isPackaged) return { ok: false as const, reason: "dev" as const };
+    if (anyway !== true && opts.busy() > 0) return { ok: false as const, reason: "busy" as const, message: String(opts.busy()) };
+    if (edition.updates.kind === "releases" && !downloadedVersion) return { ok: false as const, reason: "error" as const, message: "Download the update first" };
     try {
       if (process.platform === "darwin") {
         installMacUpdate();
@@ -465,7 +507,8 @@ export function initAutoUpdater(
   // Said here as well, and not left to app-update.yml: a custom build must never be replaced by the original.
   if (edition.updates.kind === "feed") autoUpdater.setFeedURL({ provider: "generic", url: edition.updates.url, channel: "latest" });
   autoUpdater.autoDownload = false;
-  autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin";
+  // Not before its signature has been checked.
+  autoUpdater.autoInstallOnAppQuit = process.platform !== "darwin" && edition.updates.kind !== "releases";
   autoUpdater.allowPrerelease = edition.custom;
 
   autoUpdater.on("update-available", (info) => {
@@ -474,7 +517,7 @@ export function initAutoUpdater(
       version: info.version,
       currentVersion: app.getVersion(),
       releaseName: info.releaseName,
-      releaseNotes: toPlainReleaseNotes(info.releaseNotes),
+      releaseNotes: notesOf(info),
     };
     send(getWindow(), "updater:available", payload);
   });
@@ -491,7 +534,7 @@ export function initAutoUpdater(
   });
 
   autoUpdater.on("update-downloaded", (info) => {
-    if (process.platform === "darwin") return;
+    if (process.platform === "darwin" || edition.updates.kind === "releases") return;
     downloadedVersion = info.version;
     clearDismissed();
     send(getWindow(), "updater:downloaded", {
@@ -520,8 +563,8 @@ export function initAutoUpdater(
 
   const runCheck = () => {
     if (off()) return;
-    void autoUpdater.checkForUpdates().catch(() => {
-      /* surfaced via error event */
+    void aim().then((there) => (there ? autoUpdater.checkForUpdates() : null)).catch(() => {
+      /* surfaced via error event, or tried again later */
     });
   };
 

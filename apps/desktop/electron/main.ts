@@ -4191,6 +4191,7 @@ app.whenReady().then(async () => {
     closeCard: closeTaskCard,
     verify: runChecks,
     webTool: (cardId, tool, args) => webAi.handleTool(cardId, tool, args, { isolated: true }),
+    external: { offers: (id) => issuesService?.offers(id) ?? false, lookUp: async (id, what) => (await issuesService?.lookUp(id, what)) ?? { error: "Not available now." } },
     agentInstalled: (agent) => findTool(agent) !== null,
     shellEnv: () => {
       const env = localShellEnv();
@@ -4251,6 +4252,8 @@ app.whenReady().then(async () => {
     locale: () => (appSettings.locale === "en" ? "en" : "ko"),
     ghToken: (host) => ghToken(findProgram("gh", localShellEnv()), host, localShellEnv()),
     hasGh: () => findProgram("gh", localShellEnv()) !== null,
+    open: (url) => void shell.openExternal(url),
+    version: app.getVersion(),
     changed: () => {
       mobileService?.tasksChanged();
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("issues:changed", issuesService?.view());
@@ -4278,14 +4281,16 @@ app.whenReady().then(async () => {
       return r.canceled ? null : (r.filePaths[0] ?? null);
     },
     settings: (s) => background.set({ keep: s.on && s.background, awake: s.on && s.awake }),
-    teamRequest: (workspaceId, taskId, userId) => {
+    teamRequest: async (workspaceId, taskId, userId) => {
       const team = teamService?.view();
       const copy = team?.workspaces.find((w) => w.id === workspaceId);
       const x = copy?.tasks.find((k) => k.id === taskId);
       if (!copy || !x) return { error: "team_unknown" };
       // The team would see the task taken by somebody other than the person holding the phone.
       if (team?.user?.id !== userId) return { error: "team_account" };
-      return { goal: teamGoal(x, appSettings.locale !== "en"), origin: originOf(copy, x, randomUUID()) };
+      // The team has only the title unless somebody shared more; the rest is read with the own account, here.
+      const own = x.external && !x.body.trim() ? await issuesService?.prepare({ ref: x.external, comments: false, files: [] }) : undefined;
+      return { goal: own && "goal" in own ? own.goal : teamGoal(x, appSettings.locale !== "en"), origin: originOf(copy, x, randomUUID()) };
     },
   });
   mobileService.registerIpc(ipcMain);
@@ -4346,7 +4351,7 @@ app.whenReady().then(async () => {
   createWindow();
   void secrets.ready();
   void mobileService.start();
-  initAutoUpdater(() => mainWindow, { allowed: () => support.allowed("updates"), onError: (err) => appLog.add("update", err) });
+  initAutoUpdater(() => mainWindow, { allowed: () => support.allowed("updates"), onError: (err) => appLog.add("update", err), busy: () => taskService?.client.state().tasks.filter((x) => x.status === "running").length ?? 0 });
   void maybeRunScheduledJournalBackup();
   void watchJournal(() => {
     for (const win of BrowserWindow.getAllWindows()) {

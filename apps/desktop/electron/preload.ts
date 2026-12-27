@@ -728,9 +728,10 @@ export type DesktopApi = {
     | { ok: true }
     | { ok: false; reason: "dev" | "error" | "manual" | "off"; message?: string }
   >;
-  installUpdate: () => Promise<
+  /** `anyway`: although AI tasks are at work ("busy", their number in `message`). */
+  installUpdate: (anyway?: boolean) => Promise<
     | { ok: true; version: string | null }
-    | { ok: false; reason: "dev" | "error" | "manual" | "off"; message?: string }
+    | { ok: false; reason: "busy" | "dev" | "error" | "manual" | "off"; message?: string }
   >;
   dismissUpdate: (version: string) => Promise<{ ok: true }>;
   onUpdateAvailable: (
@@ -1641,7 +1642,7 @@ const api: DesktopApi = {
   getAppVersion: () => ipcRenderer.invoke("updater:get-version"),
   checkForUpdate: () => ipcRenderer.invoke("updater:check"),
   downloadUpdate: () => ipcRenderer.invoke("updater:download"),
-  installUpdate: () => ipcRenderer.invoke("updater:install"),
+  installUpdate: (anyway) => ipcRenderer.invoke("updater:install", anyway === true),
   dismissUpdate: (version) => ipcRenderer.invoke("updater:dismiss", version),
   onUpdateAvailable: (cb) => {
     const listener = (

@@ -14,7 +14,7 @@ export type Edition = {
   appId: string;
   /** Folder of this app's data under the user's application data. */
   folder: string;
-  updates: { kind: "github" } | { kind: "feed"; url: string } | { kind: "manual" };
+  updates: { kind: "github" } | { kind: "feed"; url: string } | { kind: "releases"; repo: string; key: string } | { kind: "manual" };
   /** Outside connections this build does not allow at all. */
   off: ExternalId[];
 };
@@ -31,7 +31,7 @@ export function readEdition(pkg: unknown): Edition {
     name: d.name,
     appId: d.appId,
     folder: d.name,
-    updates: url ? { kind: "feed", url } : { kind: "manual" },
+    updates: url ? { kind: "feed", url } : typeof d.updateRepo === "string" && /^[\w.-]+\/[\w.-]+$/.test(d.updateRepo) && d.updateRepo !== "doob9p/drift-app" && typeof d.updateKey === "string" && d.updateKey ? { kind: "releases", repo: d.updateRepo, key: d.updateKey } : { kind: "manual" },
     off: readExternalOff(d.externalOff),
   };
 }

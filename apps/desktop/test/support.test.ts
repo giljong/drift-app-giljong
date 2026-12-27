@@ -33,11 +33,15 @@ describe("identity of the build", () => {
     expect(beta.appId).not.toBe(of("appId"));
     expect(beta.productName).not.toBe(of("productName"));
     expect(beta.directories.output).not.toBe("release");
-    // `null` and not left out: electron-builder would take the original's address from the base file.
-    expect(beta.publish).toBeNull();
+    // Named and not left out: electron-builder would take the original's address from the base file.
+    expect(beta.publish.url).toBe("https://github.com/giljong/drift-app-giljong/releases");
+    expect(JSON.stringify(beta)).not.toContain("doob9p");
     expect(beta.extraMetadata.name).not.toBe("@drift/desktop");
     const e = readEdition(beta.extraMetadata);
-    expect([e.custom, e.appId, e.name, e.updates.kind]).toEqual([true, beta.appId, beta.productName, "manual"]);
+    expect([e.custom, e.appId, e.name, e.updates.kind]).toEqual([true, beta.appId, beta.productName, "releases"]);
+    // Without the key of the publisher, or with the original's address, it does not look for updates at all.
+    const d = beta.extraMetadata.drift;
+    for (const bad of [{ ...d, updateKey: "" }, { ...d, updateRepo: "doob9p/drift-app" }, { ...d, updateRepo: "x" }]) expect(readEdition({ drift: bad }).updates).toEqual({ kind: "manual" });
   });
 
   it("looks for updates only at the address it was built with", async () => {
@@ -52,7 +56,7 @@ describe("identity of the build", () => {
     };
     try {
       expect(await publish("https://files.corp.example/drift")).toEqual({ provider: "generic", url: "https://files.corp.example/drift", channel: "latest" });
-      expect(await publish("")).toBeNull();
+      expect(await publish("")).toEqual({ provider: "generic", url: "https://github.com/giljong/drift-app-giljong/releases", channel: "latest" });
     } finally {
       delete process.env.DRIFT_UPDATE_URL;
       delete req.cache[file];
