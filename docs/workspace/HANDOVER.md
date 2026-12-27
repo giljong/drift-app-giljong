@@ -1,4 +1,4 @@
-# 인수인계 (2026-12-27, 협업 비용 줄이기)
+# 인수인계 (2026-12-27, 협업 비용 줄이기와 beta.6)
 
 새 AI 세션이나 다른 PC에서 이어받을 때 **이 문서부터** 읽는다. 이전 대화는 필요 없다.
 
@@ -22,8 +22,8 @@
 - **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다. 휴대폰에 beta.3을 설치했다면 앱을 지우고 beta.2를 설치한 뒤 다시 연결해야 한다.
 - **5차 버전:** `beta.3`. 설치 파일은 `~/Dev/drift-releases/5th-beta.3/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.4`(Android versionCode 4). 설치 파일은 `~/Dev/drift-releases/5th-beta.4/`에 있다.
-- **지금 버전:** `beta.5`(Android versionCode 5). 협업·검수 화면, 공통 컨트롤, 휴대폰 사용 흐름을 정리했다. 설치 파일과 전후 화면은 `~/Dev/drift-releases/5th-beta.5/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 안정 버전도 바꾸지 않았다.
-- **beta.5 뒤:** 중복 검수와 중복 검사를 없애고, 경미한 결함을 제안으로 돌리고, 한도 대기를 따로 센다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27)에 있다. 설치 파일은 만들지 않았으므로 beta.5에는 없다. 6차는 시작하지 않았다.
+- **지금 버전:** `beta.6`(Android versionCode 6). 중복 검수와 중복 검사를 없애고, 검수 중에 수정을 준비하고, 한도 대기를 고쳤다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27), 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-10-beta6-설치-파일-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.6/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱(beta.4)도 바꾸지 않았다. 6차는 시작하지 않았다.
+- **앞 버전:** `beta.5`(Android versionCode 5). 협업·검수 화면, 공통 컨트롤, 휴대폰 사용 흐름을 정리했다. 설치 파일과 전후 화면은 `~/Dev/drift-releases/5th-beta.5/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 안정 버전도 바꾸지 않았다.
 - 모든 변경은 푸시되어 있다.
 - 1~3차는 Windows 11에서 개발했다. 4차부터 macOS(Apple Silicon)에서 이어 간다. macOS에서 확인한 것은 [PROGRESS.md](PROGRESS.md#macos-개발-환경-2026-12-24)에 있다.
 - 설치 파일은 배포하지 않았다. 외부 릴리스도 하지 않았다.
