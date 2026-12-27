@@ -303,7 +303,7 @@ export const issuesKo: Record<string, string> = {
   "ext.set.sync.confirm": "확인하고 보낸 것만",
   "ext.set.sync.auto": "아래 규칙대로 자동",
   "ext.set.auto.comment": "업무가 끝나고 검수에 문제가 없으면 결과 요약을 댓글로 올리기",
-  "ext.set.auto.states": "아래에서 고른 상태로 바꾸기",
+  "ext.set.auto.states": "위에서 고른 상태로 바꾸기",
   "ext.set.autoHint": "AI의 결과 요약과 검수 결과만 보냅니다. 코드, 폴더 경로, 키는 빼지만 보내기 전에 사람이 확인하지 않습니다.",
   "ext.set.state.working": "작업을 시작하면",
   "ext.set.state.done": "완료하면",
