@@ -186,6 +186,9 @@ import { endAllAcp } from "./tasks/acp";
 import { createTaskService, type TaskService } from "./tasks/service";
 import { createTeamService, type TeamService } from "./team/service";
 import { registerTeamIpc } from "./team/ipc";
+import { ghToken } from "./issues/gh";
+import { registerIssuesIpc } from "./issues/ipc";
+import { createIssuesService, type IssuesService } from "./issues/service";
 import { codexAsks, codexState } from "./tasks/launch";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
@@ -239,6 +242,7 @@ let inboxService: InboxService | null = null;
 /** Personal AI workspace (electron/tasks). */
 let taskService: TaskService | null = null;
 let teamService: TeamService | null = null;
+let issuesService: IssuesService | null = null;
 let mobileService: MobileService | null = null;
 const background = createBackground({
   window: () => mainWindow,
@@ -4172,6 +4176,7 @@ app.whenReady().then(async () => {
       if (channel === "tasks:changed") {
         mobileService?.tasksChanged();
         background.tasksChanged();
+        issuesService?.tasksChanged();
       } else if (channel === "tasks:live") mobileService?.liveChanged();
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       mainWindow.webContents.send(channel, payload);
@@ -4238,6 +4243,24 @@ app.whenReady().then(async () => {
     openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
+  issuesService = createIssuesService({
+    dir: () => path.join(dataDir(), "issues"),
+    secrets,
+    fetch: (url, init) => net.fetch(url, init),
+    tasks: taskService.client,
+    locale: () => (appSettings.locale === "en" ? "en" : "ko"),
+    ghToken: (host) => ghToken(findProgram("gh", localShellEnv()), host, localShellEnv()),
+    hasGh: () => findProgram("gh", localShellEnv()) !== null,
+    changed: () => {
+      mobileService?.tasksChanged();
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("issues:changed", issuesService?.view());
+    },
+    onRequests: (list) => taskService?.syncOrigins(list),
+    notify: (n) => notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: n.taskId, title: n.key, kind: "unsent" }),
+  });
+  registerIssuesIpc(ipcMain, issuesService);
+  issuesService.start();
+  powerMonitor.on("resume", () => issuesService?.refresh());
   ipcMain.handle("tasks:check-agent", async (_e, id: string) => taskService!.checkAgent(String(id), await ensureClaudeHost().startServer()));
   mobileService = createMobileService({
     dataDir,
@@ -4361,6 +4384,7 @@ app.on("before-quit", (e) => {
 
 app.on("will-quit", () => {
   mobileService?.dispose();
+  issuesService?.dispose();
   taskService?.dispose();
   endAllAcp();
   teamService?.dispose();

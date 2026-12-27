@@ -1243,7 +1243,7 @@ export function createTaskService(deps: Deps) {
     await checkSignIns(out.size ? 0 : 30_000);
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
     const chosen = settings.profiles.find((p) => p.id === wanted);
-    if (chosen && isOut(chosen)) return { error: "ai_signed_out" };
+    if (chosen && isOut(chosen) && !input.hold) return { error: "ai_signed_out" };
     const ref = input.origin?.team;
     if (!ref) return newTask(input, incoming);
     const lead = settings.profiles.find((p) => p.id === (input.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
@@ -1499,6 +1499,8 @@ export function createTaskService(deps: Deps) {
     shareText: (id: string): string => { const t = engine.get(id); return t ? shareText(t) : ""; },
     decide: engine.decide,
     handoff: engine.handoff,
+    setOrigin: engine.setOrigin,
+    markShared: engine.markShared,
     takeProposal: engine.takeProposal,
     /** A file of the task by the name its AI gave it; nothing else of this computer. */
     file: evidencePath,

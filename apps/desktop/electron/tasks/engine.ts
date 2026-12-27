@@ -100,6 +100,7 @@ import { decisionsOf, needsConsent, type Approval, type Decision } from "../../s
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import { spentOn } from "../../src/shared/task-standing";
 import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
+import { quoted } from "../../src/shared/issues";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
@@ -334,6 +335,8 @@ export type CreateInput = {
   mode?: TaskMode;
   /** Copies already made for this task. */
   attachments?: TaskAttachment[];
+  /** Only taken over: nothing starts, and nothing is spent, until the user says so. */
+  hold?: boolean;
 };
 
 export type Result<T = object> = ({ ok: true } & T) | { error: string };
@@ -2676,6 +2679,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const goal = cleanText(input.goal, max);
     if (!goal) return { error: "empty_goal" };
     if (tooLong(input.goal, max)) return { error: "too_long" };
+    const same = input.origin && openOf(input.origin);
+    if (same) return { error: `linked:${same.id}` };
     const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
     const mode = modeOf(input.mode);
     const policy = normalizePolicy(input.policy, modePolicy(mode, settings.policy));
@@ -2708,8 +2713,31 @@ export function createTaskEngine(deps: EngineDeps) {
       pick.profile
     );
     logPick(t, pick);
+    if (input.hold && move(t, "paused", "imported")) t.events.push({ at: now(), type: "paused:from", text: "queued" });
     void tick();
     return { ok: true, id: t.id };
+  }
+
+  /** The task that already stands for this issue. A second one would do the same work again. */
+  const openOf = (o: TaskOrigin): Task | undefined =>
+    o.ext && [...tasks.values()].find((t) => t.id === t.rootId && t.origin?.ext?.uid === o.ext!.uid && t.status !== "cancelled" && !t.archived);
+
+  /** Joins a task that is there already to an issue, or takes it off again. The work itself stays as it is. */
+  function setOrigin(id: string, origin: TaskOrigin | null): Result {
+    const t = get(id);
+    if (!t || t.id !== t.rootId) return { error: "not_found" };
+    if (!origin) {
+      if (t.origin?.kind !== "ext") return { error: "not_found" };
+      delete t.origin;
+      log(t, "origin:unlinked", "");
+      return { ok: true };
+    }
+    if (t.origin) return { error: "has_origin" };
+    const same = openOf(origin);
+    if (same) return { error: `linked:${same.id}` };
+    t.origin = { ...origin, takenAt: now() };
+    log(t, "origin:linked", origin.title);
+    return { ok: true };
   }
 
   /** Extra instruction, or an answer to an open question. */
@@ -2751,7 +2779,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (t.status === "paused") move(t, "running");
     if (isFinished(t.status) || t.status === "blocked") reopen(t);
-    const words = fromTeam ? `The team changed the request. It now reads:\n\n${text}` : text;
+    const words = fromTeam ? `${rootOf(t).origin?.kind === "ext" ? "The issue this work came from has changed" : "The team changed the request"}. It now reads:\n\n${text}` : text;
     post(t, "user", "instruction", told ? `${words}\n\n---\n\n${told}` : words);
     return { ok: true };
   }
@@ -3234,7 +3262,7 @@ export function createTaskEngine(deps: EngineDeps) {
     else o.seen = c.kind === "taken" ? `taken:${c.by}` : c.kind;
     delete o.change;
     touch(root);
-    if (tell && c.kind === "changed") return instruct(id, c.text, true);
+    if (tell && c.kind === "changed") return instruct(id, o.ext && o.kind === "ext" ? quoted(o.ext, c.text) : c.text, true);
     return { ok: true };
   }
 
@@ -3340,6 +3368,7 @@ export function createTaskEngine(deps: EngineDeps) {
     setPreview,
     takeProposal,
     markShared,
+    setOrigin,
     handoff,
     waitForReset,
     noteAccount,

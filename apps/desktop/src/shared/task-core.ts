@@ -8,6 +8,7 @@
 
 import type { TaskMode } from "./task-mode";
 import { actingPage, classify, isGenerated, type FileChange, type RiskArea } from "./qa-plan";
+import type { IssueRef } from "./issues";
 import { RESULT_MARK } from "./task-origin";
 import { agentOf, normalizeConnections, type Connection } from "./connections";
 import type { Version } from "./task-scope";
@@ -410,7 +411,12 @@ export type TaskProposal = { id: string; title: string; reason: string; at: numb
 export const AGENT_NAMES: Record<TaskAgent, string> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", cursor: "Cursor", opencode: "OpenCode", acp: "ACP" };
 
 export type TaskOrigin = {
-  kind: "inbox" | "team";
+  /** `ext`: an issue of another service (issues.ts). */
+  kind: "inbox" | "team" | "ext";
+  /** The issue; also on a team task that stands for one. */
+  ext?: IssueRef;
+  /** Its comments were given to the AI, so new ones are news. */
+  withComments?: boolean;
   /** A task on a team server; `channel` is then the name of its workspace. */
   team?: { workspaceId: string; taskId: string; runId: string };
   entryId: string;
@@ -1621,7 +1627,7 @@ function progressText(root: Task): string {
 /** Result the user may send back to the team: no prompts, sessions or usage. */
 export function shareText(root: Task): string {
   // Only an inbox has to tell results from requests by their text.
-  const mark = root.uid && root.origin?.kind !== "team" ? `\n${RESULT_MARK}${root.uid} -->\n` : "";
+  const mark = root.uid && (root.origin?.kind ?? "inbox") === "inbox" ? `\n${RESULT_MARK}${root.uid} -->\n` : "";
   return resultText(root) + mark;
 }
 

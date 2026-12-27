@@ -21,8 +21,8 @@ function hookMessage(raw: unknown): string | undefined {
  * window forward and focuses that card.
  */
 const TASK_BODY = {
-  ko: { done: "업무가 끝났습니다", answered: "답변이 도착했습니다", needsUser: "확인이 필요합니다", failed: "업무가 실패했습니다", handoff: "다른 AI가 이어서 작업합니다", origin: "팀 업무가 바뀌었습니다" },
-  en: { done: "Task finished", answered: "The AI has answered", needsUser: "Needs your attention", failed: "Task failed", handoff: "Another AI took over", origin: "The team's request changed" },
+  ko: { done: "업무가 끝났습니다", answered: "답변이 도착했습니다", needsUser: "확인이 필요합니다", failed: "업무가 실패했습니다", handoff: "다른 AI가 이어서 작업합니다", origin: "원본 업무가 바뀌었습니다", unsent: "결과를 외부 서비스에 반영하지 못했습니다" },
+  en: { done: "Task finished", answered: "The AI has answered", needsUser: "Needs your attention", failed: "Task failed", handoff: "Another AI took over", origin: "The original request changed", unsent: "The result could not be sent to the other service" },
 } as const;
 
 /** One notice per task outcome, instead of one per session turn. */

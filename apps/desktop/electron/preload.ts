@@ -9,6 +9,8 @@ import type { DecisionInputs } from "./tasks/engine";
 import type { Connection } from "../src/shared/connections";
 import type { Failure, SignIn, TeamChange, TeamView } from "./team/service";
 import type { ServerInfo } from "../src/shared/team-sync";
+import type { IssueCalls } from "./issues/ipc";
+import type { IssuesView } from "../src/shared/issues";
 import type { AgentCheck, ResourceView, ServiceInfo, NewTaskInput, TaskAction, TasksChange, TaskEvidence, TaskOpenRequest, TasksState, TaskView } from "./tasks/service";
 import type { TaskUsage } from "./tasks/usage";
 import type { TaskChanges } from "./tasks/git-tree";
@@ -1031,6 +1033,7 @@ export type DesktopApi = {
   verify: VerifyBridge;
   tasks: TasksBridge;
   team: TeamBridge;
+  issues: IssuesBridge;
   support: SupportBridge;
   mobile: MobileBridge;
   permissions: {
@@ -1140,6 +1143,12 @@ export type MobileBridge = {
   setLevel: (id: string, level: Level) => Promise<MobileView>;
   remove: (id: string) => Promise<MobileView>;
   onChanged: (cb: (v: MobileView) => void) => () => void;
+};
+
+/** Work kept in other services (electron/issues/ipc.ts). */
+export type IssuesBridge = {
+  call: <K extends keyof IssueCalls>(name: K, ...args: Parameters<IssueCalls[K]>) => Promise<Awaited<ReturnType<IssueCalls[K]>>>;
+  onChanged: (cb: (v: IssuesView) => void) => () => void;
 };
 
 /** Team server (electron/team/service.ts). */
@@ -1791,6 +1800,10 @@ const api: DesktopApi = {
     onOpen: (cb) => subscribe("tasks:open", cb),
     opened: (reqId, error) => ipcRenderer.send("tasks:opened", { reqId, error }),
     onFocus: (cb) => subscribe("tasks:focus", cb),
+  },
+  issues: {
+    call: (name, ...args) => ipcRenderer.invoke("issues:call", name, args),
+    onChanged: (cb) => subscribe("issues:changed", cb),
   },
   team: {
     state: () => ipcRenderer.invoke("team:state"),

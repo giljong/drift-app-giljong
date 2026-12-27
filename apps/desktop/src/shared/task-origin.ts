@@ -20,6 +20,8 @@ export type RequestList = {
   me: string;
   /** How long the server keeps a request. */
   keepMs: number;
+  /** Requests the other side says are not there any more: known, not concluded from their absence. */
+  gone?: string[];
 };
 
 /** Request text without the file's front matter, as it is given to the AI. */
@@ -32,6 +34,8 @@ const same = (a: string, b: string): boolean => a.replace(/\s+/g, " ").trim() ==
 export function originNews(origin: TaskOrigin, list: RequestList, now: number, open: boolean): OriginChange | null {
   const req = list.requests.find((r) => r.id === origin.entryId);
   const known = origin.change;
+  // An issue of another service is asked for by its number: only a clear "not there" says that it is gone.
+  if (!req && origin.kind === "ext") return open && list.gone?.includes(origin.entryId) && known?.kind !== "withdrawn" && origin.seen !== "withdrawn" ? { kind: "withdrawn", at: now } : null;
   if (!req) {
     const channels = origin.channel.split(",").map((c) => c.trim()).filter(Boolean);
     const readable = origin.team ? list.channels.includes(origin.team.workspaceId) : channels.every((c) => list.channels.includes(c));
