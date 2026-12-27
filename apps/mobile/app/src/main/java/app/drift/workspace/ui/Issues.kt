@@ -58,7 +58,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 
-/** Work of Jira, Asana, GitHub or GitLab. The computer signs in there; this phone holds no account of them. */
+/** Work of the services connected on the computer. The computer signs in there; this phone holds no account of them. */
 
 /** The latest look at an issue, by place. */
 internal val seenIssues = object : LinkedHashMap<String, IssueDetail>(16, 0.75f, true) { override fun removeEldestEntry(e: Map.Entry<String, IssueDetail>) = size > 12 }
@@ -125,7 +125,7 @@ private fun IssueCard(x: IssueRow, open: () -> Unit) = Surface(open, Modifier.fi
     Column(Modifier.padding(14.dp), Arrangement.spacedBy(5.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             Text("${x.key} ${x.title}", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            PillView(x.pill)
+            if (x.pill.text.isNotEmpty()) PillView(x.pill)
         }
         Hint(x.sub, lines = 2)
         if (x.task.isNotEmpty()) Text(stringResource(R.string.issue_has_task, x.task), style = MaterialTheme.typography.bodySmall, color = toneColor("ok"))
@@ -209,9 +209,9 @@ fun ReportScreen(p: PcView, task: String, done: () -> Unit) {
         if (x == null) { if (failed != null) Text(stringResource(errorText(failed!!))) else if (p.state.conn == Conn.Online) Loading() else Hint(stringResource(R.string.needs_connection)); return@Column }
         if (x.problem.isNotEmpty()) { Text(x.problem, color = toneColor("need")); TextButton({ d = null; tries++ }) { Text(stringResource(R.string.refresh)) }; return@Column }
         Text(x.key, style = MaterialTheme.typography.titleMedium)
-        Hint(stringResource(R.string.report_sub))
+        Hint(x.sub.ifEmpty { stringResource(R.string.report_sub) })
         if (x.last.isNotEmpty()) Hint(x.last)
-        OutlinedTextField(text, { text = it.take(30_000) }, Modifier.fillMaxWidth().heightIn(min = 160.dp), label = { Text(stringResource(R.string.report_text)) }, textStyle = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(text, { text = it.take(x.max) }, Modifier.fillMaxWidth().heightIn(min = 160.dp), label = { Text(stringResource(R.string.report_text)) }, textStyle = MaterialTheme.typography.bodyMedium)
         if (x.states.isNotEmpty()) {
             Hint(stringResource(R.string.report_state))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

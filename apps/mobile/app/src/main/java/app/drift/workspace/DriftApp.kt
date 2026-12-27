@@ -40,6 +40,7 @@ class DriftApp : Application(), DefaultLifecycleObserver {
     lateinit var store: Store
     lateinit var notices: Notices
     lateinit var team: Team
+    val updates by lazy { Updates(this, scope) }
     private val _saved = MutableStateFlow(Saved())
     val saved: StateFlow<Saved> = _saved
     private val _links = MutableStateFlow<List<PcLink>>(emptyList())
@@ -81,6 +82,8 @@ class DriftApp : Application(), DefaultLifecycleObserver {
                 delay(if (visible) 15_000 else 60_000)
             }
         }
+        // Told once for each version; what to do about it is in the settings.
+        scope.launch { updates.state.collect { u -> if (u is Update.There && u.at.version != _saved.value.settings.toldVersion) { settings { it.copy(toldVersion = u.at.version) }; notices.update(u.at.version) } } }
         apply()
     }
 
@@ -110,7 +113,7 @@ class DriftApp : Application(), DefaultLifecycleObserver {
     }
     fun settings(f: (Settings) -> Settings) { save { it.copy(settings = f(it.settings)) }; apply() }
 
-    override fun onStart(owner: LifecycleOwner) { visible = true; apply(); _links.value.forEach { it.kick() }; team.refresh() }
+    override fun onStart(owner: LifecycleOwner) { visible = true; apply(); _links.value.forEach { it.kick() }; team.refresh(); updates.check() }
     override fun onStop(owner: LifecycleOwner) {
         visible = false
         for (l in _links.value) store.saveSnapshot(l.pc.id, l.state.value.snapshot)

@@ -71,6 +71,7 @@ class Notices(private val app: Context) {
     }
 
     fun lost(pc: Pc, removed: Boolean) = show("${pc.id}/link", build(NEWS, pc.name, app.getString(if (removed) R.string.notice_removed else R.string.notice_lost), "drift://settings").build())
+    fun update(version: String) = show("update", build(NEWS, app.getString(R.string.update_there, version), app.getString(R.string.update_open), "drift://settings").build())
     fun back(pc: Pc) = nm.cancel("${pc.id}/link", 1)
     fun clear(pc: String) {
         nm.cancel("$pc/link", 1)

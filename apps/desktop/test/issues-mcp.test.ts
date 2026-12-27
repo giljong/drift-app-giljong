@@ -141,7 +141,7 @@ describe("signing in to an official MCP server", () => {
     const w = world(m);
     const id = await into(w, asanaIn);
     const q = m.st.opened[0]!.searchParams;
-    expect(Object.fromEntries(q)).toMatchObject({ client_id: "12345", redirect_uri: "http://localhost:47831/callback", code_challenge_method: "S256", resource: "https://mcp.asana.com/v2" });
+    expect(Object.fromEntries(q)).toMatchObject({ client_id: "12345", redirect_uri: "http://localhost:47845/callback", code_challenge_method: "S256", resource: "https://mcp.asana.com/v2" });
     expect(m.st.opened[0]!.href).not.toContain("shh-secret");
     expect(w.s.view().connections[0]).toMatchObject({ service: "asana", auth: "oauth", clientId: "12345", account: { id: "2", name: "Me" }, space: { id: "9", name: "Acme" }, state: "ok", mayWrite: true });
     expect(JSON.stringify(w.s.view()) + readFileSync(path.join(w.dir, "state.json"), "utf8")).not.toMatch(/shh-secret|at-\d|rt-\d/);

@@ -18,7 +18,7 @@ export const isMcp = (s: IssueService): s is McpService => (MCP_SERVICES as read
 /** These take no client that was not registered with them before: the user or the company makes an app there once. */
 export const OWN_APP: Partial<Record<McpService, { /** Signs in with a secret of the app as well. */ secret: boolean }>> = { asana: { secret: true }, slack: { secret: false } };
 /** Where the browser comes back to. Registered with the app, so it is always the same one. */
-export const CALLBACK_PORT = 47831;
+export const CALLBACK_PORT = 47845;
 export const CALLBACK_URL = `http://localhost:${CALLBACK_PORT}/callback`;
 /** Slack: what is asked for, and nothing more. Writing and direct messages only when the user wants them. */
 export const slackScopes = (o: { write: boolean; dm: boolean }): string[] => [

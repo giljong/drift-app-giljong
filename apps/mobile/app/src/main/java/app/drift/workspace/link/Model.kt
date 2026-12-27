@@ -141,7 +141,7 @@ data class IssueDetail(
 @Serializable
 data class ReportDraft(
     val problem: String = "", val key: String = "", val text: String = "", val now: String = "", val nowName: String = "", val suggest: String = "",
-    val states: List<Choice> = emptyList(), val last: String = "",
+    val states: List<Choice> = emptyList(), val last: String = "", val max: Int = 30_000, val sub: String = "",
 )
 
 @Serializable

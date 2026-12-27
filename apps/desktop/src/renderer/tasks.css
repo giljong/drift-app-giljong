@@ -1201,6 +1201,8 @@ button.cb-who:hover { background: var(--hover); }
 .xi-detail > .tk-actions { margin: 12px 0 18px; }
 .xi-take { display: grid; gap: 10px; }
 .xi-take .tk-hint { margin: 0; }
+.xi-form > .tk-actions, .xi-form > .xi-steps { grid-column: 1 / -1; flex-basis: 100%; }
+.xi-form > small:not(.tk-warn) { color: var(--text-2); line-height: 1.5; }
 .xi-steps { display: grid; gap: 4px; margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.5; color: var(--text-2); }
 .xi-rel { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .xi-rel li { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: baseline; }

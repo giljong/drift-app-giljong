@@ -27,6 +27,27 @@ class RulesTest {
         assertEquals("an answered decision disappears", 0, b.with(change("""{"decisions":[]}"""), 30).decisions.size)
     }
 
+    @Test fun onlyANewerCompleteReleaseOfThisAppCounts() {
+        fun r(tag: String, v: String, draft: Boolean = false, sums: Boolean = true) = Releases.Release(tag, "n", draft, listOfNotNull(Releases.Asset("Drift-Mobile-$v.apk", 5), Releases.Asset("SHA256SUMS").takeIf { sums }, Releases.Asset("SHA256SUMS.sig")))
+        val list = listOf(r("v9", "9.0.0"), r("workspace-a", "1.0.0-beta.10"), r("workspace-b", "1.0.0-beta.11"), r("workspace-c", "1.0.0-beta.12", draft = true), r("workspace-d", "1.0.0-beta.13", sums = false), r("workspace-/../x", "8.0.0"))
+        assertEquals("1.0.0-beta.11", Releases.newest(list, "1.0.0-beta.9")?.version)
+        assertNull(Releases.newest(list, "1.0.0-beta.11"))
+        assertNull(Releases.newest(list, "1.0.0"))
+    }
+
+    @Test fun aChecksumCountsOnlyWithThePublishersSignature() {
+        fun pair() = java.security.KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        val k = pair()
+        val hash = "ab".repeat(32)
+        val list = "$hash  Drift-Mobile-1.apk\n"
+        fun sign(by: java.security.KeyPair) = java.util.Base64.getEncoder().encodeToString(java.security.Signature.getInstance("SHA256withECDSA").run { initSign(by.private); update(list.toByteArray()); sign() })
+        val pub = java.util.Base64.getEncoder().encodeToString(k.public.encoded)
+        assertEquals(hash, Releases.signedHash(list, sign(k), pub, "Drift-Mobile-1.apk"))
+        assertNull(Releases.signedHash(list, sign(k), pub, "Drift-Mobile-2.apk"))
+        assertNull(Releases.signedHash(list, sign(pair()), pub, "Drift-Mobile-1.apk"))
+        assertNull(Releases.signedHash(list.replace("ab", "cd"), sign(k), pub, "Drift-Mobile-1.apk"))
+    }
+
     @Test fun projectsComeFromTheComputerOrFromItsTasks() {
         val old = Snapshot().with(change("""{"rows":[{"id":"a","folder":"/x","project":"x","stage":"need"},{"id":"b","folder":"/x","project":"x","stage":"checking"},{"id":"c","folder":"/y","project":"y","archived":true}]}"""), 1)
         assertEquals(listOf("/x"), old.allProjects.map { it.dir })

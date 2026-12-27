@@ -604,7 +604,7 @@ export function createIssuesService(deps: IssuesDeps) {
   // ── writing ───────────────────────────────────────────────────────────
 
   /** What the user is shown before anything goes out: the text, the states there are, and how the issue stands. */
-  async function draft(taskId: string): Promise<{ ok: true; text: string; key: string; url: string; now: IssueState; states: IssueState[]; suggest: string; last: IssueSent | null; pending: IssuePush | null; max: number } | (Failed & { /** For "which_account". */ accounts?: Array<{ id: string; name: string }> })> {
+  async function draft(taskId: string): Promise<{ ok: true; text: string; key: string; url: string; now: IssueState; states: IssueState[]; suggest: string; last: IssueSent | null; pending: IssuePush | null; max: number; service: IssueService } | (Failed & { /** For "which_account". */ accounts?: Array<{ id: string; name: string }> })> {
     try {
       const t = roots().find((x) => x.id === taskId);
       const ref = t?.origin?.ext;
@@ -617,7 +617,7 @@ export function createIssuesService(deps: IssuesDeps) {
       const all = await statesOf(c.id, head.project).catch((): IssueState[] => []);
       const suggest = settledWell(t as Task) ? (l?.states.done ?? "") : !isFinished(t.status) ? (l?.states.working ?? "") : "";
       const max = SERVICE_CAN[ref.service].text ?? 30_000;
-      return { ok: true, max, text: reportText(t as Task, { ko: ko() }).slice(0, max), key: head.key || head.title.slice(0, 60), url: head.url, now: head.state, states: all, suggest: suggest === head.state.id ? "" : suggest, last: store.sent.filter((s) => s.taskId === taskId).at(-1) ?? null, pending: store.pushes.find((p) => p.taskId === taskId) ?? null };
+      return { ok: true, max, service: ref.service, text: reportText(t as Task, { ko: ko() }).slice(0, max), key: head.key || head.title.slice(0, 60), url: head.url, now: head.state, states: all, suggest: suggest === head.state.id ? "" : suggest, last: store.sent.filter((s) => s.taskId === taskId).at(-1) ?? null, pending: store.pushes.find((p) => p.taskId === taskId) ?? null };
     } catch (err) {
       const f = failure(err);
       const ref = roots().find((x) => x.id === taskId)?.origin?.ext;

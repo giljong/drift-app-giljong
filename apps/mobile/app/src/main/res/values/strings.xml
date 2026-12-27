@@ -299,4 +299,19 @@
     <string name="hours_minutes">%1$d h %2$d min</string>
     <string name="to_latest">To the latest</string>
     <string name="open_whole">Open as a page</string>
+    <string name="update">App update</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_newest">This is the newest version.</string>
+    <string name="update_unasked">Could not check for updates. Try again later.</string>
+    <string name="update_there">Version %1$s is available</string>
+    <string name="update_open">Open the settings to see what is new and to update.</string>
+    <string name="update_notes">What is new</string>
+    <string name="update_load">Download (%1$d MB)</string>
+    <string name="update_page">Release page</string>
+    <string name="update_loading">Downloading %1$d%%</string>
+    <string name="update_ready">Version %1$s is downloaded and checked</string>
+    <string name="update_ready_sub">Android asks before it installs. If it first opens “Install unknown apps”, allow Drift there and come back. Connected computers and settings stay.</string>
+    <string name="update_install">Install</string>
+    <string name="update_failed">The update could not be downloaded or opened. Try again, or use the release page.</string>
+    <string name="update_wrong">The file is not the one the publisher signed. It was deleted.</string>
 </resources>

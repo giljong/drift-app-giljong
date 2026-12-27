@@ -1,7 +1,7 @@
 import { ago, clockTime } from "../../src/renderer/tasks-format.js";
 import { accountOf, errorText, whoOfIssue } from "../../src/renderer/issues-format.js";
 import { t } from "../../src/renderer/i18n.js";
-import { passesByItself, refOf, SERVICE_NAMES, type Issue, type IssueRef } from "../../src/shared/issues";
+import { passesByItself, refOf, SERVICE_CAN, SERVICE_NAMES, type Issue, type IssueRef } from "../../src/shared/issues";
 import type { Task } from "../../src/shared/task-core";
 import type { IssuesService } from "../issues/service";
 import type { TaskView } from "../tasks/service";
@@ -75,7 +75,7 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
     const r = await s.draft(id);
     if ("error" in r) return { problem: errorText(r.error, r.detail) };
     return {
-      problem: "", key: r.key, text: r.text, max: r.max, now: r.now.id, nowName: r.now.name, suggest: r.suggest,
+      problem: "", key: r.key, text: r.text, max: r.max, sub: t(SERVICE_CAN[r.service].talk ? "ext.sheetTalk" : "ext.sheetLead", { service: SERVICE_NAMES[r.service] }), now: r.now.id, nowName: r.now.name, suggest: r.suggest,
       states: r.states.filter((k) => k.id !== r.now.id).map((k) => ({ id: k.id, label: k.name })),
       last: r.last ? t("ext.sheetLast", { time: clockTime(r.last.at) }) : "",
     };

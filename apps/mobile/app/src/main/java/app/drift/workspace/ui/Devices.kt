@@ -55,6 +55,7 @@ import app.drift.workspace.BuildConfig
 import app.drift.workspace.DriftApp
 import app.drift.workspace.PcView
 import app.drift.workspace.R
+import app.drift.workspace.Update
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.isPrivateNet
 import app.drift.workspace.link.Pairing
@@ -184,10 +185,40 @@ fun SettingsScreen(app: DriftApp, pcs: List<PcView>, open: (String) -> Unit) {
             val can = remember(shown) { BiometricManager.from(c).canAuthenticate(LOCK_WITH) == BiometricManager.BIOMETRIC_SUCCESS }
             Toggle(stringResource(R.string.lock), s.lock, stringResource(if (can) R.string.lock_sub else R.string.lock_cannot)) { on -> if (can || !on) app.settings { it.copy(lock = on) } }
         }
-        Hint(stringResource(R.string.version, BuildConfig.VERSION_NAME))
+        Text(stringResource(R.string.update), style = MaterialTheme.typography.titleSmall)
+        UpdatePanel(app)
         TextButton({ open("licenses") }) { Text(stringResource(R.string.licenses)) }
     }
     removing?.let { p -> Confirm(stringResource(R.string.remove_pc), stringResource(R.string.remove_pc_sub, p.pc.name), stringResource(R.string.remove_pc), true, { removing = null }) { app.remove(p.pc.id) } }
+}
+
+@Composable
+private fun UpdatePanel(app: DriftApp) {
+    val c = LocalContext.current
+    val u by app.updates.state.collectAsStateWithLifecycle()
+    var asking by remember { mutableStateOf(false) }
+    Panel {
+        Hint(stringResource(R.string.version, BuildConfig.VERSION_NAME))
+        when (val x = u) {
+            Update.None -> TextButton({
+                asking = true
+                app.updates.check(true) { ok -> asking = false; if (!ok) say(c.getString(R.string.update_unasked)) else if (app.updates.state.value == Update.None) say(c.getString(R.string.update_newest)) }
+            }, enabled = !asking) { Text(stringResource(R.string.update_check)) }
+            is Update.There -> {
+                Text(stringResource(R.string.update_there, x.at.version), style = MaterialTheme.typography.bodyLarge)
+                x.problem?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                if (x.at.notes.isNotBlank()) Fold(stringResource(R.string.update_notes), false, "update-${x.at.version}", small = true) { Text(x.at.notes, style = MaterialTheme.typography.bodySmall) }
+                Button({ app.updates.load() }) { Text(stringResource(R.string.update_load, (x.at.size / 1_000_000).coerceAtLeast(1).toInt())) }
+                TextButton({ openWeb(c, "https://github.com/${BuildConfig.UPDATE_REPO}/releases/tag/${x.at.tag}") }) { Text(stringResource(R.string.update_page)) }
+            }
+            is Update.Loading -> { Text(stringResource(R.string.update_loading, x.percent)); TextButton({ app.updates.cancel() }) { Text(stringResource(R.string.cancel)) } }
+            is Update.Ready -> {
+                Text(stringResource(R.string.update_ready, x.at.version))
+                Hint(stringResource(R.string.update_ready_sub))
+                Button({ runCatching { app.updates.install(c) }.onFailure { say(c.getString(R.string.update_failed)) } }) { Text(stringResource(R.string.update_install)) }
+            }
+        }
+    }
 }
 
 const val LOCK_WITH = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL

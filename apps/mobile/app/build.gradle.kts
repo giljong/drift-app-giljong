@@ -23,8 +23,11 @@ android {
         applicationId = "app.drift.workspace.mobile"
         minSdk = 29
         targetSdk = 36
-        versionCode = 8
-        versionName = "1.0.0-beta.8"
+        versionCode = 9
+        versionName = "1.0.0-beta.9"
+        // Where new versions are, and the public half of the key their checksums are signed with (scripts/beta-sums.mjs).
+        buildConfigField("String", "UPDATE_REPO", "\"giljong/drift-app-giljong\"")
+        buildConfigField("String", "UPDATE_KEY", "\"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEjJv+PlXme6kVQJWiMFZbC2pK8VBR1pbeq+Ft+A79ebtULjVdqs+BMu8SH/9TOWoKB5Er5Z3vibb1//czwF63cg==\"")
     }
     signingConfigs {
         if (signing.isNotEmpty()) create("release") {
