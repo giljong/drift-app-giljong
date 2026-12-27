@@ -8,7 +8,7 @@
 | 데이터 | `%APPDATA%\Drift` | `%APPDATA%\Drift Workspace` |
 | 설치 위치(기본) | `%LOCALAPPDATA%\Programs\@driftdesktop` | `%LOCALAPPDATA%\Programs\drift-workspace` |
 | 실행 파일 | `Drift.exe` | `DriftWorkspace.exe` |
-| 업데이트 | 원본 GitHub 릴리스 | 지정한 사내 주소, 없으면 새 설치 파일 |
+| 업데이트 | 원본 GitHub 릴리스 | [Fork의 GitHub Release](https://github.com/giljong/drift-app-giljong/releases), 또는 지정한 사내 주소 |
 
 macOS의 데이터 위치는 `~/Library/Application Support/Drift Workspace`입니다.
 
@@ -42,8 +42,18 @@ AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor C
 
 ## 업데이트
 
+beta.9부터 앱이 [Fork의 GitHub Release](https://github.com/giljong/drift-app-giljong/releases)에서 새 버전을 찾는다. **beta.8까지는 이 기능이 없으므로 beta.9는 직접 내려받아 설치한다.**
+
+- **데스크톱:** 새 버전이 있으면 창 위에 알림이 나온다. 바뀐 점을 보고 `내려받기`, `다시 시작해 설치`를 누른다. 실행 중인 업무가 있으면 먼저 묻는다.
+- **Android:** `설정 → 앱 업데이트`. 내려받아 확인한 뒤 Android의 설치 화면을 연다. 처음에는 이 앱의 설치 허용을 묻는다. 연결한 PC와 설정은 남는다.
+- **확인하는 것:** 두 앱 모두 `SHA256SUMS`의 서명과 파일의 해시를 앱에 든 공개 키로 확인하고, 맞지 않으면 설치하지 않는다. Android는 앱 이름, 서명 인증서, versionCode도 본다.
+- 공개 저장소라 GitHub 로그인이나 토큰이 필요 없다.
+
+다른 방법:
+
+
 - **설치 파일로:** 새 버전의 설치 파일을 실행하면 데이터와 설정을 유지한 채 바뀝니다.
-- **사내 주소로:** 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`(macOS는 `latest-mac.yml`)을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
+- **사내 주소로:** (GitHub Release 대신) 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`(macOS는 `latest-mac.yml`)을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
 
 `https` 웹 서버의 한 폴더에 `latest.yml`, 설치 파일(`.exe`), `.exe.blockmap`을 함께 올립니다. macOS는 `latest-mac.yml`과 `.zip`입니다. `yml` 파일은 마지막에 올리세요. 서명되지 않은 앱을 막는 PC에서는 업데이트의 설치 단계도 막혀 앱만 종료됩니다. 다시 실행하면 이전 버전을 그대로 쓸 수 있습니다.
 
@@ -56,9 +66,9 @@ Windows는 앱 목록에서, macOS는 앱을 휴지통으로 옮겨 제거합니
 | 기능 | 언제 | 끄는 방법 |
 | --- | --- | --- |
 | AI 서비스 | 해당 AI로 업무나 카드를 실행할 때 | `설정 → AI 팀`에서 쓰지 않도록 설정. 사내 서버의 모델은 사용자 정의 연결로 등록 |
-| 업데이트 확인 | 시작할 때와 4시간마다 | `설정 → 도움말·피드백`. 조직 전체는 빌드할 때 `DRIFT_EXTERNAL_OFF=updates` |
+| 업데이트 확인 (GitHub) | 시작할 때와 4시간마다. 휴대폰은 앱을 열 때 | `설정 → 도움말·피드백`. 조직 전체는 빌드할 때 `DRIFT_EXTERNAL_OFF=updates` |
 | 포토몬 그림·이름 | 게임을 열 때 | 위와 같음(`creatures`) |
-| 외부 업무(Jira, Asana, GitHub, GitLab) | 서비스를 연결했을 때만. 목록을 볼 때와, 진행 중인 연결된 업무를 5분마다 | 연결하지 않거나 `설정 → 외부 업무`에서 연결 해제. 자세한 것은 [INTEGRATIONS.md](INTEGRATIONS.md) |
+| 외부 업무(Jira, Asana, Slack, Linear, Notion, GitHub, GitLab) | 서비스를 연결했을 때만. 목록을 볼 때와, 진행 중인 연결된 업무를 5분마다 | 연결하지 않거나 `설정 → 외부 업무`에서 연결 해제. 자세한 것은 [INTEGRATIONS.md](INTEGRATIONS.md) |
 | 팀 서버 | 팀 서버를 연결했을 때만 | 연결하지 않으면 요청 없음. 주소는 조직의 서버 |
 | SSO | 팀 서버에 OIDC를 설정했을 때만 | 서버의 OIDC 설정을 비움 |
 | 웹 카드 | 사용자가 주소를 열 때 | 열지 않음 |
@@ -85,6 +95,9 @@ npm run dist:beta:mac     # macOS에서 실행
 ```
 
 - 배포할 때마다 `apps/desktop/electron-builder.beta.cjs`의 `BETA` 번호를 올립니다. 버전은 `<원본 버전>-beta.<번호>`입니다.
+- **게시:** `main`의 커밋에서 빌드한 파일을 한 폴더에 모으고 `node scripts/beta-sums.mjs <폴더>`로 `SHA256SUMS`와 `SHA256SUMS.sig`를 만든다. 태그는 `workspace-<버전>`, 종류는 Pre-release다. `v*` 태그는 원본의 Windows 릴리스 작업을 실행하므로 쓰지 않는다. 데스크톱 업데이트에는 `latest-mac.yml`, `.zip`, 두 `SHA256SUMS` 파일이, 휴대폰에는 `.apk`와 두 `SHA256SUMS` 파일이 있어야 한다.
+- **업데이트 서명 키:** `~/Dev/drift-releases/keys/update-signing.pem`. 저장소에 없다. **잃어버리면 이미 설치된 앱이 새 버전을 받지 못하므로** Android 서명 키처럼 따로 백업한다. 공개 키는 `electron-builder.beta.cjs`와 `apps/mobile/app/build.gradle.kts`에 있다.
+- 한 버전의 파일을 바꿔 올리지 않는다. 고치면 번호를 올려 새로 게시한다.
 - Windows에 Visual Studio C++ 도구가 없으면 `npm install`이 실패합니다. 대신 `npm ci --ignore-scripts`와 `npx install-electron`을 실행하세요. `node-pty`는 패키지에 들어 있는 미리 빌드된 파일을 씁니다.
 - macOS에서는 `.dmg`와 `.zip`이 나옵니다. 공증이 없어 처음 열 때 `시스템 설정 → 개인정보 보호 및 보안`에서 허용해야 합니다.
 - 빌드한 뒤 `git checkout -- apps/desktop/dist-electron`으로 커밋된 빌드 산출물을 되돌립니다.

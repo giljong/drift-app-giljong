@@ -763,3 +763,21 @@ Galaxy S21(SM-G991N, Android 14, 천지인 키보드)과 beta.6 데스크톱으�
 - 개발 Mac에 설치된 앱(beta.6)은 바꾸지 않았다. dmg를 여는 절차는 확인하지 않았다.
 
 **확인하지 못한 것:** 실제 Jira, Asana, GitLab 계정, 자체 서버(Jira Data Center, GitHub Enterprise Server, GitLab), 여러 사람이 각자의 PC에서 함께 쓰는 협업, Windows.
+
+## 공식 MCP 연동, GitHub 업데이트, 원본 선별 반영과 beta.9 (2026-12-28)
+
+지원 범위와 규칙은 [INTEGRATIONS.md](INTEGRATIONS.md), 원본 커밋별 판단은 [UPSTREAM.md](UPSTREAM.md)에 있다.
+
+**결정**
+
+- Drift가 직접 MCP 클라이언트가 된다. AI에게 서비스의 MCP를 그대로 이어 주지 않고, 읽기 도구 두 개만 Drift를 거쳐 준다. 쓰기는 기존의 반영 확인을 거친다.
+- Asana의 REST 코드는 없앴다. 프로젝트 연결과 업무는 남고 로그인만 다시 한다. Jira, GitHub, GitLab은 REST를 유지한다.
+- 업데이트 파일은 GitHub를 믿는 대신 따로 둔 키의 서명으로 확인한다.
+
+**확인한 것**
+
+- 가짜 MCP 서버로: 로그인, 토큰 갱신과 만료, 도구 목록, 네 서비스의 목록·상세·반영, 쓰기를 끈 연결의 거절, Asana 이전, 계정이 없는 업무의 거절.
+- 실제 앱 창에서: Asana와 Slack의 연결 화면, `AI 팀`의 모델 목록, Codex 카드의 모델 전환.
+- PostgreSQL을 띄운 서버 테스트 27개.
+
+**확인하지 못한 것:** 실제 Asana, Slack, Linear, Notion 계정. Slack은 도구가 글로 답해 형식이 예상과 다를 수 있다.

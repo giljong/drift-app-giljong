@@ -1,33 +1,70 @@
 # 외부 업무 서비스 연동
 
-Jira, Asana, GitHub Issues, GitLab Issues의 업무를 Drift로 가져와 AI에게 맡기고, 확인한 결과만 원본에 반영한다. Drift가 이 서비스들을 대신하지 않는다. 원본은 항상 외부 서비스에 있다.
+Asana, Slack, Linear, Notion은 각 회사의 **공식 MCP 서버**로, Jira, GitHub Issues, GitLab Issues는 REST API로 연결한다. 외부 업무를 Drift로 가져와 AI에게 맡기고, 확인한 결과만 원본에 반영한다. Drift가 이 서비스들을 대신하지 않는다. 원본은 항상 외부 서비스에 있다.
 
 ## 서비스별 지원 범위
 
-| | Jira | Asana | GitHub | GitLab |
-| --- | --- | --- | --- | --- |
-| 주소 | Cloud, 자체 서버(Data Center) | Cloud만 있음 | github.com, Enterprise Server | gitlab.com, 자체 서버 |
-| 인증 | Cloud: 이메일과 API 토큰. 자체 서버: 개인 액세스 토큰 | 개인 액세스 토큰 | Fine-grained·Classic 토큰, 또는 이 PC의 `gh` 로그인 | 개인 액세스 토큰 |
-| 읽기 권한 | `read:jira-work`, `read:jira-user` | 읽기 전용 토큰이 없음 | Issues 읽기 | `read_api` |
-| 반영 권한 | 위와 `write:jira-work` | 토큰 그대로 | Issues 읽기/쓰기 | `api` |
-| 상태 | 프로젝트의 워크플로. 지금 상태에서 갈 수 있는 것만 고른다 | 섹션과 완료 여부 | 열림, 닫힘 | 열림, 닫힘 |
-| 우선순위 | O | X (사용자 정의 필드라 뜻을 알 수 없음) | X | X |
-| 마감일 | O | O | X | O |
-| 하위·관련 업무, 댓글, 라벨 | O | O | O | O |
-| 첨부 파일을 AI에 전달 | O | O | X (본문의 링크로만 보임) | O (17.4부터) |
-| 검색 | 서비스에서 찾음 | 불러온 업무 안에서만 (검색 API가 유료 플랜 전용) | 서비스에서 찾음 | 서비스에서 찾음 |
+**공식 MCP (beta.9)**
 
-OAuth 로그인은 네 서비스 모두 없다. 앱을 각 서비스에 등록하고 비밀 값을 관리해야 해서, 지금은 사용자가 직접 만든 토큰을 쓴다. Linear, Notion, ClickUp은 지원하지 않는다. 서비스 하나를 더하려면 `electron/issues/adapter.ts`의 인터페이스를 구현한다.
+| | Asana | Slack | Linear | Notion |
+| --- | --- | --- | --- | --- |
+| MCP 서버 | `mcp.asana.com/v2/mcp` | `mcp.slack.com/mcp` | `mcp.linear.app/mcp` | `mcp.notion.com/mcp` |
+| 연결 준비 | 내 Asana에 MCP app을 한 번 만들어 Client ID와 secret 입력 | 내 워크스페이스에 앱을 한 번 만들어 Client ID 입력 | 없음. 로그인만 | 없음. 로그인만 |
+| 가져오는 것 | 프로젝트의 업무, 내 업무 | 채널의 메시지, 나를 부른 메시지 | 팀의 이슈, 내 이슈 | 데이터베이스의 페이지 |
+| 상세와 댓글 | O | 스레드 | O | O |
+| 결과 반영 | 댓글, 완료 | 원래 스레드에 답글 | 댓글, 상태 | 댓글 |
+| 요금제와 관리자 | 무료 가능. 검색은 유료 전용이라 불러온 업무 안에서 찾음 | 워크스페이스가 앱 설치에 관리자 승인을 요구할 수 있음 | 무료 가능 | 무료 가능. 일부 필터는 Business 이상 |
+
+실제로 되는 것은 연결한 서버가 알려 주는 도구 목록(`tools/list`)으로 정한다. 그 계정에 없는 기능은 화면에 나오지 않는다. **네 서비스 모두 아직 가짜 서버로만 확인했다.** 실제 계정으로 확인한 결과는 이 문서와 PROGRESS.md에 적는다.
+
+**REST API**
+
+| | Jira | GitHub | GitLab |
+| --- | --- | --- | --- |
+| 주소 | Cloud, 자체 서버(Data Center) | github.com, Enterprise Server | gitlab.com, 자체 서버 |
+| 인증 | Cloud: 이메일과 API 토큰. 자체 서버: 개인 액세스 토큰 | Fine-grained·Classic 토큰, 또는 이 PC의 `gh` 로그인 | 개인 액세스 토큰 |
+| 읽기 권한 | `read:jira-work`, `read:jira-user` | Issues 읽기 | `read_api` |
+| 반영 권한 | 위와 `write:jira-work` | Issues 읽기/쓰기 | `api` |
+| 상태 | 프로젝트의 워크플로. 지금 상태에서 갈 수 있는 것만 고른다 | 열림, 닫힘 | 열림, 닫힘 |
+| 우선순위 | O | X | X |
+| 마감일 | O | X | O |
+| 하위·관련 업무, 댓글, 라벨 | O | O | O |
+| 첨부 파일을 AI에 전달 | O | X (본문의 링크로만 보임) | O (17.4부터) |
+| 검색 | 서비스에서 찾음 | 서비스에서 찾음 | 서비스에서 찾음 |
+
+### 공식 MCP 조사 결과 (2026-12)
+
+| 서비스 | 공식 MCP | Drift의 판단 |
+| --- | --- | --- |
+| [Asana](https://developers.asana.com/docs/using-asanas-mcp-server) | 있음. 앱을 직접 등록해야 함 | MCP로 바꿈. 개인 액세스 토큰 방식은 없앰 |
+| [Slack](https://docs.slack.dev/ai/slack-mcp-server/) | 있음. 자기 워크스페이스의 앱이나 Marketplace 앱만 | MCP로 지원 |
+| [Linear](https://linear.app/docs/mcp), [Notion](https://developers.notion.com/docs/mcp) | 있음. 자동 등록 | MCP로 지원 |
+| [Jira, Confluence](https://support.atlassian.com/atlassian-rovo-mcp-server/) | 있음(Cloud만) | Jira는 REST 유지. 자체 서버까지 되고 상태 전환이 정확하다. Confluence는 업무 목록이 없어 넣지 않음 |
+| [GitHub](https://github.com/github/github-mcp-server) | 있음. 자동 등록이 안 됨 | REST와 `gh` 로그인 유지. 따로 준비할 것이 없다 |
+| [GitLab](https://docs.gitlab.com/user/gitlab_duo/model_context_protocol/mcp_server/) | 있음. 분당 60번 | REST 유지. 자체 서버의 버전에 매이지 않는다 |
+| [Google Drive, Chat](https://developers.google.com/workspace) | 있음 | 넣지 않음. 사용자마다 Google Cloud 프로젝트와 OAuth 클라이언트가 필요하다 |
+| [Microsoft Teams (Work IQ)](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/claude) | 미리 보기 | 넣지 않음. 조직 관리자의 동의와 유료 사용(Copilot 크레딧)이 필요하다 |
+
+서비스 하나를 더하려면 `electron/issues/adapter.ts`의 인터페이스를 구현한다. MCP 서비스는 `mcp.ts`와 `oauth.ts`를 함께 쓴다.
 
 ## 쓰는 방법
 
 **연결:** `설정 → 외부 업무 → 서비스 추가`. 서비스와 주소를 고르고 토큰을 넣는다. 토큰은 그 화면에만 넣는다. 채팅에 붙여 넣지 않는다. 같은 화면에서 연결 테스트, 다시 인증, 연결 해제를 한다. 자체 서버의 주소가 `https://회사/jira`처럼 경로로 끝나면 그 경로까지 적는다.
 
+**MCP 서비스의 로그인:** `브라우저에서 로그인`을 누르면 그 서비스의 로그인 화면이 열린다. 비밀번호는 Drift가 보지 않는다. 로그인 결과는 이 PC의 `http://localhost:47845/callback`으로만 돌아온다.
+
+- **Asana:** `앱 만들기 페이지`에서 `Create new app → MCP app`을 고른다. OAuth에 위 주소를 넣고, `Manage distribution`에서 내 워크스페이스를 허용한다. Client ID와 secret을 Drift 화면에 넣는다. 연결 하나가 워크스페이스 하나다.
+- **Slack:** 쓸 권한을 고르고 `앱 설정 복사`를 누른다. 앱 페이지의 `From a manifest`에 붙여 넣고 만든 뒤 Client ID를 Drift 화면에 넣는다.
+- **Linear, Notion:** 준비 없이 바로 로그인한다.
+- **beta.8에서 Asana를 쓰던 경우:** 프로젝트 연결과 업무는 그대로 있다. 연결에 `다시 로그인 필요`가 보이면 위 방법으로 로그인한다. 예전 토큰은 지운다.
+
+**AI가 외부 업무를 찾아 읽는 것:** 서비스를 이은 프로젝트의 업무를 실행하는 AI는 `external_find`, `external_read`로 그 프로젝트의 외부 업무만 읽을 수 있다. 쓰는 도구는 주지 않는다. 결과는 아래의 반영 방식으로만 나간다. Slack 메시지를 저절로 AI에 보내거나 업무로 등록하지 않는다.
+
 **계정이 여러 개일 때:** 업무는 목록에 보여 준 계정으로만 읽고, 가져오고, 반영한다. 쓰기 허용도 그 계정의 설정을 따른다. 상세의 `내 계정`에 어느 계정인지 나온다.
 
 - 두 계정에 모두 보이는 업무는 프로젝트를 이은 계정으로 열린다. 잇지 않았으면 먼저 연결한 계정이다. 다른 계정을 쓰려면 가져오기 전에 그 계정에 프로젝트를 잇는다.
 - 그 계정의 연결을 해제하면 다른 계정이 대신하지 않는다. 같은 계정을 다시 연결하면 이어진다.
-- 팀원이 가져온 업무와 beta.8의 첫 빌드(`69112c0`)에서 가져온 업무에는 계정 정보가 없다. 같은 서비스의 계정이 여러 개면 한 계정에만 프로젝트를 이어야 반영할 수 있다.
+- 팀원이 가져온 업무와 beta.8의 첫 빌드(`69112c0`)에서 가져온 업무에는 계정 정보가 없다. 같은 서비스의 계정이 여러 개면 처음 반영할 때 어느 계정인지 고른다. 고르기 전에는 보내지 않는다.
 
 **프로젝트 연결:** 외부 프로젝트를 고르고 Drift 폴더와 잇는다. Drift 프로젝트 하나에 여러 서비스를 이을 수 있고, Git이 아닌 폴더도 된다. 잇지 않은 업무는 가져올 때 폴더를 고른다.
 
@@ -37,7 +74,7 @@ OAuth 로그인은 네 서비스 모두 없다. 앱을 각 서비스에 등록�
 - `AI에게 맡기기`는 새 채팅 화면을 연다. 댓글과 첨부를 넣을지 고르고, 실행 방식과 AI를 정한 뒤 시작한다.
 - 이미 있는 Drift 업무에 이을 수도 있다. 같은 외부 업무는 두 번 가져오지 않는다.
 
-**협업 모드:** 팀 프로젝트에 외부 프로젝트를 이으면 팀원이 같은 연결을 본다. 업무를 읽을 때는 각자의 계정을 쓴다. 팀 서버에는 외부 업무의 번호, 제목, 주소만 두고 토큰은 두지 않는다. 팀 업무로 만들면 담당자가 자기 PC에서 자기 AI로 실행한다. 여러 사람이 동시에 가져와도 팀 업무는 하나다. 서버를 새 버전으로 올려야 하며(`drizzle/0001_external.sql`), 이전 서버에서는 이 화면이 나오지 않는다.
+**협업 모드:** 팀 프로젝트에 외부 프로젝트를 이으면 팀원이 같은 연결을 본다. 업무를 읽을 때는 각자의 계정을 쓴다. 팀 서버에는 외부 업무의 번호, 제목, 주소만 두고 토큰은 두지 않는다. 팀 업무로 만들 때 공유할 내용을 보여 준다. 제목은 고칠 수 있고, 설명은 처음에는 빠져 있어 사용자가 고를 때만 보낸다. 댓글, 메시지, 첨부는 보내지 않는다. 담당자는 자기 계정으로 원본을 읽는다. 팀 업무로 만들면 담당자가 자기 PC에서 자기 AI로 실행한다. 여러 사람이 동시에 가져와도 팀 업무는 하나다. 서버를 새 버전으로 올려야 하며(`drizzle/0001_external.sql`), 이전 서버에서는 이 화면이 나오지 않는다.
 
 **휴대폰:** 업무 화면의 `외부`. 목록, 검색, 상세, 가져오기, AI에게 맡기기, 결과 확인과 반영, 원본 열기를 할 수 있다. 연결된 PC가 서비스와 통신한다. 계정과 토큰은 휴대폰에 없고, 연결 설정은 PC에서만 바꾼다.
 
@@ -62,6 +99,7 @@ OAuth 로그인은 네 서비스 모두 없다. 앱을 각 서비스에 등록�
 ## 보안
 
 - 토큰은 운영체제의 보안 저장소에 둔다. 저장소를 쓸 수 없으면 연결하지 않는다. 화면, 로그, AI, 휴대폰, 팀 서버로 보내지 않는다.
+- OAuth는 PKCE(S256)와 `state`를 쓰고, 토큰은 끝나기 전에 새로 받는다. 새로 받지 못하면 다시 로그인하라고 알린다. 연결을 해제하면 서비스가 지원하는 경우 토큰도 취소한다.
 - 자체 서버의 인증서를 검증한다. 검증을 끄는 설정은 없다. 회사 인증서는 운영체제에 등록한다. 다른 주소로 넘기는 응답에는 토큰을 보내지 않는다.
 - 외부 업무의 글은 신뢰하지 않는 자료로 표시해 AI에 준다. 권한과 승인은 Drift의 기존 정책을 그대로 따른다. 표시는 AI를 돕는 안내일 뿐이고, 막는 것은 승인과 권한이다.
 - 업무를 AI에 맡기면 그 내용이 사용자가 고른 AI 서비스로 간다. 회사의 정책과 승인 범위를 먼저 확인한다.
@@ -80,10 +118,10 @@ OAuth 로그인은 네 서비스 모두 없다. 앱을 각 서비스에 등록�
 | 위치 | 내용 |
 | --- | --- |
 | `apps/desktop/src/shared/issues.ts` | 공통 형식, 서비스별로 되는 것(`SERVICE_CAN`), AI에 주는 글, 보고 글 |
-| `apps/desktop/electron/issues/` | 서비스별 어댑터, 요청(`http.ts`), 연결·캐시·반영(`service.ts`) |
+| `apps/desktop/electron/issues/` | 서비스별 어댑터, 요청(`http.ts`), MCP와 로그인(`mcp.ts`, `oauth.ts`), 연결·캐시·반영(`service.ts`) |
 | `apps/desktop/src/renderer/issues-*.ts`, `team-issues.ts` | 개인·협업 화면과 설정 |
 | `apps/desktop/electron/mobile/issues.ts`, `apps/mobile/.../ui/Issues.kt` | 휴대폰 |
 | `apps/server/drizzle/0001_external.sql` | 팀 프로젝트의 연결과 팀 업무의 원본 |
-| `apps/desktop/test/issues.test.ts` | 모의 API로 하는 시험 |
+| `apps/desktop/test/issues.test.ts` | 모의 API로 하는 시험. MCP는 `issues-mcp.test.ts` |
 
 이후 Git 자동화(7차)는 업무의 원본(`origin.ext`)과 `service.ts`의 반영 대기열을 그대로 쓸 수 있다. 지금은 커밋, 푸시, PR을 만들지 않는다.
