@@ -85,6 +85,13 @@ class LinkTest {
         assertTrue(l.pc.addresses.contains("100.64.0.2:47830"))
     }
 
+    @Test fun answersPings() = runBlocking {
+        val l = link()
+        l.wait(Conn.Online)
+        withTimeout(5000) { while (seen.none { it.first == "/here" }) kotlinx.coroutines.delay(20) }
+        assertEquals("a computer that does not know the answer is no reason to go offline", Conn.Online, l.state.value.conn)
+    }
+
     @Test fun tellsEachAlertOnce() = runBlocking {
         val alerts = Collections.synchronizedList(mutableListOf<Alert>())
         events = { sse(HELLO, STATE, alert(3), alert(4), alert(4)) }

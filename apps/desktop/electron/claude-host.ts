@@ -8,6 +8,8 @@ import {
 } from "./claude-hooks";
 import {
   AGENT_HOOK_RELAY_SOURCE,
+  CODEX_APPROVAL_SOURCE,
+  codexApprovalHook,
   agentHookCommand,
   buildAgentCommand,
   detectAgentCli,
@@ -23,6 +25,7 @@ import {
   type AgentKind,
 } from "./agent-cli";
 import { ownCliPath } from "./cli-paths";
+import { mayAskDrift } from "./codex-hooks";
 import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
 import { createServer, type Server, type IncomingMessage, type ServerResponse } from "node:http";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
@@ -313,7 +316,7 @@ type ClaudeHostDeps = {
   /** MCP flow_*: list/run the user's Flows (electron/flow-mcp.ts) */
   flowTool?: (fromCardId: string, tool: string, args: unknown) => Promise<{ result: string } | { error: string }>;
   /** One MCP message from a personal-workspace task session (electron/tasks). */
-  /** Claude's PermissionRequest hook: resolves with the hook's reply, or null to leave it to the terminal. */
+  /** The PermissionRequest hook of Claude and Codex: resolves with the hook's reply, or null to leave it to the terminal. */
   askPermission?: (cardId: string, raw: unknown) => Promise<object | null>;
   /** A task's session that was replaced or ended. */
   runIsOver?: (run: string) => boolean;
@@ -698,8 +701,9 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
   /** Cards running Codex / Gemini instead of Claude. */
   const agentByCard = new Map<string, AgentKind>();
 
-  function agentRelayPath(): string {
-    const dest = path.join(deps.userDataDir(), "drift-agent-hook.cjs");
+  const agentRelayPath = (): string => relayFile("drift-agent-hook.cjs", AGENT_HOOK_RELAY_SOURCE);
+  function relayFile(name: string, source: string): string {
+    const dest = path.join(deps.userDataDir(), name);
     mkdirSync(path.dirname(dest), { recursive: true });
     let current = "";
     try {
@@ -707,7 +711,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     } catch {
       /* first run */
     }
-    if (current !== AGENT_HOOK_RELAY_SOURCE) writeFileSync(dest, AGENT_HOOK_RELAY_SOURCE, "utf8");
+    if (current !== source) writeFileSync(dest, source, "utf8");
     return process.platform === "win32" ? writeRelayWrapper(dest) : dest;
   }
 
@@ -953,7 +957,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         editedFile: agent ? undefined : extractEditedFile(event, raw),
         ...(agent ? { agent, agentSessionId: resumableSessionId(status, raw) } : {}),
       });
-      if (event === "PermissionRequest" && !agent && deps.askPermission) {
+      if (event === "PermissionRequest" && (!agent || agent === "codex") && deps.askPermission) {
         const reply = await deps.askPermission(cardId, raw);
         if (!res.destroyed) sendJson(res, 200, reply ?? {});
         return;
@@ -1317,8 +1321,12 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     // prompt never got one). Gemini resolves the id itself.
     const resumeId =
       saved && (input.agent !== "codex" || hasCodexSession(saved, undefined, task?.env.CODEX_HOME)) ? saved : undefined;
+    // The user trusts this hook once, in the review screen of a Codex card. A task takes it only then.
+    let approvalHook = input.agent === "codex" ? codexApprovalHook(agentHookCommand(process.execPath, relayFile("drift-codex-approval.cjs", CODEX_APPROVAL_SOURCE))) : "";
+    if (approvalHook && task && (!task.approvals || !(await mayAskDrift(cli.path, approvalHook, cwd, { ...localShellEnv(), ...task.env })))) approvalHook = "";
     const command = buildAgentCommand({
       agent: input.agent,
+      approvalHook,
       cliPath: cli.path,
       // Codex reports a task's state itself (OSC 7501, see tasks/launch.ts), so
       // unattended tasks don't stop at its "review these hooks" screen.

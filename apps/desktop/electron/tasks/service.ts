@@ -34,6 +34,7 @@ import {
   commandKnown,
 } from "../../src/shared/task-core";
 import { TypedLine } from "../../src/shared/typed-line";
+import { claudeState, missedByHooks } from "./claude-state";
 import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree, removeWorktree } from "../claude-projects";
@@ -382,6 +383,8 @@ export function createTaskService(deps: Deps) {
   }, 300);
   /** What the user has begun to write in the terminals of sessions. */
   const lines = new Map<string, TypedLine>();
+  /** Claude's line may hold words that it was sent and has not answered. */
+  const left = new Set<string>();
   /** An ACP session knows its own line; of the other programs only the keys are known. */
   const halfTyped = (cardId: string): boolean =>
     speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? hasDraft(cardId) : lines.get(cardId)?.open === true;
@@ -417,7 +420,11 @@ export function createTaskService(deps: Deps) {
         }
       }),
     send: (cardId, text, ids) => {
+      // Claude puts back into its line what it was not going to answer: Ctrl+C empties it, or the next words would follow that.
+      if (left.delete(cardId)) void deps.writeToCard(cardId, "\x03");
       if (!deps.writeToCard(cardId, pasteOf(text))) return false;
+      const to = engine.taskByCard(cardId);
+      if (to) activity.renew(to.id);
       nameTyped(cardId, ids);
       const before = entering.get(cardId);
       clearTimeout(before?.timer);
@@ -436,6 +443,7 @@ export function createTaskService(deps: Deps) {
       const wiped = acp ? isTyping(cardId) : entering.has(cardId) && !entering.get(cardId)!.sent;
       forget(cardId);
       void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
+      if (!wiped && engine.taskByCard(cardId)?.agent === "claude") left.add(cardId);
       if (acp || wiped) lines.delete(cardId);
       if (wiped) return "wiped";
     },
@@ -907,10 +915,50 @@ export function createTaskService(deps: Deps) {
           : status === "waiting"
             ? { type: "attention", text: "prompt" }
             : { type: "idle" };
-    if (s.type === "working" && s.prompt) begun(cardId, true);
-    if (s.type === "attention") asking(cardId);
+    if (s.type === "working" && s.prompt) {
+      left.delete(cardId);
+      begun(cardId, true);
+    }
+    if (s.type === "attention") {
+      asking(cardId);
+      // Every permission comes with a request of its own: without one it asks something else.
+      if (task.agent === "claude") s.text = ownAsks.get(cardId) ?? (engine.isAsked(cardId) ? "prompt" : "dialog");
+    }
+    if (s.type !== "attention") ownAsks.delete(cardId);
     engine.signal(cardId, s);
   }
+
+  /** What Claude asks where only its terminal can show it. */
+  const ownAsks = new Map<string, "question" | "prompt">();
+  const quiet = new Map<string, { at: number; n: number }>();
+  let looking = false;
+  /** Ends and questions that no hook tells of (claude-state.ts). */
+  async function lookAtClaude(): Promise<void> {
+    if (looking) return;
+    looking = true;
+    try {
+      for (const t of engine.list()) {
+        const s = t.sessions.at(-1);
+        if (t.agent !== "claude" || !s || (t.session !== "working" && t.session !== "attention")) continue;
+        const state = await claudeState(s).catch(() => null);
+        const last = quiet.get(s.cardId);
+        const n = state?.status !== "idle" ? 0 : last?.at === state.at ? last.n + 1 : 1;
+        quiet.set(s.cardId, { at: state?.at ?? 0, n });
+        const missed = missedByHooks({ session: t.session, why: t.statusReason?.replace(/^attention:/, ""), state, asked: engine.isAsked(s.cardId) }, n);
+        if (!missed || t.sessions.at(-1) !== s) continue;
+        if (missed === "unanswered") {
+          left.add(s.cardId);
+          ownAsks.delete(s.cardId);
+          deps.cardState(s.cardId, "claude", "idle");
+        } else deps.cardState(s.cardId, "claude", missed === "working" ? "working" : "attention");
+        engine.signal(s.cardId, missed === "dialog" ? { type: "attention", text: ownAsks.get(s.cardId) ?? "dialog" } : missed === "working" ? { type: "working", during: true } : { type: "unanswered" });
+      }
+    } finally {
+      looking = false;
+    }
+  }
+  const claudeTimer = setInterval(() => void lookAtClaude(), 2500);
+  claudeTimer.unref?.();
 
   /**
    * A turn has begun: with what was pasted, also when the user changed it, if they entered it. A hook
@@ -927,7 +975,7 @@ export function createTaskService(deps: Deps) {
   }
 
   /**
-   * Claude's official way to let someone else answer its permission prompt. The
+   * The official way of Claude and Codex to let someone else answer a permission prompt. The
    * reply grants this one call only: no rule is stored and no mode is changed.
    */
   async function askPermission(cardId: string, raw: unknown): Promise<object | null> {
@@ -938,12 +986,19 @@ export function createTaskService(deps: Deps) {
     const mark = toolCall(raw, task.cwd);
     let question: Approval["question"];
     let asked = "";
-    if (mark.tool === "ExitPlanMode") return null;
+    const codex = task.agent === "codex";
+    if (mark.tool === "ExitPlanMode") {
+      ownAsks.set(cardId, "prompt");
+      return null;
+    }
     if (mark.tool === "AskUserQuestion") {
       const list = Array.isArray(input.questions) ? (input.questions as Array<Record<string, unknown>>) : [];
       const q = list[0];
       // Several questions at once, or several answers to one: only the terminal can show that.
-      if (list.length !== 1 || !q || q.multiSelect === true || typeof q.question !== "string") return null;
+      if (list.length !== 1 || !q || q.multiSelect === true || typeof q.question !== "string") {
+        ownAsks.set(cardId, "question");
+        return null;
+      }
       asked = q.question;
       const options = (Array.isArray(q.options) ? q.options : []) as Array<Record<string, unknown>>;
       question = { text: asked, options: options.map((x) => ({ label: String(x.label ?? ""), ...(x.description ? { detail: String(x.description) } : {}) })).filter((x) => x.label) };
@@ -952,13 +1007,14 @@ export function createTaskService(deps: Deps) {
     const answer = await engine.askApproval(cardId, {
       tool: mark.tool,
       detail: mark.detail,
-      risks: approvalRisks(mark.tool, mark.target),
+      risks: [...approvalRisks(mark.tool, mark.target), ...(codex && input.sandbox_permissions === "require_escalated" ? ["sandbox" as const] : [])],
       ...(typeof input.description === "string" ? { note: input.description.slice(0, 300) } : {}),
       ...(question ? { question } : {}),
-    }, call);
+      // What Codex asks for reaches past its sandbox: each time anew, never "for the rest of the task".
+    }, codex ? undefined : call);
     if (!answer) return null;
     const reply = (decision: object) => ({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } });
-    if (answer.stop) return reply({ behavior: "deny", message: "The user stopped this task.", interrupt: true });
+    if (answer.stop) return reply({ behavior: "deny", message: "The user stopped this task.", ...(codex ? {} : { interrupt: true }) });
     if (question) {
       const text = answer.pick === undefined ? (answer.message ?? "") : (question.options[answer.pick]?.label ?? "");
       return reply({ behavior: "allow", updatedInput: { ...input, answers: { [asked]: text } } });
@@ -986,7 +1042,8 @@ export function createTaskService(deps: Deps) {
       if (t?.session === "attention" || (pasted.asked && t?.agent !== "codex")) pasted.maybe = true;
       else pasted.sent = true;
     }
-    if (byHand && /[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
+    // While Codex waits for Drift, its terminal shows no prompt that a key could answer.
+    if (byHand && t?.agent !== "codex" && /[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
   };
 
   /** One MCP message of a task session. Null = nothing to answer. */
@@ -1498,6 +1555,7 @@ export function createTaskService(deps: Deps) {
     sessionOf: (cardId: string) => engine.taskByCard(cardId)?.session,
     agentOf: (cardId: string) => engine.taskByCard(cardId)?.agent,
     dispose(): void {
+      clearInterval(claudeTimer);
       for (const id of [...entering.keys()]) forget(id);
       activity.dispose();
       runner.dispose();

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
-import type { Decision } from "../../src/shared/decisions";
+import { askOf, isPermission, type Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
 import { AUTO_PROFILE, homeOf, projectOf, isFinished, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
@@ -53,6 +53,8 @@ export function ownAddresses(list = networkInterfaces()): string[] {
 }
 
 const DECISION_ALERT: Record<Decision["kind"], AlertKind> = { question: "question", approval: "approval", qa: "qa", result: "needsUser", account: "limit", stuck: "needsUser", origin: "origin" };
+/** A permission, a question, or a session that needs a look: told apart, as the user can choose which to hear of. */
+const alertOf = (d: Decision): AlertKind => (d.kind !== "approval" || d.tool || isPermission(askOf(d.reason)) ? DECISION_ALERT[d.kind] : d.reason === "question" ? "question" : "needsUser");
 const str = (v: unknown, max = 20_000): string => (typeof v === "string" ? v.slice(0, max) : "");
 
 /** Every file a task shows. A phone gets these and no others, whatever path it names. */
@@ -283,7 +285,7 @@ export function createMobileService(deps: MobileDeps) {
         setLocale(deps.locale());
         for (const d of s.decisions) {
           const root = s.tasks.find((x) => x.id === d.rootId);
-          if (!before.has(d.id) && root) alert({ ...root, id: d.taskId, title: d.taskTitle }, DECISION_ALERT[d.kind], decisionTitle(d), d.taskId !== d.rootId);
+          if (!before.has(d.id) && root) alert({ ...root, id: d.taskId, title: d.taskTitle }, alertOf(d), decisionTitle(d), d.taskId !== d.rootId);
         }
       }
       link.push();

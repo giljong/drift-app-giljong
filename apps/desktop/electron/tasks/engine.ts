@@ -143,6 +143,8 @@ export type SessionSignal =
   | { type: "working"; during?: boolean; /** The user or Drift just sent it a prompt. */ prompt?: boolean }
   | { type: "attention"; text?: string }
   | { type: "idle" }
+  /** The turn is over and there is no answer: stopped in the terminal, or refused and not sent again. */
+  | { type: "unanswered" }
   | { type: "closed" }
   /** The turn ended because the CLI got an error instead of an answer. */
   | { type: "error"; error: TurnError }
@@ -1052,7 +1054,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (s.type === "closed" || s.type === "error") unread.delete(t.id);
     if (s.type === "closed") heard.delete(cardId);
     else heard.add(cardId);
-    if (s.type === "closed" || s.type === "idle" || s.type === "error") dropApprovals(cardId);
+    if (s.type === "closed" || s.type === "idle" || s.type === "unanswered" || s.type === "error") dropApprovals(cardId);
     if (s.type === "error") {
       clearTimer(`turn:${t.id}`);
       markResting(t);
@@ -1060,7 +1062,19 @@ export function createTaskEngine(deps: EngineDeps) {
       void turnFailed(t, s.error);
       return;
     }
+    if (s.type === "unanswered") {
+      if (t.session !== "working" && t.session !== "attention") return;
+      clearTimer(`turn:${t.id}`);
+      markResting(t);
+      t.session = "idle";
+      if (t.status === "running" || (t.status === "waiting" && t.waitingFor === "approval")) move(t, "waiting", "attention:unanswered", "approval");
+      else touch(t);
+      if (hasPending(t)) void deliver(t);
+      return;
+    }
     if (s.type === "working") {
+      // Codex works on in its own eyes while its hook waits for the answer here.
+      if (t.agent === "codex" && !s.prompt && [...approvals.values()].some((a) => a.cardId === cardId)) return;
       if (t.status === "paused") {
         if (s.during) return;
         const was = late.get(t.id) ?? 0;
@@ -3309,6 +3323,7 @@ export function createTaskEngine(deps: EngineDeps) {
     decide,
     askApproval,
     finishToolCall,
+    isAsked: (cardId: string): boolean => [...approvals.values()].some((a) => a.cardId === cardId),
     lineFree,
     dropApprovals,
     archive,

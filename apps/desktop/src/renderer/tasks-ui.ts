@@ -7,7 +7,7 @@ import { localServer } from "../shared/preview.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
-import type { Decision } from "../shared/decisions.js";
+import { asAsked, type Decision } from "../shared/decisions.js";
 import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
 import { AUTO_PROFILE,
   accountKey,
@@ -223,9 +223,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const family = (rootId: string): TaskView[] =>
     [...tasks.values()].filter((x) => x.rootId === rootId).sort((a, b) => a.createdAt - b.createdAt);
   const children = (rootId: string): TaskView[] => family(rootId).filter((x) => x.id !== rootId);
-  /** A question asked through the CLI's own prompt reads as a question, not as a permission. */
-  const asTask = (x: TaskView): Task =>
-    x.waitingFor === "approval" && decisions.some((d) => d.taskId === x.id && d.kind === "question") ? ({ ...x, waitingFor: "question", statusReason: undefined } as Task) : (x as Task);
+  const asTask = (x: TaskView): Task => asAsked(x as Task, decisions);
   const decisionsFor = (taskId: string): Decision[] => decisions.filter((d) => d.taskId === taskId);
   const familyNeedsUser = (root: TaskView): boolean => !root.archived && family(root.id).some((x) => needsUser(x) && !(x.id !== root.id && isFinished(root.status)));
   const labelOf = (w: { profileId: string; agent: Task["agent"] }): string =>

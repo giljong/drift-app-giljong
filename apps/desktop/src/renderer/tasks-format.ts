@@ -1,5 +1,5 @@
 /** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
-import type { Decision, DecisionOption } from "../shared/decisions.js";
+import { askOf, isPermission, type Decision, type DecisionOption } from "../shared/decisions.js";
 import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
 import { roundState, timesOf, type RoundState, type Standing } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
@@ -33,7 +33,10 @@ export function statusTone(x: Pick<Task, "status" | "waitingFor" | "hold">): Ton
 
 export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason" | "hold">): string {
   if (x.hold?.auto) return t("task.wait.reset");
-  if (x.statusReason === "attention:start" || x.statusReason === "attention:submit" || x.statusReason === "attention:typing") return t("task.wait.session");
+  if (x.status === "waiting" && x.statusReason?.startsWith("attention:")) {
+    const ask = askOf(x.statusReason.slice(10));
+    if (!isPermission(ask)) return t(ask === "question" ? "task.wait.question" : "task.wait.session");
+  }
   if (x.status === "done" && x.statusReason === "answered") return t("task.status.answered");
   return x.status === "waiting" ? t(`task.wait.${x.waitingFor ?? "approval"}`) : t(`task.status.${x.status}`);
 }
@@ -189,7 +192,7 @@ const CODES: ReadonlySet<string> = new Set(
     "too_big too_many_tries unknown_action unknown_device unknown_option unknown_result unknown_state left_over submodule").split(" ")
 );
 export function bareReason(r: string): string {
-  if (!r || /^dependency:[\w.]+$|^attention:(start|submit|prompt|typing)$|^dirty:\d+$|^windows_value\|[A-Za-z_]\w*$/.test(r)) return r;
+  if (!r || /^dependency:[\w.]+$|^attention:(start|submit|prompt|typing|trust|hooks|dialog|question|unanswered)$|^dirty:\d+$|^windows_value\|[A-Za-z_]\w*$/.test(r)) return r;
   const ours = (c: string): boolean => CODES.has(c) || ["reason", "err", "reason.place"].some((k) => known(`task.${k}.${c}`) !== "");
   if (r.startsWith("attention:")) return "attention:prompt";
   if (r.startsWith("worktree: ")) return "worktree_failed";
@@ -217,7 +220,7 @@ export const whyText = (reason: string, role: Task["role"] = "lead"): string => 
 export const foundText = (r: { verdict: string; summary: string }): string => (r.verdict === "error" ? whyText(r.summary) : r.summary);
 
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
-export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold"> & Partial<Pick<Task, "report">>): string {
+export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold"> & Partial<Pick<Task, "report" | "agent">>): string {
   if (x.status === "waiting" && x.waitingFor === "limit") {
     const at = x.hold?.resetsAt;
     return at ? t(x.hold?.auto ? "task.hold.auto" : "task.hold.reset", { time: clockTime(at) }) : t("task.hold.unknown");
@@ -237,8 +240,7 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   }
   if (r.startsWith("dependency:")) return t("task.reason.dependency", { id: r.slice(11) });
   if (r.startsWith("attention:")) {
-    const why = r.slice(10);
-    return t(`task.reason.${why === "start" || why === "submit" || why === "typing" ? why : "prompt"}`);
+    return t(`task.reason.${askOf(r.slice(10), x.agent)}`);
   }
   const key = `task.reason.${r === "files" && x.role === "lead" ? "filesRoot" : r}`;
   const s = /^[\w]+$/.test(r) ? t(key) : key;
@@ -363,7 +365,7 @@ export function optionText(d: Decision, o: DecisionOption): string {
 
 /** What it is about, in one line: list rows and notifications. */
 export function decisionLine(d: Decision): string {
-  if (d.kind === "approval") return d.tool ? `${d.tool.name}: ${d.tool.detail.split("\n")[0]}` : t(`task.reason.${["start", "submit", "typing"].includes(d.reason) ? d.reason : "prompt"}`);
+  if (d.kind === "approval") return d.tool ? `${d.tool.name}: ${d.tool.detail.split("\n")[0]}` : t(`task.reason.${askOf(d.reason)}`);
   if (d.kind === "question") return d.text.split("\n")[0]!;
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
@@ -385,7 +387,9 @@ export function decisionBody(d: Decision): string {
 }
 
 export const decisionTitle = (d: Decision): string =>
-  d.kind === "approval" && d.tool ? t("task.dec.kind.approvalOf", { tool: d.tool.name }) : t(`task.dec.kind.${d.kind}`);
+  d.kind === "approval" && d.tool ? t("task.dec.kind.approvalOf", { tool: d.tool.name })
+    : d.kind === "approval" && !isPermission(askOf(d.reason)) ? t(d.reason === "question" ? "task.dec.kind.question" : "task.wait.session")
+    : t(`task.dec.kind.${d.kind}`);
 
 /** "2 min ago" says better than a clock whether an AI is still at it. */
 export function ago(at: number, now = Date.now()): string {

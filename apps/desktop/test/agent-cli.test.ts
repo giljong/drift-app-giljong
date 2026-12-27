@@ -10,6 +10,7 @@ import {
   cursorPluginFiles,
   cursorScripts,
   buildAgentCommand,
+  codexApprovalHook,
   quoteForShell,
   resolveWindowsCli,
   shellCall,
@@ -59,7 +60,7 @@ describe("buildAgentCommand", () => {
     const cmd = buildAgentCommand({
       agent: "codex",
       cliPath: "/bin/codex",
-      hookCommand: HOOK, platform: "darwin",
+      hookCommand: HOOK, approvalHook: codexApprovalHook(HOOK), platform: "darwin",
       initialPrompt: "fix the\nbug",
       addDirs: ["/x"],
     });

@@ -129,7 +129,7 @@ class PcLink(
     private fun end(conn: Conn) = _state.update { it.copy(conn = conn) }
 
     private suspend fun listen(address: String, onOpen: () -> Unit) {
-        val at = url(address, "events").addQueryParameter("after", pc.alertN.toString()).build()
+        val at = url(address, "events").addQueryParameter("after", pc.alertN.toString()).addQueryParameter("here", "1").build()
         val call = http.newCall(Request.Builder().url(at).signed().build())
         stream = call
         val guard = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
@@ -145,12 +145,20 @@ class PcLink(
                     currentCoroutineContext().ensureActive()
                     if (line.startsWith("event: ")) type = line.substring(7)
                     else if (line.startsWith("data: ")) take(type, line.substring(6))
+                    else if (line.startsWith(":")) sayHere(address)
                 }
             }
         } finally {
             guard.dispose()
             // A connection kept for later is as dead as this one when the network has changed.
             http.connectionPool.evictAll()
+        }
+    }
+
+    /** Answers a ping: without it the computer cannot tell a phone out of reach from one with nothing to say. */
+    private fun sayHere(address: String) {
+        scope.launch(Dispatchers.IO) {
+            runCatching { http.newCall(Request.Builder().url(url(address, "here").build()).signed().build()).execute().close() }
         }
     }
 

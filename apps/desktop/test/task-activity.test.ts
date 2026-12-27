@@ -151,6 +151,25 @@ describe("following sessions", () => {
     expect([a.live().T1, said.at(-1)]).toEqual([undefined, null]);
     a.dispose();
   });
+  it("forgets what it did in the round before when it is given the next one", async () => {
+    const t = { sessions: [{ cardId: "a", sessionId: "s", agent: "opencode", startedAt: 1 } as TaskSession], working: true };
+    const said: unknown[] = [];
+    let clock = 100;
+    const a = createActivity({ subject: () => t, changed: (_id, l) => said.push(l), files: () => [], now: () => clock });
+    a.noteStep("T1", { kind: "ai", text: "round 1 passed" });
+    clock = 200;
+    a.renew("T1");
+    expect([a.live().T1, said.at(-1)]).toEqual([undefined, null]);
+    // Its record is read again before anything new stands in it.
+    a.notePlan("T1", [{ text: "old plan", state: "done" }]);
+    expect(a.live().T1).toBeUndefined();
+    clock = 300;
+    a.noteStep("T1", { kind: "ai", text: "round 2" });
+    expect(a.live().T1?.said).toBe("round 2");
+    // Nothing is lost from what can be read back.
+    expect((await a.log("T1")).steps.map((s) => s.text)).toEqual(["round 1 passed", "round 2"]);
+    a.dispose();
+  });
   it("says where the information comes from when a CLI keeps no readable record", async () => {
     const { a, heard } = setup("gemini");
     expect((await a.log("T1")).source).toBe("none");

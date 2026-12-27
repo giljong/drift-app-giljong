@@ -112,7 +112,10 @@ export function createActivity(deps: ActivityDeps) {
   }
   const catchUp = (f: Follow): Promise<void> => (f.busy = f.busy.then(() => more(f)).catch(() => undefined));
 
+  /** When each task got something new to do: what its AI did before that is not what happens now. */
+  const since = new Map<string, number>();
   function tell(taskId: string, next: Live | undefined): void {
+    if (next && next.at && next.at < (since.get(taskId) ?? 0)) return;
     if (!next || JSON.stringify(live.get(taskId)) === JSON.stringify(next)) return;
     live.set(taskId, next);
     deps.changed(taskId, next);
@@ -139,13 +142,19 @@ export function createActivity(deps: ActivityDeps) {
     news.set(taskId, h);
   }
 
+  /** Its AI was given something new, such as the next round of a review. */
+  function renew(taskId: string, at = now()): void {
+    since.set(taskId, at);
+    if (live.delete(taskId)) deps.changed(taskId, null);
+  }
+
   /** The task changed: is its Codex at work, so that its log has to be watched? */
   function noteTask(taskId: string): void {
     const t = deps.subject(taskId);
     const s = t?.sessions.at(-1);
     // Another session: what the one before it did last is not what happens now.
     const session = s ? `${s.cardId}|${s.startedAt}` : "";
-    if (shown.has(taskId) && shown.get(taskId) !== session && live.delete(taskId)) deps.changed(taskId, null);
+    if (shown.has(taskId) && shown.get(taskId) !== session && s) renew(taskId, s.startedAt);
     shown.set(taskId, session);
     if (t?.working && s?.agent === "codex" && !s.remote) watched.add(taskId);
     else if (watched.delete(taskId)) poke(taskId);
@@ -212,6 +221,7 @@ export function createActivity(deps: ActivityDeps) {
 
   return {
     poke,
+    renew: (taskId: string): void => renew(taskId),
     /** A step or the newest state of one, from an agent that speaks ACP. */
     noteStep(taskId: string, given: Step & { id?: string }): void {
       const p = protocolOf(taskId);

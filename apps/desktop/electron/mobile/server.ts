@@ -23,6 +23,8 @@ import { createPreview } from "./preview";
 const PAIR_MS = 5 * 60_000;
 const ASK_MS = 90_000;
 const PING_MS = 15_000;
+/** So many pings without a word from the phone: it is away, though nobody closed the connection. */
+const MISSED = 2.5;
 const MAX_BODY = 256 * 1024;
 export const MAX_UPLOAD = 100 * 1024 * 1024;
 const UPLOAD_KEEP_MS = 24 * 3_600_000;
@@ -72,6 +74,7 @@ export function plainReply(r: Reply): Reply {
 
 export function createLink(deps: LinkDeps) {
   const now = deps.now ?? Date.now;
+  const pingMs = deps.pingMs ?? PING_MS;
   const file = (): string => path.join(deps.dir(), "link.json");
   const uploadDir = (): string => path.join(deps.dir(), "uploads");
   const saved: Saved = { on: false, port: 0, background: true, awake: false, devices: [], folders: [], log: [], alerts: [], alertN: 0, done: {} };
@@ -96,7 +99,7 @@ export function createLink(deps: LinkDeps) {
   let pin = "";
   let pairing: { code: string; until: number; tries: number } | null = null;
   let ask: { id: string; name: string; check: string; answer: (level: Level | null) => void } | null = null;
-  const streams = new Set<{ device: string; res: ServerResponse; rows: Map<string, string>; rest: Map<string, string> }>();
+  const streams = new Set<{ device: string; res: ServerResponse; rows: Map<string, string>; rest: Map<string, string>; /** When it last answered; missing: an app that does not say. */ heard?: number }>();
   const running = new Map<string, Promise<Reply>>();
   const strikes = new Map<string, { n: number; until: number }>();
   let pushTimer: NodeJS.Timeout | null = null;
@@ -130,7 +133,9 @@ export function createLink(deps: LinkDeps) {
 
   // ── state for the settings page ───────────────────────────────────────
 
-  const isOnline = (id: string): boolean => [...streams].some((s) => s.device === id);
+  const isOnline = (id: string): boolean => [...streams].some((s) => s.device === id && (s.heard === undefined || now() - s.heard < pingMs * MISSED));
+  const onlineNow = (): string => saved.devices.filter((d) => isOnline(d.id)).map((d) => d.id).join();
+  let toldOnline = "";
   const view = (): MobileView => ({
     on: saved.on, running: Boolean(server?.listening), problem, port: saved.port, addresses: deps.addresses(), background: saved.background, awake: saved.awake, folders: saved.folders,
     devices: saved.devices.map(({ hash: _hash, ...d }) => ({ ...d, online: isOnline(d.id) })),
@@ -222,7 +227,7 @@ export function createLink(deps: LinkDeps) {
 
   function events(req: IncomingMessage, res: ServerResponse, d: Device, q: URLSearchParams): void {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
-    const s = { device: d.id, res, rows: new Map<string, string>(), rest: new Map<string, string>() };
+    const s = { device: d.id, res, rows: new Map<string, string>(), rest: new Map<string, string>(), ...(q.has("here") ? { heard: now() } : {}) };
     streams.add(s);
     res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now() })}\n\n`);
     deliver(s, deps.snapshot());
@@ -372,6 +377,12 @@ export function createLink(deps: LinkDeps) {
       return send(res, 401, { error: "unknown_device" });
     }
     d.lastSeen = now();
+    if (at === "GET /here") {
+      const was = isOnline(d.id);
+      for (const s of streams) if (s.device === d.id && s.heard !== undefined) s.heard = now();
+      if (!was) deps.changed();
+      return send(res, 200, { ok: true });
+    }
     if (at === "GET /events") return events(req, res, d, url.searchParams);
     if (at === "POST /cmd") return command(req, res, d);
     if (at === "POST /upload") return mayDo(d.level, "instruct") ? upload(req, res, d, url.searchParams) : send(res, 403, { error: "level" });
@@ -453,6 +464,8 @@ export function createLink(deps: LinkDeps) {
       });
     });
     s.headersTimeout = 10_000;
+    // A phone answers each ping: over the connection it has, not over a new one each time.
+    s.keepAliveTimeout = pingMs * 4;
     s.requestTimeout = 10 * 60_000; // a large photo over a slow network
     s.maxConnections = 100;
     server = s;
@@ -473,13 +486,16 @@ export function createLink(deps: LinkDeps) {
       let known = deps.addresses().join();
       ping = setInterval(() => {
         for (const x of streams) x.res.write(": \n\n");
+        // Out of reach without a goodbye: the settings page says so, the connection stays for when it is back.
+        const on = onlineNow();
+        if (on !== toldOnline) { toldOnline = on; deps.changed(); }
         const now = deps.addresses().join();
         if (now === known) return;
         known = now;
         // Phones come back at once and are told: a private network turned on later works outside too.
         drop();
         deps.changed();
-      }, deps.pingMs ?? PING_MS);
+      }, pingMs);
     }
     trySave();
     deps.changed();

@@ -45,7 +45,6 @@ export const CODEX_HOOK_EVENTS = [
   "SessionStart",
   "UserPromptSubmit",
   "PreToolUse",
-  "PermissionRequest",
   "Stop",
 ] as const;
 
@@ -92,6 +91,45 @@ process.stdin.on("end", () => {
 });
 setTimeout(() => process.exit(0), 3000).unref();
 `;
+
+/**
+ * Codex's PermissionRequest hook: hands the request to Drift and waits. Only an answer of the user is
+ * passed on. Without one (Drift closed, no task, an error) it says nothing, and Codex asks in its
+ * own terminal as always. A file and a command of its own: Codex asks the user to trust exactly this.
+ */
+export const CODEX_APPROVAL_SOURCE = `/* ${DRIFT_HOOK_MARKER}: asks Drift for Codex approvals. */
+const http = require("node:http");
+const port = process.env.DRIFT_HOOK_PORT;
+const card = process.env.DRIFT_CARD_ID;
+if (!port || !card) process.exit(0);
+let body = "";
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (c) => { body += c; });
+process.stdin.on("end", () => {
+  const req = http.request({
+    host: "127.0.0.1", port, method: "POST",
+    path: "/hook/" + encodeURIComponent(card) + (process.env.DRIFT_RUN_ID ? "?run=" + encodeURIComponent(process.env.DRIFT_RUN_ID) : ""),
+    headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
+  }, (res) => {
+    let text = "";
+    res.setEncoding("utf8");
+    res.on("data", (c) => { text += c; });
+    res.on("end", () => {
+      let d;
+      try { d = JSON.parse(text).hookSpecificOutput.decision; } catch {}
+      if (res.statusCode !== 200 || !d || (d.behavior !== "allow" && d.behavior !== "deny")) process.exit(0);
+      const decision = d.behavior === "allow" ? { behavior: "allow" } : { behavior: "deny", message: String(d.message || "The user said no.") };
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } }), () => process.exit(0));
+    });
+  });
+  req.on("error", () => process.exit(0));
+  req.end(body);
+});
+`;
+
+/** The value for "codex -c". The same in every session, so that it is trusted once; a day to answer. */
+export const codexApprovalHook = (command: string): string =>
+  `hooks.PermissionRequest=[{hooks=[{type="command",command=${tomlString(command)},timeout=86400}]}]`;
 
 function hasSpaceOutsideQuotes(s: string): boolean {
   let inside = false;
@@ -233,6 +271,8 @@ export type AgentCommandInput = {
   agent: AgentKind;
   cliPath: string;
   hookCommand: string;
+  /** Codex: its approvals go through Drift (codexApprovalHook). */
+  approvalHook?: string;
   /** Resume this session when set (only ids the CLI already saved). */
   resumeId?: string;
   initialPrompt?: string;
@@ -256,9 +296,10 @@ export function buildAgentCommand(input: AgentCommandInput): string {
   const dirs = (input.addDirs || []).filter(Boolean);
   if (input.agent === "codex") {
     const hookValue = `[{hooks=[{type="command",command=${tomlString(input.hookCommand)}}]}]`;
-    const hooks = !input.hookCommand ? "" : CODEX_HOOK_EVENTS.map(
+    const status = !input.hookCommand ? "" : CODEX_HOOK_EVENTS.map(
       (e) => ` -c ${q(`hooks.${e}=${hookValue}`)}`
     ).join("");
+    const hooks = status + (input.approvalHook ? ` -c ${q(input.approvalHook)}` : "");
     // `codex resume` refuses --add-dir and exits; the session keeps what it was started with.
     const addDirs = input.resumeId ? "" : dirs.map((d) => ` --add-dir ${q(d)}`).join("");
     const head = input.resumeId

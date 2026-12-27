@@ -186,7 +186,7 @@ import { endAllAcp } from "./tasks/acp";
 import { createTaskService, type TaskService } from "./tasks/service";
 import { createTeamService, type TeamService } from "./team/service";
 import { registerTeamIpc } from "./team/ipc";
-import { codexState } from "./tasks/launch";
+import { codexAsks, codexState } from "./tasks/launch";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -1440,7 +1440,7 @@ function consumeCodexState(tabId: string, chunk: string): void {
   if (!cardId || taskService?.agentOf(cardId) !== "codex") return;
   const state = codexState(chunk);
   if (!state) return;
-  taskService.signal(cardId, { type: state });
+  taskService.signal(cardId, state === "attention" ? { type: state, text: codexAsks(chunk) } : { type: state });
   const status = { working: "running", attention: "waiting", idle: "done" }[state] as ClaudeSessionRecord["status"];
   const rec = claudeSessions.get(cardId);
   if (rec) rec.status = status;

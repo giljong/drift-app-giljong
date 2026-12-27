@@ -21,6 +21,8 @@ export type TaskLaunch = {
   /** Claude: extra permission rules for the session's settings file. */
   allow: string[];
   deny: string[];
+  /** Codex: whatever it asks for may be asked in Drift. Not where its own reviewer answers: the hook would come first. */
+  approvals?: boolean;
 };
 
 /** `Edit(//c/dir/**)`: Claude's absolute-path rule form; covers Write too. */
@@ -76,6 +78,7 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: Laun
   }
   if (spec.agent === "codex") {
     if (configDir) out.env.CODEX_HOME = configDir;
+    out.approvals = spec.permission !== "auto";
     out.args.push(
       "-c", `mcp_servers.${TASK_MCP}.url=${tomlString(mcpUrl)}`,
       // Drift's own bookkeeping tools; everything else keeps Codex's approval rules.
@@ -112,6 +115,12 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: Laun
 /** Gemini has no flag for MCP servers; it reads this extra settings file. */
 export function geminiTaskSettings(mcpUrl: string): string {
   return JSON.stringify({ mcpServers: { [TASK_MCP]: { httpUrl: mcpUrl, trust: true } } });
+}
+
+/** Which question of its own Codex shows: its folder trust or its hook review before it starts, else a permission. */
+export function codexAsks(chunk: string): "trust" | "hooks" | "prompt" {
+  const last = [...chunk.matchAll(/\x1b\]7501;([^\x07\x1b]*state=blocked[^\x07\x1b]*)/g)].at(-1)?.[1] ?? "";
+  return last.includes("id=startup/trust") ? "trust" : last.includes("id=startup/hooks") ? "hooks" : "prompt";
 }
 
 /** Status Codex reports itself (OSC 7501), without needing trusted hooks. */

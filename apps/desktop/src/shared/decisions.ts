@@ -73,7 +73,7 @@ export type Decision = {
   grants?: string[];
 };
 
-export type ApprovalRisk = "delete" | "send" | "publish" | "install" | "money" | "system" | "outside";
+export type ApprovalRisk = "delete" | "send" | "publish" | "install" | "money" | "system" | "outside" | "sandbox";
 
 export type Approval = {
   id: string;
@@ -114,6 +114,15 @@ const CONSENT_RE =
 export const needsConsent = (q: Pick<TaskQuestion, "text" | "options" | "consent" | "impact" | "background">): boolean =>
   Boolean(q.consent) ||
   CONSENT_RE.test([q.text, q.background, q.impact, ...(q.options ?? []).flatMap((o) => [o.label, o.detail])].filter(Boolean).join("\n"));
+
+/** What a session asks where only its own terminal can answer. "prompt", "codex": a permission; the others are not. */
+const TERMINAL_ASKS = ["start", "submit", "typing", "trust", "hooks", "dialog", "question", "unanswered", "codex"];
+export const askOf = (reason: string, agent?: string): string => (TERMINAL_ASKS.includes(reason) ? reason : agent === "codex" ? "codex" : "prompt");
+export const isPermission = (ask: string): boolean => ask === "prompt" || ask === "codex";
+
+/** A question asked through the CLI's own prompt reads as a question, not as a permission. */
+export const asAsked = <T extends Pick<Task, "id" | "waitingFor" | "statusReason">>(x: T, open: readonly Pick<Decision, "taskId" | "kind">[]): T =>
+  x.waitingFor === "approval" && open.some((d) => d.taskId === x.id && d.kind === "question") ? { ...x, waitingFor: "question", statusReason: undefined } : x;
 
 export type DecisionInput = {
   tasks: Task[];
@@ -176,7 +185,7 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
       add({
         id: `${t.id}:prompt:${t.updatedAt}`,
         kind: "approval",
-        reason: t.statusReason?.replace(/^attention:/, "") || "prompt",
+        reason: askOf(t.statusReason?.replace(/^attention:/, "") || "prompt", t.agent),
         text: "",
         options: [opt("session", { tone: "primary" })],
         consent: true,

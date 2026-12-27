@@ -3,7 +3,7 @@
  * functions as in the window (src/renderer/tasks-format.ts), so the app on the phone only draws.
  */
 import path from "node:path";
-import type { Decision } from "../../src/shared/decisions";
+import { asAsked, type Decision } from "../../src/shared/decisions";
 import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
   type AgentProfile, type QaKind, type QaRound, type Task,
@@ -187,7 +187,7 @@ export function forPhone(s: TasksState): TasksState {
   });
   return {
     ...s,
-    tasks,
+    tasks: tasks.map((x) => asAsked(x as Task, s.decisions) as TaskView),
     hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
     live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l && nearby(l, s.tasks.find((x) => x.id === id)?.cwd ?? "")])),
     decisions: s.decisions.map((o) => {

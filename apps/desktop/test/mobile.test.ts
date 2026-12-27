@@ -59,11 +59,11 @@ function call(method: string, at: string, opts: { token?: string; body?: unknown
     req.end(opts.raw ?? (opts.body === undefined ? undefined : JSON.stringify(opts.body)));
   });
 }
-function listen(token: string, after = -1): Promise<{ events: Array<{ type: string; data: Record<string, unknown> }>; closed: () => boolean; close: () => void }> {
+function listen(token: string, after = -1, more = ""): Promise<{ events: Array<{ type: string; data: Record<string, unknown> }>; closed: () => boolean; close: () => void }> {
   return new Promise((resolve, reject) => {
     const events: Array<{ type: string; data: Record<string, unknown> }> = [];
     let closed = false;
-    const req = https.request({ host: "127.0.0.1", port: link.view().port, path: `/events?after=${after}`, rejectUnauthorized: false, headers: { authorization: `Bearer ${token}` } }, (res) => {
+    const req = https.request({ host: "127.0.0.1", port: link.view().port, path: `/events?after=${after}${more}`, rejectUnauthorized: false, headers: { authorization: `Bearer ${token}` } }, (res) => {
       let buf = "";
       res.on("data", (c) => {
         buf += c;
@@ -254,6 +254,40 @@ describe("who gets in", () => {
     expect((await call("POST", "/cmd", { token, body: { id: ID(1), cmd: "pause", args: { id: "T-1" } } })).status).toBe(401);
     expect((await call("GET", "/task?id=T-1", { token: other })).status).toBe(200);
     expect(ran).toEqual([]);
+  });
+});
+
+describe("a phone out of reach", () => {
+  it("is not shown as connected although nobody closed the connection, and is again once it answers", async () => {
+    link.dispose();
+    let told = 0;
+    link = make({ pingMs: 40, changed: () => told++ });
+    await link.set({ on: true });
+    const token = await pair();
+    const s = await listen(token, -1, "&here=1");
+    const online = (): boolean => link.view().devices[0]!.online;
+    expect(online()).toBe(true);
+    await until(() => !online());
+    const before = told;
+    await until(() => told > before);
+    expect(s.closed()).toBe(false);
+    expect((await call("GET", "/here", { token })).status).toBe(200);
+    expect(online()).toBe(true);
+    // What happens meanwhile still reaches it over the same connection.
+    link.alert({ kind: "done", taskId: "T-1", title: "x", text: "", folder: "" });
+    await until(() => s.events.some((e) => e.type === "alert"));
+    s.close();
+  });
+  it("is believed when it is an earlier app, which does not answer pings", async () => {
+    link.dispose();
+    link = make({ pingMs: 20 });
+    await link.set({ on: true });
+    const token = await pair();
+    const s = await listen(token);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(link.view().devices[0]!.online).toBe(true);
+    expect((await call("GET", "/here")).status).toBe(401);
+    s.close();
   });
 });
 
