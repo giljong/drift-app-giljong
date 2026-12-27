@@ -5,7 +5,7 @@ import { Db, type Tx } from "./db.js";
 import { Refused } from "./errors.js";
 import {
   isActiveRun,
-  type ActivityKind, type Actor, type Member, type MessageInput, type NoticeKind, type ResultInput, type RunInput, type SyncPage,
+  type ActivityKind, type Actor, type ExternalProject, type Member, type MessageInput, type NoticeKind, type ResultInput, type RunInput, type SyncPage,
   type TaskInput, type TaskPatch, type TeamActivity, type TeamFile, type TeamMessage, type TeamNotice, type TeamProject, type TeamResult, type TeamTask, type Workspace,
 } from "./protocol.js";
 import { activity, files, members, messages, notices, projects, results, tasks, users, workspaces } from "./schema.js";
@@ -13,9 +13,9 @@ import { activity, files, members, messages, notices, projects, results, tasks, 
 type TaskRow = typeof tasks.$inferSelect;
 const toTask = (t: TaskRow): TeamTask => ({
   id: t.id, number: t.number, projectId: t.projectId, title: t.title, body: t.body, status: t.status, requesterId: t.requesterId, assigneeId: t.assigneeId,
-  run: t.run ?? null, version: t.version, seq: t.seq, createdAt: +t.createdAt, updatedAt: +t.updatedAt,
+  run: t.run ?? null, external: t.external ?? null, version: t.version, seq: t.seq, createdAt: +t.createdAt, updatedAt: +t.updatedAt,
 });
-const toProject = (p: typeof projects.$inferSelect): TeamProject => ({ id: p.id, name: p.name, about: p.about, archived: p.archived, version: p.version, seq: p.seq });
+const toProject = (p: typeof projects.$inferSelect): TeamProject => ({ id: p.id, name: p.name, about: p.about, archived: p.archived, links: p.links, version: p.version, seq: p.seq });
 const actor = (r: { userId: string; agent: string | null }): Actor => ({ userId: r.userId, agent: r.agent });
 const toMessage = (m: typeof messages.$inferSelect): TeamMessage => ({ id: m.id, taskId: m.taskId, actor: actor(m), text: m.text, at: +m.createdAt, seq: m.seq });
 const toActivity = (a: typeof activity.$inferSelect): TeamActivity => ({ seq: a.seq, taskId: a.taskId, actor: actor(a), kind: a.kind, data: a.data, at: +a.createdAt });
@@ -188,12 +188,12 @@ export class Team implements OnModuleInit {
       return toProject(row);
     });
   }
-  editProject(caller: Caller, w: string, id: string, p: { version: number; name?: string; about?: string; archived?: boolean }): Promise<TeamProject> {
+  editProject(caller: Caller, w: string, id: string, p: { version: number; name?: string; about?: string; archived?: boolean; links?: ExternalProject[] }): Promise<TeamProject> {
     return this.change(caller, w, null, async (c) => {
       const old = await this.projectRow(c.tx, w, id);
       if (!old) throw new Refused("not_found", "No such project.");
       if (old.version !== p.version) throw new Refused("conflict", "Someone changed it first.", toProject(old));
-      const [row] = await c.tx.update(projects).set({ name: p.name ?? old.name, about: p.about ?? old.about, archived: p.archived ?? old.archived, version: old.version + 1, seq: c.seq + 1 }).where(eq(projects.id, id)).returning();
+      const [row] = await c.tx.update(projects).set({ name: p.name ?? old.name, about: p.about ?? old.about, archived: p.archived ?? old.archived, links: p.links ?? old.links, version: old.version + 1, seq: c.seq + 1 }).where(eq(projects.id, id)).returning();
       await c.log("project.edited", null, { projectId: id, name: row!.name });
       return toProject(row!);
     });
@@ -222,10 +222,15 @@ export class Team implements OnModuleInit {
     return this.change(caller, w, p.agent, async (c) => {
       const old = await this.taskRow(c.tx, w, p.id);
       if (old) return toTask(old);
+      if (p.external) {
+        // Two people who bring in the same issue get one task. The workspace is locked, so one of them is first.
+        const [same] = await c.tx.select().from(tasks).where(and(eq(tasks.workspaceId, w), sql`${tasks.external}->>'uid' = ${p.external.uid}`));
+        if (same) return toTask(same);
+      }
       await this.refsOk(c, p);
       const [n] = await c.tx.update(workspaces).set({ taskCount: sql`${workspaces.taskCount} + 1` }).where(eq(workspaces.id, w)).returning({ n: workspaces.taskCount });
       const [row] = await c.tx.insert(tasks).values({
-        id: p.id, workspaceId: w, number: n!.n, projectId: p.projectId ?? null, title: p.title, body: p.body ?? "", requesterId: caller.userId, assigneeId: p.assigneeId ?? null, seq: c.seq + 1,
+        id: p.id, workspaceId: w, number: n!.n, projectId: p.projectId ?? null, title: p.title, body: p.body ?? "", requesterId: caller.userId, assigneeId: p.assigneeId ?? null, external: p.external ?? null, seq: c.seq + 1,
       }).onConflictDoNothing().returning();
       if (!row) throw new Refused("bad_request", "id: already used");
       await c.log("task.created", row.id, { title: row.title, assigneeId: row.assigneeId });

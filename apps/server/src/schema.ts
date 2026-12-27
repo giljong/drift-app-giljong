@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { bigint, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { ActivityKind, NoticeKind, RunState, TeamStatus } from "./protocol.js";
+import type { ActivityKind, ExternalProject, ExternalRef, NoticeKind, RunState, TeamStatus } from "./protocol.js";
 
 const at = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const created = () => at("created_at").notNull().defaultNow();
@@ -88,6 +88,7 @@ export const projects = pgTable("projects", {
   name: text("name").notNull(),
   about: text("about").notNull().default(""),
   archived: boolean("archived").notNull().default(false),
+  links: jsonb("links").$type<ExternalProject[]>().notNull().default([]),
   version: integer("version").notNull().default(1),
   seq: seq(),
   createdAt: created(),
@@ -106,11 +107,12 @@ export const tasks = pgTable("tasks", {
   requesterId: uuid("requester_id").notNull().references(() => users.id),
   assigneeId: uuid("assignee_id").references(() => users.id),
   run: jsonb("run").$type<RunRow>(),
+  external: jsonb("external").$type<ExternalRef>(),
   version: integer("version").notNull().default(1),
   seq: seq(),
   createdAt: created(),
   updatedAt: at("updated_at").notNull().defaultNow(),
-}, (t) => [uniqueIndex("tasks_number").on(t.workspaceId, t.number), index("tasks_sync").on(t.workspaceId, t.seq)]);
+}, (t) => [uniqueIndex("tasks_number").on(t.workspaceId, t.number), index("tasks_sync").on(t.workspaceId, t.seq), uniqueIndex("tasks_external").on(t.workspaceId, sql`(${t.external}->>'uid')`)]);
 
 export const messages = pgTable("messages", {
   id: uuid("id").primaryKey(),

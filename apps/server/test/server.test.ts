@@ -24,6 +24,30 @@ suite("collaboration server", () => {
     return r.body;
   };
 
+  describe("work of other services", () => {
+    const project = { id: "10", key: "ADMIN", name: "Admin", url: "https://acme.atlassian.net/browse/ADMIN" };
+    const issue = (n: string) => ({ uid: `jira:acme.atlassian.net:${n}`, service: "jira", site: "https://acme.atlassian.net", id: n, at: n, key: `ADMIN-${n}`, url: `https://acme.atlassian.net/browse/ADMIN-${n}`, project });
+    it("makes one task of an issue, also when two people bring it in at once", async () => {
+      expect((await w.call(null, "GET", "/api/info")).body.features).toEqual(["external"]);
+      const [a, b] = await Promise.all([ann, bob].map((p) => task(p, { title: "Login", external: issue("1") })));
+      expect(a!.id).toBe(b!.id);
+      expect(a!.external).toEqual(issue("1"));
+      expect((await bob.sync()).tasks.filter((t) => t.external?.uid === issue("1").uid)).toHaveLength(1);
+      // Another workspace knows nothing of it and has its own.
+      expect((await task(eve, { external: issue("1") })).id).not.toBe(a!.id);
+      expect((await task(ann)).external).toBeNull();
+    });
+    it("keeps which projects belong together, and no address that is not one of the web", async () => {
+      const p = (await ann.post(`${ann.at}/projects`, { id: uid(), name: "Shop" })).body;
+      expect(p.links).toEqual([]);
+      const link = { service: "jira", site: "https://acme.atlassian.net", ...project };
+      expect((await bob.patch(`${bob.at}/projects/${p.id}`, { version: p.version, links: [{ ...link, token: "secret" }] })).body.links).toEqual([link]);
+      expect((await ann.sync()).projects.find((x) => x.id === p.id)?.links).toEqual([link]);
+      expect((await ann.post(`${ann.at}/tasks`, { id: uid(), title: "x", external: { ...issue("2"), url: "javascript:alert(1)" } })).status).toBe(400);
+      expect((await eve.patch(`${ann.at}/projects/${p.id}`, { version: 2, links: [] })).status).toBe(404);
+    });
+  });
+
   describe("who gets in", () => {
     it("closes every address without a session", async () => {
       const t = await task(ann);

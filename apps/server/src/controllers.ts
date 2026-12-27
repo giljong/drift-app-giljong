@@ -7,7 +7,7 @@ import { Db } from "./db.js";
 import { parse, Refused } from "./errors.js";
 import { Files } from "./files.js";
 import { Oidc } from "./oidc.js";
-import { PROTOCOL, RUN_STATES, TEAM_STATUSES, type ServerInfo } from "./protocol.js";
+import { EXTERNAL_SERVICES, PROTOCOL, RUN_STATES, TEAM_STATUSES, type ServerInfo } from "./protocol.js";
 import { users } from "./schema.js";
 import { Team } from "./team.js";
 import { eq } from "drizzle-orm";
@@ -21,6 +21,12 @@ const device = z.string().trim().max(80).default("");
 const password = z.string().min(10, "at least 10 characters").max(200);
 const code = z.string().trim().min(10).max(60);
 const version = z.number().int().positive();
+const short = (max: number) => z.string().max(max);
+/** Only addresses a browser opens: another member will click on them. */
+const web = z.string().max(2000).regex(/^(https?:\/\/.*)?$/i);
+const place = { id: line(200), key: short(300), name: short(300), url: web };
+const from = { service: z.enum(EXTERNAL_SERVICES), site: z.string().max(300).regex(/^https?:\/\//i) };
+const external = z.object({ uid: line(600), ...from, id: line(200), at: line(400), key: short(200), url: web, project: z.object(place) });
 const uuid = (v: string): string => {
   if (!id.safeParse(v).success) throw new Refused("not_found", "No such address.");
   return v;
@@ -42,7 +48,7 @@ export class AccountController {
 
   @Open() @Get("info")
   info(): ServerInfo {
-    return { name: this.config.name, version: VERSION, protocol: PROTOCOL, auth: { password: this.config.passwordLogin, oidc: this.config.oidc ? { label: this.config.oidc.label } : null }, maxFileBytes: this.config.maxFileBytes };
+    return { name: this.config.name, version: VERSION, protocol: PROTOCOL, auth: { password: this.config.passwordLogin, oidc: this.config.oidc ? { label: this.config.oidc.label } : null }, maxFileBytes: this.config.maxFileBytes, features: ["external"] };
   }
   @Open() @Post("auth/login")
   login(@Body() b: unknown, @Ip() ip: string) {
@@ -150,12 +156,12 @@ export class WorkspaceController {
   }
   @Patch("projects/:id")
   editProject(@Me() me: Caller, @Param("w") w: string, @Param("id") p: string, @Body() b: unknown) {
-    return this.team.editProject(me, uuid(w), uuid(p), parse(z.object({ version, name: line(120).optional(), about: long.optional(), archived: z.boolean().optional() }), b));
+    return this.team.editProject(me, uuid(w), uuid(p), parse(z.object({ version, name: line(120).optional(), about: long.optional(), archived: z.boolean().optional(), links: z.array(z.object({ ...from, ...place })).max(20).optional() }), b));
   }
 
   @Post("tasks")
   task(@Me() me: Caller, @Param("w") w: string, @Body() b: unknown) {
-    return this.team.createTask(me, uuid(w), parse(z.object({ id, title: line(200), body: long.optional(), projectId: id.nullish(), assigneeId: id.nullish(), agent }), b));
+    return this.team.createTask(me, uuid(w), parse(z.object({ id, title: line(200), body: long.optional(), projectId: id.nullish(), assigneeId: id.nullish(), external: external.optional(), agent }), b));
   }
   @Patch("tasks/:id")
   edit(@Me() me: Caller, @Param("w") w: string, @Param("id") t: string, @Body() b: unknown) {

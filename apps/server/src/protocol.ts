@@ -11,7 +11,18 @@ export type ServerInfo = {
   protocol: number;
   auth: { password: boolean; oidc: { label: string } | null };
   maxFileBytes: number;
+  /** What a newer server can do beyond the protocol's first form. A client offers it only when it is named here. */
+  features?: string[];
 };
+
+/**
+ * Work that is kept in another service (Jira, GitHub …). Only what it is called and where it lies: the server
+ * holds no account there and asks nothing of it. Everybody reads and writes there with their own.
+ */
+export const EXTERNAL_SERVICES = ["jira", "asana", "github", "gitlab"] as const;
+export type ExternalProject = { service: (typeof EXTERNAL_SERVICES)[number]; site: string; id: string; key: string; name: string; url: string };
+/** `uid` is the same for everybody who looks at the issue. */
+export type ExternalRef = { uid: string; service: ExternalProject["service"]; site: string; id: string; at: string; key: string; url: string; project: Omit<ExternalProject, "service" | "site"> };
 
 export type User = { id: string; name: string; email: string; about: string };
 /** `disabled`: the account was closed; the name stays readable in the history. */
@@ -31,7 +42,7 @@ export const RUN_STATES = ["working", "waiting", "done", "failed", "stopped"] as
 export type RunState = (typeof RUN_STATES)[number];
 export const isActiveRun = (s: RunState): boolean => s === "working" || s === "waiting";
 
-export type TeamProject = { id: string; name: string; about: string; archived: boolean; version: number; seq: number };
+export type TeamProject = { id: string; name: string; about: string; archived: boolean; /** Projects of other services whose issues belong here. */ links?: ExternalProject[]; version: number; seq: number };
 export type TeamTask = {
   id: string;
   number: number;
@@ -43,6 +54,8 @@ export type TeamTask = {
   assigneeId: string | null;
   /** The personal AI that has the task now, or had it last. */
   run: TeamRun | null;
+  /** The issue it stands for. */
+  external?: ExternalRef | null;
   version: number;
   seq: number;
   createdAt: number;
@@ -76,7 +89,8 @@ export const NOTICE_KINDS = ["assigned", "status", "message", "result"] as const
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 export type TeamNotice = { id: string; workspaceId: string; taskId: string | null; kind: NoticeKind; actor: Actor; text: string; at: number; read: boolean };
 
-export type TaskInput = { id: string; projectId?: string | null; title: string; body?: string; assigneeId?: string | null; agent?: string | null };
+/** `external`: when the workspace has a task for that issue already, the answer is that one and nothing is made. */
+export type TaskInput = { id: string; projectId?: string | null; title: string; body?: string; assigneeId?: string | null; external?: ExternalRef; agent?: string | null };
 /** `version`: the one the change was made from. The server refuses it when somebody was faster. */
 export type TaskPatch = { version: number; title?: string; body?: string; status?: TeamStatus; assigneeId?: string | null; projectId?: string | null; agent?: string | null };
 export type RunInput = { id: string; agent: string; state: RunState; /** Take over from a person whose AI has it. */ takeOver?: boolean };
