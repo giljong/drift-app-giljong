@@ -2427,7 +2427,8 @@ export function createTaskEngine(deps: EngineDeps) {
       const id = deps.newId();
       approvals.set(id, { ...a, ...(kinds.length ? { grants: kinds } : {}), id, taskId: t.id, cardId, call, at: now(), resolve });
       signal(cardId, { type: "attention", text: "prompt" });
-      log(t, "approval:asked", `${a.tool}: ${a.detail}`);
+      // A question of the AI's own program: its words, not the call they came in.
+      log(t, "approval:asked", a.question ? a.question.text : `${a.tool}: ${a.detail}`);
     });
   }
 
@@ -2494,7 +2495,9 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!a || !t) return { error: "gone" };
     approvals.delete(id);
     a.resolve(answer);
-    log(t, answer.allow ? "approval:allow" : "approval:deny", `${by}|${a.tool}: ${a.detail}`);
+    // An answer to a question is told as any other answer, not as a permission.
+    if (a.question) log(t, "decided", `${by}|question|${(answer.pick === undefined ? (answer.message ?? "") : (a.question.options[answer.pick]?.label ?? "")).slice(0, 200)}`);
+    else log(t, answer.allow ? "approval:allow" : "approval:deny", `${by}|${a.tool}: ${a.detail}`);
     if (![...approvals.values()].some((x) => x.cardId === a.cardId)) signal(a.cardId, { type: "working" });
     return { ok: true };
   }

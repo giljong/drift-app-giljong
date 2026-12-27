@@ -19,9 +19,12 @@ import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -62,6 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -181,6 +186,20 @@ class MainActivity : FragmentActivity() {
         Button(::unlock) { Text(stringResource(R.string.unlock)) }
     }
 
+    /**
+     * Whoever puts the keyboard away is done writing. A field that kept the focus would bring it up again after every
+     * menu and every look at another app. Those take the window's focus first, so that writing goes on after them.
+     */
+    @OptIn(ExperimentalLayoutApi::class)
+    @Composable
+    private fun LeaveWithKeyboard() {
+        val focus = LocalFocusManager.current
+        val window = LocalWindowInfo.current
+        val up = WindowInsets.isImeVisible
+        var was by remember { mutableStateOf(false) }
+        LaunchedEffect(up) { if (was && !up && window.isWindowFocused) focus.clearFocus(); was = up }
+    }
+
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     private fun Shell() {
@@ -199,6 +218,7 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(stack.toList()) { visited.filter { it !in stack && it !in TABS }.forEach { places.removeState(it); visited -= it }; visited += stack }
         LaunchedEffect(pcs.map { it.pc.id to it.state.conn }) { forgetExcept(pcs.filter { it.state.conn != Conn.Removed }.map { it.pc.id }.toSet()) }
         val bar = remember { SnackbarHostState() }
+        if (!place.startsWith("preview/")) LeaveWithKeyboard()
         LaunchedEffect(Unit) { messages.collectLatest { bar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long) } }
         val icon: @Composable (String) -> Unit = { t ->
             val n = when (t) { "decisions" -> waiting; "team" -> news; else -> 0 }

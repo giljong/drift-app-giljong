@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createView } from "../electron/mobile/view";
 import type { TasksState, TaskView } from "../electron/tasks/service";
-import { chatOf, reportText } from "../src/renderer/tasks-chat";
+import { chatOf, reportText, stepsText } from "../src/renderer/tasks-chat";
 import { setLocale } from "../src/renderer/i18n";
 import { sidebarHtml, FEW, type Chat, type SidebarInput } from "../src/renderer/tasks-sidebar";
 import { chaptersOf, movesOf, teamMap } from "../src/shared/collab";
@@ -33,6 +33,11 @@ async function story() {
   const family = (): Task[] => h.w.saved.tasks.length ? h.w.saved.tasks : [];
   return { h, id, part, qa, family, root: () => family().find((x) => x.id === id)! };
 }
+
+it("has a word for every kind of tool, in both languages", () => {
+  const items = [{ tools: { read: 1, edit: 1, run: 1, search: 1, web: 1, agent: 1, other: 2 } }] as unknown as Parameters<typeof stepsText>[0];
+  for (const l of ["en", "ko"] as const) { setLocale(l); expect(stepsText(items)).not.toContain("task."); }
+});
 
 describe("what goes on between AIs", () => {
   it("names who gave, who handed in, who reviewed and what was sent back, in the order it happened", async () => {

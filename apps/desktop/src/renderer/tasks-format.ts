@@ -320,6 +320,8 @@ export function eventText(e: { type: string; text: string }, said?: string): str
     const [by = "", ...rest] = e.text.split("|");
     const who = by === "user" ? t("task.dec.by.user") : by === "ai" ? t("task.dec.by.ai") : t("task.dec.by.device", { name: by });
     const what = e.type === "decided" ? rest.slice(1).join("|") : rest.join("|");
+    // Up to beta.6 an answered question was written down as a permission, with the whole call.
+    if (e.type !== "decided" && what.startsWith("AskUserQuestion: ")) return `${who} · ${t("task.dec.answeredQuestion")}`;
     const label = t(`task.dec.${what}`);
     const act = t(`task.act.${what}`);
     return `${who} · ${e.type === "decided" ? (label !== `task.dec.${what}` ? label : act !== `task.act.${what}` ? act : what) : `${t(e.type === "approval:allow" ? "task.dec.allow" : "task.dec.deny")}: ${what}`}`;

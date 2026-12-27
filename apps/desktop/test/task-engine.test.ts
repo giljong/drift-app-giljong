@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskEngine, type EngineState, type LaunchSpec, type OpenRequest } from "../electron/tasks/engine";
 import { world } from "./helpers/engine-world";
+import { eventText } from "../src/renderer/tasks-format";
 import { waitOf } from "../src/shared/task-waits";
 import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
@@ -1404,6 +1405,24 @@ describe("decision cards", () => {
     expect(await reply).toEqual({ allow: false, message: "나중에" });
     expect(h.t(id).status).toBe("running");
     expect(h.e.decide(d!.id, { option: "allow" })).toEqual({ error: "gone" });
+  });
+
+  it("tells an answer to the AI program's own question as an answer, without the call it came in", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    const asked = { tool: "AskUserQuestion", detail: '{"questions":[{"question":"어느 쪽?"}]}', risks: [], question: { text: "어느 쪽?", options: [{ label: "왼쪽" }, { label: "오른쪽" }] } };
+    for (const [input, said] of [[{ option: "pick:1" }, "오른쪽"], [{ text: "둘 다" }, "둘 다"]] as const) {
+      const reply = h.e.askApproval(h.w.cards[id]!, asked);
+      await h.settle();
+      expect(h.e.decide(h.e.decisions()[0]!.id, input, "phone")).toEqual({ ok: true });
+      expect(await reply).toMatchObject({ allow: true });
+      const last = h.t(id).events.filter((e) => e.type === "decided" || e.type.startsWith("approval:")).slice(-2);
+      expect(last).toMatchObject([{ type: "approval:asked", text: "어느 쪽?" }, { type: "decided", text: `phone|question|${said}` }]);
+      expect(eventText(last[1]!)).toBe(`phone · ${said}`);
+    }
+    // As beta.6 and earlier wrote it down.
+    expect(eventText({ type: "approval:allow", text: 'phone|AskUserQuestion: {"questions":[]}' })).not.toContain("{");
   });
 
   it("drops a prompt that was answered in the terminal or whose session ended", async () => {
