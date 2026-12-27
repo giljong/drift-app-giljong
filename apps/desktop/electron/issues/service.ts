@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
-  asked, cleanSite, goalOf, hasTag, issueEntryId, matchesText, originFrom, passesByItself, readRef, refOf, reportText, requestText, settledWell, sortIssues, tagged, webUrl,
+  asked, cleanSite, goalOf, hasTag, isJiraCloud, issueEntryId,matchesText, originFrom, passesByItself, readRef, refOf, reportText, requestText, settledWell, sortIssues, tagged, webUrl,
   ISSUE_SERVICES, SYNC_MODES,
   type Issue, type IssueConnection, type IssueDetail, type IssueErrorCode, type IssueLink, type IssueList, type IssueProject, type IssuePush, type IssueQuery, type IssueRef, type IssueSent, type IssueService, type IssueState, type IssuesView,
 } from "../../src/shared/issues";
@@ -24,7 +24,7 @@ import { asana, ASANA_BASE, asanaHeaders } from "./asana";
 import { github, githubBase, githubHeaders } from "./github";
 import { gitlab, gitlabBase, gitlabHeaders } from "./gitlab";
 import { createHttp, IssueError, type Fetch, type Http } from "./http";
-import { isJiraCloud, jira, jiraBase, jiraHeaders } from "./jira";
+import { jira, jiraBase, jiraHeaders } from "./jira";
 
 export type Failed = { error: IssueErrorCode | string; detail?: string };
 export type ConnectInput = { id?: string; service: IssueService; site: string; auth: "token" | "gh"; email?: string; token?: string; write: boolean };
@@ -191,7 +191,9 @@ export function createIssuesService(deps: IssuesDeps) {
       kick(old ? 0 : 1000);
       return { ok: true, id };
     } catch (err) {
-      return failure(err);
+      const f = failure(err);
+      // Who one is, is always there: without it, this is another address.
+      return f.error === "gone" ? { ...f, error: "bad_address" } : f;
     }
   }
   /** What was read with a connection; its token and links stay. */
@@ -275,17 +277,28 @@ export function createIssuesService(deps: IssuesDeps) {
 
   const roots = (): TaskView[] => deps.tasks.state().tasks.filter((t) => t.id === t.rootId);
   const sameSite = (c: IssueConnection, r: Pick<IssueRef, "service" | "site">): boolean => c.service === r.service && c.site.toLowerCase() === r.site.toLowerCase();
-  const linkOf = (r: IssueRef): IssueLink | undefined =>
-    store.links.find((l) => { const c = store.connections.find((x) => x.id === l.connectionId); return c && sameSite(c, r) && (l.project.id === r.project.id || (l.project.key !== "" && l.project.key === r.project.key)); });
-  /** Whose sign-in reads and writes an issue: the one its project was joined with, else one for the same server that works. */
-  const connectionFor = (r: Pick<IssueRef, "service" | "site"> & Partial<IssueRef>): IssueConnection | undefined => {
-    const own = r.project ? store.links.filter((l) => l.project.id === r.project!.id || (l.project.key !== "" && l.project.key === r.project!.key)).map((l) => l.connectionId) : [];
-    const all = store.connections.filter((c) => sameSite(c, r));
-    return all.find((c) => own.includes(c.id)) ?? all.find((c) => c.state === "ok") ?? all[0];
+  const joins = (l: IssueLink, p: IssueProject): boolean => l.project.id === p.id || (l.project.key !== "" && l.project.key === p.key);
+  /** How its project was joined here: by the account that reads the issue, else by another one for the same server. */
+  const linkOf = (r: IssueRef): IssueLink | undefined => {
+    const all = store.links.filter((l) => { const c = store.connections.find((x) => x.id === l.connectionId); return c && sameSite(c, r) && joins(l, r.project); });
+    const id = connectionFor(r)?.id;
+    return all.find((l) => l.connectionId === id) ?? all[0];
   };
-  const mustFor = (r: IssueRef): IssueConnection => {
-    const c = connectionFor(r);
-    if (!c) throw new IssueError("not_connected");
+  /**
+   * Whose sign-in reads and writes an issue: the one that showed it, or the same person connected again. When that
+   * is not known, the one its project was joined with, else one for the same server that works. `sure`: no guess
+   * between several, as for everything that is written in somebody's name.
+   */
+  const connectionFor = (r: Pick<IssueRef, "service" | "site"> & Partial<IssueRef>, sure = false): IssueConnection | undefined => {
+    const all = store.connections.filter((c) => sameSite(c, r));
+    if (r.connectionId) return all.find((c) => c.id === r.connectionId) ?? (r.account ? all.find((c) => c.account.id === r.account) : undefined);
+    const own = all.filter((c) => r.project && store.links.some((l) => l.connectionId === c.id && joins(l, r.project!)));
+    const few = own.length ? own : all;
+    return few.length === 1 ? few[0] : sure ? undefined : own[0] ?? all.find((c) => c.state === "ok") ?? all[0];
+  };
+  const mustFor = (r: IssueRef, sure = false): IssueConnection => {
+    const c = connectionFor(r, sure);
+    if (!c) throw new IssueError(!store.connections.some((x) => sameSite(x, r)) ? "not_connected" : r.connectionId ? "account_gone" : "which_account");
     return c;
   };
 
@@ -325,7 +338,7 @@ export function createIssuesService(deps: IssuesDeps) {
       const take = (r: { at: number; page: Page }): Issue[] => {
         if (r.page.next) next[s.key] = r.page.next;
         at = Math.min(at, r.at);
-        return r.page.issues.map((x) => ({ ...x, connectionId: s.c.id }));
+        return r.page.issues.map((x) => ({ ...x, connectionId: s.c.id, account: s.c.account.id }));
       };
       try {
         return take(await page(s.c, ask, q.fresh === true));
@@ -337,7 +350,10 @@ export function createIssuesService(deps: IssuesDeps) {
       }
     }));
     const seen = new Set<string>();
-    return { issues: sortIssues(got.flat().filter((x) => !seen.has(x.uid) && seen.add(x.uid))), next, problems, at };
+    // Seen with several accounts: the one its project was joined with goes first, as the user chose it for that.
+    const joined = (x: Issue): boolean => store.links.some((l) => l.connectionId === x.connectionId && joins(l, x.project));
+    const all = got.flat();
+    return { issues: sortIssues([...all.filter(joined), ...all.filter((x) => !joined(x))].filter((x) => !seen.has(x.uid) && seen.add(x.uid))), next, problems, at };
   }
 
   async function detail(ref: IssueRef, fresh = false): Promise<IssueDetail> {
@@ -345,7 +361,7 @@ export function createIssuesService(deps: IssuesDeps) {
     const key = `${c.id} ${ref.uid}`;
     const old = details.get(key);
     if (old && !fresh && now() - old.at < LIST_MS) return old.value;
-    const d = { ...(await on(c.id, (a) => a.detail(ref.at))), connectionId: c.id };
+    const d = { ...(await on(c.id, (a) => a.detail(ref.at))), connectionId: c.id, account: c.account.id };
     // An address can be given to another issue; the number tells.
     if (d.uid !== ref.uid) throw new IssueError("gone");
     details.delete(key);
@@ -356,7 +372,7 @@ export function createIssuesService(deps: IssuesDeps) {
 
   const ko = (): boolean => deps.locale() === "ko";
   const readable = (raw: unknown): IssueRef => {
-    const r = readRef(raw);
+    const r = readRef(raw, true);
     if (!r) throw new IssueError("bad_request");
     return r;
   };
@@ -447,7 +463,7 @@ export function createIssuesService(deps: IssuesDeps) {
       const t = roots().find((x) => x.id === taskId);
       const ref = t?.origin?.ext;
       if (!t || !ref) throw new IssueError("not_found");
-      const c = mustFor(ref);
+      const c = mustFor(ref, true);
       const l = linkOf(ref);
       if (!mayWrite(c, l)) throw new IssueError("read_only");
       const head = await on(c.id, (a) => a.head(ref.at));
@@ -467,9 +483,11 @@ export function createIssuesService(deps: IssuesDeps) {
     if (!t || !ref) return { error: "not_found" };
     const text = String(p.text ?? "").trim().slice(0, 30_000);
     if (!text && !p.to) return { error: "empty" };
-    const c = connectionFor(ref);
-    if (!c) return { error: "not_connected" };
-    if (!mayWrite(c, linkOf(ref))) return { error: "read_only" };
+    try {
+      if (!mayWrite(mustFor(ref, true), linkOf(ref))) return { error: "read_only" };
+    } catch (err) {
+      return failure(err);
+    }
     const push: IssuePush = { id: randomUUID(), taskId: t.id, ref: refOf(ref), text, ...(p.to ? { to: String(p.to) } : {}), ...(p.from ? { from: String(p.from) } : {}), at: now(), by: "user", tries: 0 };
     // A newer report takes the place of one that never got there.
     store.pushes = [...store.pushes.filter((x) => x.taskId !== t.id || x.said), push];
@@ -513,7 +531,7 @@ export function createIssuesService(deps: IssuesDeps) {
     delete x.detail;
     delete x.now;
     try {
-      const c = mustFor(p.ref);
+      const c = mustFor(p.ref, true);
       // Asked again: the user may have taken the permission back while it waited.
       if (!mayWrite(c, linkOf(p.ref))) throw new IssueError("read_only");
       const at = p.ref.at;
@@ -561,8 +579,9 @@ export function createIssuesService(deps: IssuesDeps) {
       const ref = t.origin?.ext;
       const l = ref && linkOf(ref);
       if (!ref || !l || l.sync !== "auto" || t.archived) continue;
-      const c = store.connections.find((x) => x.id === l.connectionId);
-      if (!c || !mayWrite(c, l)) continue;
+      // The rule is for the account it was set for, and that must be the one it would be sent with.
+      const c = connectionFor(ref, true);
+      if (!c || c.id !== l.connectionId || !mayWrite(c, l)) continue;
       const key = t.uid ?? t.id;
       const queue = (what: string, mark: string, p: Partial<IssuePush>): void => {
         if (store.told[`${key}:${what}`] === mark) return;
@@ -596,7 +615,8 @@ export function createIssuesService(deps: IssuesDeps) {
         for (const t of work) {
           const o = t.origin!;
           const ref = o.ext!;
-          const c = connectionFor(ref);
+          // Another account may not see it, which would look as if it were deleted.
+          const c = connectionFor(ref, true);
           // Without a way in, there is no use in asking until the user has done something about it.
           if (!c || ["auth", "no_gh", "tls", "bad_address"].includes(c.state)) continue;
           try {

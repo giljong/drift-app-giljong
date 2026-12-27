@@ -39,7 +39,11 @@ export type IssueErrorCode =
   | "gone" | "limit" | "paid" | "network" | "tls" | "server" | "bad_address" | "bad_request" | "read_only" | "no_secret_store" | "no_gh"
   /** The issue is not as the user saw it when deciding. */
   | "moved"
-  | "not_found" | "too_large" | "not_connected";
+  | "not_found" | "too_large" | "not_connected"
+  /** The account the issue was read with is not connected any more; another one does not take its place. */
+  | "account_gone"
+  /** Several accounts could write there and nothing says which. */
+  | "which_account";
 /** The same request may work later. */
 export const passesByItself = (e: string): boolean => ["network", "server", "limit"].includes(e);
 
@@ -90,7 +94,9 @@ export type Issue = {
   uid: string;
   service: IssueService;
   site: string;
+  /** Whose sign-in showed it. `account`: the service's id of that person, which outlives the connection. */
   connectionId: string;
+  account?: string;
   /** The service's own lasting id. */
   id: string;
   /** How its API is asked for it; may change when it is moved to another project. */
@@ -116,29 +122,36 @@ export type IssueDetail = Issue & { body: string; comments: IssueComment[]; /** 
 const hostOf = (url: string): string => {
   try { return new URL(url).hostname.toLowerCase(); } catch { return ""; }
 };
+export const isJiraCloud = (site: string): boolean => /\.(atlassian\.net|jira\.com)$/i.test(hostOf(site));
 /** Address of a server, or null. Encrypted unless it is in the own network. */
 export function cleanSite(service: IssueService, raw: string): string | null {
   const s = raw.trim() || SERVICE_SITES[service];
   if (!s) return null;
   const url = cleanServerUrl(service === "jira" && /^[\w-]+$/.test(s) ? `${s}.atlassian.net` : s);
   if (!url) return null;
-  // People paste the page they are looking at.
-  const cut = { jira: /\/(browse|jira|projects|secure|issues|rest)(\/.*)?$/, asana: /\/.*$/, github: /^(https?:\/\/[^/]+)\/.*$/, gitlab: /\/(-|api|groups|dashboard|users)(\/.*)?$/ }[service];
+  // People paste the page they are looking at. "/jira" is a page in the cloud, but where a company's own server often lives.
+  const cut = { jira: isJiraCloud(url) ? /\/(browse|jira|projects|secure|issues|rest)(\/.*)?$/ : /\/(browse|projects|secure|issues|rest)(\/.*)?$/, asana: /\/.*$/, github: /^(https?:\/\/[^/]+)\/.*$/, gitlab: /\/(-|api|groups|dashboard|users)(\/.*)?$/ }[service];
   if (service === "asana") return hostOf(url).endsWith("asana.com") ? SERVICE_SITES.asana : null;
   return service === "github" ? url.replace(cut, "$1") : url.replace(cut, "");
 }
 export const issueUid = (service: IssueService, site: string, id: string): string => `${service}:${site.replace(/^https?:\/\//, "").toLowerCase()}:${id}`;
 export const issueEntryId = (uid: string): string => `ext:${uid}`;
 
-/** What a task remembers of the issue it came from. */
-export type IssueRef = Pick<Issue, "uid" | "service" | "site" | "id" | "at" | "key" | "url"> & { project: IssueProject };
-export const refOf = (x: IssueRef): IssueRef => ({ uid: x.uid, service: x.service, site: x.site, id: x.id, at: x.at, key: x.key, url: x.url, project: { id: x.project.id, key: x.project.key, name: x.project.name, url: x.project.url } });
+/**
+ * What a task remembers of the issue it came from. With `connectionId` only that account reads and writes it; it is
+ * missing for what another member brought in, and in tasks from before it was kept.
+ */
+export type IssueRef = Pick<Issue, "uid" | "service" | "site" | "id" | "at" | "key" | "url"> & { project: IssueProject } & Partial<Pick<Issue, "connectionId" | "account">>;
+/** For others: whose sign-in it is here means nothing to them. */
+export const sharedRef = (x: IssueRef): IssueRef => ({ uid: x.uid, service: x.service, site: x.site, id: x.id, at: x.at, key: x.key, url: x.url, project: { id: x.project.id, key: x.project.key, name: x.project.name, url: x.project.url } });
+const signIn = (id: unknown, account: unknown): Partial<IssueRef> => (typeof id === "string" && id ? { connectionId: id.slice(0, 100), ...(typeof account === "string" && account ? { account: account.slice(0, 200) } : {}) } : {});
+export const refOf = (x: IssueRef): IssueRef => ({ ...sharedRef(x), ...signIn(x.connectionId, x.account) });
 
 const text = (v: unknown, max: number): string => (typeof v === "string" ? v.slice(0, max) : "");
 /** Only links to the web may be opened. */
 export const webUrl = (v: unknown): string => (typeof v === "string" && /^https?:\/\//i.test(v) ? v.slice(0, 2000) : "");
-/** A reference from outside (another member, the window, a phone). */
-export function readRef(raw: unknown): IssueRef | null {
+/** A reference from outside. `own`: from this computer, so that it may say with which sign-in; another member's may not. */
+export function readRef(raw: unknown, own = false): IssueRef | null {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   const service = ISSUE_SERVICES.find((s) => s === o.service);
   const site = service && typeof o.site === "string" ? cleanSite(service, o.site) : null;
@@ -146,7 +159,7 @@ export function readRef(raw: unknown): IssueRef | null {
   const id = text(o.id, 200);
   const at = text(o.at, 400);
   if (!service || !site || !id || !at || o.uid !== issueUid(service, site, id)) return null;
-  return { uid: issueUid(service, site, id), service, site, id, at, key: text(o.key, 200), url: webUrl(o.url), project: { id: text(p.id, 200), key: text(p.key, 300), name: text(p.name, 300), url: webUrl(p.url) } };
+  return { uid: issueUid(service, site, id), service, site, id, at, key: text(o.key, 200), url: webUrl(o.url), project: { id: text(p.id, 200), key: text(p.key, 300), name: text(p.name, 300), url: webUrl(p.url) }, ...(own ? signIn(o.connectionId, o.account) : {}) };
 }
 
 // ── what the AI is given ────────────────────────────────────────────────

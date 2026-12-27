@@ -1,5 +1,5 @@
 import { ago, clockTime } from "../../src/renderer/tasks-format.js";
-import { errorText } from "../../src/renderer/issues-format.js";
+import { accountOf, errorText } from "../../src/renderer/issues-format.js";
 import { t } from "../../src/renderer/i18n.js";
 import { passesByItself, refOf, SERVICE_NAMES, type Issue, type IssueRef } from "../../src/shared/issues";
 import type { Task } from "../../src/shared/task-core";
@@ -29,7 +29,8 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
     let cursor: Record<string, string> | undefined;
     try { cursor = q.get("more") ? (JSON.parse(q.get("more")!) as Record<string, string>) : undefined; } catch { /* from the start */ }
     const r = await s.list({ scope: inFolder ? "project" : "mine", dir: folder, open: q.get("open") !== "0", text: (q.get("text") ?? "").slice(0, 200), fresh: q.get("fresh") === "1", ...(cursor ? { cursor } : {}) });
-    for (const x of r.issues) shown.set(x.uid, refOf(x));
+    // The next page may bring one again with another account: what was shown first stays.
+    for (const x of r.issues) if (!cursor || !shown.has(x.uid)) shown.set(x.uid, refOf(x));
     while (shown.size > 2000) shown.delete(shown.keys().next().value!);
     return {
       linked,
@@ -51,7 +52,7 @@ export function createPhoneIssues(deps: { service: () => IssuesService | null; t
     if ("error" in r) return { uid, key: ref.key, url: ref.url, task: taskOf(uid), problem: errorText(r.error, r.detail) };
     const x = r.issue;
     const sec = (id: string, title: string, blocks: Block[], open = true): Section[] => (blocks.length ? [{ id, title, open, blocks }] : []);
-    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`]];
+    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(s.view(), x)]];
     return {
       uid, key: x.key, title: x.title, url: x.url, task: taskOf(uid), problem: "",
       dir: r.link && deps.known(r.link.dir) ? r.link.dir : "",

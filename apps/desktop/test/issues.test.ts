@@ -9,7 +9,7 @@ import { fromAdf, toAdf, toWiki } from "../electron/issues/jira-text";
 import { withoutCommands } from "../electron/issues/gitlab";
 import { createIssuesService, type ConnectInput } from "../electron/issues/service";
 import { createPhoneIssues } from "../electron/mobile/issues";
-import { cleanSite, issueUid, quoted, readRef, refOf, reportText, requestText, reportTag, type IssueDetail, type IssueRef } from "../src/shared/issues";
+import { cleanSite, issueUid, quoted, readRef, refOf, reportText, requestText, reportTag, sharedRef, type IssueDetail, type IssueRef } from "../src/shared/issues";
 import type { RequestList } from "../src/shared/task-origin";
 
 /** A service that answers from a table. The addresses and answers follow the services' own documentation; none of them was asked. */
@@ -94,6 +94,11 @@ describe("addresses and references", () => {
   it("takes what people paste, and only over an encrypted line outside the own network", () => {
     expect(cleanSite("jira", "acme")).toBe("https://acme.atlassian.net");
     expect(cleanSite("jira", "https://acme.atlassian.net/browse/ADMIN-1")).toBe("https://acme.atlassian.net");
+    expect(cleanSite("jira", "https://acme.atlassian.net/jira/software/projects/A/boards/1")).toBe("https://acme.atlassian.net");
+    // A company's own server often lives below /jira: that is part of its address.
+    for (const s of ["https://company.com/jira", "https://company.com/jira/", "https://company.com/jira/browse/A-1", "https://company.com/jira/secure/Dashboard.jspa", "https://company.com/jira/projects/A"])
+      expect(cleanSite("jira", s)).toBe("https://company.com/jira");
+    expect(cleanSite("jira", "https://jira.company.com/browse/A-1")).toBe("https://jira.company.com");
     expect(cleanSite("github", "")).toBe("https://github.com");
     expect(cleanSite("github", "https://ghe.acme.com/org/repo")).toBe("https://ghe.acme.com");
     expect(cleanSite("gitlab", "https://git.acme.com/-/user_settings")).toBe("https://git.acme.com");
@@ -254,6 +259,17 @@ describe("Jira", () => {
     expect((m.asked("POST /rest/api/2/issue/100/comment")[0]!.body as { body: string }).body).toMatch(/^h3\. 결과\n\* \*끝\*/);
     expect(m.asked("POST /rest/api/2/issue/100/transitions")[0]!.body).toEqual({ transition: { id: "31" } });
   });
+  it("finds a server below a path, and says so when there is none", async () => {
+    const m = mock({ "GET /jira/rest/api/2/myself": () => ({ json: { key: "me", name: "me", displayName: "Me" } }), "GET /jira/rest/api/2/search": () => ({ json: { issues: [issue], total: 1 } }), "GET /jira/rest/api/2/issue/100": () => ({ json: issue }) });
+    const w = world(m.fetch);
+    const p: ConnectInput = { service: "jira", site: "http://127.0.0.1:51690/jira", auth: "token", token: "pat", write: false };
+    await signedIn(w, p);
+    const l = await w.s.list({ scope: "mine", open: true, text: "" });
+    expect(l.issues).toMatchObject([{ uid: "jira:127.0.0.1:51690/jira:100", url: "http://127.0.0.1:51690/jira/browse/ADMIN-1" }]);
+    expect(await w.s.look(refOf(l.issues[0]!))).toMatchObject({ ok: true, issue: { key: "ADMIN-1" } });
+    expect(m.seen.every((s) => s.url.pathname.startsWith("/jira/rest/"))).toBe(true);
+    expect(await w.s.connect({ ...p, site: "http://127.0.0.1:51690/other" })).toMatchObject({ error: "bad_address" });
+  });
   it("turns text there and back", () => {
     const md = "## 결과\n\n- one\n- `two`\n\n**bold** https://x.example/a\n\n```ts\nconst a = 1;\n```";
     expect(fromAdf(toAdf(md))).toBe(md.replace("## ", "### "));
@@ -351,6 +367,100 @@ describe("taking work over", () => {
     gone = true;
     await w.s.poll();
     expect(w.news.at(-1)).toMatchObject({ requests: [], gone: ["ext:github:github.com:1001"] });
+  });
+});
+
+describe("several accounts at one service", () => {
+  /** Issue 1 is seen by both, issue 2 by `home` only. */
+  async function two(o: { homeWrites?: boolean; tasks?: FakeTask[] } = {}) {
+    const who = (r: { headers: Headers }): string => (r.headers.get("authorization") ?? "").replace("Bearer ", "");
+    const said: string[] = [];
+    const m = mock({
+      "GET /user": (r) => ({ json: who(r) === "work" ? { id: 7, login: "work" } : who(r) === "home" ? { id: 8, login: "home" } : { id: 9, login: "third" } }),
+      "GET /issues": (r) => ({ json: who(r) === "home" ? [ghIssue(1), ghIssue(2)] : [ghIssue(1)] }),
+      "GET /repos/o/r/issues": () => ({ json: [ghIssue(1)] }),
+      "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1) }),
+      "GET /repos/o/r/issues/2": (r) => (who(r) === "home" ? { json: ghIssue(2) } : { status: 404 }),
+      "POST /repos/o/r/issues/1/comments": (r) => { said.push(who(r)); return { status: 201, json: {} }; },
+      "POST /repos/o/r/issues/2/comments": (r) => { said.push(who(r)); return { status: 201, json: {} }; },
+    });
+    const w = world(m.fetch, { tasks: o.tasks });
+    const work = await signedIn(w, { ...ghIn, token: "work" });
+    const home = await signedIn(w, { ...ghIn, token: "home", write: o.homeWrites ?? true });
+    const mine = async () => (await w.s.list({ scope: "mine", open: true, text: "", fresh: true })).issues;
+    return { w, m, said, work, home, mine, who };
+  }
+
+  it("opens, takes and reports with the account that showed it", async () => {
+    const { w, m, said, home, mine, who } = await two();
+    const x = (await mine()).find((i) => i.key === "o/r#2")!;
+    expect(x.connectionId).toBe(home);
+    m.seen.length = 0;
+    expect(await w.s.look(refOf(x))).toMatchObject({ ok: true, write: true, issue: { connectionId: home } });
+    expect(await w.s.take({ ref: refOf(x), start: false })).toMatchObject({ ok: true, id: "T1" });
+    Object.assign(w.tasks[0]!, done());
+    expect(await w.s.draft("T1")).toMatchObject({ ok: true });
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ ok: true, waiting: false });
+    await w.s.poll();
+    expect(said).toEqual(["home"]);
+    expect(new Set(m.seen.map(who))).toEqual(new Set(["home"]));
+    expect(w.news.flatMap((n) => n.gone ?? [])).toEqual([]);
+  });
+  it("keeps to that account's permission, on the phone as well", async () => {
+    const { w, said, home } = await two({ homeWrites: false });
+    w.s.saveLink({ connectionId: home, project: ref().project, dir: os.tmpdir() });
+    const phone = createPhoneIssues({ service: () => w.s, tasks: () => w.tasks as never, known: () => true });
+    // Both see issue 1; the project was joined with `home`.
+    await phone.list(new URLSearchParams());
+    expect(JSON.stringify(await phone.one(new URLSearchParams({ uid: ref(1).uid })))).toContain('["내 계정","home"]');
+    expect(await phone.one(new URLSearchParams({ uid: ref(2).uid }))).toMatchObject({ problem: "", title: "Issue 2" });
+    expect(await phone.take({ uid: ref(1).uid, start: false }, [], {})).toMatchObject({ ok: true, id: "T1" });
+    expect(await w.s.draft("T1")).toEqual({ error: "read_only" });
+    expect(await phone.report({ id: "T1", text: "끝" })).toMatchObject({ error: "issue" });
+    // Also when the project is no longer joined.
+    w.s.removeLink(w.s.view().links[0]!.id);
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ error: "read_only" });
+    expect(said).toEqual([]);
+  });
+  it("does not go on with another account when that one is disconnected, only with the same person", async () => {
+    const { w, said, home, mine } = await two();
+    const x = (await mine()).find((i) => i.key === "o/r#2")!;
+    await w.s.take({ ref: refOf(x), start: false });
+    await w.s.disconnect(home);
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ error: "account_gone" });
+    await signedIn(w, { ...ghIn, token: "third" });
+    expect(await w.s.draft("T1")).toEqual({ error: "account_gone" });
+    await signedIn(w, { ...ghIn, token: "home" });
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ ok: true, waiting: false });
+    expect(said).toEqual(["home"]);
+  });
+  it("asks which one when a task does not say, as with work of the team", async () => {
+    const { w, m, said, home } = await two({ tasks: [task("T1", { ...done(), origin: { kind: "team", ext: ref() } })] });
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ error: "which_account" });
+    expect(m.asked("POST")).toHaveLength(0);
+    w.s.saveLink({ connectionId: home, project: ref().project });
+    expect(await w.s.send({ taskId: "T1", text: "끝" })).toEqual({ ok: true, waiting: false });
+    expect(said).toEqual(["home"]);
+  });
+  it("sends nothing by itself by the rule of another account", async () => {
+    const { w, m, said, work, home } = await two({ tasks: [task("T1")] });
+    w.s.saveLink({ connectionId: work, project: ref().project, sync: "auto", auto: { comment: true, states: false } });
+    Object.assign(w.tasks[0]!, { ...done(), origin: { kind: "ext", ext: { ...ref(), connectionId: home, account: "8" } } });
+    w.s.tasksChanged();
+    await w.s.poll();
+    expect(m.asked("POST")).toHaveLength(0);
+    w.s.saveLink({ connectionId: home, project: ref().project, sync: "confirm" });
+    w.s.saveLink({ connectionId: home, project: ref().project, sync: "auto", auto: { comment: true, states: false } });
+    Object.assign(w.tasks[0]!, { report: { ...(w.tasks[0]!.report as object), at: 6 } });
+    w.s.tasksChanged();
+    await w.s.poll();
+    expect(said).toEqual(["home"]);
+  });
+  it("tells other members nothing about the sign-in, and takes none from them", () => {
+    const x = { ...ref(), connectionId: "c1", account: "8" };
+    expect(sharedRef(x)).toEqual(ref());
+    expect(readRef(x)).toEqual(ref());
+    expect(readRef(x, true)).toEqual(x);
   });
 });
 

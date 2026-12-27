@@ -3,7 +3,7 @@
  * issue a task stands for; everything else is read by each member with their own connection.
  */
 import type { IssuesBridge } from "../../electron/preload";
-import { refOf, SERVICE_NAMES, type Issue, type IssueList, type IssueProject, type IssuesView } from "../shared/issues.js";
+import { refOf, SERVICE_NAMES, sharedRef, type Issue, type IssueList, type IssueProject, type IssuesView } from "../shared/issues.js";
 import type { ExternalProject, TeamCopy, TeamProject, TeamTask } from "../shared/team-sync.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
@@ -171,7 +171,7 @@ export function mountTeamIssues(deps: Deps) {
     deps.render();
     const r = (await deps.ask("importTask", {
       workspaceId: w.id,
-      body: { id: crypto.randomUUID(), title: `${x.key} ${x.title}`.replace(/\s+/g, " ").trim().slice(0, 200), body: body.slice(0, 100_000), projectId: home?.id ?? null, assigneeId: value("tx-who") || null, external: refOf(x) },
+      body: { id: crypto.randomUUID(), title: `${x.key} ${x.title}`.replace(/\s+/g, " ").trim().slice(0, 200), body: body.slice(0, 100_000), projectId: home?.id ?? null, assigneeId: value("tx-who") || null, external: sharedRef(x) },
     })) as TeamTask | undefined;
     busy = false;
     if (r) {

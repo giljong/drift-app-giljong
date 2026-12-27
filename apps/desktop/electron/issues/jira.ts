@@ -12,7 +12,6 @@ export const jiraBase = (site: string, cloudId?: string): string => (cloudId ? `
 export const jiraHeaders = (token: string, email?: string): Record<string, string> => ({
   authorization: email ? `Basic ${Buffer.from(`${email}:${token}`).toString("base64")}` : `Bearer ${token}`,
 });
-export const isJiraCloud = (site: string): boolean => /\.(atlassian\.net|jira\.com)$/i.test(new URL(site).hostname);
 
 const FIELDS = "summary,status,priority,assignee,duedate,labels,project,updated";
 const GROUP: Record<string, IssueState["group"]> = { new: "todo", undefined: "todo", indeterminate: "doing", done: "done" };

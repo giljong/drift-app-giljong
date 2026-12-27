@@ -4,7 +4,7 @@ import { refOf, SERVICE_NAMES, type Issue, type IssueDetail, type IssueLink, typ
 import type { TaskOrigin } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { errorText } from "./issues-format.js";
+import { accountOf, errorText } from "./issues-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { ago, clockTime, esc, type Tone } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -145,7 +145,7 @@ export function mountIssues(deps: IssuesDeps) {
     if (!at) return "";
     if (!got) return problem ? `<p class="tk-warn">${esc(problem)}</p><div class="tk-actions">${at.url ? `<button type="button" class="ghost tk-btn" data-x="url" data-arg="${esc(at.url)}">${esc(t("ext.original"))}</button>` : ""}<button type="button" class="ghost tk-btn" data-x="again">${esc(t("ext.refresh"))}</button></div>` : `<p class="tk-hint">${esc(t("ext.loading"))}</p>`;
     const x: IssueDetail = got.issue;
-    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["updated", ago(x.updatedAt)]];
+    const facts: Array<[string, string]> = [["state", x.state.name], ["priority", x.priority], ["due", x.due], ["people", x.people.map((p) => p.name).join(", ") || t("ext.nobody")], ["labels", x.labels.join(", ")], ["project", `${SERVICE_NAMES[x.service]} · ${x.project.name}`], ["account", accountOf(view, x)], ["updated", ago(x.updatedAt)]];
     const task = linked(x.uid);
     const dir = pick.dir ?? (got.link?.dir || deps.project());
     const all = deps.projects();
@@ -186,7 +186,7 @@ export function mountIssues(deps: IssuesDeps) {
     const dir = pick.dir ?? (got.link?.dir || deps.project());
     busy = true;
     renderDetail();
-    if (pick.remember && dir) await call("saveLink", { ...(got.link ? { id: got.link.id } : {}), connectionId: x.connectionId, project: x.project, dir });
+    if (pick.remember && dir) await call("saveLink", { ...(got.link?.connectionId === x.connectionId ? { id: got.link.id } : {}), connectionId: x.connectionId, project: x.project, dir });
     const p = { ref: at, comments: pick.comments, files: [...pick.files] };
     const r = start ? await call("prepare", p) : await call("take", { ...p, dir, start: false });
     busy = false;
