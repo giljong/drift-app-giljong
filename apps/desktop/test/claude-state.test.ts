@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { missedByHooks, readClaudeState, type ClaudeState } from "../electron/tasks/claude-state";
 import { decisionView, forPhone } from "../electron/mobile/view";
 import { setLocale } from "../src/renderer/i18n";
-import { statusText, whyText } from "../src/renderer/tasks-format";
+import { reasonText, statusText, whyText } from "../src/renderer/tasks-format";
 import { asAsked, decisionsOf } from "../src/shared/decisions";
 import type { Task } from "../src/shared/task-core";
 import { world } from "./helpers/engine-world";
@@ -78,8 +78,11 @@ describe("waiting for an answer is not waiting for a permission", () => {
   });
   it("shows the AI's own question as a question on the phone, too", () => {
     const x = task("attention:prompt");
-    expect(statusText(asAsked(x, [{ taskId: "T1", kind: "question" }]))).toBe("답변 필요");
-    expect(statusText(asAsked(x, [{ taskId: "T1", kind: "approval" }]))).toBe("승인 필요");
+    expect(statusText(asAsked(x, [{ taskId: "T1", kind: "question", reason: "question" }]))).toBe("답변 필요");
+    const here = asAsked(x, [{ taskId: "T1", kind: "approval", reason: "permission" }]);
+    // Answered right here: nobody is sent to the session.
+    expect([statusText(here), reasonText(here)]).toEqual(["승인 필요", ""]);
+    expect(reasonText(asAsked(x, [{ taskId: "T1", kind: "approval", reason: "prompt" }]))).toContain("세션");
     const s = { tasks: [{ ...x }], hosts: [], live: {}, settings: { profiles: [], projects: {} }, accounts: {}, decisions: [{ id: "d", taskId: "T1", rootId: "T1", taskTitle: "t", kind: "question", reason: "question", text: "색은?", options: [], at: 1 }] } as unknown as Parameters<typeof forPhone>[0];
     expect(statusText(forPhone(s).tasks[0] as unknown as Task)).toBe("답변 필요");
   });

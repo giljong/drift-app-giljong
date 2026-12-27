@@ -120,9 +120,13 @@ const TERMINAL_ASKS = ["start", "submit", "typing", "trust", "hooks", "dialog", 
 export const askOf = (reason: string, agent?: string): string => (TERMINAL_ASKS.includes(reason) ? reason : agent === "codex" ? "codex" : "prompt");
 export const isPermission = (ask: string): boolean => ask === "prompt" || ask === "codex";
 
-/** A question asked through the CLI's own prompt reads as a question, not as a permission. */
-export const asAsked = <T extends Pick<Task, "id" | "waitingFor" | "statusReason">>(x: T, open: readonly Pick<Decision, "taskId" | "kind">[]): T =>
-  x.waitingFor === "approval" && open.some((d) => d.taskId === x.id && d.kind === "question") ? { ...x, waitingFor: "question", statusReason: undefined } : x;
+/** What is open tells more than the state of the terminal: a question reads as one, and what can be answered in Drift does not send anyone to the session. */
+export function asAsked<T extends Pick<Task, "id" | "waitingFor" | "statusReason">>(x: T, open: readonly Pick<Decision, "taskId" | "kind" | "reason">[]): T {
+  if (x.waitingFor !== "approval") return x;
+  const mine = open.filter((d) => d.taskId === x.id);
+  if (mine.some((d) => d.kind === "question")) return { ...x, waitingFor: "question", statusReason: undefined };
+  return mine.some((d) => d.kind === "approval" && d.reason === "permission") ? { ...x, statusReason: undefined } : x;
+}
 
 export type DecisionInput = {
   tasks: Task[];

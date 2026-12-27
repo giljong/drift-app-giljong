@@ -260,16 +260,16 @@ describe("who gets in", () => {
 describe("a phone out of reach", () => {
   it("is not shown as connected although nobody closed the connection, and is again once it answers", async () => {
     link.dispose();
-    let told = 0;
-    link = make({ pingMs: 40, changed: () => told++ });
+    const told: Array<boolean | undefined> = [];
+    link = make({ pingMs: 40, changed: () => told.push(link.view().devices[0]?.online) });
     await link.set({ on: true });
     const token = await pair();
     const s = await listen(token, -1, "&here=1");
     const online = (): boolean => link.view().devices[0]!.online;
     expect(online()).toBe(true);
     await until(() => !online());
-    const before = told;
-    await until(() => told > before);
+    // The screen is told, too, without anybody asking.
+    await until(() => told.at(-1) === false);
     expect(s.closed()).toBe(false);
     expect((await call("GET", "/here", { token })).status).toBe(200);
     expect(online()).toBe(true);
