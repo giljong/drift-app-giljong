@@ -15,6 +15,8 @@ import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
+import type { IssuesService } from "../issues/service";
+import { createPhoneIssues } from "./issues";
 import { createLink, type Reply, type Upload } from "./server";
 import { createView, forPhone, ONLY_HERE, titleForPhone } from "./view";
 
@@ -39,6 +41,8 @@ export type MobileDeps = {
   /** The user picks a folder on this computer; a phone never names one. */
   pickFolder: () => Promise<string | null>;
   teamRequest: (workspaceId: string, taskId: string, userId: string) => { goal: string; origin: TaskOrigin } | { error: string };
+  /** Work of other services, read and written with the accounts of this computer. */
+  issues?: () => IssuesService | null;
 };
 
 /** Real networks first, then VPN, then the adapters of virtual machines. */
@@ -101,6 +105,7 @@ export function createMobileService(deps: MobileDeps) {
   };
 
   const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
+  const issues = createPhoneIssues({ service: () => deps.issues?.() ?? null, tasks: () => deps.tasks.state().tasks, known });
   const memoryOf = (folder: string): Reply => ({
     kinds: MEMORY_KINDS.map((k) => ({ id: k, label: t(`task.mem.${k}`) })),
     notes: deps.tasks.memory.list(folder).map((n) => ({ id: n.id, kind: n.kind, text: n.text, pinned: Boolean(n.pinned), by: n.from === "user" ? t("task.mem.byYou") : t("task.mem.byTask", { id: n.from }) })),
@@ -108,7 +113,8 @@ export function createMobileService(deps: MobileDeps) {
 
   /** The reason in words, where there are any: the app knows only the codes it was built with. */
   function said(r: Reply): Reply {
-    if (!("error" in r)) return r;
+    // What another service answered is in words already.
+    if (!("error" in r) || "say" in r) return r;
     const error = bareReason(String(r.error));
     const say = errorLine(error);
     return { ...r, error, ...(say === error ? {} : { say }) };
@@ -119,7 +125,7 @@ export function createMobileService(deps: MobileDeps) {
     setLocale(deps.locale());
     const id = str(args.id, 80);
     const files = from.uploads(args.files);
-    if (cmd === "create" || cmd === "instruct") {
+    if (cmd === "create" || cmd === "instruct" || cmd === "issue") {
       if (!files) return { error: "attachment_missing" };
     }
     switch (cmd) {
@@ -164,6 +170,15 @@ export function createMobileService(deps: MobileDeps) {
         // The text the user read and confirmed on the phone, not one made here.
         return deps.tasks.share({ id, channel: "", name: "", text: str(args.text, 40_000), files: list });
       }
+      case "report": return issues.report(args);
+      case "issue": {
+        const folder = str(args.folder, 1000);
+        if (folder && !known(folder)) return { error: "no_folder" };
+        if (tooLong(str(args.goal, Infinity))) return { error: "too_long" };
+        const { kind, mode, worktree, policy } = optionsOf(args.options);
+        const profileId = str(args.profileId, 80);
+        return issues.take({ ...args, folder }, files!, { ...(profileId ? { profileId } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true });
+      }
       case "create": {
         const folder = str(args.folder, 1000);
         if (folder && !known(folder)) return { error: "no_folder" };
@@ -206,6 +221,7 @@ export function createMobileService(deps: MobileDeps) {
           profiles: [{ id: AUTO_PROFILE, label: t("task.set.autoPick"), ready: true }, ...view.profiles(s)],
           defaultProfile: s.settings.defaultProfileId,
           folders: folders(s.tasks),
+          issues: issues.on(),
           // Without choices: a switch.
           options: [
             { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`) })) },
@@ -229,8 +245,11 @@ export function createMobileService(deps: MobileDeps) {
     read: {
       task: (q) => {
         setLocale(deps.locale());
-        return view.detail(q.get("id") ?? "", deps.tasks.shareText) ?? { error: "not_found" };
+        return view.detail(q.get("id") ?? "", deps.tasks.shareText, issues.origin) ?? { error: "not_found" };
       },
+      issues: (q) => { setLocale(deps.locale()); return issues.list(q); },
+      issue: (q) => { setLocale(deps.locale()); return issues.one(q); },
+      report: (q) => { setLocale(deps.locale()); return issues.draft(q); },
       memory: (q) => {
         setLocale(deps.locale());
         const folder = q.get("folder") ?? "";

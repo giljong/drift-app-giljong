@@ -46,6 +46,8 @@ export type Block =
   | { t: "files"; task: string; items: Array<{ name: string; ref: string; size?: number; image: boolean }> }
   | { t: "propose"; id: string; title: string; text: string; taken: boolean }
   | { t: "share"; text: string; files: string[]; channel: string; again: boolean }
+  /** The issue a task stands for: open it, or report there. `id`: the task. */
+  | { t: "issue"; id: string; title: string; url: string; again: boolean }
   | { t: "fold"; title: string; blocks: Block[] };
 export type Section = { id: string; title: string; open: boolean; blocks: Block[] };
 export type DecisionView = {
@@ -427,7 +429,7 @@ export function createView(raw: () => TasksState) {
     decisions: (s: TasksState): DecisionView[] => safe(s.decisions.map(decisionView)),
     profiles,
 
-    detail(id: string, shareText: (id: string) => string): TaskDetail | null {
+    detail(id: string, shareText: (id: string) => string, issue: (x: TaskView) => Block[] = () => []): TaskDetail | null {
       const s = state();
       const x = s.tasks.find((k) => k.id === id);
       const root = x && s.tasks.find((k) => k.id === x.rootId);
@@ -507,10 +509,11 @@ export function createView(raw: () => TasksState) {
         ]));
       const o = x.origin;
       if (o)
-        add("origin", t("task.sec.team-origin"), [
+        add("origin", t(o.kind === "ext" ? "ext.title" : "task.sec.team-origin"), [
           { t: "p", text: o.title },
           { t: "hint", text: o.shared ? t("task.origin.shared", { channel: o.shared.channel, time: clockTime(o.shared.at) }) : o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel },
           ...(o.kind === "team" && r && x.status === "done" ? [{ t: "share", text: shareText(x.id), files: (last?.files ?? []).map((f) => f.path), channel: o.channel, again: Boolean(o.shared) } as Block] : []),
+          ...issue(x),
         ]);
       add("proposals", t("task.sec.proposals"), x.proposals.map((p): Block => ({ t: "propose", id: p.id, title: p.title, text: p.reason, taken: Boolean(p.taken) })));
       if (!qa)

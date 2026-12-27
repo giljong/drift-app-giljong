@@ -216,6 +216,12 @@ class PcLink(
     suspend fun changes(id: String): Changes = get("changes", "id" to id)
     suspend fun diff(id: String, path: String): Diff = get("diff", "id" to id, "path" to path)
     suspend fun notes(folder: String): Notes = get("memory", "folder" to folder)
+    /** `scope`: the folder whose linked projects are meant, "" = what is assigned to the user. `folder`: the project on screen. */
+    suspend fun issues(scope: String, folder: String, open: Boolean, text: String, more: String = "", fresh: Boolean = false): IssueRows =
+        send(slow, "issues", mapOf("project" to folder, "scope" to if (scope.isEmpty()) "mine" else "project", "open" to if (open) "1" else "0", "text" to text, "more" to more, "fresh" to if (fresh) "1" else "0")) { json.decodeFromString<IssueRows>(it.body.string()) }
+    suspend fun issue(uid: String, fresh: Boolean): IssueDetail = send(slow, "issue", mapOf("uid" to uid, "fresh" to if (fresh) "1" else "0")) { json.decodeFromString<IssueDetail>(it.body.string()) }
+    /** What would be reported about a task; nothing is sent. */
+    suspend fun report(task: String): ReportDraft = send(slow, "report", mapOf("id" to task)) { json.decodeFromString<ReportDraft>(it.body.string()) }
     /** Name or number under which the computer was last reached. */
     val host: String get() = (good ?: addresses().firstOrNull()).orEmpty().substringBeforeLast(':')
     /** Where the task's web page is; the address opens it once. */

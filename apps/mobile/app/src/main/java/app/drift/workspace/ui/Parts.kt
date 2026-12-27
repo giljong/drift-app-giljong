@@ -253,8 +253,9 @@ fun Files(task: String, items: List<FileItem>, link: PcLink, scope: CoroutineSco
 }
 
 /** Draws the pieces the computer puts a page together from. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (String) -> Unit, propose: (Block) -> Unit = {}, share: (Block) -> Unit = {}, level: String = "view") {
+fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (String) -> Unit, propose: (Block) -> Unit = {}, share: (Block) -> Unit = {}, level: String = "view", issue: (String) -> Unit = {}) {
     for (b in blocks) when (b.t) {
         "md" -> Markdown(b.text)
         "p" -> SelectionContainer { Text(b.text, style = MaterialTheme.typography.bodyMedium) }
@@ -288,6 +289,11 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
             if (b.taken) Hint(stringResource(R.string.taken)) else if (level == "full") FilledTonalButton({ propose(b) }) { Text(stringResource(R.string.take)) }
         }
         "share" -> if (level == "full") Button({ share(b) }) { Text(stringResource(if (b.again) R.string.share_again else R.string.share_do, b.channel)) }
-        "fold" -> Fold(b.title, false, "fold-${b.title}", small = true) { Blocks(b.blocks, link, scope, open, propose, share, level) }
+        "issue" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val c = LocalContext.current
+            if (level == "full") FilledTonalButton({ issue(b.id) }) { Text(stringResource(if (b.again) R.string.report_again else R.string.report_do)) }
+            if (b.url.isNotEmpty()) TextButton({ openWeb(c, b.url) }) { Text(stringResource(R.string.issue_original)) }
+        }
+        "fold" -> Fold(b.title, false, "fold-${b.title}", small = true) { Blocks(b.blocks, link, scope, open, propose, share, level, issue) }
     }
 }

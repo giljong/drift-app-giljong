@@ -412,12 +412,13 @@ export function createIssuesService(deps: IssuesDeps) {
     }
   }
   /** `start` false: a task that waits until the user starts it. */
-  async function take(p: Take & { dir?: string; start: boolean; more?: Partial<Parameters<Tasks["begin"]>[0]>; note?: string }): Promise<{ ok: true; id: string; lost: string[] } | (Failed & { task?: string })> {
+  /** `extra`: files the user added to those of the issue. */
+  async function take(p: Take & { dir?: string; start: boolean; more?: Partial<Parameters<Tasks["begin"]>[0]>; note?: string; extra?: Array<{ name: string; path: string }> }): Promise<{ ok: true; id: string; lost: string[] } | (Failed & { task?: string })> {
     const r = await prepare(p);
     if ("error" in r) return r;
     const cwd = p.dir ?? r.dir;
     const goal = p.note?.trim() ? `${r.goal}\n\n${p.note.trim()}` : r.goal;
-    const made = await deps.tasks.begin({ ...p.more, goal, ...(cwd ? { cwd } : {}), origin: r.origin, ...(p.start ? {} : { hold: true }) }, r.files.map((f) => ({ path: f.path, name: f.name })), false);
+    const made = await deps.tasks.begin({ ...p.more, goal, ...(cwd ? { cwd } : {}), origin: r.origin, ...(p.start ? {} : { hold: true }) }, [...r.files, ...(p.extra ?? [])].map((f) => ({ path: f.path, name: f.name })), false);
     for (const f of r.files) rmSync(path.dirname(f.path), { recursive: true, force: true });
     if ("error" in made) return made.error.startsWith("linked:") ? { error: "linked", task: made.error.slice(7) } : made;
     store.seen[r.origin.ext!.uid] = now();

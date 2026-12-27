@@ -42,6 +42,7 @@ import app.drift.workspace.R
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.LinkError
 import app.drift.workspace.team.TeamTask
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -53,9 +54,9 @@ class Draft { var text by mutableStateOf(""); var files by mutableStateOf(emptyL
 private val CHOSEN = listSaver<SnapshotStateMap<String, String>, String>({ m -> m.flatMap { listOf(it.key, it.value) } }, { l -> mutableStateMapOf(*l.chunked(2).map { it[0] to it[1] }.toTypedArray()) })
 
 @OptIn(ExperimentalLayoutApi::class)
-/** `space` and `team`: a task of the team that one of the own AIs is to take. */
+/** `space` and `team`: a task of the team that one of the own AIs is to take. `uid`: an issue of another service instead, known to the only computer in `pcs`. */
 @Composable
-fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team: TeamTask?, done: (String) -> Unit, open: (String) -> Unit) {
+fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team: TeamTask?, done: (String) -> Unit, open: (String) -> Unit, uid: String = "") {
     if (pcs.isEmpty()) return NoPc(open)
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -64,7 +65,10 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     var pcId by rememberSaveable { mutableStateOf(pcs.find { it.pc.id == last.lastPc && it.state.conn == Conn.Online }?.pc?.id ?: pcs.firstOrNull { it.state.conn == Conn.Online }?.pc?.id ?: pcs.first().pc.id) }
     val p = pcs.find { it.pc.id == pcId } ?: pcs.first()
     val snap = p.state.snapshot
-    var folder by rememberSaveable(pcId) { mutableStateOf(last.lastFolder) }
+    val issue = if (uid.isEmpty()) null else rememberIssue(p, uid).x
+    var comments by rememberSaveable { mutableStateOf(true) }
+    var attach by rememberSaveable { mutableStateOf(emptyList<String>()) }
+    var folder by rememberSaveable(pcId, issue?.dir) { mutableStateOf(issue?.dir?.ifEmpty { null } ?: last.lastFolder) }
     var profile by rememberSaveable(pcId) { mutableStateOf(last.lastProfile) }
     val folderNow = snap.folders.find { it.path == folder }
     val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile && it.ready } ?: snap.profiles.find { it.ready }
@@ -72,8 +76,9 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     // The way of working stays as it was chosen last.
     val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf<String, String>().also { m -> last.lastMode.ifEmpty { "chat" }.let { k -> if (modes.any { it.id == k }) m["mode"] = k } } }
     var words by rememberSaveable { mutableStateOf("") }
-    val text = if (team == null) draft.text else words
-    fun type(s: String) { if (team == null) draft.text = s else words = s }
+    val given = team != null || uid.isNotEmpty()
+    val text = if (!given) draft.text else words
+    fun type(s: String) { if (!given) draft.text = s else words = s }
     var busy by remember { mutableStateOf(false) }
     var takeOver by remember { mutableStateOf(false) }
     val online = p.state.conn == Conn.Online
@@ -89,9 +94,10 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 put("files", p.link.uploadAll(draft.files))
                 if (team != null) put("team", JsonObject(mapOf("workspaceId" to JsonPrimitive(space), "taskId" to JsonPrimitive(team.id), "userId" to JsonPrimitive(app.saved.value.team?.user?.id.orEmpty()))))
                 if (over) put("takeOver", JsonPrimitive(true))
+                if (uid.isNotEmpty()) { put("uid", JsonPrimitive(uid)); put("start", JsonPrimitive(true)); put("comments", JsonPrimitive(comments)); put("attach", JsonArray(attach.map(::JsonPrimitive))) }
             }
             try {
-                val r = p.link.command("create", args)
+                val r = p.link.command(if (uid.isEmpty()) "create" else "issue", args)
                 app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = if (modes.isEmpty()) it.lastMode else chosen["mode"].orEmpty().ifEmpty { "-" }) }
                 draft.files = emptyList()
                 chosen.keys.filter { it != "mode" }.forEach(chosen::remove)
@@ -105,7 +111,15 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
         if (team != null) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
-        OutlinedTextField(text, ::type, Modifier.fillMaxWidth().heightIn(min = if (team == null) 160.dp else 90.dp), label = { Text(stringResource(if (team == null) R.string.new_goal else R.string.new_more)) }, trailingIcon = { MicButton { type(joinText(text, it)) } })
+        if (uid.isNotEmpty()) Panel {
+            if (issue == null) Loading() else {
+                Text("${issue.key} ${issue.title}", style = MaterialTheme.typography.titleMedium)
+                Hint(stringResource(R.string.issue_goes))
+                if (issue.comments > 0) Row(Modifier.fillMaxWidth().toggleable(comments, role = Role.Switch) { comments = it }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(stringResource(R.string.issue_comments, issue.comments), Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(comments, null) }
+                if (issue.files.isNotEmpty()) { Hint(stringResource(R.string.issue_files)); FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (f in issue.files) FilterChip(f.id in attach, { attach = if (f.id in attach) attach - f.id else attach + f.id }, { Text(f.label) }) } }
+            }
+        }
+        OutlinedTextField(text, ::type, Modifier.fillMaxWidth().heightIn(min = if (!given) 160.dp else 90.dp), label = { Text(stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)) }, trailingIcon = { MicButton { type(joinText(text, it)) } })
         FileChips(draft.files) { draft.files -= it }
         Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; Hint(stringResource(R.string.attach_sub)) }
         if (pcs.size == 1) { Field(R.string.new_pc) { Text(p.pc.name) } } else Field(R.string.new_pc) { Picker("${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { it.pc.id to it.pc.name }) { pcId = it } }
@@ -128,7 +142,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             }
         }
         Hint(stringResource(R.string.new_policy))
-        Button({ start(false) }, Modifier.fillMaxWidth(), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
+        Button({ start(false) }, Modifier.fillMaxWidth(), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
         if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))
     }
     if (takeOver) Confirm(stringResource(R.string.err_busy), stringResource(R.string.takeover_sub), stringResource(R.string.takeover), onNo = { takeOver = false }) { start(true) }

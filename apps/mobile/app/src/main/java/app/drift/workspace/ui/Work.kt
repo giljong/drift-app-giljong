@@ -119,6 +119,9 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     val project = every.find { (p, x) -> p.pc.id == saved.settings.projectPc && x.dir == saved.settings.projectDir }
     fun pick(x: Pair<PcView, ProjectRow>?) { words = ""; finding = false; archived = false; app.settings { it.copy(projectPc = x?.first?.pc?.id.orEmpty(), projectDir = x?.second?.dir.orEmpty()) } }
     val shown = if (project != null) listOf(project.first) else pcs.filter { only.isEmpty() || it.pc.id == only }.ifEmpty { pcs }
+    // Only where a computer is signed in to a service that work is kept in.
+    val withIssues = shown.any { it.state.snapshot.issues }
+    LaunchedEffect(withIssues, shown.all { it.state.conn == Conn.Online }) { if (page == "issues" && !withIssues && shown.all { it.state.conn == Conn.Online }) page = "work" }
     val mine = shown.flatMap { p -> p.state.snapshot.rows.filter { project == null || it.folder == project.second.dir }.map { p to it } }.sortedByDescending { it.second.updatedAt }
     val rows = mine.filter { it.second.matches(words) }
     val live = rows.filter { !it.second.archived && it.second.at != "finished" }
@@ -138,14 +141,15 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
         item("project") { ProjectBar(every, project, pcs.size > 1, open, ::pick) }
         item("page") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Pages(page) { page = it } }
+                Box(Modifier.weight(1f)) { Pages(page, withIssues) { page = it } }
                 if (page == "work" && mine.size > 6) IconButton({ finding = !finding; if (!finding) words = "" }) { Icon(if (finding) Icons.Default.Clear else Icons.Default.Search, stringResource(if (finding) R.string.clear else R.string.search_tasks)) }
             }
         }
         if (page != "work") {
             for (p in shown) {
                 if (p.state.conn != Conn.Online) item("stale-${p.pc.id}") { StaleNote(p) }
-                item("page-$page-${p.pc.id}-${project?.second?.dir}") { SpacePage(p, page, project?.second?.dir.orEmpty(), shown.size > 1) { open("task/${p.pc.id}/$it") } }
+                if (page == "issues") { if (p.state.snapshot.issues) item("issues-${p.pc.id}-${project?.second?.dir}") { IssuesPage(p, project?.second?.dir.orEmpty(), shown.size > 1, open) } }
+                else item("page-$page-${p.pc.id}-${project?.second?.dir}") { SpacePage(p, page, project?.second?.dir.orEmpty(), shown.size > 1) { open("task/${p.pc.id}/$it") } }
             }
             return@LazyColumn
         }
@@ -191,8 +195,8 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
 /** The same pages as in the window: the tasks, who is in session, and what came out. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Pages(now: String, pick: (String) -> Unit) = SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-    val all = listOf("work" to R.string.page_work, "sessions" to R.string.page_sessions, "results" to R.string.page_results)
+private fun Pages(now: String, issues: Boolean, pick: (String) -> Unit) = SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+    val all = listOf("work" to R.string.page_work, "sessions" to R.string.page_sessions, "results" to R.string.page_results) + if (issues || now == "issues") listOf("issues" to R.string.page_issues) else emptyList()
     all.forEachIndexed { i, (id, label) -> SegmentedButton(now == id, { pick(id) }, SegmentedButtonDefaults.itemShape(i, all.size), icon = {}) { Text(stringResource(label), maxLines = 1) } }
 }
 

@@ -4269,6 +4269,7 @@ app.whenReady().then(async () => {
     hostName: os.hostname().slice(0, 60),
     appVersion: app.getVersion(),
     locale: () => appSettings.locale,
+    issues: () => issuesService,
     changed: (view) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("mobile:changed", view);
     },

@@ -8,6 +8,7 @@ import { createHttp } from "../electron/issues/http";
 import { fromAdf, toAdf, toWiki } from "../electron/issues/jira-text";
 import { withoutCommands } from "../electron/issues/gitlab";
 import { createIssuesService, type ConnectInput } from "../electron/issues/service";
+import { createPhoneIssues } from "../electron/mobile/issues";
 import { cleanSite, issueUid, quoted, readRef, refOf, reportText, requestText, reportTag, type IssueDetail, type IssueRef } from "../src/shared/issues";
 import type { RequestList } from "../src/shared/task-origin";
 
@@ -359,6 +360,7 @@ describe("reports", () => {
     let n = 0;
     const m = mock({
       ...ghUser,
+      "GET /issues": () => ({ json: [ghIssue(1)] }),
       "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1, { state: o.state?.() ?? "open", comments: said.length }) }),
       "GET /repos/o/r/issues/1/comments": () => ({ json: said.map((body, i) => ({ id: i, body, user: { id: 7 } })) }),
       "POST /repos/o/r/issues/1/comments": (r) => { const a = o.post?.(++n); if (a === undefined || a instanceof Error) said.push((r.body as { body: string }).body); return a ?? { status: 201, json: {} }; },
@@ -446,6 +448,33 @@ describe("reports", () => {
     expect(w.notices).toEqual(["denied"]);
     expect(m.asked("POST")).toHaveLength(1);
     expect(w.s.view().pushes).toMatchObject([{ stopped: true, detail: "Resource not accessible" }]);
+  });
+  it("lets a phone see and take what it was shown, and nothing else", async () => {
+    const { m, said } = setup();
+    const w = world(m.fetch);
+    await signedIn(w);
+    const phone = createPhoneIssues({ service: () => w.s, tasks: () => w.tasks as never, known: (d) => d === os.tmpdir() });
+    const uid = ref().uid;
+    const ask = (o: Record<string, string>): URLSearchParams => new URLSearchParams(o);
+    // Not shown yet: a phone cannot name any issue the account can read.
+    expect(await phone.one(ask({ uid }))).toMatchObject({ problem: expect.any(String) });
+    expect(await phone.take({ uid, start: true }, [], {})).toMatchObject({ error: "issue" });
+    expect(m.asked("/issues/1")).toHaveLength(0);
+    const list = (await phone.list(ask({}))) as { items: Array<{ uid: string; task: string }> };
+    expect(list.items).toMatchObject([{ uid, key: "o/r#1", task: "" }]);
+    expect(await phone.one(ask({ uid }))).toMatchObject({ title: "Issue 1", problem: "", dir: "" });
+    expect(await phone.take({ uid, folder: "", goal: "테스트도 추가", start: false }, [], { profileId: "p" })).toMatchObject({ ok: true, id: "T1" });
+    expect(w.begun[0]).toMatchObject({ hold: true, profileId: "p" });
+    expect(String(w.begun[0]!.goal)).toMatch(/EXTERNAL>>>\n\n테스트도 추가$/);
+    // Twice is the same task.
+    expect(await phone.take({ uid, start: true }, [], {})).toMatchObject({ ok: true, id: "T1" });
+    expect(w.begun).toHaveLength(1);
+    expect(await phone.draft(ask({ id: "T1" }))).toMatchObject({ problem: "", now: "open", states: [{ id: "closed" }] });
+    expect(said).toHaveLength(0);
+    expect(await phone.report({ id: "T1", text: "확인한 글" })).toEqual({ ok: true, waiting: false });
+    expect(said[0]).toMatch(/^확인한 글\n\n— Drift #/);
+    expect(phone.origin(w.tasks[0] as never).at(-1)).toMatchObject({ t: "issue", id: "T1", again: true });
+    expect(JSON.stringify([list, phone.origin(w.tasks[0] as never)])).not.toContain("ghp_secret");
   });
   it("drafts without folders, keys and code", () => {
     const x = reportText(task("T1", { ...done("고침 /srv/shop/src/a.ts, token ghp_abcdefghijklmnopqrstuvwxyz0123456789\nhttps://github.com/o/r/pull/3"), cwd: "/srv/shop" }) as never);

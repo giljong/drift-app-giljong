@@ -19,6 +19,9 @@ export const COMMANDS = {
   propose: "full",
   share: "full",
   memory: "full",
+  /** Make a task of an issue of another service, and report there. */
+  issue: "full",
+  report: "full",
 } as const satisfies Record<string, Level>;
 export type Command = keyof typeof COMMANDS;
 export const mayDo = (level: Level, c: Command): boolean => LEVELS.indexOf(level) >= LEVELS.indexOf(COMMANDS[c]);

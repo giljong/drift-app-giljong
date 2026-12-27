@@ -66,7 +66,7 @@ fun isPrivateNet(address: String): Boolean = Regex("""100\.(6[4-9]|[7-9]\d|1[01]
 @Serializable
 data class Block(
     val t: String, val text: String = "", val title: String = "", val id: String = "", val task: String = "", val channel: String = "",
-    val taken: Boolean = false, val again: Boolean = false,
+    val taken: Boolean = false, val again: Boolean = false, val url: String = "",
     val items: List<JsonElement> = emptyList(), val rows: List<List<String>> = emptyList(), val files: List<String> = emptyList(), val blocks: List<Block> = emptyList(),
 ) {
     inline fun <reified T> itemsAs(): List<T> = items.mapNotNull { runCatching { json.decodeFromJsonElement<T>(it) }.getOrNull() }
@@ -129,6 +129,21 @@ data class Flow(
 @Serializable data class Diff(val diff: String = "", val truncated: Boolean = false, val note: String = "")
 @Serializable data class Usage(val sections: List<Section> = emptyList())
 
+/** Issues of other services, as the computer read them. `more`: what it needs to go on, not looked at here. */
+@Serializable data class IssueRow(val uid: String, val key: String = "", val title: String = "", val sub: String = "", val pill: Pill = Pill(), val task: String = "")
+@Serializable data class IssueRows(val items: List<IssueRow> = emptyList(), val more: String = "", val problems: List<String> = emptyList(), val linked: Boolean = false)
+/** `problem`: why there is nothing to see, in words. `dir`: the folder its project belongs to. */
+@Serializable
+data class IssueDetail(
+    val uid: String = "", val key: String = "", val title: String = "", val url: String = "", val task: String = "", val dir: String = "", val problem: String = "",
+    val comments: Int = 0, val files: List<Choice> = emptyList(), val sections: List<Section> = emptyList(),
+)
+@Serializable
+data class ReportDraft(
+    val problem: String = "", val key: String = "", val text: String = "", val now: String = "", val nowName: String = "", val suggest: String = "",
+    val states: List<Choice> = emptyList(), val last: String = "",
+)
+
 @Serializable
 data class Alert(val n: Long, val at: Long = 0, val kind: String = "", val taskId: String = "", val title: String = "", val text: String = "", val folder: String = "")
 
@@ -140,6 +155,8 @@ data class Snapshot(
     val rows: List<TaskRow> = emptyList(), val decisions: List<Decision> = emptyList(), val profiles: List<Profile> = emptyList(),
     val defaultProfile: String = "", val folders: List<Folder> = emptyList(), val options: List<NewOption> = emptyList(), val at: Long = 0,
     val projects: List<ProjectRow> = emptyList(),
+    /** The computer is signed in to a service that work is kept in. */
+    val issues: Boolean = false,
 ) {
     /** An older computer only says in which folder each task is. */
     val allProjects: List<ProjectRow> get() = projects.ifEmpty {
@@ -161,6 +178,7 @@ data class Snapshot(
             folders = change["folders"]?.let { json.decodeFromJsonElement(it) } ?: folders,
             options = change["options"]?.let { json.decodeFromJsonElement(it) } ?: options,
             projects = change["projects"]?.let { json.decodeFromJsonElement(it) } ?: projects,
+            issues = change["issues"]?.let { json.decodeFromJsonElement(it) } ?: issues,
             at = now,
         )
     }

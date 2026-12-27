@@ -74,7 +74,9 @@ import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import app.drift.workspace.ui.IssueScreen
 import app.drift.workspace.ui.LicensesScreen
+import app.drift.workspace.ui.ReportScreen
 import app.drift.workspace.ui.ChangesScreen
 import app.drift.workspace.ui.DecisionList
 import app.drift.workspace.ui.Draft
@@ -224,7 +226,7 @@ class MainActivity : FragmentActivity() {
             val n = when (t) { "decisions" -> waiting; "team" -> news; else -> 0 }
             BadgedBox({ if (n > 0) Badge { Text(n.toString()) } }) { Icon(when (t) { "tasks" -> Icons.AutoMirrored.Filled.List; "decisions" -> Icons.Default.Notifications; "team" -> Icons.Default.Person; else -> Icons.Default.Settings }, null) }
         }
-        val title: @Composable (String) -> String = { p -> stringResource(when (p.substringBefore('/')) { "tasks" -> R.string.tab_tasks; "decisions" -> R.string.tab_decisions; "team", "teamtask" -> R.string.tab_team; "settings" -> R.string.tab_settings; "new" -> R.string.new_task; "pair" -> R.string.add_pc; "licenses" -> R.string.licenses; "usage" -> R.string.usage; "log" -> R.string.conversation; "changes" -> R.string.changes; "notes" -> R.string.notes; "preview" -> R.string.preview; else -> R.string.task }) }
+        val title: @Composable (String) -> String = { p -> stringResource(when (p.substringBefore('/')) { "tasks" -> R.string.tab_tasks; "decisions" -> R.string.tab_decisions; "team", "teamtask" -> R.string.tab_team; "settings" -> R.string.tab_settings; "new", "newissue" -> R.string.new_task; "issue" -> R.string.page_issues; "report" -> R.string.report_title; "pair" -> R.string.add_pc; "licenses" -> R.string.licenses; "usage" -> R.string.usage; "log" -> R.string.conversation; "changes" -> R.string.changes; "notes" -> R.string.notes; "preview" -> R.string.preview; else -> R.string.task }) }
         Row(Modifier.fillMaxSize()) {
             if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) }
             Scaffold(
@@ -262,6 +264,9 @@ class MainActivity : FragmentActivity() {
             else if (pc.state.conn == Conn.Removed) Column(Modifier.padding(16.dp, 4.dp)) { StaleNote(pc) }
             else when (p[0]) {
                 "task" -> TaskScreen(pc, p[2], open)
+                "issue" -> IssueScreen(pc, Uri.decode(p[2]), open)
+                "newissue" -> NewTask(app, listOf(pc), draft, "", null, { go("tasks"); go(it) }, open, Uri.decode(p[2]))
+                "report" -> ReportScreen(pc, p[2]) { if (stack.size > 1 && stack.last() == at) stack.removeAt(stack.lastIndex) }
                 "log" -> LogScreen(pc, p[2])
                 "changes" -> ChangesScreen(pc, p[2])
                 "usage" -> UsageScreen(pc, Uri.decode(p.getOrElse(2) { "" }))

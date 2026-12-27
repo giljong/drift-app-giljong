@@ -106,7 +106,7 @@ private fun minutes(ms: Long): String = (ms / 60_000).toInt().let { if (it >= 60
 /** A computer that has given this phone up, or is gone from it, leaves nothing here. */
 fun forgetExcept(pcs: Set<String>) {
     fun mine(place: String) = place.split("/").getOrNull(1) in pcs
-    unsent.keys.removeAll { !mine(it) }; seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
+    unsent.keys.removeAll { !mine(it) }; seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; seenIssues.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
 }
 
 /** Written and not sent yet, by place: looking something up elsewhere does not cost it. */
@@ -236,7 +236,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val sections: @Composable (Section) -> Unit = { s ->
         Panel {
             Fold(s.title, s.open, "$id-${s.id}") {
-                Blocks(s.blocks, p.link, scope, { if (s.id in TEAM) look(it) else open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view")
+                Blocks(s.blocks, p.link, scope, { if (s.id in TEAM) look(it) else open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view") { open("report/${p.pc.id}/$it") }
                 if (s.id == "checks" && d.review != null && again != null) FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
             }
         }

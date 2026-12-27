@@ -4,6 +4,7 @@ import { refOf, SERVICE_NAMES, type Issue, type IssueDetail, type IssueLink, typ
 import type { TaskOrigin } from "../shared/task-core.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
+import { errorText } from "./issues-format.js";
 import { renderMarkdown } from "./markdown.js";
 import { ago, clockTime, esc, type Tone } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -22,12 +23,7 @@ export type IssuesDeps = {
   openSettings: () => void;
 };
 
-export function errorText(code: string, detail = ""): string {
-  if (code === "denied" && detail === "transition") return t("ext.needsTransition");
-  const known = t(`ext.err.${code}`, { name: detail });
-  const said = known === `ext.err.${code}` ? code : known;
-  return detail && !["moved", "other_account"].includes(code) ? `${said} (${detail})` : said;
-}
+export { errorText };
 const toneOf = (x: Pick<Issue, "state">): Tone => (x.state.group === "done" ? "ok" : x.state.group === "doing" ? "work" : "rest");
 const GROUPS = ["all", "todo", "doing"] as const;
 
