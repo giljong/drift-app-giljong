@@ -1,4 +1,4 @@
-# 인수인계 (2026-12-28, 공식 MCP 연동과 beta.9)
+# 인수인계 (2026-12-28, 공식 MCP 연동과 beta.10)
 
 새 AI 세션이나 다른 PC에서 이어받을 때 **이 문서부터** 읽는다. 이전 대화는 필요 없다.
 
@@ -20,12 +20,13 @@
 
 ## 1. 현재 상태
 
-- 저장소 `https://github.com/giljong/drift-app-giljong`, 브랜치 `feature/personal-ai-workspace`. `main`에는 beta.9까지 병합했다(원본 0.40.2에서 이어짐).
+- 저장소 `https://github.com/giljong/drift-app-giljong`, 브랜치 `feature/personal-ai-workspace`. `main`에는 beta.10까지 병합했다(원본 0.40.2에서 이어짐).
 - 1~4차와 Android 앱을 마쳤다. **5차(#7)는 사용자가 순서를 바꿔 베타 전에 진행하도록 승인했다**(2026-12-25). 구현을 마쳤고, 결과와 한계는 [PROGRESS.md](PROGRESS.md#5차-2-구현한-것과-한계)에 있다.
 - **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다. 휴대폰에 beta.3을 설치했다면 앱을 지우고 beta.2를 설치한 뒤 다시 연결해야 한다.
 - **5차 버전:** `beta.3`. 설치 파일은 `~/Dev/drift-releases/5th-beta.3/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.4`(Android versionCode 4). 설치 파일은 `~/Dev/drift-releases/5th-beta.4/`에 있다.
-- **지금 버전:** `beta.9`(Android versionCode 9). Asana·Slack·Linear·Notion의 공식 MCP 연동, GitHub Release로 받는 업데이트, 원본의 개선 선별 반영([UPSTREAM.md](UPSTREAM.md)). 확인한 것은 [PROGRESS.md](PROGRESS.md#공식-mcp-연동-github-업데이트-원본-선별-반영과-beta9-2026-12-28)에 있다. `main`에 병합하고 [Pre-release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.9)로 게시했다(사용자가 이 작업에 한해 승인). **Asana, Slack, Linear, Notion은 실제 계정으로 확인하지 못했다.** 계정이 생기면 먼저 확인한다. 개발 Mac에 설치된 앱은 beta.6 그대로다. S21에는 beta.9를 설치했다. 6차는 시작하지 않았다. 업데이트 서명 키는 `~/Dev/drift-releases/keys/update-signing.pem`에 있고 백업이 필요하다.
+- **지금 버전:** `beta.10`(Android versionCode 10). beta.9 게시 뒤의 검수에서 나온 두 결함(AI가 허용하지 않은 저장소·채널을 읽음, Slack 본문과 작성자가 바뀜)을 고쳐 [Pre-release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.10)로 게시했다. S21에 설치했다.
+- **앞 버전:** `beta.9`(Android versionCode 9). 위의 보안 결함이 있어 쓰지 않는다. Asana·Slack·Linear·Notion의 공식 MCP 연동, GitHub Release로 받는 업데이트, 원본의 개선 선별 반영([UPSTREAM.md](UPSTREAM.md)). 확인한 것은 [PROGRESS.md](PROGRESS.md#공식-mcp-연동-github-업데이트-원본-선별-반영과-beta9-2026-12-28)에 있다. `main`에 병합하고 [Pre-release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.9)로 게시했다(사용자가 이 작업에 한해 승인). **Asana, Slack, Linear, Notion은 실제 계정으로 확인하지 못했다.** 계정이 생기면 먼저 확인한다. 개발 Mac에 설치된 앱은 beta.6 그대로다. 6차는 시작하지 않았다. 업데이트 서명 키는 `~/Dev/drift-releases/keys/update-signing.pem`에 있고 백업이 필요하다.
 - **앞 버전:** `beta.8`(Android versionCode 8). 외부 업무 서비스(Jira, Asana, GitHub, GitLab) 연동과 검수 범위 규칙을 넣었다. 사용자가 6차 전에 하도록 지시했다. 쓰는 방법과 한계는 [INTEGRATIONS.md](INTEGRATIONS.md), 확인한 것은 [PROGRESS.md](PROGRESS.md#외부-업무-연동과-beta8-2026-12-27)에 있다. **실제 계정으로는 GitHub만 확인했다.** 협업 서버를 쓰면 새 버전으로 올려야 팀의 외부 업무가 보인다. 설치 파일은 `~/Dev/drift-releases/integrations-beta.8/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱은 beta.6 그대로다. 시험한 Galaxy S21에는 beta.8이 설치되어 있다. 6차는 시작하지 않았다.
 - **앞 버전:** `beta.7`(Android versionCode 7). 실제 휴대폰 검증에서 나온 결함을 고치고 Codex의 승인을 Drift와 휴대폰에서 답할 수 있게 했다. 고친 것과 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-12-실기기-검증의-마무리와-beta7-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.7/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.6`(Android versionCode 6). 중복 검수와 중복 검사를 없애고, 검수 중에 수정을 준비하고, 한도 대기를 고쳤다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27), 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-10-beta6-설치-파일-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.6/`에 있다. 배포하지 않았다. 실제 휴대폰으로 검증한 기록은 [PROGRESS.md](PROGRESS.md#5차-11-beta6-실기기-검증-2026-12-27)에 있다.

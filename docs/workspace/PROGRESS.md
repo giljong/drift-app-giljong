@@ -793,6 +793,7 @@ Galaxy S21(SM-G991N, Android 14, 천지인 키보드)과 beta.6 데스크톱으�
 
 - AI가 검색 조건 문법으로 허용하지 않은 GitHub 저장소와 Slack 채널을 읽을 수 있었다. 검색어의 문법을 없애고 목록과 본문의 프로젝트를 다시 확인한다. 옮긴 GitHub 이슈, 이름이 같은 Asana 프로젝트, 범위를 받지 않는 Notion도 막았다.
 - Slack 스레드의 본문에 `User:`, `Files:`, `From:`, `Channel:` 같은 줄이 있으면 글이 사라지거나 작성자가 바뀌었다. 본문이 시작된 뒤의 줄은 모두 본문으로 둔다.
-- 새 테스트 12개가 beta.9의 코드에서는 실패하고 지금은 통과한다.
+- 새 테스트 12개가 beta.9의 코드에서는 실패하고 지금은 통과한다. 데스크톱 테스트 1,250개 통과(2개 건너뜀).
+- `main`의 `d3dd00d`에서 빌드해 [Pre-release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.10)로 게시했다. 보관본은 `~/Dev/drift-releases/mcp-beta.10/`. 내려받은 파일의 해시와 서명이 맞고, 게시된 beta.9의 Mac 앱이 이 릴리스를 받아 beta.10으로 바뀌는 것을 확인했다. beta.9의 파일은 그대로 두고 설명에 업데이트 안내만 더했다.
 
 **확인하지 못한 것:** 실제 Asana, Slack, Linear, Notion 계정(사용자에게 Asana 계정이 없다). Slack은 도구가 글로 답해 형식이 예상과 다를 수 있다.
