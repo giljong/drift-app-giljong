@@ -1,11 +1,11 @@
-# Drift Workspace beta.9 설치 안내
+# Drift Workspace beta.10 설치 안내
 
-받는 곳: [GitHub Release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.9). 원본 Drift와 별개의 앱이며 데이터도 따로 둡니다.
+받는 곳: [GitHub Release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.10). 원본 Drift와 별개의 앱이며 데이터도 따로 둡니다.
 
 | 기기 | 파일 |
 | --- | --- |
-| Mac (Apple Silicon, macOS 13 이상) | `Drift-Workspace-0.40.2-beta.9-mac-arm64.dmg` |
-| Android 10 이상 | `Drift-Mobile-1.0.0-beta.9.apk` |
+| Mac (Apple Silicon, macOS 13 이상) | `Drift-Workspace-0.40.2-beta.10-mac-arm64.dmg` |
+| Android 10 이상 | `Drift-Mobile-1.0.0-beta.10.apk` |
 
 `.zip`, `.blockmap`, `latest-mac.yml`, `SHA256SUMS.sig`는 앱의 자동 업데이트가 쓰는 파일입니다. Windows와 Intel Mac용 파일은 이번에 없습니다.
 
@@ -29,7 +29,7 @@
 - Mac: 새 버전 알림에서 `업데이트`를 누르고, 받은 뒤 `재시작`을 누릅니다. 직접 확인하려면 `설정 → 업데이트`를 엽니다.
 - Android: `설정 → 앱 업데이트 → 업데이트 확인`. 설치는 Android의 화면에서 허용합니다.
 
-beta.8까지는 이 기능이 없어 beta.9는 직접 설치해야 합니다.
+beta.8까지는 이 기능이 없어 직접 설치해야 합니다. beta.9에서는 앱 안에서 beta.10을 받을 수 있습니다.
 
 ## 받은 파일 확인 (선택)
 
