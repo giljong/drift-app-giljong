@@ -15,7 +15,7 @@ import { busyLine, familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
 
-export const VIEWS = ["home", "work", "sessions", "results", "board"] as const;
+export const VIEWS = ["home", "work", "issues", "sessions", "results", "board"] as const;
 export type ViewId = (typeof VIEWS)[number];
 /** The tasks in different layouts: one place, so the project's pages stay few. */
 export const LAYOUTS = ["stages", "list", "time", "chain"] as const;
@@ -61,6 +61,8 @@ export type TaskViewsDeps = {
   /** Tokens of all projects lately, and what is left of the plans. */
   usage: () => string;
   space: { sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; computer: () => string; head: (dir: string) => string };
+  /** Work of other services: draws itself, in an element of its own. */
+  issues: { list: HTMLElement; show: () => void; hide: () => void };
   /** What its AI does right now, in one line; "" when nothing is known. */
   live: (x: TaskView) => string;
   /** The first thing that would get a held task going. */
@@ -390,7 +392,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     forms.classList.toggle("hidden", view !== "work");
     forms.setAttribute("aria-label", t("task.view.layout"));
     forms.innerHTML = LAYOUTS.map((v) => `<button type="button" role="radio" aria-checked="${v === layout}" class="${v === layout ? "on" : ""}" data-layout="${v}">${esc(t(`task.view.${v}`))}</button>`).join("");
-    b("[data-filter]").classList.toggle("hidden", view === "board" || view === "sessions");
+    b("[data-filter]").classList.toggle("hidden", view === "board" || view === "sessions" || view === "issues");
     const text = b<HTMLInputElement>("[data-text]");
     const find = t(view === "results" ? "space.find.results" : "task.view.search");
     text.placeholder = find;
@@ -416,6 +418,11 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     deps.bar.classList.toggle("hidden", !active);
     deps.board.inert = covered;
     deps.board.classList.toggle("is-covered", covered);
+    if (covered && view === "issues") {
+      if (deps.issues.list.parentElement !== deps.stage) deps.stage.replaceChildren(deps.issues.list);
+      return deps.issues.show();
+    }
+    deps.issues.hide();
     if (!covered) return;
     // Nobody loses the field they write in, nor the button they are about to press.
     if (deps.stage.contains(document.activeElement) && document.activeElement!.matches("input, textarea, select")) return;

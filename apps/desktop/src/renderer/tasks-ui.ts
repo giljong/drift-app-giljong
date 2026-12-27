@@ -45,6 +45,8 @@ import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
 import { openShareSheet } from "./tasks-share.js";
+import { errorText as issueError, mountIssues, originHtml } from "./issues-pane.js";
+import { openIssueSheet } from "./issues-send.js";
 import { mountUsageView } from "./tasks-usage.js";
 import { mountTaskViews } from "./tasks-views.js";
 import { mountProjectSide, type SessionRow } from "./tasks-home.js";
@@ -117,6 +119,8 @@ export type TasksUiDeps = {
   onBadge: (needsUser: number) => void;
   show: () => void;
   openSettings: () => void;
+  /** Connections to other services. */
+  openIssueSettings: () => void;
   pickFolder: (from?: string) => Promise<string | null>;
   defaultFolder: () => string | undefined;
   openFile: (path: string) => void;
@@ -164,7 +168,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
   let sel: string | null = null;
-  let view: "task" | "new" | "usage" | "decisions" | "memory" | "project" = "task";
+  let view: "task" | "new" | "usage" | "decisions" | "memory" | "project" | "issue" = "task";
   /** The chat fills the middle. Otherwise it stands beside the board or the views. */
   let wide = true;
   let mode: TaskMode | null = null;
@@ -348,7 +352,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const o = q("[data-origin]");
     o.classList.toggle("hidden", !origin);
     if (origin) {
-      o.innerHTML = `${icons.inbox(12)}<span>${esc(t("task.new.fromTeam", { title: origin.title }))}</span><button type="button" class="icon ghost" data-drop-origin title="${esc(t("task.new.dropTeam"))}" aria-label="${esc(t("task.new.dropTeam"))}">${icons.close(11)}</button>`;
+      o.innerHTML = `${icons.inbox(12)}<span>${esc(origin.kind === "ext" ? `${t("ext.title")}: ${origin.title}` : t("task.new.fromTeam", { title: origin.title }))}</span><button type="button" class="icon ghost" data-drop-origin title="${esc(t("task.new.dropTeam"))}" aria-label="${esc(t("task.new.dropTeam"))}">${icons.close(11)}</button>`;
     }
     if (!settings) return;
     const keep = leadEl.value;
@@ -855,7 +859,24 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if ("error" in r) showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
   }
 
-  function showView(next: "new" | "usage" | "decisions" | "memory" | "project"): void {
+  const issues = mountIssues({
+    api: window.cursorTerm.issues,
+    project: () => project,
+    projects: () => allProjects().map((p) => ({ dir: p.dir, name: projectName(p.dir) })),
+    free: () => roots().filter((r) => !r.origin && !r.archived && r.status !== "cancelled").slice(0, 50).map((r) => ({ id: r.id, title: r.title })),
+    openTask: (id) => open(id, false),
+    compose: (seed) => compose(seed),
+    openDetail: () => {
+      wide = false;
+      if (!drawerOpen || view !== "issue") showView("issue");
+      else renderDrawer();
+    },
+    openSettings: deps.openIssueSettings,
+  });
+  issues.setLinked((uid) => roots().find((r) => r.origin?.ext?.uid === uid && r.status !== "cancelled" && !r.archived)?.id ?? "");
+  issues.onView(() => { if (view === "task" && drawerOpen && sel && tasks.get(sel)?.origin?.ext && !held()) renderDrawer(); });
+
+  function showView(next: "new" | "usage" | "decisions" | "memory" | "project" | "issue"): void {
     view = next;
     drawerOpen = true;
     deps.onOpenDrawer();
@@ -1273,7 +1294,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${isRoot && children(x.id).length ? section(t("task.sec.team"), teamHtml(x)) : ""}
-      ${o ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
+      ${o?.ext ? section(t("ext.title"), originHtml(x.id, o, issues.view(), Boolean(x.report && x.status === "done"))) : ""}
+      ${o && o.kind !== "ext" ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
       ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
       ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.attachments?.length ? `<h4>${esc(t("task.sec.attachments"))}</h4><ul class="tk-files">${x.attachments.map((a) => `<li><button type="button" class="tk-link" data-attached="${esc(a.path)}">${esc(a.name)}</button></li>`).join("")}</ul>` : ""}${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
       ${qs.length ? section(t("task.sec.questions"), qs.map((k) => `<div class="tk-qna"><p>${esc(k.text)}</p><p>${esc(k.answer!)}</p></div>`).join(""), `qs:${x.id}`, false) : ""}
@@ -1420,9 +1442,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (view !== "task") {
       renderPeek();
       say.classList.add("hidden");
-      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : view === "new" ? "" : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
+      d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : view === "issue" ? issues.title() : view === "new" ? "" : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
       if (view === "new") {
         if (composerEl.parentElement !== bodyEl) bodyEl.replaceChildren(composerEl);
+      } else if (view === "issue") {
+        if (issues.detail.parentElement !== bodyEl) bodyEl.replaceChildren(issues.detail);
+        if (reset) bodyEl.scrollTop = 0;
       } else if (view === "decisions") {
         const top = bodyEl.scrollTop;
         const cards = (ds: Decision[]): string => ds.map((d) => decisionHtml(d, { showTask: true, draft: answers.draftOf(d.id) })).join("");
@@ -1569,7 +1594,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       return showOnBoard(id);
     }
     if (action === "git") return deps.openGit(x.cwd);
-    if (action === "share") return openShareSheet(x, () => renderDrawer());
+    const ext = x.origin?.ext;
+    if (action === "share" && x.origin?.kind !== "ext") return openShareSheet(x, () => renderDrawer());
+    if (ext && (action === "share" || action === "ext-report")) return openIssueSheet(window.cursorTerm.issues, x.id, ext.service);
+    if (ext && action === "ext-look") return void issues.look(ext);
+    if (ext && action === "ext-open") return void (ext.url && (await window.cursorTerm.openExternal(ext.url)));
+    if (action === "ext-again" || action === "ext-drop") {
+      const push = issues.view()?.pushes.filter((p) => p.taskId === x.id).at(-1);
+      if (push) await window.cursorTerm.issues.call("settle", push.id, action === "ext-again");
+      return;
+    }
+    if (action === "ext-unlink") {
+      if (!(await askFsConfirm({ title: t("ext.unlink"), body: t("ext.unlinkBody"), okLabel: t("ext.unlink"), cancelLabel: t("files.dialogCancel") }))) return;
+      const r = await window.cursorTerm.issues.call("part", x.id);
+      if ("error" in r) showToast(t("task.act.failed"), "error", { detail: issueError(r.error) });
+      return;
+    }
     if (START_HOW.includes(action as StartHow)) {
       const how = waitView(asTask(x), list_())?.how.find((h) => h.id === action);
       if (how?.confirm && !(await askFsConfirm({ title: how.label, body: how.confirm, okLabel: how.label, cancelLabel: t("files.dialogCancel") }))) return;
@@ -1717,7 +1757,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!keepOpen) {
       const before = lastIn(dir);
       if (before) open(before);
-      else if (view === "task" || view === "project") close();
+      else if (view === "task" || view === "project" || view === "issue") close();
       else renderDrawer(true);
     }
     renderComposer();
@@ -1934,6 +1974,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       }
     },
     usage: () => usageView.short(() => views.render()),
+    issues,
     space: mountSpace({ api, roots, family, asTask, who: profileLabel, status: noted, live: liveOf, sessions: deps.sessions, projectName, redraw: () => views.render() }),
     live: liveOf,
     startBy: (x) => waitView(asTask(x), list_())?.how[0]?.id ?? "",
@@ -2085,7 +2126,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     // A redraw would close the list of AIs under the user's hand.
     if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare]")) return deps.onChange();
-    if (view === "new") return deps.onChange();
+    issues.tasksChanged();
+    if (view === "new" || view === "issue") return deps.onChange();
     if (view === "task" && sel && tasks.has(sel) && tabOf(tasks.get(sel)!) !== "chat" && held()) {
       owed = true;
       return deps.onChange();
@@ -2220,6 +2262,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return owners;
   }
 
+  function compose(seed: TaskSeed): void {
+    deps.show();
+    // A task for another project than the one on screen goes there; what was being written here stays here.
+    write(project && seed.cwd && allProjects().some((p) => p.dir === seed.cwd) ? seed.cwd : undefined);
+    goalEl.value = seed.goal;
+    origin = seed.origin;
+    files = seed.files ?? [];
+    if (seed.cwd) setFolder(seed.cwd);
+    renderComposer();
+    growGoal();
+    goalEl.focus();
+    const blank = seed.goal.indexOf("___");
+    goalEl.setSelectionRange(Math.max(blank, 0), blank < 0 ? 0 : blank + 3);
+    goalEl.scrollTop = 0;
+  }
+
   return {
     setActive(on) {
       active = on;
@@ -2241,21 +2299,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     },
     open,
     close,
-    compose(seed) {
-      deps.show();
-      // A task for another project than the one on screen goes there; what was being written here stays here.
-      write(project && seed.cwd && allProjects().some((p) => p.dir === seed.cwd) ? seed.cwd : undefined);
-      goalEl.value = seed.goal;
-      origin = seed.origin;
-      files = seed.files ?? [];
-      if (seed.cwd) setFolder(seed.cwd);
-      renderComposer();
-      growGoal();
-      goalEl.focus();
-      const blank = seed.goal.indexOf("___");
-      goalEl.setSelectionRange(Math.max(blank, 0), blank < 0 ? 0 : blank + 3);
-      goalEl.scrollTop = 0;
-    },
+    compose,
     renderCard,
     families,
     shouldRestoreSession(cardId) {
@@ -2295,6 +2339,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderComposer();
       renderList();
       renderDrawer();
+      issues.relabel();
       views.relabel();
       for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));
     },

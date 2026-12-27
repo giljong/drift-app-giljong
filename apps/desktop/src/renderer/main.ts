@@ -84,6 +84,7 @@ import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountSupport, type SupportUi } from "./support-ui.js";
 import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
+import { mountIssuesSettings } from "./issues-settings.js";
 import { mountProjectDock, mountProjectSwitch } from "./tasks-projects.js";
 import { agentName, whyText } from "./tasks-format.js";
 import { mountUpdateBar } from "./update-bar.js";
@@ -770,6 +771,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.bot(15)}</span>
             <span data-i18n="task.set.title">AI team</span>
           </button>
+          <button type="button" class="settings-side-item" data-settings-cat="issues">
+            <span class="settings-side-ico" aria-hidden="true">${icons.layers(15)}</span>
+            <span data-i18n="ext.set.title">External issues</span>
+          </button>
           <button type="button" class="settings-side-item" data-settings-cat="mobile">
             <span class="settings-side-ico" aria-hidden="true">${icons.phone(15)}</span>
             <span data-i18n="settings.cat.mobile">Phone</span>
@@ -995,6 +1000,7 @@ app.innerHTML = `
 
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
         <div class="settings-pane hidden" data-settings-pane="tasks" id="settings-tasks"></div>
+        <div class="settings-pane hidden" data-settings-pane="issues" id="settings-issues"></div>
         <div class="settings-pane hidden sp-help" data-settings-pane="mobile" id="settings-mobile"></div>
         <div class="settings-pane hidden sp-help" data-settings-pane="help" id="settings-help"></div>
 
@@ -1493,6 +1499,7 @@ function applyUiLocale(): void {
   updateSessionEmpty();
   board?.syncEmpty();
   tasksUi?.relabel();
+  issuesSettings?.relabel();
   teamPane?.relabel();
   supportUi?.relabel();
   mobileUi?.show();
@@ -4679,7 +4686,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "mobile" | "permissions" | "updates" | "help";
+type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "issues" | "mobile" | "permissions" | "updates" | "help";
 
 let activeNav: NavId = "sessions";
 let workMode: WorkMode = "team";
@@ -4687,6 +4694,7 @@ try {
   if (localStorage.getItem("drift.mode") === "personal") workMode = "personal";
 } catch { /* 저장소를 못 읽으면 협업 모드 */ }
 let tasksUi: TasksUi | null = null;
+let issuesSettings: ReturnType<typeof mountIssuesSettings> | null = null;
 let teamPane: TeamPane | null = null;
 let supportUi: SupportUi | null = null;
 let mobileUi: MobileUi | null = null;
@@ -4743,6 +4751,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
     });
   if (cat === "permissions") void renderSettingsPermissions();
   if (cat === "tasks") void taskSettings?.show();
+  if (cat === "issues") issuesSettings?.show();
   if (cat === "help") supportUi?.showHelp();
   if (cat === "mobile") mobileUi?.show();
 }
@@ -4862,6 +4871,7 @@ tasksUi = mountTasksUi({
     if (activeNav !== "tasks") setNav("tasks");
   },
   openSettings: () => openSettingsModal("tasks"),
+  openIssueSettings: () => openSettingsModal("issues"),
   pickFolder: (from) => api.pickDirectory({ title: t("claude.pickCwd"), defaultPath: from }),
   defaultFolder: () => projectsRail?.getActiveCwd() || undefined,
   openFile: (p) => {
@@ -4942,6 +4952,10 @@ window.addEventListener("keydown", (e) => {
 }, true);
 
 taskSettings = mountTaskSettings(document.getElementById("settings-tasks")!, api.tasks, () => tasksUi?.setActive(true));
+issuesSettings = mountIssuesSettings(document.getElementById("settings-issues")!, api.issues, {
+  projects: () => (tasksUi?.projects().rows() ?? []).map((p) => ({ dir: p.id, name: p.name })),
+  pickFolder: () => api.pickDirectory({ title: t("claude.pickCwd") }),
+});
 
 // The engine asks for a session card; prompts and tools stay in the main process.
 api.tasks.onOpen((req) => {

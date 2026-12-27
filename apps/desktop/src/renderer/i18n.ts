@@ -1,6 +1,7 @@
 import { labelWithChord } from "./shortcuts.js";
 import { tasksEn, tasksKo } from "./tasks-i18n.js";
 import { teamEn, teamKo } from "./team-i18n.js";
+import { issuesEn, issuesKo } from "./issues-i18n.js";
 import { supportEn, supportKo } from "./support-i18n.js";
 import { mobileEn, mobileKo } from "./mobile-i18n.js";
 
@@ -11,6 +12,7 @@ type Dict = Record<string, string>;
 const en: Dict = {
   ...tasksEn,
   ...teamEn,
+  ...issuesEn,
   ...supportEn,
   ...mobileEn,
   "brand.name": "Drift",
@@ -1144,6 +1146,7 @@ const en: Dict = {
 const ko: Dict = {
   ...tasksKo,
   ...teamKo,
+  ...issuesKo,
   ...supportKo,
   ...mobileKo,
   "brand.name": "Drift",

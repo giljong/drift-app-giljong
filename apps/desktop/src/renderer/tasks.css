@@ -1173,3 +1173,41 @@ button.cb-who:hover { background: var(--hover); }
 .tv-feed span > b { display: -webkit-box; overflow: hidden; font-weight: 400; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .cb-to { color: var(--text-2); overflow-wrap: anywhere; }
 .tk-peek .cb-kind { min-width: 0; }
+
+/* Work kept in other services */
+.xi-list { max-width: 1120px; padding: 12px 20px 32px; }
+.xi-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.xi-bar .ib-seg { flex: none; }
+.xi-bar .ib-seg button { padding: 0 12px; }
+.xi-bar select { width: auto; max-width: 160px; height: 28px; padding: 0 8px; font-size: 12px; }
+.xi-side { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+.xi-side small { margin-right: 4px; }
+.xi-list > .tk-btn { margin-top: 10px; }
+.xi-list > .tv-none { padding: 16px 6px; }
+.xi-problem { margin: 0 0 8px; }
+.xi-title { margin: 0 0 12px; font-size: 16px; line-height: 1.45; overflow-wrap: anywhere; }
+.xi-detail > .tk-actions { margin: 12px 0 18px; }
+.xi-take { display: grid; gap: 10px; }
+.xi-take .tk-hint { margin: 0; }
+.xi-rel { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.xi-rel li { display: grid; grid-template-columns: 96px 1fr; gap: 8px; align-items: baseline; }
+.xi-rel small { color: var(--text-2); font-size: 12px; }
+.xi-rel .tk-link { text-align: left; overflow-wrap: anywhere; white-space: normal; }
+.xi-rel .is-done { color: var(--text-3); text-decoration: line-through; }
+.xi-form small, .xi-form .tk-check { flex: 1 0 100%; }
+.xi-conn { display: grid; gap: 8px; padding: 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.03); }
+.xi-conn h4 { margin: 8px 0 0; font-size: 12px; }
+.xi-conn > .tk-btn { justify-self: start; }
+.xi-conn small { color: var(--text-2); font-size: 12px; }
+.xi-conn .tk-warn { color: var(--warn); }
+.xi-conn-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.xi-conn-head .tk-actions { flex: none; margin-left: 16px; }
+.xi-conn-head > span { display: grid; flex: 1 1 260px; gap: 1px; min-width: 0; }
+.xi-link { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: 8px; align-items: end; padding: 8px 0; border-top: 1px solid var(--line); }
+.xi-link > .tk-check, .xi-link > small, .xi-states { grid-column: 1 / -1; }
+.xi-states { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.xi-find { display: grid; gap: 6px; }
+.xi-find .tv-search input { width: 100%; }
+.xi-find .tv-search { width: 100%; }
+.xi-found { display: grid; max-height: 260px; margin: 0; padding: 0; overflow: auto; list-style: none; }
+.xi-found button { display: flex; align-items: baseline; gap: 8px; width: 100%; height: auto; padding: 6px 8px; text-align: left; }

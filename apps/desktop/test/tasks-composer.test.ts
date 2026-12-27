@@ -53,7 +53,7 @@ async function setup() {
   };
   const kept = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v) });
-  vi.stubGlobal("window", { cursorTerm: { getPathForFile: (f: { path: string }) => f.path, tasks, inbox: { markDelegated: (...p: unknown[]) => marked.push(p) } }, addEventListener() {}, setInterval() {} });
+  vi.stubGlobal("window", { cursorTerm: { getPathForFile: (f: { path: string }) => f.path, tasks, issues: { call: async () => ({ connections: [], links: [], pushes: [], sent: [], calls: {}, gh: false }), onChanged() {} }, inbox: { markDelegated: (...p: unknown[]) => marked.push(p) } }, addEventListener() {}, setInterval() {} });
   vi.stubGlobal("CSS", { escape: (s: string) => s });
   const all: El[] = [];
   vi.stubGlobal("document", { createElement() { const el = new El(); all.push(el); return el; }, addEventListener() {}, activeElement: null });
