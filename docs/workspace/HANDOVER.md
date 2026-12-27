@@ -1,4 +1,4 @@
-# 인수인계 (2026-12-27, 실기기 검증과 beta.7)
+# 인수인계 (2026-12-27, 외부 업무 연동과 beta.8)
 
 새 AI 세션이나 다른 PC에서 이어받을 때 **이 문서부터** 읽는다. 이전 대화는 필요 없다.
 
@@ -8,6 +8,7 @@
 | [PROGRESS.md](PROGRESS.md) | 요구사항 기준, 설계 결정과 이유, 코드 위치, 단계별 검증 기록 |
 | [PERFORMANCE.md](PERFORMANCE.md) | 터미널 성능과 엔진 판단(#4), 업무에 걸리는 시간, 실행 방식별 비용 |
 | [FEATURES.md](FEATURES.md) | 업무 화면의 원칙, PC·Android 기능 지원표, 참고 제품(#1) |
+| [INTEGRATIONS.md](INTEGRATIONS.md) | 외부 업무 서비스 연동: 지원 범위, 사용법, 반영 규칙, 보안, 한계 |
 | [BETA.md](BETA.md) | 데스크톱 베타의 설치·업데이트·외부 연결·빌드 |
 | [apps/server/README.md](../../apps/server/README.md) | 협업 서버의 설치·설정·SSO·백업·장애 대응 |
 | [apps/mobile/README.md](../../apps/mobile/README.md) | Android 앱의 설치·연결·빌드·서명 |
@@ -22,7 +23,8 @@
 - **되돌아갈 버전:** 검증된 4차 완료 버전은 `release/4th-beta.2` 브랜치에 있다. 설치 파일은 개발 Mac의 `~/Dev/drift-releases/4th-beta.2/`에 해시(`SHA256SUMS`)와 함께 보존했다. 5차에 문제가 있으면 이 파일로 베타를 진행한다. 휴대폰에 beta.3을 설치했다면 앱을 지우고 beta.2를 설치한 뒤 다시 연결해야 한다.
 - **5차 버전:** `beta.3`. 설치 파일은 `~/Dev/drift-releases/5th-beta.3/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.4`(Android versionCode 4). 설치 파일은 `~/Dev/drift-releases/5th-beta.4/`에 있다.
-- **지금 버전:** `beta.7`(Android versionCode 7). 실제 휴대폰 검증에서 나온 결함을 고치고 Codex의 승인을 Drift와 휴대폰에서 답할 수 있게 했다. 고친 것과 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-12-실기기-검증의-마무리와-beta7-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.7/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱은 beta.6 그대로다. 시험한 Galaxy S21에는 beta.7이 설치되어 있다. 6차는 시작하지 않았다.
+- **지금 버전:** `beta.8`(Android versionCode 8). 외부 업무 서비스(Jira, Asana, GitHub, GitLab) 연동과 검수 범위 규칙을 넣었다. 사용자가 6차 전에 하도록 지시했다. 쓰는 방법과 한계는 [INTEGRATIONS.md](INTEGRATIONS.md), 확인한 것은 [PROGRESS.md](PROGRESS.md#외부-업무-연동과-beta8-2026-12-27)에 있다. **실제 계정으로는 GitHub만 확인했다.** 협업 서버를 쓰면 새 버전으로 올려야 팀의 외부 업무가 보인다. 설치 파일은 `~/Dev/drift-releases/integrations-beta.8/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 앱은 beta.6 그대로다. 시험한 Galaxy S21에는 beta.8이 설치되어 있다. 6차는 시작하지 않았다.
+- **앞 버전:** `beta.7`(Android versionCode 7). 실제 휴대폰 검증에서 나온 결함을 고치고 Codex의 승인을 Drift와 휴대폰에서 답할 수 있게 했다. 고친 것과 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-12-실기기-검증의-마무리와-beta7-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.7/`에 있다. 배포하지 않았다.
 - **앞 버전:** `beta.6`(Android versionCode 6). 중복 검수와 중복 검사를 없애고, 검수 중에 수정을 준비하고, 한도 대기를 고쳤다. 병목 분석과 전후 비교는 [PERFORMANCE.md](PERFORMANCE.md#협업에-드는-비용-2026-12-27), 확인한 것은 [PROGRESS.md](PROGRESS.md#5차-10-beta6-설치-파일-2026-12-27)에 있다. 설치 파일은 `~/Dev/drift-releases/5th-beta.6/`에 있다. 배포하지 않았다. 실제 휴대폰으로 검증한 기록은 [PROGRESS.md](PROGRESS.md#5차-11-beta6-실기기-검증-2026-12-27)에 있다.
 - **앞 버전:** `beta.5`(Android versionCode 5). 협업·검수 화면, 공통 컨트롤, 휴대폰 사용 흐름을 정리했다. 설치 파일과 전후 화면은 `~/Dev/drift-releases/5th-beta.5/`에 있다. 배포하지 않았고, 개발 Mac에 설치된 안정 버전도 바꾸지 않았다.
 - 모든 변경은 푸시되어 있다.
