@@ -566,3 +566,37 @@ describe("reports", () => {
     expect(x).toContain("- https://github.com/o/r/pull/3");
   });
 });
+
+describe("what an AI may look up in GitHub", () => {
+  it("is only the repository that was opened", async () => {
+    const other = { repository_url: `${GH}/repos/other/private`, title: "Secret" };
+    const m = mock({
+      ...ghUser, "GET /search/issues": () => ({ json: { items: [ghIssue(1), ghIssue(2, other)] } }),
+      "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1, { body: "Body", sub_issues_summary: { total: 1 } }) }),
+      "GET /repos/o/r/issues/1/sub_issues": () => ({ json: [ghIssue(2, other)] }),
+    });
+    const w = world(m.fetch, { tasks: [task("T1", { cwd: os.tmpdir(), projectDir: os.tmpdir() })] });
+    const id = await signedIn(w);
+    w.s.saveLink({ connectionId: id, dir: os.tmpdir(), ai: true, project: { id: "55", key: "O/r", name: "o/r", url: "" } });
+    const ask = async (what: { text?: string; id?: string }): Promise<string> => JSON.stringify(await w.s.lookUp("T1", what));
+    const r = await ask({ text: 'plan repo:other/private OR (org:other) -user:"x"' });
+    expect(m.asked("/search/issues")[0]!.url.searchParams.get("q")).toBe("plan repo other/private org other user x is:issue state:open repo:O/r");
+    expect(r).toContain("github:github.com:1001");
+    expect(r).not.toMatch(/Secret|1002/);
+    expect(await ask({ id: "github:github.com:1002" })).toContain("not_found");
+    const d = await ask({ id: "github:github.com:1001" });
+    expect(d).toContain("Body");
+    expect(d).not.toContain("Secret");
+  });
+  it("does not follow an issue that was moved to another repository", async () => {
+    const m = mock({
+      ...ghUser, "GET /repos/o/r/issues": () => ({ json: [ghIssue(1)] }),
+      "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1, { repository_url: `${GH}/repos/other/private`, body: "Moved body" }) }),
+    });
+    const w = world(m.fetch, { tasks: [task("T1", { cwd: os.tmpdir(), projectDir: os.tmpdir() })] });
+    const id = await signedIn(w);
+    w.s.saveLink({ connectionId: id, dir: os.tmpdir(), ai: true, project: { id: "55", key: "o/r", name: "o/r", url: "" } });
+    await w.s.lookUp("T1", { text: "" });
+    expect(await w.s.lookUp("T1", { id: "github:github.com:1001" })).toEqual({ error: "not_found" });
+  });
+});

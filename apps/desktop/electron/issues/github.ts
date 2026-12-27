@@ -1,6 +1,6 @@
 import type { IssueComment, IssueProject, IssueRelation, IssueState } from "../../src/shared/issues";
 import { issueUid } from "../../src/shared/issues";
-import { arr, part, rec, str, time, type Adapter, type AdapterInput, type Found } from "./adapter";
+import { arr, part, plainWords, rec, str, time, type Adapter, type AdapterInput, type Found } from "./adapter";
 import { IssueError } from "./http";
 
 /** https://docs.github.com/en/rest/issues (version 2026-03-10). GitHub Enterprise Server has the same API below /api/v3. */
@@ -83,7 +83,7 @@ export function github({ http, site, connection }: AdapterInput): Adapter {
       const page = Number(q.cursor ?? 1) || 1;
       const state = q.open ? "open" : "closed";
       if (q.text) {
-        const words = q.text.replace(/["\\]/g, " ").trim().slice(0, 150);
+        const words = (q.project ? plainWords(q.text) : q.text.replace(/["\\]/g, " ").trim()).slice(0, 150);
         const where = q.project ? `repo:${repoOf(q.project)}` : `assignee:${connection.account.name}`;
         const r = await http.get<Record<string, unknown>>("/search/issues", { q: `${words} is:issue state:${state} ${where}`, sort: "updated", per_page: 50, page });
         return { issues: issues(r.items), ...(arr(r.items).length === 50 ? { next: String(page + 1) } : {}) };

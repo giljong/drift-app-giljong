@@ -564,7 +564,19 @@ export function createIssuesService(deps: IssuesDeps) {
    * What an AI at work may look up: only in projects linked with its folder that the user opened for this, only by
    * reading, and only through here, so that it never sees a sign-in. What comes back is marked as written by others.
    */
-  const lent = new Map<string, { ref: IssueRef; link: string }>();
+  const lent = new Map<string, { ref: IssueRef; link: string; project: string }>();
+  /** Whether it is in the project the user opened. Not by name: two can have the same. What does not say so is not. */
+  const within = (l: IssueLink, x: Pick<Issue, "service" | "project" | "projectIds">): boolean => {
+    const same = (a: string, b: string): boolean => a !== "" && a.toLowerCase() === b.toLowerCase();
+    switch (x.service) {
+      case "github": return same(l.project.key, x.project.key);
+      case "asana": return (x.projectIds ?? []).includes(l.project.id);
+      case "linear": return x.project.id ? x.project.id === l.project.id : same(l.project.key, x.project.key);
+      // Its answers do not say what a page belongs to; the search itself is refused where it cannot be kept inside.
+      case "notion": return true;
+      default: return same(l.project.id, x.project.id);
+    }
+  };
   const openLinks = (taskId: string): IssueLink[] => {
     const t = deps.tasks.state().tasks.find((x) => x.id === taskId);
     const root = t && roots().find((x) => x.id === t.rootId);
@@ -579,21 +591,31 @@ export function createIssuesService(deps: IssuesDeps) {
     try {
       if (what.id) {
         const it = lent.get(`${root!.id} ${what.id}`);
-        if (!it || !open.some((l) => l.id === it.link)) return { error: "not_found" };
-        const d = await detail(it.ref);
+        const l = it && open.find((x) => x.id === it.link && x.project.id === it.project);
+        if (!it || !l) return { error: "not_found" };
+        const found = await detail(it.ref);
+        // It may have been moved since, and the service follows it there.
+        if (!within(l, found)) return { error: "not_found" };
+        // What it is related to can be in a project that was not opened.
+        const d = { ...found, relations: found.relations.map((r) => ({ ...r, title: "" })) };
         return { text: quoted(d, requestText(d, { comments: true, ko: ko() }).slice(0, 40_000), ko()) };
       }
       const words = String(what.text ?? "").trim().slice(0, 200);
       const lines: string[] = [];
+      let wrong: unknown;
       for (const l of open) {
         const c = connection(l.connectionId);
-        const got = (await page(c, { project: l.project, open: true, text: words }, false)).page.issues.slice(0, 20);
+        // One project that cannot be searched does not hide the others.
+        const all = await page(c, { project: l.project, open: true, text: words }, false).then((r) => r.page.issues, (err: unknown) => { wrong ??= err; return []; });
+        const got = all.filter((x) => within(l, x)).slice(0, 20);
         for (const x of got) {
-          lent.set(`${root!.id} ${x.uid}`, { ref: refOf({ ...x, connectionId: c.id, account: whoOf(c) }), link: l.id });
+          lent.set(`${root!.id} ${x.uid}`, { ref: refOf({ ...x, connectionId: c.id, account: whoOf(c) }), link: l.id, project: l.project.id });
           lines.push(`- id: ${x.uid}\n  ${[SERVICE_NAMES[x.service], x.key, x.state.name, x.from].filter(Boolean).join(" · ")}\n  ${x.title.replace(/\s+/g, " ").slice(0, 200)}`);
         }
       }
       while (lent.size > 1000) lent.delete(lent.keys().next().value!);
+      if (!lines.length && wrong) throw wrong;
+      if (wrong) lines.push("(One of the projects could not be searched.)");
       const first = connection(open[0]!.connectionId);
       return { text: lines.length ? quoted({ service: first.service, key: "", url: "" }, lines.join("\n"), ko()) : "Nothing found." };
     } catch (err) {

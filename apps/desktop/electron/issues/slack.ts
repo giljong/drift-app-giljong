@@ -4,7 +4,7 @@
  */
 import type { IssueComment, IssueProject } from "../../src/shared/issues";
 import { issueUid } from "../../src/shared/issues";
-import { arr, lacking, rec, str, type Adapter, type Found, type McpInput } from "./adapter";
+import { arr, lacking, plainWords, rec, str, type Adapter, type Found, type McpInput } from "./adapter";
 import { IssueError } from "./http";
 
 /** https://docs.slack.dev/ai/slack-mcp-server — only these are ever called. */
@@ -13,7 +13,7 @@ export const SLACK_TOOLS = {
   write: ["slack_send_message"],
 };
 
-export type Said = { channel: string; channelName: string; ts: string; thread: string; from: string; fromId: string; text: string; url: string; replies: number };
+export type Said = { channel: string; channelName: string; ts: string; thread: string; from: string; fromId: string; text: string; url: string; replies: number; /** Several messages as they came, because they could not be told apart. */ unsure?: boolean };
 
 /** Slack answers with text made for an AI to read, sometimes inside JSON. */
 export function textOf(v: unknown): string {
@@ -35,51 +35,108 @@ const LINE = /^\s*(?:[-*]\s+)?\**(Channel|From|User|Author|Time|Message[_ ]ts|Me
 const TS = /\b(\d{9,11}\.\d{6})\b/;
 const ID = (kind: string): RegExp => new RegExp(`\\b([${kind}][A-Z0-9]{7,14})\\b`);
 
+const HEADS = {
+  result: /^\s*#{2,4}\s*(?:Result|Message)\s+(\d+)\s+of\s+(\d+)\b/i,
+  parent: /^\s*={3,}\s*THREAD PARENT MESSAGE\b/i,
+  replies: /^\s*={3,}\s*THREAD REPLIES\b/i,
+  reply: /^\s*-{3,}\s*(?:Reply|Message)\s+(\d+)\s+of\s+(\d+)\b/i,
+  message: /^\s*={3,}\s*Message from\s/i,
+};
+type Head = { kind: keyof typeof HEADS; line: number; n: number; of: number };
+
 /**
- * The messages in such a text. Fields stand on lines of their own ("From: …"), the message comes after "Text:" or as
- * the rest of its block. Read by what the fields are called, not by their order.
+ * Where each message begins. People can write lines that look like a heading, so one counts only in the kind of answer
+ * it belongs to, with fields below it, and in its turn. `unsure`: from that line on two readings are possible.
+ */
+function headsOf(lines: string[]): { heads: Head[]; unsure: number } {
+  const all: Head[] = [];
+  lines.forEach((l, line) => {
+    for (const kind of Object.keys(HEADS) as Head["kind"][]) {
+      const m = HEADS[kind].exec(l);
+      if (!m) continue;
+      const below = lines.slice(line + 1).find((x) => x.trim()) ?? "";
+      if (kind === "replies" || LINE.test(below)) all.push({ kind, line, n: Number(m[1] ?? 0), of: Number(m[2] ?? 0) });
+      return;
+    }
+  });
+  const first = all[0];
+  if (!first) return { heads: [], unsure: lines.length };
+  if (first.kind === "result" || first.kind === "message") return { heads: all.filter((h) => h.kind === first.kind), unsure: lines.length };
+  const parts = all.filter((h) => h.kind === "replies");
+  let unsure = parts.length > 1 ? parts[0]!.line : lines.length;
+  const from = parts[0]?.line ?? -1;
+  const replies = all.filter((h) => h.kind === "reply" && h.line > from);
+  // An answer to a message without a part for answers is something the message says.
+  if (first.kind === "parent" && !parts.length && replies.length) unsure = replies[0]!.line;
+  const of = replies[0]?.of ?? 0;
+  const fit = replies.filter((h) => h.of === of && h.n >= 1 && h.n <= of);
+  const heads: Head[] = [...(first.kind === "parent" ? [first] : []), ...parts.slice(0, 1)];
+  fit.forEach((h, i) => {
+    // The same number twice, or one out of turn: one of them was written by somebody.
+    if (fit.some((x) => x !== h && x.n === h.n) || (i > 0 && h.n !== fit[i - 1]!.n + 1)) unsure = Math.min(unsure, h.line);
+    heads.push(h);
+  });
+  return { heads: heads.filter((h) => h.line < unsure).sort((x, y) => x.line - y.line), unsure };
+}
+
+/**
+ * The messages in such a text. Fields ("From: …") stand above the message and are read by what they are called. In a
+ * search the message comes after "Text:", in a thread or channel after its "Message TS:". From there on every line
+ * is the message, whatever it looks like. `within`: the channel that was asked for; nothing in the text changes it.
  */
 export function parseSaid(raw: string, within: { channel?: string; name?: string } = {}): Said[] {
   const out: Said[] = [];
-  // Each message begins with a heading ("### Result 1 of 3", "=== THREAD PARENT MESSAGE ===", "--- Reply 1 of 2 ---", "=== Message from …").
-  const blocks = raw.replace(/\r\n?/g, "\n").split(/^(?=(?:#{2,4}\s*(?:Result|Message|Reply)|={3,}\s*(?!=)|-{3,}\s*(?:Reply|Message|Result)))/m);
-  for (const b of blocks) {
-    const said: Said = { channel: within.channel ?? "", channelName: within.name ?? "", ts: "", thread: "", from: "", fromId: "", text: "", url: "", replies: 0 };
-    const body: string[] = [];
-    let inText = false;
-    let skip = false;
-    for (const l of b.split("\n")) {
-      const head = /^\s*(?:#{2,4}|={3,}|-{3,})/.test(l);
-      const f = !inText || skip ? LINE.exec(l) : /^\s*\**(Files|Reactions|Context before|Context after|Replies|Thread)\**\s*:/i.exec(l) ? LINE.exec(l) : null;
-      if (head && !inText) {
-        // "=== Message from Kim (U…) at … ===" carries what others put on lines.
-        said.from ||= /message from\s+(.+?)\s*(?:\(|at\b|=|$)/i.exec(l)?.[1]?.trim() ?? "";
-        said.fromId ||= ID("UW").exec(l)?.[1] ?? "";
-        said.ts ||= TS.exec(l)?.[1] ?? "";
-        continue;
-      }
-      if (/^\s*(?:-{3,}|={3,})\s*$/.test(l)) { if (inText) { inText = false; skip = true; } continue; }
-      if (!f) { if (!skip && (inText || (said.ts && l.trim()))) body.push(l); continue; }
-      const [, name, value] = f as unknown as [string, string, string];
-      skip = false;
-      switch (name.toLowerCase().replace(/ /g, "_")) {
-        case "channel": said.channel = ID("CDG").exec(value)?.[1] ?? said.channel; said.channelName = value.replace(/\(.*$/, "").replace(/[*`#]/g, "").trim() || said.channelName; break;
+  const lines = raw.replace(/\r\n?/g, "\n").split("\n");
+  const { heads, unsure } = headsOf(lines);
+  const marks = heads.length ? heads : [{ kind: "message" as const, line: -1, n: 0, of: 0 }];
+  // The answer's own words before the first message may name the channel.
+  const before = lines.slice(0, Math.max(0, heads[0]?.line ?? 0)).join("\n");
+  const named = within.name || (/channel:?\s*#?([^\s(]+)\s*\(/i.exec(before)?.[1] ?? "");
+  marks.forEach((h, i) => {
+    if (h.kind === "replies") return;
+    const said: Said = { channel: within.channel ?? "", channelName: named, ts: "", thread: "", from: "", fromId: "", text: "", url: "", replies: 0 };
+    const own = lines[h.line] ?? "";
+    if (h.kind === "message") {
+      // "=== Message from Kim (U…) at … ===" carries what others put on lines.
+      said.from = /message from\s+(.+?)\s*(?:\(|at\b|=|$)/i.exec(own)?.[1]?.trim() ?? "";
+      said.fromId = ID("UW").exec(own)?.[1] ?? "";
+      said.ts = TS.exec(own)?.[1] ?? "";
+    }
+    const rest = lines.slice(h.line + 1, Math.min(marks[i + 1]?.line ?? lines.length, unsure));
+    const search = h.kind === "result" || !heads.length;
+    let k = 0;
+    for (; k < rest.length; k++) {
+      if (!search && said.ts) break;
+      const f = LINE.exec(rest[k]!);
+      if (!f) { if (said.ts && rest[k]!.trim()) break; continue; }
+      const value = f[2]!;
+      const name = f[1]!.toLowerCase().replace(/ /g, "_");
+      if (name === "text" || name === "message") { rest[k] = value; break; }
+      switch (name) {
+        case "channel":
+          if (!within.channel) said.channel = ID("CDG").exec(value)?.[1] ?? said.channel;
+          said.channelName = value.replace(/\(.*$/, "").replace(/[*`#]/g, "").trim() || said.channelName;
+          break;
         case "from": case "user": case "author": said.fromId = ID("UWB").exec(value)?.[1] ?? ""; said.from = value.replace(/\(.*$/, "").replace(/<@[^>]*>|[*`]/g, "").trim(); break;
         case "message_ts": case "ts": said.ts = TS.exec(value)?.[1] ?? said.ts; break;
         case "thread_ts": said.thread = TS.exec(value)?.[1] ?? ""; break;
         case "permalink": case "link": said.url = /https:\/\/[\w.-]+\.slack\.com\/[^\s)>\]"|]+/.exec(value)?.[0] ?? said.url; break;
-        case "replies": case "reply_count": case "thread": said.replies = Number(/\d+/.exec(value)?.[0] ?? 0); inText = false; skip = !value; break;
-        case "text": case "message": inText = true; if (value.trim()) body.push(value); break;
-        case "files": case "reactions": case "participants": case "context_before": case "context_after": inText = false; skip = true; break;
+        case "replies": case "reply_count": case "thread": said.replies = Number(/\d+/.exec(value)?.[0] ?? 0); break;
         default: break;
       }
     }
+    const body = rest.slice(k).join("\n").trimEnd();
+    said.text = (search ? body.replace(/(?:^|\n)\s*(?:-{3,}|={3,})$/, "") : body).replace(/^(?:[ \t]*\n)+/, "").trimEnd();
     said.thread ||= /[?&]thread_ts=(\d{9,11}\.\d{6})/.exec(said.url)?.[1] ?? "";
     if (!said.ts) { const p = /\/p(\d{10})(\d{6})\b/.exec(said.url); if (p) said.ts = `${p[1]}.${p[2]}`; }
     said.channel ||= /\/archives\/([CDG][A-Z0-9]+)/.exec(said.url)?.[1] ?? "";
-    said.text = body.join("\n").trim();
+    // The same number twice in a search: whose words these are cannot be said.
+    if (h.kind === "result" && heads.some((x) => x !== h && x.n === h.n)) said.from = said.fromId = "";
     if (said.ts && said.channel) out.push(said);
-  }
+  });
+  const left = lines.slice(unsure).join("\n").trim();
+  const last = out.at(-1);
+  if (left && last) out.push({ ...last, from: "", fromId: "", text: left, unsure: true });
   return out;
 }
 
@@ -120,8 +177,7 @@ export function slack({ mcp, site, connection, granted, hint }: McpInput): Adapt
     let cursor = "";
     for (let i = 0; i < 5; i++) {
       const v = await mcp.read("slack_read_thread", { "channel_id!": channel, "message_ts!": ts, limit: 100, cursor, response_format: "detailed" });
-      const name = /channel:?\s*#?([^\s(]+)\s*\(/i.exec(textOf(v))?.[1] ?? "";
-      for (const m of parseSaid(textOf(v), { channel, name })) all.set(m.ts, m);
+      for (const m of parseSaid(textOf(v), { channel })) all.set(m.unsure ? `${m.ts} unsure` : m.ts, m);
       const next = cursorOf(v);
       if (!next || next === cursor) { cursor = ""; break; }
       cursor = next;
@@ -132,7 +188,7 @@ export function slack({ mcp, site, connection, granted, hint }: McpInput): Adapt
   }
   const head = (all: Said[], at: string): Found => {
     const { ts } = split(at);
-    const first = all.find((m) => m.ts === ts) ?? all[0]!;
+    const first = all.find((m) => m.ts === ts && !m.unsure) ?? all[0]!;
     return { ...issue({ ...first, thread: ts }), updatedAt: timeOf(all.at(-1)!.ts) };
   };
 
@@ -163,13 +219,16 @@ export function slack({ mcp, site, connection, granted, hint }: McpInput): Adapt
       }
       const where = q.project ? `in:<#${q.project.id}>` : q.text ? "" : `<@${me}>`;
       if (!q.text && !me) return { issues: [] };
-      const words = (q.text.match(/"[^"]+"|\S+/g) ?? []).slice(0, 10);
+      const text = q.project ? plainWords(q.text) : q.text;
+      const words = (text.match(/"[^"]+"|\S+/g) ?? []).slice(0, 10);
       const v = await mcp.read("slack_search_public_and_private|slack_search_public", {
-        ...(q.text ? { keywords: words, filters: where } : { filters: `to:<@${me}>`, keywords: [] }), query: [q.text, where].filter(Boolean).join(" "),
+        ...(q.text ? { keywords: words, filters: where } : { filters: `to:<@${me}>`, keywords: [] }), query: [text, where].filter(Boolean).join(" "),
         channel_types: kinds, content_types: "messages", include_context: false, sort: "timestamp", limit: 20, cursor: q.cursor, response_format: "detailed",
       });
       const next = cursorOf(v);
-      return { issues: once(parseSaid(textOf(v), q.project ? { channel: q.project.id, name: q.project.name } : {})).map((x) => (q.text || q.project ? x : { ...x, mine: true })), ...(next && next !== q.cursor ? { next } : {}) };
+      // Each result says its channel. One that names another, or none, is not from the one that was asked for.
+      const said = parseSaid(textOf(v)).filter((x) => !q.project || x.channel === q.project.id);
+      return { issues: once(said).map((x) => (q.text || q.project ? x : { ...x, mine: true })), ...(next && next !== q.cursor ? { next } : {}) };
     },
     head: async (at) => head((await thread(at)).all, at),
     async detail(at) {
@@ -177,8 +236,8 @@ export function slack({ mcp, site, connection, granted, hint }: McpInput): Adapt
       const h = head(all, at);
       const { ts } = split(at);
       return {
-        ...h, body: plain(all.find((m) => m.ts === ts)?.text ?? all[0]!.text), moreComments: more, relations: [], files: [], missing: [],
-        comments: all.filter((m) => m.ts !== ts).map((m): IssueComment => ({ id: m.ts, author: m.from || m.fromId, mine: m.fromId === me, text: plain(m.text), at: timeOf(m.ts) })),
+        ...h, body: plain(all.find((m) => m.ts === ts && !m.unsure)?.text ?? all[0]!.text), moreComments: more, relations: [], files: [], missing: all.some((m) => m.unsure) ? ["authors"] : [],
+        comments: all.filter((m) => m.ts !== ts || m.unsure).map((m): IssueComment => ({ id: m.unsure ? `${m.ts} unsure` : m.ts, author: m.unsure ? "?" : m.from || m.fromId, mine: m.fromId === me, text: plain(m.text), at: timeOf(m.ts) })),
       };
     },
     states: async () => [],

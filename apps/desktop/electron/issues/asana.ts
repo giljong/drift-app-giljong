@@ -27,7 +27,7 @@ export function asana({ mcp, site, connection, http }: McpInput): Adapter {
     return {
       uid: issueUid("asana", site, id), service: "asana", site, id, at: id, key: `#${id.slice(-6)}`, title: str(o.name), url: str(o.permalink_url) || `${site}/0/0/${id}`,
       state, priority: "", due: str(o.due_on), labels: arr(o.tags).map((t) => str(t.name)).filter(Boolean),
-      people: idOf(who) ? [{ id: idOf(who), name: str(who.name) }] : [], mine: idOf(who) === connection.account.id, project: toProject(p), updatedAt: time(o.modified_at),
+      people: idOf(who) ? [{ id: idOf(who), name: str(who.name) }] : [], mine: idOf(who) === connection.account.id, project: toProject(p), projectIds: [...arr(o.projects).map(idOf), ...arr(o.memberships).map((x) => idOf(rec(x.project)))].filter(Boolean), updatedAt: time(o.modified_at),
     };
   };
   const one = async (at: string, fields: string, more: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {

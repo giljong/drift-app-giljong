@@ -164,6 +164,8 @@ export type Issue = {
   people: Array<{ id: string; name: string }>;
   mine: boolean;
   project: IssueProject;
+  /** All it belongs to, where that can be more than one. */
+  projectIds?: string[];
   updatedAt: number;
   /** A message: who wrote it. */
   from?: string;
@@ -252,6 +254,7 @@ export function requestText(x: IssueDetail, o: { comments: boolean; ko?: boolean
     `# ${x.key} ${x.title}`.trim(),
     ...facts.filter(([, v]) => v).map(([k, v]) => `- ${k}: ${v}`),
     ...x.relations.slice(0, 30).map((r) => `- ${rel[r.kind]}: ${r.key} ${r.title}${r.done ? say(" (완료)", " (done)") : ""}`),
+    ...(x.missing.includes("authors") ? [say("- 주의: 일부 글은 누가 썼는지 구분할 수 없어 원문 그대로 두었습니다(작성자 ?).", "- Note: who wrote some of this could not be told apart; it is left as it came (author ?).")] : []),
     "", x.body.trim().slice(0, MAX_BODY) || say("(설명 없음)", "(no description)"),
     ...(said.length ? ["", `## ${say("댓글", "Comments")}`, ...said.map((c) => `**${c.author}** (${new Date(c.at).toISOString().slice(0, 10)})\n${c.text.trim()}\n`)] : []),
   ];

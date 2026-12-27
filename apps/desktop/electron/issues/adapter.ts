@@ -49,6 +49,13 @@ export async function part<T>(name: string, missing: string[], none: T, get: () 
   }
 }
 
+/**
+ * Words to look for inside one project. A search language would let them name another project, so none of it is left:
+ * these words may come from an AI that has read what strangers wrote.
+ */
+export const plainWords = (text: string): string =>
+  text.replace(/[^\p{L}\p{N}\p{M}\s_.\/%+$-]/gu, " ").split(/\s+/).map((w) => w.replace(/^[-+]+/, "")).filter((w) => w && !/^(AND|OR|NOT)$/.test(w)).join(" ");
+
 /** The list in a tool's answer: itself, or under one of the names servers put it. */
 export function rows(v: unknown, ...names: string[]): Array<Record<string, unknown>> {
   if (Array.isArray(v)) return arr(v);

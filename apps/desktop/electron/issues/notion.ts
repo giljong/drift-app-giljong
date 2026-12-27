@@ -40,8 +40,9 @@ export function notion({ mcp, site, connection, hint }: McpInput): Adapter {
     if (!f) throw new IssueError("gone");
     return { found: f, body: content(str(o.text) || str(o.content)) };
   }
+  // A server that cannot stay within the page or database is not asked at all: it would answer from everywhere.
   const search = async (text: string, within?: IssueProject): Promise<Array<Record<string, unknown>>> =>
-    rows(await mcp.read("notion-search", { "query!": text || within?.name || "", query_type: "internal", page_size: 25, ...(within?.key === "database" ? { data_source_url: `collection://${within.id}` } : within ? { page_url: within.id } : {}) }));
+    rows(await mcp.read("notion-search", { "query!": text || within?.name || "", query_type: "internal", page_size: 25, ...(within?.key === "database" ? { "data_source_url!": `collection://${within.id}` } : within ? { "page_url!": within.id } : {}) }));
   const talk = async (at: string): Promise<IssueComment[]> => commentsOf(await mcp.read("notion-get-comments", { "page_id|id!": need(at) }));
 
   return {
