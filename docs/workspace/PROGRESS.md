@@ -779,6 +779,14 @@ Galaxy S21(SM-G991N, Android 14, 천지인 키보드)과 beta.6 데스크톱으�
 - 가짜 MCP 서버로: 로그인, 토큰 갱신과 만료, 도구 목록, 네 서비스의 목록·상세·반영, 쓰기를 끈 연결의 거절, Asana 이전, 계정이 없는 업무의 거절.
 - 실제 앱 창에서: Asana와 Slack의 연결 화면, `AI 팀`의 모델 목록, Codex 카드의 모델 전환.
 - PostgreSQL을 띄운 서버 테스트 27개.
-- Galaxy S21: beta.8 위에 시험용 beta.9를 덮어 설치한 뒤에도 PC 등록이 남는 것, 업데이트 확인, 새 PC 등록과 외부 업무 탭. 게시한 릴리스가 없어 내려받기와 설치는 배포 뒤에 확인한다.
+- Galaxy S21: beta.8 위에 beta.9를 덮어 설치한 뒤에도 PC 등록이 남는 것, 업데이트 확인, 새 PC 등록과 외부 업무 탭. 내게 할당된 이슈가 없어 휴대폰의 목록과 상세는 이번에 보지 못했다.
+- 실제 GitHub의 목록, 상세, 댓글 읽기(PC).
 
-**확인하지 못한 것:** 실제 Asana, Slack, Linear, Notion 계정. Slack은 도구가 글로 답해 형식이 예상과 다를 수 있다.
+**배포** (2026-12-28)
+
+- `main`에 `af1fe3e`를 빨리 감기로 병합하고, 그 커밋에서 빌드해 [Pre-release](https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.9)로 게시했다. 보관본은 `~/Dev/drift-releases/mcp-beta.9/`.
+- 로그인 없이 내려받은 파일의 해시와 서명이 맞는다.
+- 번호만 beta.8로 낮춘 시험용 앱이 이 릴리스를 찾아 내려받고, 서명을 확인하고, beta.9로 바뀌는 것을 Mac(종료하면서 설치)과 Android 에뮬레이터에서 확인했다. Mac에서 `재시작`을 눌러 다시 열리는 것은 확인하지 않았다.
+- 데스크톱 테스트 1,238개 통과(2개 건너뜀). Android 단위 테스트 통과.
+
+**확인하지 못한 것:** 실제 Asana, Slack, Linear, Notion 계정(사용자에게 Asana 계정이 없다). Slack은 도구가 글로 답해 형식이 예상과 다를 수 있다.
