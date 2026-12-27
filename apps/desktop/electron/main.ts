@@ -91,7 +91,7 @@ import { loginOf } from "./support/health";
 import { createLog } from "./support/log";
 import { createBackground } from "./background";
 import { createMobileService, type MobileService } from "./mobile/service";
-import { originOf, requestOf } from "../src/shared/team-sync";
+import { originOf, teamGoal } from "../src/shared/team-sync";
 import { createSupport } from "./support/service";
 import type { TaskAgent } from "../src/shared/task-core";
 import {
@@ -4284,7 +4284,7 @@ app.whenReady().then(async () => {
       if (!copy || !x) return { error: "team_unknown" };
       // The team would see the task taken by somebody other than the person holding the phone.
       if (team?.user?.id !== userId) return { error: "team_account" };
-      return { goal: requestOf(x), origin: originOf(copy, x, randomUUID()) };
+      return { goal: teamGoal(x, appSettings.locale !== "en"), origin: originOf(copy, x, randomUUID()) };
     },
   });
   mobileService.registerIpc(ipcMain);

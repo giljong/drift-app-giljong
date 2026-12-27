@@ -6,7 +6,7 @@ import type { RequestList } from "../../src/shared/task-origin";
 import type { Task } from "../../src/shared/task-core";
 import {
   applyPage, asRequests, cleanServerUrl, emptyCopy, enqueue, rebase, runStateOf, untouched, withPending, withTask,
-  type LoginResult, type Op, type OpBody, type RunState, type ServerInfo, type SessionInfo, type SyncPage, type TeamActivity, type TeamCopy, type TeamLinkState,
+  type ExternalProject, type LoginResult, type Op, type OpBody, type RunState, type ServerInfo, type SessionInfo, type SyncPage, type TaskInput, type TeamActivity, type TeamCopy, type TeamLinkState,
   type TeamNotice, type TeamRef, type TeamTask, type User, type Workspace,
 } from "../../src/shared/team-sync";
 import type { SecretStore } from "../secret-store";
@@ -25,7 +25,7 @@ type Store = { copies: TeamCopy[]; ops: Op[]; /** Last run state handed over, pe
 
 export type TeamView = {
   /** null: no team server was set up. Nothing personal depends on one. */
-  server: (Pick<ServerInfo, "name" | "version" | "auth" | "maxFileBytes"> & { url: string }) | null;
+  server: (Pick<ServerInfo, "name" | "version" | "auth" | "maxFileBytes" | "features"> & { url: string }) | null;
   user: User | null;
   link: TeamLinkState;
   workspaces: TeamCopy[];
@@ -118,7 +118,7 @@ export function createTeamService(deps: Deps) {
   function view(): TeamView {
     const me = account?.user?.id ?? "";
     return {
-      server: account ? { url: account.url, name: account.info.name, version: account.info.version, auth: account.info.auth, maxFileBytes: account.info.maxFileBytes } : null,
+      server: account ? { url: account.url, name: account.info.name, version: account.info.version, auth: account.info.auth, maxFileBytes: account.info.maxFileBytes, features: account.info.features ?? [] } : null,
       user: account?.user ?? null,
       link,
       workspaces: store.copies.map((c) => withPending(c, store.ops, me)),
@@ -540,8 +540,15 @@ export function createTeamService(deps: Deps) {
     renameWorkspace: (p: { workspaceId: string; name: string }) => api.call("PATCH", at(p.workspaceId), { name: p.name }),
     removeMember: (p: { workspaceId: string; userId: string }) => api.call("DELETE", `${at(p.workspaceId)}/members/${p.userId}`),
     createProject: (p: { workspaceId: string; id: string; name: string }) => api.call("POST", `${at(p.workspaceId)}/projects`, { id: p.id, name: p.name }),
-    editProject: (p: { workspaceId: string; id: string; version: number; name?: string; archived?: boolean }) =>
-      api.call("PATCH", `${at(p.workspaceId)}/projects/${p.id}`, { version: p.version, ...(p.name === undefined ? {} : { name: p.name }), ...(p.archived === undefined ? {} : { archived: p.archived }) }),
+    editProject: (p: { workspaceId: string; id: string; version: number; name?: string; archived?: boolean; links?: ExternalProject[] }) =>
+      api.call("PATCH", `${at(p.workspaceId)}/projects/${p.id}`, { version: p.version, ...(p.name === undefined ? {} : { name: p.name }), ...(p.archived === undefined ? {} : { archived: p.archived }), ...(p.links === undefined ? {} : { links: p.links }) }),
+    /** A task for an issue of another service. Asked for at once and not queued: the server may answer with one that is there. */
+    importTask: async (p: { workspaceId: string; body: TaskInput }): Promise<TeamTask> => {
+      const t = await api.call<TeamTask>("POST", `${at(p.workspaceId)}/tasks`, p.body);
+      const copy = copyOf(p.workspaceId);
+      if (copy) putCopy(withTask(copy, t));
+      return t;
+    },
     profile: (p: { name: string }) => api.call<User>("PATCH", "/api/me", { name: p.name }),
     password: (p: { old: string; next: string }) => api.call("POST", "/api/me/password", { old: p.old, next: p.next }),
     sessions: () => api.call<SessionInfo[]>("GET", "/api/me/sessions"),

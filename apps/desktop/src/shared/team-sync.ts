@@ -8,6 +8,7 @@ import {
   type TeamActivity, type TeamMessage, type TeamProject, type TeamResult, type TeamTask, type Member,
 } from "../../../server/src/protocol";
 import { isPrivateHost } from "./connections";
+import { inside as withoutMarks, quoted, readRef } from "./issues";
 import type { RequestList } from "./task-origin";
 import type { Task, TaskOrigin } from "./task-core";
 
@@ -167,12 +168,23 @@ export function cleanServerUrl(raw: string): string | null {
 export type TeamRef = NonNullable<TaskOrigin["team"]>;
 export const teamEntryId = (taskId: string): string => `team:${taskId}`;
 export const requestOf = (t: Pick<TeamTask, "title" | "body">): string => (t.body.trim() ? `${t.title}\n\n${t.body.trim()}` : t.title);
+/** What the field for a personal task starts with. What a member brought in from another service stays marked as such. */
+export function teamGoal(t: Pick<TeamTask, "title" | "body" | "external">, ko: boolean): string {
+  const ref = readRef(t.external);
+  return ref ? `${withoutMarks(t.title)}\n\n${quoted(ref, requestOf(t), ko)}` : requestOf(t);
+}
 
 /** A team task as the starting point of a personal one. */
 export const originOf = (copy: TeamCopy, t: TeamTask, runId: string): TaskOrigin => ({
   kind: "team", entryId: teamEntryId(t.id), channel: copy.name, title: t.title, from: copy.members.find((m) => m.id === t.requesterId)?.name ?? "?",
   text: requestOf(t), at: Date.now(), team: { workspaceId: copy.id, taskId: t.id, runId },
+  ...withRef(t),
 });
+/** The issue comes along, so that whoever does the work can report there with their own account. */
+const withRef = (t: TeamTask): Pick<TaskOrigin, "ext"> => {
+  const ref = readRef(t.external);
+  return ref ? { ext: ref } : {};
+};
 
 /** The only thing about a personal task that the team learns without being told. */
 export function runStateOf(t: Pick<Task, "status">): RunState {

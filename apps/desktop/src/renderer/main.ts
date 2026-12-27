@@ -5005,6 +5005,7 @@ teamPane = mountTeamPane({
     showProjects();
     syncBoardScope();
   },
+  issueSettings: () => openSettingsModal("issues"),
 });
 
 // 휴대폰 연결 (mobile-ui.ts)

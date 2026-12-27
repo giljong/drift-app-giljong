@@ -5,15 +5,16 @@
 import type { TeamView } from "../../electron/team/service";
 import type { TaskOrigin } from "../shared/task-core.js";
 import {
-  isActive, originOf, requestOf, teamEntryId,
+  isActive, originOf, teamEntryId, teamGoal,
   type Actor, type Member, type Op, type SessionInfo, type TeamActivity, type TeamCopy, type TeamStatus, type TeamTask,
 } from "../shared/team-sync.js";
 import { askFsConfirm } from "./files-tree.js";
 import { attachDrawerResize } from "./drawer-resize.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { clockTime, esc } from "./tasks-format.js";
+import { mountTeamIssues } from "./team-issues.js";
 import { showToast } from "./toast.js";
 import type { ProjectSource } from "./tasks-projects.js";
 
@@ -23,7 +24,8 @@ const RUN_TONE = { working: "work", waiting: "need", done: "ok", failed: "bad", 
 const SPACE_KEY = "drift.team.workspace";
 /** Workspace → project on screen. */
 const PROJECT_KEY = "drift.team.projects";
-type Filter = "mine" | "open" | "closed";
+/** "issues": work of other services, read with the own connection. */
+type Filter = "mine" | "open" | "closed" | "issues";
 type Form = "password" | "join" | "reset";
 
 export type TeamPane = {
@@ -49,6 +51,8 @@ export function mountTeamPane(deps: {
   openTask: (taskId: string) => void;
   /** Another project was chosen, or the team's data changed. */
   onProject: () => void;
+  /** Settings of the connections to other services. */
+  issueSettings: () => void;
 }): TeamPane {
   const api = window.cursorTerm.team;
   let v: TeamView | null = null;
@@ -56,7 +60,7 @@ export function mountTeamPane(deps: {
   let spaceId = "";
   let filter: Filter = "mine";
   /** null: drawer closed. */
-  let shown: { kind: "task"; id: string } | { kind: "space" } | { kind: "news" } | null = null;
+  let shown: { kind: "task"; id: string } | { kind: "space" } | { kind: "news" } | { kind: "issue" } | null = null;
   // Signing in
   let found: { url: string; name: string; password: boolean; sso: string | null } | null = null;
   let form: Form = "password";
@@ -225,6 +229,16 @@ export function mountTeamPane(deps: {
   const projectOptions = (w: TeamCopy, now: string | null): string =>
     `<option value="">${esc(t("team.noProject"))}</option>${w.projects.filter((p) => !p.archived || p.id === now).map((p) => `<option value="${esc(p.id)}"${p.id === now ? " selected" : ""}>${esc(p.name)}</option>`).join("")}`;
 
+  /** A server from before this existed knows nothing of other services. */
+  const outside = (): boolean => Boolean(v?.server?.features?.includes("external"));
+  const issues = mountTeamIssues({
+    api: window.cursorTerm.issues, space, project, me, online, ask,
+    render: () => render(),
+    openTask: (id) => show({ kind: "task", id }),
+    settings: deps.issueSettings,
+    people: peopleOptions,
+  });
+
   function listHtml(): string {
     if (!v) return "";
     if (!v.server || !v.user || v.link.state === "signed_out" || found) return signInHtml();
@@ -243,6 +257,8 @@ export function mountTeamPane(deps: {
     const tasks = w.tasks.filter((x) => (!only || x.projectId === only) && (filter === "closed") === (x.status === "done" || x.status === "cancelled") && (filter !== "mine" || x.assigneeId === me() || (x.requesterId === me() && !x.assigneeId) || x.run?.userId === me()));
     tasks.sort((a, b) => (filter === "closed" ? b.updatedAt - a.updatedAt : STATUSES.indexOf(b.status) - STATUSES.indexOf(a.status) || b.updatedAt - a.updatedAt));
     const on = new Set(v.online[w.id] ?? []);
+    const filters: Filter[] = ["mine", "open", "closed", ...(outside() && issues.any(w) ? ["issues" as const] : [])];
+    if (!filters.includes(filter)) filter = "mine";
     return `${head}
       <form class="tk-new tm-new" data-form="task">
         <input data-keep="new" maxlength="200" placeholder="${esc(t("team.new"))}" aria-label="${esc(t("team.new"))}" />
@@ -253,8 +269,8 @@ export function mountTeamPane(deps: {
         </div>
       </form>
       ${v.refused.map(refusedHtml).join("")}
-      <div class="ib-seg" role="radiogroup">${(["mine", "open", "closed"] as Filter[]).map((f) => `<button type="button" role="radio" aria-checked="${f === filter}" class="${f === filter ? "on" : ""}" data-do="filter" data-arg="${f}">${esc(t(`team.filter.${f}`))}</button>`).join("")}</div>
-      <div class="tk-list" data-scroll="list">${tasks.map((x) => rowHtml(w, x)).join("") || `<div class="tk-empty"><p>${esc(t(`team.empty.${filter}`))}</p></div>`}</div>
+      <div class="ib-seg" role="radiogroup">${filters.map((f) => `<button type="button" role="radio" aria-checked="${f === filter}" class="${f === filter ? "on" : ""}" data-do="filter" data-arg="${f}">${esc(t(`team.filter.${f}`))}</button>`).join("")}</div>
+      ${filter === "issues" ? issues.listHtml(w) : `<div class="tk-list" data-scroll="list">${tasks.map((x) => rowHtml(w, x)).join("") || `<div class="tk-empty"><p>${esc(t(`team.empty.${filter}`))}</p></div>`}</div>`}
       <button type="button" class="tm-foot" data-do="space"><i class="tk-dot tm-${on.size ? "ok" : "rest"}"></i><span>${esc(online() ? t("team.online", { n: String(on.size) }) : t("team.offline"))}</span><small>${esc(people(w).filter((m) => on.has(m.id)).map((m) => m.name).join(", "))}</small></button>`;
   }
 
@@ -298,6 +314,7 @@ export function mountTeamPane(deps: {
           </div>
           <p class="tk-hint">${esc(t("team.privacy"))}</p>
         </section>
+        ${issues.taskHtml(x)}
         <section class="tk-sec"><h3>${esc(t("team.field.body"))}</h3>
           <textarea data-keep="body-${x.id}" data-from="${esc(x.body)}" data-field="body" rows="${Math.min(14, Math.max(3, x.body.split("\n").length + 1))}" placeholder="${esc(t("team.bodyHint"))}">${esc(x.body)}</textarea>
           <p class="tk-hint">${esc(t("team.requester", { name: nameOf(x.requesterId), time: clockTime(x.createdAt) }))}</p>
@@ -331,7 +348,7 @@ export function mountTeamPane(deps: {
           <div class="tk-actions"><button type="button" class="primary tk-btn" data-do="invite" ${off}>${esc(t("team.invite"))}</button></div>
           ${invitation ? `<p><code class="tm-code">${esc(invitation.code)}</code> <button type="button" class="tk-link" data-do="copy">${esc(t("team.copy"))}</button><br><small class="tk-hint">${esc(t("team.inviteHint", { url: v!.server!.url, time: clockTime(invitation.expiresAt) }))}</small></p>` : ""}`) : ""}
         ${w ? section(t("team.talkAll"), `${talk.slice(-50).map((m) => `<div class="tm-said"><div class="tm-said-head"><b>${esc(who(m.actor))}</b><time>${esc(clockTime(m.at))}</time>${m.seq ? "" : `<em>${esc(t("team.unsent"))}</em>`}</div><p>${esc(m.text)}</p></div>`).join("")}<form class="tm-row" data-form="say-all"><input data-keep="say-all" placeholder="${esc(t("team.sayHint"))}" aria-label="${esc(t("team.sayHint"))}"/><button type="submit" class="ghost tk-btn">${esc(t("team.say"))}</button></form>`) : ""}
-        ${w ? section(t("team.projects"), `${w.projects.map((p) => `<div class="tm-row"><span>${esc(p.name)}</span><button type="button" class="ghost tk-btn" data-do="archive" data-arg="${esc(p.id)}" ${off}>${esc(t(p.archived ? "team.restore" : "team.archive"))}</button></div>`).join("")}<form class="tm-row" data-form="project"><input data-keep="project" maxlength="120" placeholder="${esc(t("team.newProject"))}" aria-label="${esc(t("team.newProject"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.add"))}</button></form>`) : ""}
+        ${w ? section(t("team.projects"), `${w.projects.map((p) => `<div class="tm-row"><span>${esc(p.name)}</span><button type="button" class="ghost tk-btn" data-do="archive" data-arg="${esc(p.id)}" ${off}>${esc(t(p.archived ? "team.restore" : "team.archive"))}</button></div>${outside() && !p.archived ? `<div class="tx-links">${issues.linksHtml(p, off)}</div>` : ""}`).join("")}<form class="tm-row" data-form="project"><input data-keep="project" maxlength="120" placeholder="${esc(t("team.newProject"))}" aria-label="${esc(t("team.newProject"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.add"))}</button></form>`) : ""}
         ${w ? `<details class="tk-sec" data-d="space-log"><summary><h3>${esc(t("team.history"))}</h3></summary>${eventsHtml(w, w.activity.slice(-100).reverse())}</details>` : ""}
         ${section(t("team.spaces"), `<form class="tm-row" data-form="accept"><input data-keep="accept" spellcheck="false" placeholder="${esc(t("team.in.code"))}" aria-label="${esc(t("team.in.code"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.accept"))}</button></form><form class="tm-row" data-form="space"><input data-keep="space" maxlength="80" placeholder="${esc(t("team.newSpace"))}" aria-label="${esc(t("team.newSpace"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.create"))}</button></form>`)}
         ${section(t("team.account"), `
@@ -360,7 +377,7 @@ export function mountTeamPane(deps: {
     const w = space();
     const x = shown?.kind === "task" ? w?.tasks.find((k) => k.id === (shown as { id: string }).id) : undefined;
     const ready = v.user && v.link.state !== "signed_out" && !found;
-    const html = !ready || !shown ? "" : shown.kind === "space" ? spaceHtml() : shown.kind === "news" ? newsHtml() : w && x ? taskHtml(w, x) : "";
+    const html = !ready || !shown ? "" : shown.kind === "space" ? spaceHtml() : shown.kind === "news" ? newsHtml() : shown.kind === "issue" ? (w ? issues.detailHtml(w, closeBtn()) : "") : w && x ? taskHtml(w, x) : "";
     deps.stageHost.classList.toggle("open", Boolean(html));
     if (html) paint(stageEl, html);
     // News about what is on screen has been seen.
@@ -509,7 +526,7 @@ export function mountTeamPane(deps: {
     } catch {
       /* no storage */
     }
-    if (shown?.kind === "task") shown = null;
+    if (shown?.kind === "task" || shown?.kind === "issue") shown = null;
     invitation = null;
     render();
   }
@@ -518,6 +535,8 @@ export function mountTeamPane(deps: {
     const w = space();
     const x = shown?.kind === "task" ? w?.tasks.find((k) => k.id === (shown as { id: string }).id) : undefined;
     const op = el.closest<HTMLElement>("[data-op]")?.dataset.op;
+    if (what === "tx-look") shown = { kind: "issue" };
+    if (issues.act(what, arg, stageEl)) return;
     switch (what) {
       case "form": form = arg as Form; problem = ""; return render();
       case "other-server":
@@ -549,9 +568,9 @@ export function mountTeamPane(deps: {
       case "delegate": {
         if (!w || !x) return;
         // The folder this computer used last for the same project. It is known here only.
-        const before = x.projectId ? w.tasks.filter((k) => k.projectId === x.projectId).map((k) => deps.linkedTask(teamEntryId(k.id))?.dir).find(Boolean) : undefined;
+        const before = issues.dirOf(x) || (x.projectId ?w.tasks.filter((k) => k.projectId === x.projectId).map((k) => deps.linkedTask(teamEntryId(k.id))?.dir).find(Boolean) : undefined);
         return deps.delegate({
-          goal: requestOf(x),
+          goal: teamGoal(x, getLocale() !== "en"),
           ...(before ? { cwd: before } : {}),
           origin: originOf(w, x, crypto.randomUUID()),
         });
@@ -608,6 +627,7 @@ export function mountTeamPane(deps: {
     host.addEventListener("change", (e) => {
       const el = e.target as HTMLSelectElement;
       if (el.dataset.doChange === "space") return pickSpace(el.value);
+      if (el.dataset.tx) return issues.changed(el as unknown as HTMLInputElement);
       const name = el.dataset.field as "title" | "body" | "status" | "assigneeId" | "projectId" | undefined;
       if (!name || shown?.kind !== "task") return;
       const value = name === "title" ? el.value.trim() : el.value;
@@ -615,6 +635,7 @@ export function mountTeamPane(deps: {
       if (el.dataset.from !== undefined) el.dataset.from = el.value;
       void edit(shown.id, { [name]: name === "assigneeId" || name === "projectId" ? value || null : value });
     });
+    host.addEventListener("input", (e) => issues.typed(e.target as HTMLInputElement));
     host.addEventListener("keydown", (e) => {
       const el = e.target as HTMLElement;
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && el.tagName === "TEXTAREA") el.closest("form")?.requestSubmit();

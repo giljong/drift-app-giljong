@@ -3262,7 +3262,7 @@ export function createTaskEngine(deps: EngineDeps) {
     else o.seen = c.kind === "taken" ? `taken:${c.by}` : c.kind;
     delete o.change;
     touch(root);
-    if (tell && c.kind === "changed") return instruct(id, o.ext && o.kind === "ext" ? quoted(o.ext, c.text) : c.text, true);
+    if (tell && c.kind === "changed") return instruct(id, o.ext ? quoted(o.ext, c.text) : c.text, true);
     return { ok: true };
   }
 

@@ -1175,6 +1175,18 @@ button.cb-who:hover { background: var(--hover); }
 .tk-peek .cb-kind { min-width: 0; }
 
 /* Work kept in other services */
+.tx-bar { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; padding: 4px 12px 8px; }
+.tx-bar select { min-width: 0; height: 28px; padding: 0 8px; font-size: 12px; }
+.tx-bar .tv-search { grid-column: 1 / -1; width: 100%; }
+.tx-bar .tv-search input, .tx-links .tv-search input { width: 100%; }
+.tm-list > .xi-problem { margin: 0 12px 8px; }
+.tx-links { display: grid; gap: 4px; margin: 0 0 12px; padding-left: 12px; border-left: 1px solid var(--line); }
+.tx-link { margin: 0; font-size: 12px; }
+.tx-link small { display: block; color: var(--text-3); }
+.tx-add { justify-self: start; }
+.task-stage .tk-meta + .tk-actions, .task-stage .tm-fields + .tk-actions { margin-top: 12px; }
+.tx-links select { height: 30px; font-size: 12px; }
+.tx-body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .xi-list { max-width: 1120px; padding: 12px 20px 32px; }
 .xi-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
 .xi-bar .ib-seg { flex: none; }
