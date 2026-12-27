@@ -10,7 +10,7 @@
 | [FEATURES.md](FEATURES.md) | 업무 화면의 원칙, PC·Android 기능 지원표, 참고 제품(#1) |
 | [INTEGRATIONS.md](INTEGRATIONS.md) | 외부 업무 서비스 연동: 지원 범위, 사용법, 반영 규칙, 보안, 한계 |
 | [UPSTREAM.md](UPSTREAM.md) | 원본 Drift의 커밋별 반영 여부와 후속 후보 |
-| [INSTALL.md](INSTALL.md) | 베타 사용자용 설치 안내 |
+| [INSTALL.md](INSTALL.md), [INSTALL-WINDOWS.md](INSTALL-WINDOWS.md) | 베타 사용자용 설치 안내. Windows는 설치 파일 없이 소스로 실행한다. 새 베타를 내면 README와 두 문서의 버전과 링크를 함께 바꾼다 |
 | [BETA.md](BETA.md) | 데스크톱 베타의 설치·업데이트·외부 연결·빌드 |
 | [apps/server/README.md](../../apps/server/README.md) | 협업 서버의 설치·설정·SSO·백업·장애 대응 |
 | [apps/mobile/README.md](../../apps/mobile/README.md) | Android 앱의 설치·연결·빌드·서명 |

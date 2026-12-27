@@ -3,118 +3,185 @@
 </p>
 
 <p align="center">
-  <strong>보드 위에 터미널과 Claude Code 세션을 펼쳐 두고 같이 일하세요.</strong>
+  <strong>여러 AI에게 프로젝트의 일을 맡기고, 진행과 결과를 한곳에서 확인하는 데스크톱 앱</strong>
 </p>
 
 <p align="center">
-  <a href="https://github.com/doob9p/drift-app/releases/latest">Download</a>
+  <a href="#설치">설치</a>
   ·
-  <a href="https://doob9p.github.io/drift-app/">Website</a>
+  <a href="https://github.com/giljong/drift-app-giljong/releases/tag/workspace-0.40.2-beta.10">최신 베타 (beta.10)</a>
   ·
-  <a href="https://doob9p.github.io/drift-app/guide/">Guide</a>
+  <a href="docs/workspace/INSTALL.md">설치 가이드</a>
   ·
-  <a href="https://github.com/doob9p/drift-app/releases/latest">Releases</a>
+  <a href="docs/workspace/INSTALL-WINDOWS.md">Windows 가이드</a>
+  ·
+  <a href="#알려진-제한">알려진 제한</a>
 </p>
 
 ---
 
-**Drift**는 로컬·SSH 터미널, Claude Code 세션, PDF, 웹 페이지를 카드로 펼쳐 두는 데스크톱 앱입니다. 여러 세션을 보드 하나에서 지켜보고, 팀 수신함·메모·회의 기록까지 한곳에서 다룹니다.
+**Drift Workspace**는 내 컴퓨터에 설치된 Claude Code, Codex 같은 AI 도구에 일을 맡기는 작업실입니다. 프로젝트마다 채팅을 열어 지시하면, Drift가 필요한 만큼 일을 나누고 다른 AI에게 검수시킨 뒤 결과를 정리합니다. 터미널과 문서를 자유롭게 펼치는 보드도 함께 쓸 수 있습니다.
 
-## Features
+AI는 내 PC에서, 내 계정으로 실행됩니다. Drift에 회원가입할 필요는 없습니다.
 
-- **보드 터미널 · Claude Code 카드** — 세션을 카드로 펼치고 타일·정렬로 배치. Claude 카드는 실행 표시등, 컨텍스트 게이지·비용, 응답 대기 시 강조, 같은 파일을 여러 세션이 고칠 때 충돌 경고와 나란히 비교를 제공합니다. 한 카드의 작업을 요약해 다른 카드로 넘길 수도 있습니다
-- **PDF 카드** — PDF를 보드에 끌어 놓아 열고(200MB까지) Claude와 같이 읽습니다. 선택한 글이나 영역을 "Claude에게"로 넘기고, 이미지 PDF는 문자 인식, 이전 버전을 올리면 바뀐 곳을 상자로 표시하고 Claude가 페이지 위에 메모로 설명합니다
-- **Git 서랍** — 커밋 그래프, 브랜치별 작업 중인 Claude 카드, Claude가 만든 커밋, PR·CI 상태, 커밋별 diff와 그 커밋을 만든 대화
-- **Claude의 도구** — 웹 카드 제어, Flow 실행, iPhone Mirroring 같은 다른 Mac 앱 조작(앱별 허용). 읽을 때와 조작할 때 연결선을 따라 Claude 주황색 입자가 흐르고, 작업 중인 카드는 빛이 테두리를 돕니다
-- **에이전트와 팀** — 내 릴레이로 연결한 개인 에이전트와 대화하고, 코디네이터 Claude 카드가 역할에 따라 팀에 작업을 나눕니다. 위험한 작업은 항상 승인을 받습니다
-- **자동화** — 정해진 요일·시각에 Claude 카드를 열어 프롬프트나 스킬을 실행. 놓친 실행은 자동으로 돌리지 않고 알림으로 알려 줍니다
-- **로컬 · SSH 셸** — 로컬은 iTerm에 가까운 PATH·히스토리, SSH는 호스트 폴더로 묶어 두고 바로 전환
-- **파일 · 찾기 · 단축키** — 경로 바를 더블클릭해 이동, 터미널에서 ⌘F / Ctrl+F로 검색, **Help → Keyboard Shortcuts** (`⌘⇧/` / `Ctrl+Shift+/`)로 전체 단축키 확인
-- **팀 수신함** — 작업 지시서를 주고받고 Claude 카드에 끌어 놓아 실행, 질문·답변 채널
-- **메모** — 폴더로 정리하는 저널, 검색, Claude로 하루·한 주 요약
-- **회의 기록** — 마이크 녹음, 실시간 받아쓰기, 요약
-- **왼쪽 탭 정리** — 탭을 꾹 눌러 끌어 순서를 바꾸고, 덜 쓰는 탭은 **…** 메뉴로 모읍니다
-- **자동 업데이트** — GitHub Releases 기반. 설정에서 버전 확인·업데이트 가능 (패키지 빌드)
+이 저장소는 [doob9p/drift-app](https://github.com/doob9p/drift-app)의 Fork입니다. 원본 Drift의 보드와 터미널 위에 업무 관리, AI 협업, 휴대폰 앱, 팀 협업을 더했습니다. 원본과 별개의 앱이며 지금은 **베타**입니다.
 
-시즌 테마(눈·단풍·벚꽃·비·반딧불)를 보드에 켤 수 있습니다. 눈은 Option 드래그로 굴리고, 비 테마에서는 Option을 누르면 우산으로 빗줄기를 가릴 수 있습니다.
+## 설치
+
+| 환경 | 방법 | 상태 |
+| --- | --- | --- |
+| **macOS** (Apple Silicon, 13 이상) | [DMG 받기](https://github.com/giljong/drift-app-giljong/releases/download/workspace-0.40.2-beta.10/Drift-Workspace-0.40.2-beta.10-mac-arm64.dmg) · [설치 방법](docs/workspace/INSTALL.md#mac) | 지원 |
+| **Windows** (x64) | [저장소를 받아 소스로 실행](docs/workspace/INSTALL-WINDOWS.md) | 설치 파일 없음. beta.10은 Windows에서 확인하지 못함 |
+| **Android** (10 이상) | [APK 받기](https://github.com/giljong/drift-app-giljong/releases/download/workspace-0.40.2-beta.10/Drift-Mobile-1.0.0-beta.10.apk) · [설치 방법](docs/workspace/INSTALL.md#android) | 지원. PC의 Drift가 필요 |
+| Intel Mac, Linux | 제공하는 파일 없음 | 확인하지 않아 지원하지 않음 |
+| iPhone, iPad | 앱 없음 | 지원하지 않음 |
+
+AI 도구가 하나 이상 필요합니다. [Claude Code](https://code.claude.com/docs/en/setup)나 [Codex](https://developers.openai.com/codex/cli)를 설치하고 로그인해 두세요. 사용량과 요금은 각 서비스의 내 계정에 적용됩니다.
+
+- **Mac:** Apple 공증을 받지 않아 처음 열 때 macOS가 막습니다. `시스템 설정 → 개인정보 보호 및 보안 → 그래도 열기`로 한 번 허용합니다.
+- **Android:** 혼자 동작하는 앱이 아닙니다. PC에서 실행 중인 Drift에 연결해 쓰는 원격 작업 화면입니다.
+
+### Windows에서 빠르게 실행하기
+
+Git과 Node.js 22.13 이상이 있으면 PowerShell에서 실행합니다. C++ 빌드 도구는 필요 없습니다.
+
+```powershell
+cd $HOME
+git clone --branch workspace-0.40.2-beta.10 https://github.com/giljong/drift-app-giljong.git drift-workspace
+cd drift-workspace
+npm.cmd ci --ignore-scripts
+npx.cmd install-electron
+npm.cmd run build
+.\node_modules\electron\dist\electron.exe apps\desktop "--user-data-dir=$env:APPDATA\Drift Workspace"
+```
+
+준비, 업데이트, 오류 해결은 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md)에 있습니다.
+
+## 할 수 있는 일
+
+### 프로젝트별 채팅과 업무
+
+폴더가 곧 프로젝트입니다. 프로젝트마다 채팅을 여러 개 열고, 앱을 껐다 켜도 이어서 일합니다. 일의 크기에 맞게 방식을 고릅니다.
+
+| 방식 | 이럴 때 | 검수 |
+| --- | --- | --- |
+| 직접 채팅 | 묻고 답하며 바로 진행 | 없음 |
+| 빠른 작업 | AI 하나로 끝나는 작은 일 | 위험한 변경이거나 프로젝트 검사가 실패했을 때 |
+| 자동 협업 | 여러 부분으로 나뉘는 일 | 프로젝트 설정에 따라 |
+| 정밀 검수 | 결과가 특히 중요한 일 | 모든 변경 |
+
+### AI 협업과 검수
+
+- 총괄 AI가 일을 나눠 다른 AI에게 맡기고 결과를 합칩니다.
+- 작업한 AI와 다른 세션이 결과를 독립적으로 검수합니다. 막는 결함은 고치게 한 뒤 다시 확인합니다.
+- 누가 누구에게 무엇을 맡겼는지 관계도와 시간 순서로 보고, 바뀐 파일과 검사 결과를 함께 확인합니다.
+- 질문, 승인 요청, 실패처럼 내가 답할 일은 한곳에 모입니다.
+- 한도에 닿으면 기다리거나 다른 AI에게 넘길 수 있습니다.
+
+### AI와 실행 환경
+
+- **AI 도구:** Claude Code, Codex, Gemini CLI, Cursor CLI, OpenCode, 그 밖의 ACP 에이전트. 도구마다 모델과 역할을 정합니다.
+- **작업 폴더:** 같은 저장소의 일이 겹치면 Git worktree로 나눠 진행합니다.
+- **실행 위치:** 이 PC, SSH로 연결한 컴퓨터, Docker.
+- **개발 서버:** 업무마다 켜고 끄며, 앱 안에서 웹 화면을 확인합니다.
+
+### 휴대폰
+
+[Android 앱](apps/mobile/README.md)에서 새 일을 맡기고, 질문에 답하고, 명령을 승인하고, 바뀐 내용과 검수 결과를 봅니다. PC에서 켜진 개발 서버의 웹 화면도 Live Preview로 엽니다. PC와 직접 연결하며 중간 서버를 거치지 않습니다. 밖에서는 Tailscale 같은 VPN이 필요합니다.
+
+### 외부 업무
+
+외부 서비스의 업무나 메시지를 가져와 AI에게 맡기고, 확인한 결과를 댓글이나 상태로 돌려보냅니다. 토큰은 PC에만 저장합니다. [연결 방법과 지원 범위](docs/workspace/INTEGRATIONS.md)
+
+| 서비스 | 연결 | 확인한 정도 |
+| --- | --- | --- |
+| GitHub Issues | REST API | 실제 계정으로 목록, 상세, 댓글 읽기 |
+| Jira, GitLab | REST API | **가짜 서버로만 확인** |
+| Asana, Slack, Linear, Notion | 공식 MCP | **가짜 서버로만 확인** |
+
+가짜 서버로만 확인한 서비스는 실제 계정에서 목록이나 내용이 다르게 나올 수 있습니다.
+
+### 혼자 또는 팀으로
+
+- **개인 모드:** 서버 없이 바로 씁니다. 업무와 대화는 내 PC에 저장됩니다.
+- **협업 모드:** 팀이 직접 운영하는 [서버](apps/server/README.md)에 연결해 업무, 메시지, 결과물을 공유합니다. 내가 공유한 것만 서버로 가고, AI와의 대화나 폴더 경로는 보내지 않습니다.
+
+### 원본 Drift의 보드
 
 <p align="center">
-  <img src="docs/assets/screenshot-board.png" alt="Drift board with local, SSH, and agent cards" width="720" />
+  <img src="docs/assets/screenshot-board.png" alt="터미널, SSH, AI 카드를 펼친 보드" width="720" />
 </p>
 
-<p align="center">
-  <img src="docs/assets/screenshot-snow.png" alt="Christmas theme snow pile and roll on the board" width="720" />
-</p>
+<p align="center"><sub>원본 Drift의 문서용 데모 화면입니다. 호스트, IP, 경로는 예시이며 지금 화면과 조금 다를 수 있습니다.</sub></p>
 
-> 스크린샷은 문서용 데모 UI입니다. 호스트·IP·경로는 예시 값입니다.
+- **자유 배치 보드:** 로컬·SSH 터미널, AI 세션, PDF, 웹 페이지를 카드로 펼치고 정렬합니다.
+- **PDF 카드:** AI와 함께 읽고, 이전 버전과 바뀐 곳을 비교합니다.
+- **Git 서랍:** 커밋 그래프, 브랜치, PR과 CI 상태, 커밋별 차이.
+- **파일과 검색:** 폴더 탐색, 편집, 파일 안의 글 찾기.
+- **자동화:** 정해진 요일과 시각에 프롬프트 실행.
+- **메모, 회의 기록, 팀 수신함,** 그리고 눈·단풍·벚꽃·비·반딧불 테마.
 
-## Download
+보드의 자세한 사용법은 [원본 Drift 가이드](https://doob9p.github.io/drift-app/guide/)를 참고하세요. 이 Fork에서 더하거나 바꾼 기능은 나오지 않습니다.
 
-| Platform | 파일 |
+## 시작하기
+
+1. Drift를 열고 시작 안내에서 `혼자 쓰기`나 `팀과 함께 쓰기`를 고릅니다.
+2. AI 도구의 설치와 로그인 상태를 확인합니다.
+3. 프로젝트 폴더를 고르고 새 채팅에서 할 일을 적습니다.
+4. AI가 묻거나 승인을 요청하면 답하고, 끝나면 변경과 검수 결과를 확인합니다.
+5. 휴대폰에서도 쓰려면 `설정 → 휴대폰`의 QR 코드를 Android 앱으로 스캔합니다.
+
+## 업데이트
+
+| 환경 | 방법 |
 | --- | --- |
-| macOS (Apple Silicon) | `Drift-*-mac-arm64.dmg` |
-| Windows x64 | `Drift-*-win-x64.exe` |
+| macOS | beta.9부터 앱의 새 버전 알림에서 `업데이트` |
+| Android | beta.9부터 `설정 → 앱 업데이트` |
+| Windows (소스 실행) | 자동 업데이트 없음. [Git 태그로 업데이트](docs/workspace/INSTALL-WINDOWS.md#6-새-버전으로-업데이트) |
 
-최신 빌드: [Releases](https://github.com/doob9p/drift-app/releases/latest)
+beta.8 이하의 Mac과 Android 앱은 새 파일을 받아 기존 앱 위에 설치합니다. 앱을 먼저 지우지 마세요. **beta.9에는 외부 업무 읽기의 보안 결함이 있으니 beta.10 이상을 쓰세요.**
 
-> 서명되지 않은 빌드라 macOS Gatekeeper / Windows SmartScreen 안내가 보일 수 있습니다. 시스템 설정에서 허용하면 실행됩니다.
+## 알려진 제한
 
-## Guide
+- Mac 앱은 Apple 공증이 없고, Windows 설치 파일은 코드 서명을 준비한 뒤 제공할 예정입니다.
+- Windows에서는 beta.10을 실행해 보지 못했습니다. 스마트 앱 컨트롤이나 회사 정책이 서명 없는 실행 파일을 막을 수 있습니다.
+- Asana, Slack, Linear, Notion, Jira, GitLab은 실제 계정으로 확인하지 못했습니다.
+- Gemini CLI와 Cursor CLI는 실제 업무로 확인하지 못했고, OpenCode와 ACP 에이전트는 모의 환경으로만 확인했습니다.
+- 여러 사람이 각자의 PC에서 함께 쓰는 협업은 아직 확인하지 못했습니다.
+- 휴대폰을 오래 두면 Android가 연결을 멈춰 알림이 늦을 수 있습니다.
 
-사용법은 [가이드](https://doob9p.github.io/drift-app/guide/)에 있습니다. 소스는 `docs-src/`(VitePress)이고, 빌드 결과는 `docs/guide/`에 커밋합니다.
+버전별 내용은 [릴리스 노트](https://github.com/giljong/drift-app-giljong/releases)에 있습니다. 문제나 의견은 앱의 `설정 → 도움말·피드백`이나 [Issues](https://github.com/giljong/drift-app-giljong/issues)에 남겨 주세요. 회사 자료, 키, 개인정보는 넣지 마세요.
+
+## 문서
+
+| 문서 | 내용 |
+| --- | --- |
+| [설치 가이드](docs/workspace/INSTALL.md) · [Windows](docs/workspace/INSTALL-WINDOWS.md) | 설치, 업데이트, 외부 업무 연결 |
+| [베타 안내](docs/workspace/BETA.md) | 데이터 위치, 외부로 나가는 연결, 제거, 빌드와 배포 |
+| [기능 지원표](docs/workspace/FEATURES.md) | PC와 Android에서 되는 것 |
+| [외부 업무 연동](docs/workspace/INTEGRATIONS.md) | 서비스별 연결과 권한 |
+| [Android 앱](apps/mobile/README.md) · [협업 서버](apps/server/README.md) | 연결, 설치와 운영 |
+| [인수인계](docs/workspace/HANDOVER.md) · [원본 반영 기록](docs/workspace/UPSTREAM.md) | 개발 상태, 원본에서 가져온 변경 |
+
+## 개발
+
+Node.js 22.13 이상이 필요합니다. macOS에서는 Xcode 명령줄 도구도 필요합니다.
 
 ```bash
-cd docs-src && npm install && npm run build   # → docs/guide
-```
-
-가이드 스크린샷은 실제 렌더러를 가짜 데이터로 띄워 찍습니다 (`tools/docs-capture`).
-
-```bash
-cd tools/docs-capture && npm install
-../../node_modules/.bin/vite --config vite.config.mjs   # 다른 터미널에서
-node capture.mjs all ../../docs-src/public/img
-```
-
-## Develop
-
-```bash
-cd drift-app
-npm install          # also rebuilds node-pty for Electron
+git clone https://github.com/giljong/drift-app-giljong.git
+cd drift-app-giljong
+npm ci
 npm run dev
 ```
 
-로컬 터미널이 `posix_spawnp`(macOS) 또는 native module 오류로 실패하면:
+- `npm run dev`는 원본 Drift와 같은 데이터 폴더를 씁니다. 원본을 쓰는 PC에서는 [데이터를 나눠 실행](docs/workspace/HANDOVER.md#실행)하세요.
+- C++ 도구가 없는 Windows에서는 `npm ci` 대신 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md#2-내려받기와-설치)대로 설치합니다.
+- 검사는 `./scripts/verify.sh`(타입 검사, 테스트, 빌드)로 실행합니다.
+- 베타를 만들고 게시하는 방법은 [베타 안내](docs/workspace/BETA.md#빌드하는-방법-배포-담당자)에 있습니다. `npm run release`와 `v*` 태그는 원본의 배포용이므로 쓰지 않습니다.
+- `docs/guide/`와 `docs/index.html`은 원본 Drift의 가이드와 소개 페이지입니다. 가이드는 `docs-src/`를 고쳐 다시 만듭니다.
 
-```bash
-npm run rebuild:native
-```
+## 출처와 라이선스
 
-> Repo folder: `drift-app`. npm packages: `@drift/*`.
-
-AI 작업실, 협업 서버, Android 앱의 개발 상태와 환경 설정은 [`docs/workspace/HANDOVER.md`](docs/workspace/HANDOVER.md)에 있습니다.
-
-## Release
-
-`electron-builder` + `electron-updater` → **GitHub Releases**. `scripts/release.mjs`가 macOS와 Windows를 한 번에 올립니다.
-
-1. [`apps/desktop/package.json`](apps/desktop/package.json) 과 루트 `package.json`의 `"version"` 올리기 (기능 추가는 `0.x.0`, 수정은 `0.x.y`)
-2. 커밋하고 `main`에 push
-3. `GH_TOKEN=... npm run release` (한 플랫폼만: `npm run release -- mac` / `-- win`)
-
-스크립트는 먼저 **초안** 릴리스를 만들고, 플랫폼별로 빌드·업로드한 뒤, 필요한 파일이 모두 있는지 확인하고 공개합니다. 공개 후 `latest-mac.yml` / `latest.yml`이 새 버전을 가리키는지도 확인합니다. 중간에 실패하면 초안이 남으니 같은 명령을 다시 실행하면 이어서 진행합니다. 커밋하지 않은 변경이 있거나 HEAD가 `origin/main`이 아니면 실행되지 않습니다.
-
-포함되어야 하는 산출물:
-
-- `Drift-*-mac-*.dmg` (설치), `Drift-*-mac-*.zip` (자동 업데이트), `latest-mac.yml`
-- `Drift-*-win-*.exe`, `Drift-*-win-*.zip`, `latest.yml`
-
-macOS는 Apple Developer ID 서명·공증 없이 배포됩니다 (`identity: null`).
-
-Windows만 따로 올려야 하면 태그 `v*` push 또는 Actions → **Release Windows** → Run workflow ([`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml))를 쓸 수도 있습니다. Windows 로컬 빌드는 `npm ci && npm run dist:win` 입니다 (`node-pty` 때문에 Windows에서 빌드).
-
-패키지 앱은 실행 시(및 주기적으로) 업데이트를 확인합니다. 새 버전이 있으면 스플래시에서 **나중에** / **업데이트** → 다운로드 → **다시 시작하여 설치** 흐름으로 이어집니다. **설정 → 버전**에서도 현재 버전을 보고 업데이트를 확인할 수 있습니다.
-
-## Notes
-
-- SSH는 암호화된 비밀번호 및/또는 키를 저장할 수 있습니다. 호스트 폴더로 묶을 수 있고, 비밀번호는 `sessions.json`에 들어가지 않습니다. Windows 빌드는 portable OpenSSH를 포함합니다.
-- Dev 모드 (`npm run dev`)에서는 업데이트 확인을 하지 않습니다.
+- **원본:** [Drift](https://github.com/doob9p/drift-app), 만든 이 [doob9p](https://github.com/doob9p). 원본 코드와 이름, 로고의 권리는 원저작자에게 있습니다.
+- 원본 저장소와 이 Fork에는 별도의 `LICENSE` 파일이 없습니다. 다시 배포하거나 다른 곳에 쓰려면 원저작자에게 먼저 확인하세요.
+- 앱에 포함된 오픈소스의 고지는 설치 파일에 들어 있습니다. 저장소에는 [agent-desktop](third-party/agent-desktop-LICENSE.txt)과 [PokeTokenBar](apps/desktop/electron/potomon/LICENSE-PokeTokenBar)의 고지가 있습니다.

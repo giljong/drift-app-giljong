@@ -24,6 +24,8 @@ Apple Silicon, macOS 13 이상입니다.
 
 ## 설치 (Windows)
 
+**지금은 Windows 설치 파일을 배포하지 않습니다.** 코드 서명을 준비한 뒤 제공할 예정이며, 그때까지는 [소스로 실행](INSTALL-WINDOWS.md)합니다. 아래는 설치 파일을 배포할 때의 안내입니다.
+
 1. `Drift-Workspace-<버전>-win-x64.exe`를 실행합니다. 개발 도구나 관리자 권한은 필요 없습니다.
 2. 코드 서명이 없는 빌드라 Windows가 "알 수 없는 게시자"라고 알립니다. 배포한 사람에게 받은 파일인지 확인하세요. 조직 정책으로 서명되지 않은 앱이 막혀 있으면 관리자에게 허용이나 서명을 요청해야 합니다.
 3. 처음 실행하면 시작 안내가 열립니다. 혼자 쓰기·팀과 함께 쓰기, AI 도구, 작업 폴더, 첫 업무 순서입니다. `설정 → 도움말·피드백`에서 다시 열 수 있습니다.
@@ -42,7 +44,7 @@ AI 도구는 하나 이상 필요합니다. Claude Code, Codex, Gemini, Cursor C
 
 ## 업데이트
 
-beta.9부터 앱이 [Fork의 GitHub Release](https://github.com/giljong/drift-app-giljong/releases)에서 새 버전을 찾는다. **beta.8까지는 이 기능이 없으므로 beta.9는 직접 내려받아 설치한다.**
+beta.9부터 앱이 [Fork의 GitHub Release](https://github.com/giljong/drift-app-giljong/releases)에서 새 버전을 찾는다. **beta.8까지는 이 기능이 없으므로 새 버전을 직접 내려받아 설치한다.** Windows에서 소스로 실행하면 앱 안의 업데이트가 동작하지 않는다. [Git 태그로 업데이트](INSTALL-WINDOWS.md#6-새-버전으로-업데이트)한다.
 
 - **데스크톱:** 새 버전이 있으면 창 위에 알림이 나온다. `변경 내용`을 보고 `업데이트`, `재시작`을 누른다. 실행 중인 업무가 있으면 먼저 묻는다.
 - **Android:** `설정 → 앱 업데이트`. 내려받아 확인한 뒤 Android의 설치 화면을 연다. 처음에는 이 앱의 설치 허용을 묻는다. 연결한 PC와 설정은 남는다.
@@ -50,7 +52,6 @@ beta.9부터 앱이 [Fork의 GitHub Release](https://github.com/giljong/drift-ap
 - 공개 저장소라 GitHub 로그인이나 토큰이 필요 없다.
 
 다른 방법:
-
 
 - **설치 파일로:** 새 버전의 설치 파일을 실행하면 데이터와 설정을 유지한 채 바뀝니다.
 - **사내 주소로:** (GitHub Release 대신) 빌드할 때 `DRIFT_UPDATE_URL`을 주면 앱이 그 주소의 `latest.yml`(macOS는 `latest-mac.yml`)을 보고 새 버전을 알립니다. 내려받기와 설치는 사용자가 누를 때만 합니다. 주소는 `https`여야 하고, 사내망 주소는 `http`도 됩니다. 원본의 릴리스는 어떤 경우에도 확인하지 않습니다.
