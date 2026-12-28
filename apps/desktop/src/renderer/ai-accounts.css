@@ -1,10 +1,25 @@
-.tk-settings > [data-accounts], .tk-accounts, .tk-accounts fieldset, .tk-account { display: grid; gap: 9px; min-width: 0; }
+.tk-settings > [data-accounts], .tk-accounts, .tk-accounts fieldset, .tk-account { display: grid; gap: 12px; min-width: 0; }
+.tk-accounts fieldset fieldset { gap: 16px; }
+.tk-accounts .tk-field { gap: 8px; }
+.tk-accounts details { line-height: 1.5; }
+.tk-accounts summary { cursor: pointer; }
+.tk-accounts details[open] > summary { margin-bottom: 8px; }
+.tk-accounts [role=status]:not(:empty) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.tk-accounts [role=status] details { flex-basis: 100%; min-width: 0; }
+.tk-accounts [role=status] .tk-field { margin-bottom: 8px; }
+.tk-accounts [data-login-note]:empty { display: none; }
 .tk-accounts fieldset { margin: 0; padding: 0; border: none; }
 .tk-accounts fieldset > button { justify-self: start; }
 .tk-account { padding: 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
 .tk-account > div { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
 .tk-account [data-priority] { width: 64px; }
-.tk-account summary { cursor: pointer; }
 .tk-account [data-status], .tk-account details { font-size: 12px; }
 .tk-login { font-weight: 600; }
 .tk-login::before { content: "●"; margin-right: 5px; }

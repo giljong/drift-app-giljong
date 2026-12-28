@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -91,7 +93,16 @@ fun PairScreen(app: DriftApp, given: String, done: () -> Unit) {
             link = null
         }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(20.dp), Arrangement.spacedBy(14.dp)) {
+    val focus = LocalFocusManager.current
+    val scroll = rememberScrollState()
+    fun checkLink() {
+        if (typed.isBlank()) return
+        focus.clearFocus()
+        link = PairingLink.parse(typed)
+        problem = if (link == null) R.string.not_a_code else null
+    }
+    LaunchedEffect(problem, link) { if (problem != null || link != null) scroll.scrollTo(0) }
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(20.dp), Arrangement.spacedBy(14.dp)) {
         val at = link
         problem?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         when {
@@ -111,8 +122,9 @@ fun PairScreen(app: DriftApp, given: String, done: () -> Unit) {
             else -> {
                 Text(stringResource(R.string.pair_how))
                 Button({ look() }) { Text(stringResource(R.string.scan)) }
-                OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.paste_link)) }, singleLine = true)
-                FilledTonalButton({ link = PairingLink.parse(typed); problem = if (link == null) R.string.not_a_code else null }, enabled = typed.isNotBlank()) { Text(stringResource(R.string.next)) }
+                OutlinedTextField(typed, { typed = it; problem = null }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.paste_link)) },
+                    singleLine = true, keyboardActions = KeyboardActions(onDone = { checkLink() }))
+                FilledTonalButton({ checkLink() }, enabled = typed.isNotBlank()) { Text(stringResource(R.string.next)) }
                 Hint(stringResource(R.string.pair_network))
             }
         }
@@ -136,7 +148,7 @@ fun SettingsScreen(app: DriftApp, pcs: List<PcView>, open: (String) -> Unit) {
     val shown by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
     var removing by remember { mutableStateOf<PcView?>(null) }
     var addressOf by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.pcs), style = MaterialTheme.typography.titleSmall)
         for (p in pcs) {
             val pc = saved.pcs.find { it.id == p.pc.id } ?: p.pc

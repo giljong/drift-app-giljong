@@ -282,6 +282,7 @@
 }
 .tk-empty { padding: 28px 14px; color: var(--text-2); font-size: 12px; line-height: 1.5; }
 .tk-empty p { margin: 0 0 4px; color: var(--text); }
+.tk-empty > button { display: flex; align-items: center; width: fit-content; margin-block-start: 12px; }
 .tk-foot { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); }
 .tk-foot button { flex: 1 1 auto; height: 30px; padding: 0 6px; font-size: 12px; white-space: nowrap; }
 
@@ -452,8 +453,8 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tk-viewer-box code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 12px; }
 .tk-viewer-box img { min-height: 0; object-fit: contain; }
 .tk-viewer-box pre { max-height: none; min-width: 50vw; }
-.tk-settings { display: grid; gap: 10px; }
-.tk-settings h3 { margin: 10px 0 0; font-size: 14px; }
+.tk-settings { display: grid; gap: 12px; }
+.tk-settings h3 { margin: 12px 0 0; font-size: 14px; }
 .tk-settings h3:first-child { margin-top: 0; }
 .tk-settings > .tk-btn { justify-self: start; }
 .tk-profile { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(255, 255, 255, 0.035); }

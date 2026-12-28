@@ -227,11 +227,15 @@ class MainActivity : FragmentActivity() {
             BadgedBox({ if (n > 0) Badge { Text(n.toString()) } }) { Icon(when (t) { "tasks" -> Icons.AutoMirrored.Filled.List; "decisions" -> Icons.Default.Notifications; "team" -> Icons.Default.Person; else -> Icons.Default.Settings }, null) }
         }
         val title: @Composable (String) -> String = { p -> stringResource(when (p.substringBefore('/')) { "tasks" -> R.string.tab_tasks; "decisions" -> R.string.tab_decisions; "team", "teamtask" -> R.string.tab_team; "settings" -> R.string.tab_settings; "new", "newissue" -> R.string.new_task; "issue" -> R.string.page_issues; "report" -> R.string.report_title; "pair" -> R.string.add_pc; "licenses" -> R.string.licenses; "usage" -> R.string.usage; "log" -> R.string.conversation; "changes" -> R.string.changes; "notes" -> R.string.notes; "preview" -> R.string.preview; else -> R.string.task }) }
+        val navLabel: @Composable (String) -> Unit = { t ->
+            Text(if (t == "decisions") stringResource(R.string.nav_decisions) else title(t),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         Row(Modifier.fillMaxSize()) {
-            if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) }
+            if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { navLabel(t) }) }
             Scaffold(
                 topBar = { TopAppBar({ val name = titles[place].takeIf { !split }; Text(name ?: title(if (split) tab else place), style = if (name != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
-                bottomBar = { if (!wide && stack.size == 1) NavigationBar { for (t in TABS) NavigationBarItem(tab == t, { go(t) }, { icon(t) }, label = { Text(title(t)) }) } },
+                bottomBar = { if (!wide && stack.size == 1) NavigationBar { for (t in TABS) NavigationBarItem(tab == t, { go(t) }, { icon(t) }, label = { navLabel(t) }) } },
                 snackbarHost = { SnackbarHost(bar) },
                 floatingActionButton = { if (place == "tasks" && pcs.isNotEmpty()) ExtendedFloatingActionButton({ Text(stringResource(R.string.new_task)) }, { Icon(Icons.Default.Add, stringResource(R.string.new_task)) }, { go("new") }) },
             ) { pad ->

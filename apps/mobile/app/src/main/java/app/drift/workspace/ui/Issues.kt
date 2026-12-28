@@ -203,7 +203,7 @@ fun ReportScreen(p: PcView, task: String, done: () -> Unit) {
             d = r; failed = null
         } catch (e: java.io.IOException) { failed = e }
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding().padding(16.dp, 4.dp, 16.dp, 24.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp), Arrangement.spacedBy(12.dp)) {
         StaleNote(p)
         val x = d
         if (x == null) { if (failed != null) Text(stringResource(errorText(failed!!))) else if (p.state.conn == Conn.Online) Loading() else Hint(stringResource(R.string.needs_connection)); return@Column }

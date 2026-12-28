@@ -6,6 +6,7 @@
     <string name="app_name" translatable="false">Drift</string>
     <string name="tab_tasks">Tasks</string>
     <string name="tab_decisions">Decisions</string>
+    <string name="nav_decisions">Decide</string>
     <string name="tab_team">Team</string>
     <string name="tab_settings">Settings</string>
     <string name="task">Task</string>

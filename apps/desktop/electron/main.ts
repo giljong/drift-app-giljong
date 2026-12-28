@@ -90,6 +90,7 @@ import { createAutomationsService } from "./automations";
 import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import { edition, originalDataDir } from "./edition";
+import { terminalCwd } from "./terminal-cwd";
 import { loginOf } from "./support/health";
 import { accountEnv, createAiAccounts } from "./ai-accounts";
 import { createLog } from "./support/log";
@@ -1434,7 +1435,7 @@ function consumeOsc7(tab: Tab, chunk: string): void {
   }
   if (lastPath) {
     tab.tellsCwd = true;
-    emitTabCwd(tab.id, lastPath);
+    emitTabCwd(tab.id, terminalCwd(lastPath, tab.backend?.target.kind === "local"));
   }
   // The shell prompt is back: the CLI of this card has exited. Nothing may be
   // typed into it as a message any more (the shell would run it).
@@ -2427,7 +2428,7 @@ function registerIpc(): void {
         const rows = Math.max(1, Math.floor(payload.rows));
         const cwd =
           typeof payload.cwd === "string" && payload.cwd.trim()
-            ? payload.cwd.trim()
+            ? terminalCwd(payload.cwd.trim(), true)
             : undefined;
         const backend = createLocalPty(localPtyOpts({ cols, rows, cwd }));
         tab.backend = backend;

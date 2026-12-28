@@ -211,7 +211,7 @@ private fun SignIn(app: DriftApp) {
     var busy by remember { mutableStateOf(false) }
     var sso by remember { mutableStateOf<Job?>(null) }
     fun go(work: suspend () -> Unit): Job { busy = true; return scope.attempt(c, { busy = false; sso = null }, work) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.team_intro))
         Hint(stringResource(R.string.team_intro_sub))
         val f = found

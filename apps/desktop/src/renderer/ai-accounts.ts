@@ -85,7 +85,7 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
       <div>${button("create", retry ? "retry" : "login")}${button("close", "cancel")}</div>`}</div>` : "";
     el.innerHTML = `<h3>${msg("title")}</h3>
       <div role="status">${pending ? (pending === "logout" ? msg("checking") : msg("wait") + " " + button("browser") +
-        (loginAgent === "claude" ? `<details><summary>${msg("extra")}</summary><label>${msg("codeHint")}<input type="password" autocomplete="off" spellcheck="false" maxlength="2048" data-auth-code></label>${button("code")}</details>` : "") + '<span data-login-note></span>') + " " + button("cancel") :
+        (loginAgent === "claude" ? `<details><summary>${msg("extra")}</summary><label class="tk-field">${msg("codeHint")}<input type="password" autocomplete="off" spellcheck="false" maxlength="2048" data-auth-code></label>${button("code")}</details>` : "") + '<span data-login-note></span>') + " " + button("cancel") :
         notice ? msg(notice) + (retry && !draft ? " " + button("retry") : "") : ""}</div>
       <fieldset ${pending ? "disabled" : ""}>${draft ? form : button("add")}
       <small class="tk-hint">${msg("switchHint")}</small>
@@ -226,6 +226,12 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
       }
     }
     draw();
+    if (action === "add") el.querySelector<HTMLElement>("[data-account-provider]")?.focus();
+    if (action === "rename") el.querySelector<HTMLInputElement>("[data-name]")?.select();
+    if (action === "close") {
+      const selector = row ? `[data-row="${row.dataset.row}"] [data-act="rename"]` : '[data-act="add"]';
+      el.querySelector<HTMLElement>(selector)?.focus();
+    }
     if (notice) el.querySelector("[role=status]")?.scrollIntoView({ block: "nearest" });
   });
   return { el, refresh, show(s: TaskSettings, accounts: Record<string, AccountState>) {

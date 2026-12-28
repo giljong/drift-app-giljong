@@ -5,6 +5,7 @@
     <string name="retry_unverified">미확인 조건만 다시 요청</string>
     <string name="tab_tasks">업무</string>
     <string name="tab_decisions">확인</string>
+    <string name="nav_decisions">확인</string>
     <string name="tab_team">팀</string>
     <string name="tab_settings">설정</string>
     <string name="task">업무</string>
