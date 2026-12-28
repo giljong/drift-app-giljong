@@ -90,6 +90,7 @@ import {
   envOwner,
   homeOf,
   projectOf,
+  projectKey,
   normGoal,
   placeOf,
   settingsFor,
@@ -99,12 +100,14 @@ import {
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import { spentOn } from "../../src/shared/task-standing";
+import { capGit, gitAction, gitDenied, gitMessage } from "../../src/shared/git-policy";
 import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { quoted } from "../../src/shared/issues";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 
 export type LaunchSpec = {
+  git?: TaskPolicy["git"];
   taskId: string;
   token: string;
   agent: TaskAgent;
@@ -745,7 +748,28 @@ export function createTaskEngine(deps: EngineDeps) {
     t.past = [...(t.past ?? []).filter((x) => !same(x) && !x.copy?.gone), s];
   }
 
+  // Restores and handoffs can only tighten a saved task, including tasks from older versions.
+  function refreshGitLimit(t: Task): void {
+    const root = rootOf(t);
+    const settings = deps.settings();
+    const folder = projectKey(settings.projects, homeOf(root));
+    const limit = capGit(settingsFor(settings, folder).policy.git, settingsFor(settings, projectOf(root)).policy.git);
+    const git = capGit(capGit(limit, root.policy.git), t.policy.git);
+    if (git !== t.policy.git) {
+      t.policy = { ...t.policy, git };
+      touch(t);
+    }
+  }
+
   async function openSession(t: Task, words = ""): Promise<void> {
+    refreshGitLimit(t);
+    if (t.policy.git === "stop") {
+      begun.delete(t.id);
+      putBack(t);
+      move(t, "blocked", "git_policy");
+      log(t, "git:blocked", "stop");
+      return;
+    }
     begun.delete(t.id);
     const extra = [openings.get(t.id)?.extra, words].filter(Boolean).join("\n\n---\n\n");
     const mine = { extra };
@@ -763,7 +787,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const resume = prev?.sessionId ?? "";
     const handoff = t.handoffs.at(-1);
     const note = handoff && !handoff.delivered ? handoff.note : "";
-    const anew = (): string => [startPrompt(t), note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
+    const anew = (): string => [startPrompt(t), "Drift Git maximum: " + t.policy.git + " (edit < commit < push < request < merge). Never force push or change protection. If blocked, do not retry; complete the allowed scope and report remaining manual steps.", note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
     const prompt = !resume || prev?.blank ? anew() : [note, extra].filter(Boolean).join("\n\n---\n\n");
     const place = placeOf(profile);
     // A card that was called back stays so: its window may still come, and must not take what is meant for the new one.
@@ -974,6 +998,7 @@ export function createTaskEngine(deps: EngineDeps) {
       sessionId: resume,
       prompt,
       permission: t.policy.permission,
+      git: t.policy.git,
       // Only reviewers write outside the project (their scripts and evidence).
       addDirs: isQaRole(t.role) ? [dir] : [],
       readDirs: rootOf(t).attachments?.length ? [path.dirname(rootOf(t).attachments![0]!.path)] : [],
@@ -991,10 +1016,12 @@ export function createTaskEngine(deps: EngineDeps) {
     const t = [...tasks.values()].find((x) => cur(x)?.cardId === cardId);
     if (!t) return null;
     byCard.set(cardId, t.id);
+    refreshGitLimit(t);
+    if (t.policy.git === "stop") return { error: "git_policy" };
     const ready = launches.get(cardId);
     if (ready) {
       launches.delete(cardId);
-      return ready;
+      return { ...ready, git: t.policy.git };
     }
     // Board restore: reopen the conversation, send nothing.
     const no = cannotShow(t);
@@ -2432,9 +2459,30 @@ export function createTaskEngine(deps: EngineDeps) {
    * PermissionRequest hook). The terminal keeps its own prompt; whoever answers
    * first wins. Null = no answer from here.
    */
+  function gitResult(cardId: string, action: string, ok: boolean) {
+    const task = get(byCard.get(cardId) ?? "");
+    if (task && cur(task)?.cardId === cardId && /^(commit|push|merge|request|protected)$/.test(action))
+      log(task, ok ? "git:observed" : "git:blocked", action);
+  }
+
+  function checkGit(cardId: string, tool: string, input: unknown, succeeded = false): string | undefined {
+    const task = get(byCard.get(cardId) ?? "");
+    if (!task || cur(task)?.cardId !== cardId) return;
+    const action = gitAction(tool, input);
+    if (!action) return;
+    const level = task.policy.git;
+    if (gitDenied(level, action)) {
+      if (!succeeded) log(task, "git:blocked", action);
+      return gitMessage(level, action);
+    }
+    if (succeeded) log(task, "git:observed", action);
+  }
+
   function askApproval(cardId: string, a: Pick<Approval, "tool" | "detail" | "note" | "risks" | "question">, call?: ToolCallRef): Promise<ApprovalAnswer | null> {
     const t = get(byCard.get(cardId) ?? "");
     if (!t || cur(t)?.cardId !== cardId) return Promise.resolve(null);
+    const denied = checkGit(cardId, call?.tool ?? a.tool, call?.input ?? a.detail) || checkGit(cardId, a.tool, a.detail);
+    if (denied) return Promise.resolve({ allow: false, message: denied });
     const kinds = grantable(t, a, call);
     if (isGranted(rootOf(t).grants, kinds)) {
       log(t, "approval:granted", `${a.tool}: ${a.detail}`);
@@ -2684,6 +2732,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const settings = settingsFor(deps.settings(), input.project ?? input.cwd);
     const mode = modeOf(input.mode);
     const policy = normalizePolicy(input.policy, modePolicy(mode, settings.policy));
+    policy.git = capGit(settings.policy.git, policy.git);
+    policy.git = capGit(settingsFor(deps.settings(), projectKey(deps.settings().projects, input.cwd)).policy.git, policy.git);
     const files = input.attachments ?? [];
     const kind =
       WORK_KINDS.find((k) => k === input.kind) ??
@@ -3391,6 +3441,8 @@ export function createTaskEngine(deps: EngineDeps) {
     launchFor,
     taskByToken,
     mayRun,
+    checkGit,
+    gitResult,
     taskByCard: (cardId: string): Task | undefined => get(byCard.get(cardId) ?? ""),
     callTool,
     addEvidence,

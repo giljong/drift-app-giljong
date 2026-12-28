@@ -40,7 +40,8 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
-import { ago } from "./tasks-format.js";
+import { ago, gitSummary } from "./tasks-format.js";
+import { capGit, GIT_LEVELS } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -310,7 +311,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const startEl = q<HTMLButtonElement>("[data-start]");
 
   function select(name: keyof TaskPolicy, values: string[], base: TaskPolicy): string {
-    const now = String(policy[name] ?? base[name]);
+    const now = name === "git" ? capGit(base.git, policy.git) : String(policy[name] ?? base[name]);
     return `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-opt="${name}">${values
       .map((v) => `<option value="${v}"${v === now ? " selected" : ""}>${esc(t(`task.opt.${name}.${v}`))}</option>`)
       .join("")}</select></label>`;
@@ -382,6 +383,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${select("delegation", ["auto", "off"], p)}`}
       ${select("handoff", ["ask", "wait", "auto"], p)}
       ${select("permission", ["cli", "ask", "edits", "auto"], p)}
+      ${select("git", GIT_LEVELS.filter(v => capGit(p.git, v) === v), p)}
+      <p class="tk-hint">${esc(t("task.git.scope"))}</p>
       <p class="tk-hint">${esc(t("task.opt.permission.hint"))}</p>
       ${plainChat ? "" : `<label class="tk-check"><input type="checkbox" data-opt-fix ${policy.autoFix ?? p.autoFix ? "checked" : ""}/>${esc(t("task.opt.autoFix"))}</label>
       <label class="tk-check"><input type="checkbox" data-opt-confirm ${policy.confirmResult ?? p.confirmResult ? "checked" : ""}/>${esc(t("task.opt.confirmResult"))}</label>`}
@@ -1290,6 +1293,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), reviewHtml(x, true)) : ""}
       ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
+      ${section(t("task.opt.git"), `<p>${esc(gitSummary(x)).replaceAll("\n", "<br>")}</p>`, `git-policy:${x.id}`, x.events.some(e => e.type === "git:blocked"))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
       ${section(t("task.sec.workers"), workersHtml(x))}

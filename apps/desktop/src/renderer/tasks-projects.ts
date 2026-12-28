@@ -7,6 +7,7 @@ import { projectEnvHtml, readProjectEnv } from "./tasks-env.js";
 import type { TasksBridge } from "../../electron/preload";
 import { AUTO_PROFILE, HANDOFF_MODES, TASK_ROLES, settingsFor, type ProjectSettings, type TaskPolicy, type TaskRole, type TaskSettings } from "../shared/task-core.js";
 import { t } from "./i18n.js";
+import { capGit, GIT_LEVELS } from "../shared/git-policy.js";
 import { icons } from "./icons.js";
 import { esc, shortPath } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -278,7 +279,7 @@ export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSourc
 
 // ── settings of one project ───────────────────────────────────────────────
 
-const CHOICES = { decisions: ["ask", "recommend", "auto"], qa: ["auto", "always", "off"], delegation: ["auto", "off"], handoff: [...HANDOFF_MODES], permission: ["cli", "ask", "edits", "auto"] } as const;
+const CHOICES = { git: GIT_LEVELS, decisions: ["ask", "recommend", "auto"], qa: ["auto", "always", "off"], delegation: ["auto", "off"], handoff: [...HANDOFF_MODES], permission: ["cli", "ask", "edits", "auto"] } as const;
 type Choice = keyof typeof CHOICES;
 
 /** One of the project's other folders. The field is what is read back when the form is saved. */
@@ -295,7 +296,7 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
   const role = (r: TaskRole): string =>
     `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-pj-role="${r}">${opts([["", general(profile(s.roles[r] ?? s.defaultProfileId))], [AUTO_PROFILE, t("task.set.autoPick")], ...s.profiles.map((x): [string, string] => [x.id, x.label])], p.roles?.[r] ?? "")}</select></label>`;
   const choice = (k: Choice): string =>
-    `<label class="tk-field"><span>${esc(t(`task.opt.${k}`))}</span><select data-pj-policy="${k}">${opts([["", general(t(`task.opt.${k}.${s.policy[k]}`))], ...CHOICES[k].map((v): [string, string] => [v, t(`task.opt.${k}.${v}`)])], p.policy?.[k] ?? "")}</select></label>`;
+    `<label class="tk-field"><span>${esc(t(`task.opt.${k}`))}</span><select data-pj-policy="${k}">${opts([["", general(t(`task.opt.${k}.${s.policy[k]}`))], ...CHOICES[k].filter(v => k !== "git" || capGit(s.policy.git, v as typeof s.policy.git) === v).map((v): [string, string] => [v, t(`task.opt.${k}.${v}`)])], p.policy?.[k] ?? "")}</select></label>`;
   const yes = (key: string, label: string, now: boolean | undefined, base: boolean): string =>
     `<label class="tk-field"><span>${esc(label)}</span><select data-pj-yes="${key}">${opts([["", general(t(base ? "project.on" : "project.off"))], ["true", t("project.on")], ["false", t("project.off")]], now === undefined ? "" : String(now))}</select></label>`;
   return `<p class="tk-hint">${esc(dir)}</p>
@@ -303,6 +304,7 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
     <section class="tk-sec"><h3>${esc(t("task.set.roles"))}</h3><div class="tk-grid">${TASK_ROLES.map(role).join("")}</div></section>
     <section class="tk-sec"><h3>${esc(t("project.policy"))}</h3><p class="tk-hint">${esc(t("project.policyHint"))}</p><div class="tk-grid">${(Object.keys(CHOICES) as Choice[]).map(choice).join("")}
       ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
+      <p class="tk-hint">${esc(t("task.git.scope"))}</p>
       ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
     <section class="tk-sec"><h3>${esc(t("space.also"))}</h3><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
       <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div></section>

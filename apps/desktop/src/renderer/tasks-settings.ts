@@ -1,5 +1,6 @@
 /** Settings › AI team: profiles (tool + account + model), roles, defaults. */
 import type { TasksBridge } from "../../electron/preload";
+import { GIT_LEVELS } from "../shared/git-policy.js";
 import type { ServiceInfo } from "../../electron/tasks/service";
 import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
@@ -147,7 +148,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     const profiles: Array<[string, string]> = s.profiles.map((p) => [p.id, p.label]);
     const auto: [string, string] = [AUTO_PROFILE, t("task.set.autoPick")];
     const p = s.policy;
-    const sel = (name: "decisions" | "qa" | "delegation" | "permission" | "handoff", values: string[]): string =>
+    const sel = (name: "decisions" | "qa" | "delegation" | "permission" | "handoff" | "git", values: readonly string[]): string =>
       `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
     host.innerHTML = `
       <div class="tk-settings">
@@ -177,6 +178,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           ${sel("qa", ["auto", "always", "off"])}
           ${sel("delegation", ["auto", "off"])}
           ${sel("permission", ["cli", "ask", "edits", "auto"])}
+          ${sel("git", GIT_LEVELS)}
           <label class="tk-field"><span>${esc(t("task.opt.maxFixRounds"))}</span><input type="number" min="0" max="5" data-rounds value="${p.maxFixRounds}" /></label>
           <label class="tk-field"><span>${esc(t("task.set.maxParallel"))}</span><input type="number" min="1" max="8" data-parallel value="${s.maxParallel}" /></label>
         </div>
@@ -185,6 +187,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-check"><input type="checkbox" data-guard ${s.guard ? "checked" : ""}/>${esc(t("task.set.guard"))}</label>
         <label class="tk-check"><input type="checkbox" data-mem ${s.memory ? "checked" : ""}/>${esc(t("task.opt.memory"))}</label>
         <p class="tk-hint">${esc(t("task.opt.decisions.hint"))} ${esc(t("task.opt.permission.hint"))}</p>
+        <p class="tk-hint">${esc(t("task.git.scope"))}</p>
       </div>`;
     host.querySelector("[data-services]")!.append(servicesEl);
     connections.show({ settings: s, services });

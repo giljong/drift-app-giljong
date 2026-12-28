@@ -118,7 +118,9 @@ export type DecisionMode =
   | "auto";
 export const DECISION_MODES: readonly DecisionMode[] = ["ask", "recommend", "auto"];
 
+import { capGit, gitLevel, type GitLevel } from "./git-policy.js";
 export type TaskPolicy = {
+  git: GitLevel;
   decisions: DecisionMode;
   /** The result counts as done only after the user has looked at it. */
   confirmResult: boolean;
@@ -170,6 +172,7 @@ export type ProjectSettings = {
 };
 
 export const DEFAULT_POLICY: TaskPolicy = {
+  git: "commit",
   decisions: "recommend",
   confirmResult: false,
   handoff: "wait",
@@ -1180,12 +1183,13 @@ export const ownProjects = (projects: TaskSettings["projects"]): string[] => Obj
 export function settingsFor(s: TaskSettings, dir: string): TaskSettings {
   const p = s.projects[dir];
   if (!p) return s;
-  return { ...s, roles: { ...s.roles, ...p.roles }, policy: { ...s.policy, ...p.policy }, memory: p.memory ?? s.memory };
+  return { ...s, roles: { ...s.roles, ...p.roles }, policy: { ...s.policy, ...p.policy, git: capGit(s.policy.git, p.policy?.git) }, memory: p.memory ?? s.memory };
 }
 
 export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {
   const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
   return {
+    git: gitLevel(o.git, base.git),
     decisions: DECISION_MODES.find((m) => m === o.decisions) ?? base.decisions,
     confirmResult: typeof o.confirmResult === "boolean" ? o.confirmResult : base.confirmResult,
     handoff: HANDOFF_MODES.find((m) => m === o.handoff) ?? base.handoff,
@@ -1437,7 +1441,7 @@ ${t.goal}${section("Done when", t.doneCriteria)}${section(
 ## Rules
 ${bullets([
   ...(ctx.remote ? REMOTE_RULES : t.worktree
-    ? [`You work in your own git worktree on branch ${t.worktree.branch}. Commit your result there; do not merge.`]
+    ? [`You work in your own git worktree on branch ${t.worktree.branch}. ${t.policy.git === "edit" ? "Leave changes uncommitted" : "Commit your result there"}; do not merge.`]
     : []),
   ...(ctx.kind && ctx.kind !== "dev" ? DOC_RULES : []),
   ...(t.role === "review" ? [`${SEVERITY_RULE} Give each finding its severity, blocking ones first.`] : []),
