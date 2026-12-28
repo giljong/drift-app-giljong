@@ -1490,7 +1490,7 @@ function leadRules(t: Task, ctx: BriefContext): string {
     ...(work === "dev" ? [] : [...KIND_METHOD[work], ...DOC_RULES]),
     ...(ctx.remote ? REMOTE_RULES : []),
     ...delegation,
-    `Do not start separate QA sessions, review subtasks or subagents for your own work, and no other AI from the shell: after your report Drift has it reviewed independently when the change needs it, also when the user asked for an independent review.${work === "dev" ? ` While you work run only the tests you need: for what you changed and what that can affect, not for the whole product. ${ctx.remote ? "" : " When finished, call project_checks once instead of running the whole suite yourself: Drift takes that result over and does not run it again."}` : " Do read your result once through as its reader."}`,
+    `Do not start separate QA sessions, review subtasks or subagents for your own work, and no other AI from the shell: after your report Drift has it reviewed independently when the change needs it, also when the user asked for an independent review.${work === "dev" ? ` While you work run only the tests you need: for what you changed and what that can affect, not for the whole product. Add a test only for a failure that no existing one would notice, in the narrowest place that shows it; extend an existing one first. ${ctx.remote ? "" : " When finished, call project_checks once instead of running the whole suite yourself: Drift takes that result over and does not run it again."}` : " Do read your result once through as its reader."}`,
     `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
     CONSENT_RULE,
     "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
@@ -1630,7 +1630,7 @@ ${bullets(
           "One case per check you made; its evidence names the file and the place.",
         ]
     : [
-        "Design cases from the goal, not from the implementation: the main path, edges, wrong input, and what the change could have broken nearby.",
+        `Design cases from the goal, not from the implementation: the main path, edges, wrong input, and what the change could have broken nearby.${q.verify?.status === "passed" ? " Drift's checks passed: what the project's tests already assert about this change needs no case of its own. Go through the main path once, then spend your cases on what would really hurt (lost data, something done twice, a wrong state after a restart, a limit that can be got round) and on what no test reaches." : ""}`,
         "Execute them: run the program or write throwaway tests. Reading code is not execution.",
         "Size a script so that it ends within seconds: some hundred random inputs show what a hundred thousand do. Let one run longer only when the length itself is what you test.",
       ]

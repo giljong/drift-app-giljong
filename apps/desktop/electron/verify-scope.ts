@@ -15,7 +15,10 @@ export async function selectVerifyCommands(
   const workspace = dir === root && scripts.test === "npm run test -w @drift/desktop && npm run test -w @drift/server";
   if (!workspace && !jest && scripts.test !== "vitest run" && scripts.test !== "vitest") return commands;
 
-  const paths = [...new Set(files.map(f => f.replace(/\\/g, "/")))].sort();
+  // In this repository no test and no program reads these. Elsewhere a test may, so there they keep the full run.
+  const prose = (f: string): boolean => workspace && /^(?:docs\/workspace\/)?[\w.-]+\.md$/.test(f);
+  const paths = [...new Set(files.map(f => f.replace(/\\/g, "/")))].filter(f => !prose(f)).sort();
+  if (!paths.length) return commands;
   if (paths.join(" ").length > 4000 || paths.some(f =>
     !/^[a-zA-Z0-9_][\w./-]*\.[cm]?[jt]sx?$/.test(f) ||
     f.split("/").some(part => !part || part.startsWith(".") || /^(node_modules|dist|build|coverage)$/i.test(part)) ||
