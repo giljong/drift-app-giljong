@@ -2,14 +2,15 @@
 
 ## 테스트 구조 개선 (T14)
 
-브랜치 `work/test-quality`. 테스트와 검사 방법을 고쳤고, 쓰이지 않는 코드를 지운 것과 검사 범위 규칙 하나 말고는 앱의 동작이 그대로다. 설치 파일은 만들지 않았다.
+브랜치 `work/test-quality`, PR #12. 테스트와 검사 방법을 고쳤고, 쓰이지 않는 코드를 지운 것과 검사 범위 규칙 하나 말고는 앱의 동작이 그대로다. 설치 파일은 만들지 않았다.
 
 - **무엇을 왜 바꿨는지**는 [TEST-REVIEW.md](TEST-REVIEW.md)에 사례별로 있다. 1·2순위 73개를 적용했고 3순위 33개는 해당 파일을 고칠 때 참고한다.
 - **서버 통합 검사가 실제로 돈다.** `npm test`가 임시 PostgreSQL을 띄운다. 찾는 순서는 [서버 문서](../../apps/server/README.md#개발과-테스트). DB가 없으면 통과가 아니라 **미검증**이다. `verify.sh`는 서버를 바꾼 상태에서 DB가 없으면 종료 코드 3으로 끝난다.
-- **CI.** `.github/workflows/server-tests.yml`이 서버나 팀 기능의 변경에서 PostgreSQL 17로 실행한다. 푸시 전이라 GitHub에서 돌려 보지는 않았다.
+- **CI.** `.github/workflows/server-tests.yml`이 서버나 팀 기능의 변경에서 PostgreSQL 17로 실행한다. PR #12에서 27건이 모두 실행되어 통과했다.
 - **검사 범위.** `electron/team`을 바꾸면 전체 검사를 돌린다. 서버 테스트가 그 코드를 실제 서버와 맞춰 보기 때문이다.
 - **Drift 업무의 터미널에서 직접 테스트할 때.** Git 상한이 Push 미만이면 `GIT_ALLOW_PROTOCOL` 때문에 가짜 원격을 쓰는 `place-*` 등이 실패한다. 코드 결함이 아니다. 제한을 풀지 말고 `project_checks`로 확인한다.
-- **미검증.** Windows와 Linux에서 바뀐 테스트와 서버 검사 명령, Docker 이미지로 띄우는 경로, PostgreSQL 17, GitHub Actions 실행.
+- **남은 낮은 결함 2건.** DB가 없을 때 `electron/team`이나 `team-*.ts`만 바꾸면 `verify.sh`가 미검증이라고 적으면서도 0으로 끝난다(`apps/server`만 본다). `apps/server/scripts/test.mjs`는 임시 DB가 뜨는 동안의 중단 신호를 무시해, 이때 강제 종료하면 임시 DB가 남을 수 있다.
+- **미검증.** Windows와 Linux에서 바뀐 데스크톱 테스트, Windows에서 서버 검사 명령, 스크립트가 Docker 이미지로 임시 DB를 띄우는 경로.
 
 # 이전 기록 (2026-12-28, 안정화와 beta.13)
 
