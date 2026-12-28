@@ -2,9 +2,16 @@
 
 ## beta.11 통합 결과
 
+### 독립 검수 2차 수정본 R4
+
+최신 Windows 설치 파일은 `apps/desktop/release-beta/beta.11-r4/Drift-Workspace-0.40.2-beta.11-win-x64.exe`다. SHA256은 `23c0f04578959b72a9a93b17dbec3d6e836fbb58e0174c1a98ccb2fb8645eeae`이다. 기존 설치 파일과 인증 폴더를 보존했다.
+
+- 기본 카드도 CLAUDE_CONFIG_DIR 또는 CODEX_HOME과 서비스 기본 경로를 고려해 별도 카드의 실제 경로와 비교한다. 같은 인증 폴더가 두 카드에 연결돼 있으면 양쪽에서 로그아웃과 재로그인을 거절한다. 상태 조회는 가능하다. 중복된 별도 카드의 연결을 해제한 뒤에는 기본 카드에서 다시 로그아웃할 수 있다.
+- 실제 Windows 정션과 모의 CLI로 Claude와 Codex 모두 수정 전 결함을 재현했다. 수정 후 인증 변경 요청에 대한 CLI 호출 0회, 별도 계정 로그인 유지, 중복 해제 후 정상 로그아웃을 확인했다. 계정 테스트 30건, 타입 검사, 제품 빌드와 NSIS 생성 성공. 실제 사용자 계정을 로그아웃하거나 R4를 설치하지 않았다.
+
 ### 독립 검수 1차 수정본 R3
 
-최신 설치 파일은 `apps/desktop/release-beta/beta.11-r3/Drift-Workspace-0.40.2-beta.11-win-x64.exe`다. SHA256은 `52596d268bff1f39fbf1f92b2058f7351f6537edba426ad0e397e8afe71dce24`이다. 기존 파일을 보존했다. 서명과 공개 게시를 하지 않았다.
+R3 설치 파일은 `apps/desktop/release-beta/beta.11-r3/Drift-Workspace-0.40.2-beta.11-win-x64.exe`다. SHA256은 `52596d268bff1f39fbf1f92b2058f7351f6537edba426ad0e397e8afe71dce24`이다. 기존 파일을 보존했다. 서명과 공개 게시를 하지 않았다.
 
 - **Worktree**. 선택한 프로젝트와 작업 폴더, Git 원본 프로젝트 모두에서 허용한 계정만 배정한다. 세 위치의 Git 상한 중 가장 엄격한 제한을 적용한다. 위임과 검수 배정, 실행 전 재확인에도 적용한다.
 - **원격 변경**. 로컬 커밋 정책에서 `gh pr update-branch`와 `gh pr close --delete-branch`를 CLI 호출 전에 거부한다. 브랜치 삭제 옵션은 보호 대상으로 분류한다. PR 조회는 유지한다.

@@ -44,6 +44,35 @@ function mockCli() {
 }
 
 describe("AI 계정", () => {
+  it.each(["claude", "codex"] as const)("%s 기본 폴더를 가리키는 기존 정션이 있으면 양쪽에서 인증 변경을 막는다", async agent => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "기본 계정 "));
+    const home = path.join(dir, "기본");
+    const alias = path.join(dir, "별도");
+    await mkdir(home);
+    await symlink(home, alias, "junction");
+    const registered = [{ agent, configDir:alias, label:"별도", preferred:false, allowSwitch:false, priority:1 }];
+    const env = () => ({ [agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"]: home });
+    let loggedIn = true;
+    const run = vi.fn(async (_cli: string, args: string[]) => {
+      if (args.at(-1) === "logout") {
+        loggedIn = false;
+        return { code: 0, text: "" };
+      }
+      return { code: loggedIn ? 0 : 1, text: agent === "claude" ? JSON.stringify({loggedIn}) : loggedIn ? "Logged in using ChatGPT" : "Not logged in" };
+    });
+    const api = createAiAccounts({ dataDir: dir, env, find: a => a, registered: () => registered, run });
+    const status = () => api.request({action:"status", agent, configDir:alias});
+    expect((await status()).state).toBe("in");
+    run.mockClear();
+    for (const configDir of [undefined, alias]) {
+      expect((await api.request({action:"logout", agent, configDir})).state).toBe("failed");
+      expect((await api.request({action:"login", agent, configDir, reauthenticate:true})).state).toBe("failed");
+    }
+    expect(run).not.toHaveBeenCalled();
+    expect((await status()).state).toBe("in");
+    registered.pop();
+    expect((await api.request({action:"logout", agent})).state).toBe("out");
+  });
   it("정션으로 등록된 계정의 중복 연결과 별칭 로그아웃을 막는다", async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "계정 연결 "));
     const home = path.join(dir, "회사");

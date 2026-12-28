@@ -130,7 +130,7 @@ export function createAiAccounts(deps: Deps) {
       }
       if (signal.aborted) return cancelled();
       const base = deps.env();
-      if ((action === "create" || action === "logout" || action === "login") && configDir && dir) {
+      if (action === "logout" || action === "login" || (action === "create" && configDir)) {
         const key = agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
         const inherited = Object.entries(base).find(([k]) => k === key || (process.platform === "win32" && k.toUpperCase() === key))?.[1];
         const defaultDir = inherited || path.join(os.homedir(), agent === "claude" ? ".claude" : ".codex");
@@ -141,10 +141,15 @@ export function createAiAccounts(deps: Deps) {
             throw error;
           }
         };
-        const selected = await canonical(dir);
         const others = deps.registered().filter(a => a.agent === agent && a.configDir && (action === "create" || a.configDir !== configDir));
-        for (const folder of [defaultDir, ...others.map(a => a.configDir!)]) {
-          if (path.relative(selected, await canonical(folder)) === "") return failed;
+        const folders = others.map(a => a.configDir!);
+        // The default card has no explicit path. Compare it only against the other cards.
+        if (dir) folders.push(defaultDir);
+        if (folders.length) {
+          const selected = await canonical(dir || defaultDir);
+          for (const folder of folders) {
+            if (path.relative(selected, await canonical(folder)) === "") return failed;
+          }
         }
         retryDir = dir;
       }
