@@ -36,26 +36,31 @@ it("작업 파일이 같아도 스테이징·해제하면 지정 검사를 다�
   expect((await runChecks(cwd)).status).toBe("passed");
 }, 30_000);
 
-async function fixture(script = "setTimeout(() => {}, 500)") {
+/** Keeps a check running until the test writes the file `go`, so that a second request surely meets the first one. */
+const UNTIL_GO = "setInterval(() => { if (require('fs').existsSync('go')) process.exit(); }, 10)";
+
+async function fixture(script = UNTIL_GO) {
   const cwd = tempDir();
   execFileSync("git", ["-C", cwd, "init", "-q"]);
-  writeFileSync(path.join(cwd, ".gitignore"), "ran\n.env\nnode_modules/\n");
+  writeFileSync(path.join(cwd, ".gitignore"), "ran\ngo\n.env\nnode_modules/\n");
   writeFileSync(path.join(cwd, "check.js"), `require('fs').appendFileSync('ran','x');${script}`);
   const api = setup(tempDir());
   await api.call("verify:set-config", { cwd, commands: ["node check.js"] });
   return { ...api, cwd, runs: () => readFileSync(path.join(cwd, "ran"), "utf8").length };
 }
 
-it("동일 조건의 채팅과 업무 검사 소요 시간 및 실행 횟수를 측정한다", async () => {
+it("채팅과 업무가 같은 조건으로 요청하면 검사를 한 번만 실행하고 반복 요청은 그 결과를 쓴다", async () => {
   const { cwd, call, runChecks, runs } = await fixture();
-  for (const phase of ["첫 요청", "반복 요청"]) {
-    const start = Date.now();
-    const [chat, task] = await Promise.all([call("verify:run", { cwd }), runChecks(cwd)]);
-    expect([chat.status, task.status]).toEqual(["passed", "passed"]);
-    console.info(phase, Date.now() - start, "밀리초, 누적 명령", runs());
-    expect(runs()).toBe(1);
-    if (phase === "반복 요청") expect(task.steps?.[0]).toMatchObject({ reused: true, status: "passed" });
-  }
+  const chat = call("verify:run", { cwd });
+  await vi.waitFor(() => expect(runs()).toBe(1), { timeout: 8000 });
+  // The check cannot end before the second request has joined it.
+  const task = runChecks(cwd, { progress: steps => { if (steps[0]?.reused && steps[0].status === "running") writeFileSync(path.join(cwd, "go"), ""); } });
+  expect([(await chat).status, (await task).status]).toEqual(["passed", "passed"]);
+  expect(runs()).toBe(1);
+  const again = await runChecks(cwd);
+  expect(again.steps?.[0]).toMatchObject({ reused: true, status: "passed" });
+  expect((await call("verify:run", { cwd })).status).toBe("passed");
+  expect(runs()).toBe(1);
 }, 30000);
 
 it("명시한 순서와 진행 시각을 유지하고 실패한 검사를 다시 실행한다", async () => {
@@ -77,16 +82,17 @@ it("명시한 순서와 진행 시각을 유지하고 실패한 검사를 다시
 }, 30000);
 
 it("동시 요청 하나를 취소해도 나머지 요청은 완료한다", async () => {
-  const { cwd, runChecks, runs } = await fixture("setTimeout(() => {}, 1500)");
+  const { cwd, runChecks, runs } = await fixture();
   const controller = new AbortController();
-  const request = () => runChecks(cwd, { signal: controller.signal, progress: steps => {
+  // Whichever of the two joins the other: one is cancelled while both wait for the same run, and only then it may end.
+  const joined = (steps: { reused?: boolean; status: string }[]) => {
     if (steps.some(s => s.reused && s.status === "running")) controller.abort();
-  } });
-  const [first, second] = await Promise.all([request(), runChecks(cwd, { progress: steps => {
-    if (steps.some(s => s.reused && s.status === "running")) controller.abort();
-  } })]);
-  expect(first.status).toBe("error");
-  expect(second.status).toBe("passed");
+  };
+  const first = runChecks(cwd, { signal: controller.signal, progress: joined });
+  const second = runChecks(cwd, { progress: joined });
+  expect((await first).status).toBe("error");
+  writeFileSync(path.join(cwd, "go"), "");
+  expect((await second).status).toBe("passed");
   expect(runs()).toBe(1);
 }, 30000);
 

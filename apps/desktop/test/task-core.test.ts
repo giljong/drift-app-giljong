@@ -84,6 +84,9 @@ describe("QA verdicts", () => {
     const b = round({ results: { func: report({ defects: [defect("save fails")] }) } });
     expect(sameDefects(a, b)).toBe(true);
     expect(sameDefects(a, round({}))).toBe(false);
+    // Remarks that do not block may differ from round to round.
+    const c = round({ results: { func: report({ defects: [defect("Save fails!"), { ...defect("Wording"), severity: "low" }] }) } });
+    expect(sameDefects(a, c)).toBe(true);
   });
 });
 

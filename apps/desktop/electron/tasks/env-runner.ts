@@ -30,6 +30,8 @@ export type EnvRunnerDeps = {
   /** What was set is on the disk when this returns. */
   saveNow?: () => void;
   now?: () => number;
+  /** Milliseconds: `term` until a program that ignores SIGTERM is ended by force, `look` between two looks at a running server, `otherPort` until another port than $PORT counts. */
+  waits?: Partial<Record<"term" | "look" | "otherPort", number>>;
 };
 
 type Done = { ok: true } | { error: string };
@@ -135,8 +137,8 @@ function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
   }
 }
 
-async function endGroup(pgid: number, alive: () => boolean): Promise<void> {
-  for (const [signal, ms] of [["SIGTERM", TERM_MS], ["SIGKILL", KILL_MS]] as const) {
+async function endGroup(pgid: number, alive: () => boolean, term: number): Promise<void> {
+  for (const [signal, ms] of [["SIGTERM", term], ["SIGKILL", KILL_MS]] as const) {
     if (!alive()) return;
     signalGroup(pgid, signal);
     for (const until = performance.now() + ms; alive() && performance.now() < until; ) await sleep(20);
@@ -324,6 +326,7 @@ type Slot = { log: Log; server?: Server; prep?: Promise<Done>; cancel: boolean; 
 
 export function createEnvRunner(deps: EnvRunnerDeps) {
   const now = deps.now ?? Date.now;
+  const waits = { term: TERM_MS, look: LOOK_MS, otherPort: OTHER_PORT_MS, ...deps.waits };
   const slots = new Map<string, Slot>();
   const runs = new Set<Run>();
   /** Ports given out in this session, also before the caller has stored them. */
@@ -357,14 +360,14 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         await ask("taskkill", ["/pid", String(run.pid), "/T", "/F"]);
         await Promise.race([run.exit, sleep(TERM_MS)]);
       } else {
-        await endGroup(run.pid, () => alive(run));
+        await endGroup(run.pid, () => alive(run), waits.term);
       }
     }
     // One that left the group and still holds the task's port: the next server could not start.
     for (const port of WIN ? [] : run.ports) {
       for (const pid of parseListeners(await ask("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpn"])).keys()) {
         if (!(await comesFrom(pid, run.mark))) continue;
-        for (const [signal, ms] of [["SIGTERM", TERM_MS], ["SIGKILL", KILL_MS]] as const) {
+        for (const [signal, ms] of [["SIGTERM", waits.term], ["SIGKILL", KILL_MS]] as const) {
           if (!isAlive(pid)) break;
           try { process.kill(pid, signal); } catch { break; }
           for (const until = performance.now() + ms; isAlive(pid) && performance.now() < until; ) await sleep(20);
@@ -538,7 +541,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
         looked = performance.now();
         if (!answers.length) otherSince = 0;
         else if (!otherSince) otherSince = looked;
-        else if (looked - otherSince >= OTHER_PORT_MS) {
+        else if (looked - otherSince >= waits.otherPort) {
           // Of several, the one it told the user about.
           const said = slotOf(r.id).log.read(r.from);
           return { port: answers.find((p) => new RegExp(`:${p}\\b`).test(said)) ?? answers[0] };
@@ -563,7 +566,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     const { url } = deps.get(r.id)?.server ?? {};
     // The shell or a watcher goes on while nobody answers any more: said, until it is back.
     for (let misses = 0, looks = 0; !s.stop && !r.exited; ) {
-      await Promise.race([sleep(LOOK_MS), r.exit, s.stopped]);
+      await Promise.race([sleep(waits.look), r.exit, s.stopped]);
       if (s.stop || r.exited) break;
       const open = await opens(port);
       const back = open && misses > 0;
@@ -693,7 +696,7 @@ export function createEnvRunner(deps: EnvRunnerDeps) {
     if (!sure && !me) return false;
     const groups = new Set((marked ?? []).map((m) => m.pgid));
     if (who && x.startMark && who.mark === x.startMark && (!x.run || (await comesFrom(x.pid!, x.run)) !== false)) groups.add(who.pgid);
-    for (const g of groups) if (g !== me?.pgid) await endGroup(g, () => signalGroup(g, 0));
+    for (const g of groups) if (g !== me?.pgid) await endGroup(g, () => signalGroup(g, 0), waits.term);
     // Only its number is known, and that may be anybody's by now.
     if (who && !x.startMark && !groups.has(who.pgid) && who.pgid === x.pid) slotOf(id).log.note(`[drift] a process of the last session may still run (pid ${x.pid}); it was not ended`);
     return sure;

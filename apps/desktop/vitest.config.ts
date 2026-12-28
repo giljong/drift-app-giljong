@@ -1,14 +1,17 @@
 import { defineConfig } from "vitest/config";
 import { createRequire } from "node:module";
+import { availableParallelism } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * Tests that start real processes (git, node, cmd). Windows creates processes one
- * at a time for the whole machine, so running these next to each other makes every
- * git call several times slower than it is in the app. They run after the rest,
- * one file at a time.
+ * Tests that start real processes (git, node, cmd). They run after the rest.
+ * Windows creates processes one at a time for the whole machine, so running these
+ * next to each other makes every git call several times slower than it is in the
+ * app: there it is one file at a time. macOS and Linux run a few files side by side;
+ * more than four only make each other slower.
  */
+const WINDOWS = process.platform === "win32";
 const PROCESS_TESTS = [
   "test/acp.test.ts",
   "test/desktop-ai.test.ts",
@@ -19,6 +22,7 @@ const PROCESS_TESTS = [
   "test/place.test.ts",
   "test/place-edges.test.ts",
   "test/place-recovery.test.ts",
+  "test/place-removal.test.ts",
   "test/task-git-tree.test.ts",
   "test/task-project-of.test.ts",
   "test/task-review-bounds.test.ts",
@@ -40,9 +44,10 @@ const server = { fs: { allow: [workspace, pptxDist] } };
 // Separate from vite.config.ts so the Electron plugins don't load for unit tests.
 export default defineConfig({
   test: {
+    ...(WINDOWS ? {} : { poolOptions: { forks: { maxForks: Math.max(1, Math.min(4, availableParallelism() - 1)), minForks: 1 } } }),
     projects: [
       { server, test: { ...shared, name: "unit", include: ["test/**/*.test.ts"], exclude: PROCESS_TESTS, sequence: { groupOrder: 0 } } },
-      { test: { ...shared, name: "process", include: PROCESS_TESTS, pool: "forks", poolOptions: { forks: { singleFork: true } }, sequence: { groupOrder: 1 } } },
+      { test: { ...shared, name: "process", include: PROCESS_TESTS, pool: "forks", poolOptions: { forks: { singleFork: WINDOWS } }, sequence: { groupOrder: 1 } } },
     ],
   },
 });

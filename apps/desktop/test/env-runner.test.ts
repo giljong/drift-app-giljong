@@ -18,18 +18,22 @@ function tempDir(): string {
   return d;
 }
 
+/** The real waits are seconds long. What they decide is the same with short ones; the signals, ports and processes stay real. */
+const WAITS = { term: 300, look: 150, otherPort: 300 };
+
 function setup(start: Record<string, TaskEnv> = {}) {
   const store = new Map(Object.entries(start));
   const history: string[] = [];
   const base = tempDir();
-  const clock = { ahead: 0 };
+  const clock = { ahead: 0, asked: 0 };
   const runner = createEnvRunner({
     shellEnv: () => ({ ...process.env, CI: "1" }),
     get: (id) => store.get(id),
     set: (id, env) => { store.set(id, env); history.push(`${id}:${env.server?.phase ?? "-"}`); },
     dataDir: (id) => path.join(base, "data", id),
     takenPorts: () => [...store.values()].map((e) => e.port),
-    now: () => Date.now() + clock.ahead,
+    now: () => { clock.asked++; return Date.now() + clock.ahead; },
+    waits: WAITS,
   });
   undo.push(() => runner.dispose());
   const cwd = path.join(base, "work");
@@ -45,6 +49,12 @@ async function until(what: () => boolean | Promise<boolean>, ms = 8000): Promise
     if (Date.now() > end) throw new Error(`never happened: ${what}`);
     await new Promise((r) => setTimeout(r, 15));
   }
+}
+
+/** The clock is asked in every round of waiting. Set ahead before the first round, it would move the limit along with it. */
+async function rounds(clock: { asked: number }): Promise<void> {
+  const { asked } = clock;
+  await until(() => clock.asked > asked + 2);
 }
 
 const isAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -251,6 +261,7 @@ describe("setup", () => {
     const done = runner.prepare("T1", { cwd, source, cfg: { setup: script("w.js", "setInterval(() => {}, 1000)") } });
     await until(() => runner.pids("T1").length === 1);
     const [pid] = runner.pids("T1");
+    await rounds(clock);
     clock.ahead = 11 * 60_000;
     expect(await done).toEqual({ error: "setup_timeout" });
     expect(store.get("T1")?.setup?.state).toBe("failed");
@@ -310,14 +321,17 @@ describe("server", () => {
   it.skipIf(!posix).each(["/", ""])("does not take another program's page for the task's own, whatever folder it works in", async (at) => {
     const { runner, store, cwd, script, clock } = setup({ T1: { port: 0 } });
     const port = await runner.ensurePort("T1");
-    // Waits for the command to be running, then opens the port from another folder.
-    const other = spawn(process.execPath, ["-e", `setTimeout(() => { ${serve(String(port))} }, 2600)`], { cwd: at || cwd, stdio: "ignore" });
+    // Started before the command, and opens the port only when the command is running.
+    const other = spawn(process.execPath, ["-e", `process.stdin.once("data", () => { ${serve(String(port))} });`], { cwd: at || cwd, stdio: ["pipe", "ignore", "ignore"] });
     undo.push(() => other.kill("SIGKILL"));
     // Start times are known to the second.
     if (!at) await new Promise((r) => setTimeout(r, 1100));
     const p = runner.startServer("T1", { cwd, cfg: { dev: script("idle.js", "setTimeout(() => {}, 60000);") } });
+    await until(() => runner.pids("T1").length > 0);
+    other.stdin!.write("open");
     await until(async () => fetchPort(port).then(() => true, () => false));
-    await new Promise((r) => setTimeout(r, 1200));
+    // One that began after the port was open has ended.
+    await rounds(clock);
     expect(store.get("T1")!.server!.phase).toBe("starting");
     clock.ahead = 120_000;
     expect(await p).toEqual({ error: "port_taken" });
@@ -340,6 +354,7 @@ describe("server", () => {
     const start = runner.startServer("T1", { cwd, cfg: { dev: script("n.js", "setInterval(() => {}, 1000)") } });
     await until(() => runner.pids("T1").length > 0);
     const [pid] = runner.pids("T1");
+    await rounds(clock);
     clock.ahead = 61_000;
     expect(await start).toEqual({ error: "port_timeout" });
     expect(store.get("T1")?.server?.phase).toBe("failed");
@@ -349,12 +364,14 @@ describe("server", () => {
   it.skipIf(!posix)("ends grandchildren too, also those that ignore SIGTERM", async () => {
     const { runner, cwd, script } = setup();
     const leaf = script("leaf.js", `process.on("SIGTERM", () => {}); require("fs").writeFileSync("leaf", String(process.pid)); ${serve("process.env.PORT")}`);
-    const mid = script("mid.js", `require("child_process").spawn(${JSON.stringify(leaf)}, { shell: true, stdio: "inherit" }); setInterval(() => {}, 1000);`);
+    // It holds no port, so nothing but the forced end of the whole group reaches it.
+    const mid = script("mid.js", `process.on("SIGTERM", () => {}); require("fs").writeFileSync("mid", String(process.pid)); require("child_process").spawn(${JSON.stringify(leaf)}, { shell: true, stdio: "inherit" }); setInterval(() => {}, 1000);`);
     ok(await runner.startServer("T1", { cwd, cfg: { dev: `${mid}; true` } }));
-    const pid = Number(readFileSync(path.join(cwd, "leaf"), "utf8"));
-    expect(isAlive(pid)).toBe(true);
+    const pids = ["leaf", "mid"].map((f) => Number(readFileSync(path.join(cwd, f), "utf8")));
+    undo.push(() => pids.filter(isAlive).forEach((p) => process.kill(p, "SIGKILL")));
+    expect(pids.map(isAlive)).toEqual([true, true]);
     await runner.stopServer("T1");
-    await until(() => !isAlive(pid));
+    await until(() => !pids.some(isAlive));
   });
 
   it.skipIf(!posix)("keeps hold of a server whose shell ended first", async () => {

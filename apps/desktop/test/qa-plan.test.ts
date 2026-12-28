@@ -62,6 +62,11 @@ describe("which reviewer", () => {
   });
   it("an unknown difference counts as behaviour", () => {
     expect(classify({ path: "src/a.ts" })).toMatchObject({ weight: "behaviour", kinds: ["func"] });
+    // How the folders around its repository are called does not make it generated, or a test.
+    for (const under of ["build/lib", "test/lib"]) {
+      expect(classify({ path: `${under}/src/a.py`, at: under }).weight).toBe("behaviour");
+      expect(classify({ path: `/x/${under}/src/a.py` }).weight).toBe("behaviour");
+    }
     expect(plan([{ path: "src/View.tsx" }]).kinds).toEqual(["func", "ui"]);
   });
   it("failing checks bring a functional reviewer whatever changed", () => {

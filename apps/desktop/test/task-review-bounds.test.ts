@@ -49,8 +49,8 @@ beforeAll(() => {
 afterAll(() => { if (fixtures) rmSync(fixtures, { recursive: true, force: true }); });
 
 /** A repository that ignores `inner`, which is one of its own. */
-async function scene(inner = "cache/a/b/lib", o: { own?: boolean; under?: string; verify?: (dir: string) => Promise<LocalVerify>; cwd?: string; prepare?: (repo: string) => void } = {}) {
-  const top = path.join(base, o.under ?? "", "main");
+async function scene(inner = "cache/a/b/lib", o: { own?: boolean; verify?: (dir: string) => Promise<LocalVerify>; cwd?: string; prepare?: (repo: string) => void } = {}) {
+  const top = path.join(base, "main");
   const repo = path.join(top, inner);
   cpSync(path.join(fixtures, "top"), top, { recursive: true });
   if (o.own) {
@@ -82,9 +82,9 @@ it("reviews a commit that was only taken over", async () => {
   expect(s.t()).toMatchObject({ status: "checking" });
   expect(s.t().qa[0]!.files.join()).toContain("src/a.py");
 });
-it("reviews a copy that kept its old time, and a folder that was deleted", async () => {
+it("reviews a copy that kept its old time", async () => {
   put(path.join(base, "old.py"), "print(3)\n");
-  await delay(1100);
+  utimesSync(path.join(base, "old.py"), new Date(2020, 0, 1), new Date(2020, 0, 1));
   const s = await scene();
   cpSync(path.join(base, "old.py"), path.join(s.repo, "src/a.py"), { preserveTimestamps: true });
   await s.report(A);
@@ -143,12 +143,6 @@ it("gives no earlier pass to a repository nobody had looked at", async () => {
 
 const waits = (r: string): void => { git(r, "switch", "-qc", "ready"); put(path.join(r, "src/a.py"), "print(2)\n"); commit(r); git(r, "switch", "-q", "main"); };
 const forward = (r: string): string => git(r, "merge", "-q", "--ff-only", "ready");
-it.each(["build", "test"])("does not judge a file by the folder its repository lies in (%s)", async (under) => {
-  const s = await scene(undefined, { prepare: waits, under });
-  forward(s.repo);
-  await s.report(A);
-  expect(s.t()).toMatchObject({ status: "checking", qa: [{ files: [A], kinds: ["func"] }] });
-});
 it("runs the checks of the repository a file was found in", async () => {
   const asked: string[] = [];
   const s = await scene(undefined, { prepare: waits, verify: async (dir) => { asked.push(dir); return { status: "failed", summary: "" }; } });
@@ -206,12 +200,6 @@ it("gives no earlier pass to what is found in a later round only", async () => {
   await s.report(A);
   expect(s.t()).toMatchObject({ status: "checking" });
   expect(s.t().qa[1]).toMatchObject({ files: [A], kinds: ["func"] });
-});
-it.each([["app", "./../cache/lib/src/a.py"], ["app", "src/../../cache/lib/src/a.py"], ["", "app/../cache/lib/src/a.py"]])("understands a path with steps back in it (%s: %s)", async (cwd, name) => {
-  const s = await scene("cache/lib", { cwd });
-  put(path.join(s.repo, "src/a.py"), "print(2)\n");
-  await s.report(name);
-  expect(s.t().qa[0]).toMatchObject({ files: ["cache/lib/src/a.py"] });
 });
 
 const T = "cache/a/b/lib/tests/test_value.py";

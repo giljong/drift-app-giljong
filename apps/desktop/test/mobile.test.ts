@@ -345,8 +345,7 @@ describe("commands", () => {
     await new Promise((r) => setTimeout(r, 300));
     expect(Object.values((JSON.parse(readFileSync(path.join(dir, "link.json"), "utf8")) as { done: Record<string, { result: unknown }> }).done)).toMatchObject([{ result: null }]);
     end({ error: "port_timeout" });
-    await new Promise((r) => setTimeout(r, 20));
-    expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "port_timeout" });
+    await vi.waitFor(async () => expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "port_timeout" }));
     expect(link.view().log.filter((l) => l.what === "server-start").map((l) => l.ok)).toEqual([false]);
   });
 
@@ -441,25 +440,13 @@ describe("new work and project notes from a phone", () => {
     expect(optionsOf(null)).toEqual({ policy: {} });
   });
 
-  it("재연결 후 명령 번호가 달라져도 재시작한 엔진은 지시를 한 번만 적용한다", async ({ onTestFinished }) => {
-    vi.useFakeTimers();
-    onTestFinished(() => { vi.useRealTimers(); });
-    const first = world();
-    const id = await first.start();
+  it("한 휴대폰의 같은 지시는 명령 번호가 달라도 같은 번호이고, 다른 기기나 잘못된 번호와 섞이지 않는다", () => {
     const key = instructionRequestId("phone", ID(1), ID(40));
     expect(key).toBeTruthy();
-    first.e.instruct(id, "원문", false, [], key);
-    await first.settle();
-    first.e.dispose();
-    const next = world({ state: first.w.saved });
-    const retry = instructionRequestId("phone", ID(2), ID(40));
-    expect(retry).toBe(key);
-    expect(next.e.instruct(id, "원문", false, [], retry)).toEqual({ ok: true });
-    expect(next.t(id).addenda).toHaveLength(1);
+    expect(instructionRequestId("phone", ID(2), ID(40))).toBe(key);
     expect(instructionRequestId("other", ID(2), ID(40))).not.toBe(key);
     expect(instructionRequestId("phone", ID(3), undefined)).toBe("phone:" + ID(3));
     expect(instructionRequestId("phone", ID(4), "x".repeat(65))).toBeUndefined();
-    next.e.dispose();
   });
 
   it("재연결 시 같은 지시 번호를 전달하고 기존 기기의 명령 번호도 지원한다", async () => {

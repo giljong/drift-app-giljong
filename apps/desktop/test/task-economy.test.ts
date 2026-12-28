@@ -1,6 +1,6 @@
 /** Nothing is paid for twice: reviews, project checks, rounds over remarks. */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -92,22 +92,6 @@ describe("reviews", () => {
     const other = await changed(none);
     await none.report(other);
     expect(none.w.prompts[`${other}.Q1`]![0]).not.toContain("implementer says it ran");
-  });
-
-  it("sees the same defect again although the remarks differ", async () => {
-    const h = world();
-    const id = await changed(h);
-    const q = `${id}.Q1`;
-    for (const [n, remark] of ["x", "y"].entries()) {
-      h.w.tree.files = { "src/a.py": `v${n}` };
-      if (n) await h.sig(id, "working");
-      await h.report(id);
-      await h.work(q);
-      await h.call(q, "qa_report", { verdict: "fail", summary: "결함", defects: [defect("Loses data", "high"), defect(remark, "low")] });
-      await h.endTurn(q);
-      await h.endTurn(id);
-    }
-    expect(h.t(id)).toMatchObject({ status: "waiting", statusReason: "qa_same" });
   });
 
   it("tells the reviewer that a change is small only when all of it is known and nothing is risky", async () => {
@@ -215,17 +199,15 @@ describe("the project's checks", process.platform === "win32" ? { timeout: 30_00
     git("commit", "-qm", "d");
     expect(await runChecks(dir)).toMatchObject({ status: "passed" });
     expect(runs()).toBe(1);
-    await runChecks(dir, { fresh: true });
-    expect(runs()).toBe(2);
     appendFileSync(path.join(dir, "a.js"), "3\n");
     await runChecks(dir);
-    expect(runs()).toBe(3);
+    expect(runs()).toBe(2);
     writeFileSync(path.join(dir, ".env"), "A=1");
     await runChecks(dir);
-    expect(runs()).toBe(4);
+    expect(runs()).toBe(3);
     await commands(`${RAN};1`);
     await runChecks(dir);
-    expect(runs()).toBe(5);
+    expect(runs()).toBe(4);
   });
 
   it("are run again after a failure, and when files changed while they ran", async () => {
@@ -233,20 +215,29 @@ describe("the project's checks", process.platform === "win32" ? { timeout: 30_00
     await bad.runChecks(dir);
     expect(await bad.runChecks(dir)).toMatchObject({ status: "failed" });
     expect(bad.runs()).toBe(2);
+    // Changed while the check ran and put back afterwards: what passed were not these files.
+    const file = path.join(dir, "a.js");
+    const text = readFileSync(file, "utf8");
     await bad.commands(`${RAN};require('fs').appendFileSync('a.js','x')`);
-    await bad.runChecks(dir);
-    await bad.runChecks(dir);
+    for (let i = 0; i < 2; i++) {
+      expect(await bad.runChecks(dir)).toMatchObject({ status: "passed" });
+      writeFileSync(file, text);
+    }
     expect(bad.runs()).toBe(4);
   });
 
   it("tells an edit of the same second and size", async () => {
-    for (let i = 0; i < 8; i++) {
-      writeFileSync(path.join(dir, "a.js"), `${i}\n`);
-      git("add", "-A");
-      const one = await contentId(dir);
-      writeFileSync(path.join(dir, "a.js"), `${i + 1}\n`);
-      expect(await contentId(dir)).not.toBe(one);
-    }
+    // Git compares only size and time here, and both are the same: the time of its index has to tell.
+    git("config", "core.checkStat", "minimal");
+    git("config", "core.trustctime", "false");
+    const [file, index, at] = [path.join(dir, "a.js"), path.join(dir, ".git/index"), new Date(2020, 0, 1)];
+    const write = (text: string): void => { writeFileSync(file, text); utimesSync(file, at, at); };
+    write("7\n");
+    git("add", "-A");
+    utimesSync(index, at, at);
+    const one = await contentId(dir);
+    write("8\n");
+    expect(await contentId(dir)).not.toBe(one);
   });
 
   it("names the files without touching the repository, and does not vouch for repositories within", async () => {

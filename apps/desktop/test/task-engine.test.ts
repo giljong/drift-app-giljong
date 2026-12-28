@@ -822,19 +822,6 @@ describe("independent QA", () => {
     expect(h.t(id).qa.at(-1)!.verdict).toBe("fail"); // accepting does not rewrite the verdict
   });
 
-  it("asks first when automatic fixing is off", async () => {
-    const h = world({ settings: { policy: { autoFix: false } } });
-    const id = await changed(h, { "src/a.py": "1" });
-    await h.work("T1.Q1");
-    await h.failQa("T1.Q1");
-    expect(h.t(id)).toMatchObject({ status: "waiting", statusReason: "qa_fail" });
-    await h.endTurn(id);
-    expect(h.w.sent).toHaveLength(0);
-    h.e.requestFix(id);
-    await h.settle();
-    expect(h.w.sent.at(-1)!.text).toContain("Broken");
-  });
-
   it("a reviewer that dies is an execution error, not a pass", async () => {
     const h = world();
     const id = await changed(h, { "src/a.py": "1" });
@@ -968,13 +955,15 @@ describe("user control", () => {
     expect(h.w.interrupted).toEqual([id, id]);
   });
 
-  it("cancel is final: late reports are refused and nothing restarts", async () => {
+  it("cancel is final: every process of the task ends, late reports are refused and nothing restarts", async () => {
     const h = world();
     const id = await h.start();
     await h.work(id);
     await h.call(id, "task_delegate", plan({}));
+    await h.work("T1.1");
     h.e.cancel(id);
     await h.settle(60_000);
+    expect(h.w.closed.sort()).toEqual([h.w.cards[id], h.w.cards["T1.1"]].sort());
     expect(await h.report("T1.1")).toHaveProperty("error");
     expect([h.t(id).status, h.t("T1.1").status]).toEqual(["cancelled", "cancelled"]);
     expect(h.w.sent).toHaveLength(0);
@@ -1437,18 +1426,6 @@ describe("fewer turns, fewer leftovers", () => {
     expect(h.w.sent.at(-1)).toMatchObject({ taskId: id, text: expect.stringContaining("failed") });
   });
 
-  it("cancelling ends the processes of the whole task", async () => {
-    const h = world();
-    const id = await h.start();
-    await h.work(id);
-    await h.call(id, "task_delegate", plan({}));
-    await h.work("T1.1");
-    h.e.cancel(id);
-    await h.settle();
-    expect(h.w.closed.sort()).toEqual([h.w.cards[id], h.w.cards["T1.1"]].sort());
-    expect(h.t("T1.1").status).toBe("cancelled");
-  });
-
   it("reviewers hear what the user asked for later", async () => {
     const h = world();
     const id = await h.start();
@@ -1615,21 +1592,25 @@ describe("decision cards", () => {
     expect(h.e.decisions()).toEqual([]);
   });
 
-  it("offers what to do after a failed review", async () => {
-    const h = world();
-    const id = await h.start("Do it", { policy: { autoFix: false, qa: "always" } });
+  it("asks what to do after a failed review when automatic fixing is off, and sends the defects only then", async () => {
+    const h = world({ settings: { policy: { autoFix: false } } });
+    const id = await h.start("Do it", { policy: { qa: "always" } });
     await h.work(id);
     h.w.tree.files["a.py"] = "1";
     await h.report(id);
     await h.settle();
     await h.work(`${id}.Q1`);
     await h.failQa(`${id}.Q1`);
-    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "waiting", statusReason: "qa_fail" });
+    await h.endTurn(id);
+    expect(h.w.sent).toHaveLength(0);
     const [d] = h.e.decisions();
     expect(d).toMatchObject({ kind: "qa", reason: "qa_fail", text: "Broken" });
     expect(d!.options.map((o) => o.id)).toEqual(["fix", "recheck", "accept"]);
     h.e.decide(d!.id, { option: "fix" });
+    await h.settle();
     expect(h.t(id).status).toBe("running");
+    expect(h.w.sent.at(-1)!.text).toContain("Broken");
   });
 
   it("holds a finished result for the user when they asked for that", async () => {

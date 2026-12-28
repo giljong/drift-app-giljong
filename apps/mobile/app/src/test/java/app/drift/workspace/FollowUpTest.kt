@@ -58,11 +58,10 @@ class FollowUpTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun 모의첨부와응답유실후재접속구간을측정한다() = runTest {
+    @Test fun 응답을잃으면같은내용을간격을늘려다시보내고세번째에성공한다() = runTest {
         val times = mutableListOf<Long>()
         val bodies = mutableSetOf<String>()
         var reconnects = 0
-        delay(120)
         val args = mapOf("requestId" to JsonPrimitive("r"), "options" to Instruction("after").options(),
             "files" to JsonArray(listOf(JsonPrimitive("업로드번호"))))
         deliverCommand("instruct", args, { reconnects++ }) { body ->
@@ -72,8 +71,8 @@ class FollowUpTest {
             if (times.size < 3) throw IOException()
             JsonObject(mapOf("ok" to JsonPrimitive(true)))
         }
-        assertEquals(listOf(120L, 1700L, 5780L), times)
-        assertEquals(5860L, testScheduler.currentTime)
+        assertEquals(listOf(0L, 1580L, 5660L), times)
+        assertEquals(5740L, testScheduler.currentTime)
         assertEquals(2, reconnects)
         assertEquals(JsonObject(args), json.parseToJsonElement(bodies.single()).jsonObject["args"])
     }

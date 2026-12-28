@@ -43,6 +43,11 @@ describe("whose changes these are", () => {
     // A task in the folder above does not take this one's files away.
     expect(scopeOf(["x.ts"], scope({ top: "/dev/a", dir: "/dev/a", others: ["/dev"], now: snap([], true) })).files).toEqual(["x.ts"]);
   });
+  it("understands a name with steps back in it", () => {
+    const inner = { ...snap([], true), repos: { "cache/lib": { ...snap(["x"]).repos!.x!, kind: "ignored" as const } } };
+    for (const [dir, name] of [["/dev/a/app", "./../cache/lib/src/a.py"], ["/dev/a/app", "src/../../cache/lib/src/a.py"], ["/dev/a", "app/../cache/lib/src/a.py"]] as const)
+      expect(scopeOf(["cache/lib/src/a.py"], scope({ top: "/dev/a", dir, before: inner, now: inner, named: [name] })).files, name).toEqual(["cache/lib/src/a.py"]);
+  });
   it("counts another worktree when it is new or named, and speaks of it only when nothing else changed", () => {
     const was = snap(["../old"], true);
     const s = scope({ top: "/dev/a", dir: "/dev/a", before: was, now: snap(["../old", "../new"], true) });

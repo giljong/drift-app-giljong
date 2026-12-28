@@ -137,7 +137,8 @@ describe("words and places every screen shares", () => {
   it("says lengths and times in the language of the window", () => {
     expect([elapsed(9_000), elapsed(240_000), elapsed(252_000), elapsed(3_900_000), elapsed(7_200_000)]).toEqual(["9초", "4분", "4분 12초", "1시간 5분", "2시간"]);
     const now = new Date(2026, 11, 26, 22, 0).getTime();
-    expect(dayTime(now - 3_600_000, now)).toBe("오후 9:00");
+    // The words for the half of the day come from the runtime: Electron says 오후 where Node with newer language data says PM.
+    expect(dayTime(now - 3_600_000, now)).toBe(new Date(now - 3_600_000).toLocaleTimeString("ko-KR", { hour: "numeric", minute: "2-digit" }));
     expect(dayTime(now - 86_400_000, now)).toContain("25");
   });
   it("tells folders with the same name apart by the nearest folder that differs", () => {

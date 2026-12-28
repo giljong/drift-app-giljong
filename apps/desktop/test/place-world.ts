@@ -1,9 +1,9 @@
 /** Two computers for the tests of files between them: the other one is another home folder, and `ssh` runs its last word there. */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
 import type { SavedSession } from "@drift/core";
 import { createSshPlace, remoteDir, type KnownCopy } from "../electron/tasks/place";
 
@@ -43,20 +43,26 @@ export const asOld = (note: string): void => {
 };
 
 export function twoComputers(): void {
-  beforeEach(() => {
-    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-place-test-")));
-    local = path.join(dir, "local");
-    far = path.join(dir, "far");
-    mkdirSync(local);
-    mkdirSync(far);
-    ssh = path.join(dir, "ssh");
-    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && HOME='${far}' exec sh -c "$last"\n`);
-    chmodSync(ssh, 0o755);
+  // One repository is made for the file; every case gets its own copy of it.
+  let first = "";
+  beforeAll(() => {
+    first = local = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-place-first-")));
     execFileSync("git", ["init", "-q", local]);
     put(local, "a.txt", "one\ntwo\nthree\nfour\nfive\n");
     put(local, ".gitignore", "secret\n");
     git("add", "-A");
     git("commit", "-qm", "first");
+  });
+  afterAll(() => rmSync(first, { recursive: true, force: true }));
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-place-test-")));
+    local = path.join(dir, "local");
+    far = path.join(dir, "far");
+    cpSync(first, local, { recursive: true, preserveTimestamps: true });
+    mkdirSync(far);
+    ssh = path.join(dir, "ssh");
+    writeFileSync(ssh, `#!/bin/sh\nfor last; do :; done\ncd '${far}' && HOME='${far}' exec sh -c "$last"\n`);
+    chmodSync(ssh, 0o755);
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 }
