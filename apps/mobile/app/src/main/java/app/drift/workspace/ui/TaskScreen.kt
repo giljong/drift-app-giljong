@@ -177,7 +177,43 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     }
     fun act(a: ActionView) = if (a.id == "pause") run("pause") else run("act", "action" to JsonPrimitive(a.id))
 
-    val team = d.sections.filter { it.id in TEAM }
+    val team = d.sections.filter { it.inTeam() }.sortedBy { if (it.id in TEAM) 1 else 0 }
+    val ko = c.resources.configuration.locales[0].language == "ko"
+    var change by remember(place) { mutableStateOf<Instruction?>(null) }
+    val canSend = full && !sending.busy && !busy && failed == null && d.instructionModes.isNotEmpty()
+    fun sendAction(action: Instruction, words: String = "") {
+        if (!canSend) return
+        val request = sending.begin(words, emptyList(), action) ?: return
+        var sent = false
+        scope.attempt(c, { sending.finish(sent); tries++ }) {
+            try {
+                p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(words),
+                    "requestId" to JsonPrimitive(request), "options" to action.options()))
+            } catch (error: app.drift.workspace.link.LinkError) {
+                if (action.target == null || error.code != "not_ready") throw error
+                change = null
+                say(if (ko) "대기열이 변경되었습니다. 현재 항목을 다시 확인하세요." else "Queue changed. Check the latest entry.")
+                return@attempt
+            }
+            sent = true
+            change = null
+            if (action.mode == "status") say(if (ko) "진행 조회 완료" else "Status requested")
+        }
+    }
+    change?.let { action ->
+        val target = requireNotNull(action.target)
+        val editing = action.mode == "edit"
+        var text by remember(action) { mutableStateOf(target.text) }
+        val label = if (editing) (if (ko) "대기 지시 수정" else "Edit queued instruction")
+                    else (if (ko) "대기 지시 취소" else "Cancel queued instruction")
+        AlertDialog({ if (!sending.busy) change = null }, title = { Text(label) }, text = {
+            if (editing) OutlinedTextField(text, { text = it }, readOnly = sending.busy, maxLines = 6)
+            else Text(target.text)
+        }, confirmButton = {
+            TextButton({ sendAction(action, if (editing) text.trim() else "") },
+                enabled = canSend && (!editing || text.isNotBlank())) { Text(label) }
+        }, dismissButton = { TextButton({ change = null }, enabled = !sending.busy) { Text(stringResource(R.string.cancel)) } })
+    }
     val tabs = listOfNotNull("chat", if (team.isNotEmpty()) "team" else null, "info")
     var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
     val tab = chosen.takeIf { it in tabs } ?: "chat"
@@ -186,8 +222,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     var peek by rememberSaveable(p.pc.id, id) { mutableStateOf("") }
     val look: (String) -> Unit = { if (it == id) peek = "" else peek = it }
     // Read again with everything an AI of it does: the row's `pulse` moves then. Nothing is asked for in between.
-    var flow by remember(p.pc.id, id) { mutableStateOf(seenFlow[place].takeIf { p.state.conn != Conn.Removed }) }
-    LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries) {
+    var flow by remember(place, d.reviewStart) { mutableStateOf(seenFlow[place].takeIf { d.reviewStart == 0L }) }
+    LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries, d.reviewStart) {
         if (tab != "chat" || p.state.conn != Conn.Online) return@LaunchedEffect
         if (flow != null) delay(600)
         try { flow = p.link.log(id).also { seenFlow[place] = it } } catch (_: java.io.IOException) { }
@@ -195,6 +231,29 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val again = d.actions.find { it.id == "recheck" }.takeIf { d.review != null }
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (d.instructionState.isNotEmpty()) Hint(d.instructionState)
+            if (d.instructionModes.isNotEmpty() && p.pc.level == "full")
+                TextButton({ sendAction(Instruction("status")) }, enabled = canSend) {
+                    Text(if (ko) "진행 조회" else "Check progress")
+                }
+            d.activeFollowUp?.let { active ->
+                Panel { Hint(if (ko) "실행 중 · 첨부 ${active.attachments}" else "Active · Files ${active.attachments}"); Text(active.text) }
+            }
+            if (d.followUps.isNotEmpty()) Panel {
+                Fold((if (ko) "대기 지시" else "Queued instructions") + " · " + d.followUps.size, true, place) {
+                    for ((index, item) in d.followUps.withIndex()) {
+                        Text("${index + 1}. ${item.text}")
+                        if (item.attachments > 0) Hint(if (ko) "첨부 ${item.attachments}개 유지" else "${item.attachments} files retained")
+                        if (p.pc.level == "full" && d.instructionModes.isNotEmpty()) {
+                            if (!item.editable) Hint(if (ko) "가려진 내용은 PC에서 수정하세요." else "Edit hidden details on the PC.")
+                            Row {
+                                if (item.editable) TextButton({ change = Instruction("edit", item) }, enabled = canSend) { Text(if (ko) "수정" else "Edit") }
+                                TextButton({ change = Instruction("cancel", item) }, enabled = canSend) { Text(if (ko) "지시 취소" else "Cancel instruction") }
+                            }
+                        }
+                    }
+                }
+            }
             val receipt = displayedReceipt
             if (root == id && receipt.isNotEmpty() && p.pc.level != "view") {
                 TextButton({ run("seen", "receipt" to JsonPrimitive(receipt)) }, enabled = online && !busy && failed == null) {
@@ -266,7 +325,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     }
     val sections: @Composable (Section) -> Unit = { s ->
         Panel {
-            Fold(s.title, s.open, "$id-${s.id}") {
+            Fold(s.title, s.open, "$place-${s.id}") {
                 Blocks(s.blocks, p.link, scope, { if (s.id in TEAM) look(it) else open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view") { open("report/${p.pc.id}/$it") }
                 if (s.id == "checks" && d.review != null && again != null) FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
             }
@@ -314,16 +373,22 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     }
                 }
                 // States and messages stand in the conversation; the report does, too.
-                items(if (tab == "team") team else d.sections.filter { it.id !in TEAM && it.id != "activity" }, { "s-${it.id}" }) { sections(it) }
+                items(if (tab == "team") team else d.sections.filter { !it.inTeam() && it.id != "activity" }, { "s-${it.id}" }) { sections(it) }
             }
         }
-        val mode: (@Composable () -> Unit)? = if (d.modes.isEmpty() || !full) null else ({
-            Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy) { run("edit", "mode" to JsonPrimitive(it)) }
+        val selection = d.instructionModes.find { it.id == sending.mode } ?: d.instructionModes.firstOrNull()
+        val action = Instruction(selection?.id ?: "auto")
+        val mode: (@Composable () -> Unit)? = if (!full) null else ({
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (selection != null) Picker(selection.label, d.instructionModes.map { it.id to it.label }, enabled = canSend) { sending.mode = it }
+                if (d.modes.isNotEmpty()) Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy && !sending.busy) { run("edit", "mode" to JsonPrimitive(it)) }
+            }
         })
         if (d.say.isNotEmpty() && p.pc.level == "full") {
-            SayBar("say/${p.pc.id}/$id", d.say, online, above = mode, gate = sending) { text, files, request ->
+            SayBar("say/${p.pc.id}/$id", d.say, online, above = mode, gate = sending, action = action) { text, files, request ->
                 p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text),
-                    "files" to p.link.uploadAll(files), "requestId" to JsonPrimitive(request)))
+                    "files" to p.link.uploadAll(files), "requestId" to JsonPrimitive(request), "options" to action.options()))
+                if (selection != null) say(if (ko) "PC 접수 완료" else "Accepted by PC")
                 tries++
             }
         }
@@ -361,7 +426,7 @@ private fun PeekSheet(p: PcView, id: String, mark: Long, close: () -> Unit, look
                     OutlinedButton(whole) { Text(stringResource(R.string.open_whole)) }
                 }
             }
-            items(d.sections.filter { it.id in PEEK }, { "k-$id-${it.id}" }) { s -> Panel { Fold(s.title, s.open, "peek-$id-${s.id}") { Blocks(s.blocks, p.link, scope, look) } } }
+            items(d.sections.filter { it.id in PEEK || it.id.startsWith("qa-") }, { "k-$id-${it.id}" }) { s -> Panel { Fold(s.title, s.open, "peek-$id-${s.id}") { Blocks(s.blocks, p.link, scope, look) } } }
         }
     }
 }
@@ -369,6 +434,7 @@ private val PEEK = setOf("stand", "result", "qa", "goal", "moves", "questions")
 
 /** What belongs to working together: who does what, what went between them, and the reviews. */
 private val TEAM = setOf("team", "collab", "qa")
+private fun Section.inTeam() = id in TEAM || id.startsWith("qa-") || id == "automatic" || id == "recheck-pending"
 
 /** One piece of the conversation. Text is selected with a long press; the button takes all of it. */
 @Composable
@@ -423,7 +489,7 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
 
 /** The text stays until it has arrived. */
 @Composable
-fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, gate: InstructionSend? = null, send: suspend (String, List<File>, String) -> Unit) {
+fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, gate: InstructionSend? = null, action: Instruction = Instruction(), send: suspend (String, List<File>, String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(key) { mutableStateOf(unsent[key]?.first.orEmpty()) }
@@ -445,7 +511,7 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
         if (!online) return
         val words = text.trim()
         val extra = files
-        val request = sending.begin(words, extra) ?: return
+        val request = sending.begin(words, extra, action) ?: return
         var sent = false
         scope.attempt(c, {
             sending.finish(sent, clearComposer = true)

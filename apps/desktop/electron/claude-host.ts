@@ -25,6 +25,8 @@ import {
   type AgentKind,
 } from "./agent-cli";
 import { ownCliPath } from "./cli-paths";
+import { CURSOR_POLICY_RELAY, cursorFlags, cursorStatus } from "./cursor-cli";
+import { answerOf } from "./support/health";
 import { mayAskDrift } from "./codex-hooks";
 import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
 import { isGeminiModel } from "../src/shared/gemini-models";
@@ -949,8 +951,15 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         } });
       }
       const agent = agentByCard.get(cardId);
-      const status = agent ? mapAgentHookToStatus(event) : mapHookToStatus(event);
       const prev = lastStatus.get(cardId);
+      const checking = agent === "cursor" && event === "preToolUse";
+      if (checking && (!deps.beforeGitTool || deps.beforeGitTool(cardId, raw))) {
+        return sendJson(res, 200, { cursorChecked: false });
+      }
+      const status = agent === "cursor" ? cursorStatus(event, raw, prev) : agent ? mapAgentHookToStatus(event) : mapHookToStatus(event);
+      if (agent === "cursor" && event === "sessionEnd" && (prev === "error" || prev === "done")) {
+        return sendJson(res, 200, { ok: true });
+      }
       if (isStrayHookAfterStop(prev, status, event)) {
         try {
           appendFileSync(
@@ -978,7 +987,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         if (!res.destroyed) sendJson(res, 200, reply ?? {});
         return;
       }
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, checking ? { cursorChecked: true } : { ok: true });
     } catch (err) {
       sendJson(res, 500, {
         error: err instanceof Error ? err.message : String(err),
@@ -1333,8 +1342,18 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     const board = task ? undefined : deps.boardGit?.(input.cardId, cwd);
     if (board === null) return { ok: false, error: "Git 정책으로 AI 실행이 차단되었습니다. / AI execution blocked by Git policy." };
     if (input.agent === "cursor") {
-      const dir = path.join(deps.hooksDir(), "cursor", input.cardId.replace(/[^\w-]/g, "_"));
-      for (const [name, text] of Object.entries(cursorPluginFiles(hookCommand, task ? { name: TASK_MCP, url: task.mcpUrl } : undefined))) {
+      if (task?.model && /^\s*-/.test(task.model)) return { ok: false, error: "Cursor 모델 이름을 확인하세요." };
+      const help = await answerOf(cli.path, ["--help"], localShellEnv());
+      if (help.code !== 0 && /application control policy has blocked/i.test(help.text))
+        return { ok: false, error: "Windows 애플리케이션 제어가 Cursor CLI 모듈을 차단했습니다. / Windows Application Control blocked a Cursor CLI module." };
+      if (help.code !== 0) return { ok: false, error: "Cursor CLI 도움말을 실행할 수 없습니다. 설치와 실행 권한을 확인하세요." };
+      const required = ["--plugin-dir", ...(task?.args ?? []), ...(isAgentSessionId(input.sessionId) ? ["--resume"] : []),
+        ...(input.addDirs?.some(d => d && existsSync(d)) ? ["--add-dir"] : [])];
+      const missing = cursorFlags(help.text, required);
+      if (missing.length) return { ok: false, error: "Cursor CLI 도움말에서 지원을 확인할 수 없습니다. " + missing.join(", ") };
+      const dir = path.join(deps.hooksDir(), "cursor", input.cardId.replace(/[^\w-]/g, "_"), task ? "task" : "board");
+      const policy = agentHookCommand(process.execPath, relayFile("drift-cursor-policy.cjs", CURSOR_POLICY_RELAY));
+      for (const [name, text] of Object.entries(cursorPluginFiles(hookCommand, task ? { name: TASK_MCP, url: task.mcpUrl } : undefined, policy))) {
         mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
         writeFileSync(path.join(dir, name), text, "utf8");
       }

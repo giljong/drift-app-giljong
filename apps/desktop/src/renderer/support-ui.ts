@@ -83,10 +83,14 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
 
   const toolRow = (x: AiTool): string => {
     const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";
+    const successor = x.successor ? (getLocale() === "ko"
+      ? "Grok CLI 감지 · 별도 ACP 설정이 필요합니다. Cursor 계정과 세션은 이전되지 않습니다."
+      : "Grok CLI found. Configure ACP separately. Cursor accounts and sessions are not transferred.") : "";
     const at = x.path && (x.own || state === "blocked") ? shortPath(x.path, 2) : "";
     return `<li class="sp-row">
       <b>${esc(agentName(x.agent))}</b><small title="${esc(x.path ?? "")}">${esc([x.version, at].filter(Boolean).join(" · "))}</small>
       ${pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
+      ${successor ? `<small>${esc(successor)} ${esc(x.successor?.version ?? "")}</small>` : ""}
       ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" ${x.agent === "claude" && x.login === "unknown" ? "data-tool-refresh" : `data-login="${x.agent}"`}>${esc(t(x.agent === "claude" && x.login === "unknown" ? "task.account.refresh" : "ai.login"))}</button>`}
       ${x.own ? `<button type="button" class="ghost tk-btn" data-tool-auto="${x.agent}" title="${esc(t("ai.path.auto.hint"))}">${esc(t("ai.path.auto"))}</button>` : ""}
     </li>`;

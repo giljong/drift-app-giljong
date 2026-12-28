@@ -4,7 +4,9 @@
  * process (electron/tasks); this file only draws it and passes on user actions.
  */
 import { localServer } from "../shared/preview.js";
-import { bindSend, SendRequests } from "./send-request.js";
+import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
+import { reviewPending } from "./tasks-format.js";
+import { bindSend, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
@@ -21,6 +23,7 @@ import { AUTO_PROFILE,
   qaRole,
   progressOf,
   type AgentProfile,
+  type InstructionOptions,
   type QaKind,
   type QaRound,
   type Task,
@@ -254,7 +257,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const st = x.id === x.rootId && ["running", "delegated", "checking"].includes(x.status) ? standOf(x) : null;
     return st ? { ...s, note: st.line } : s;
   };
-  const liveOf = (x: TaskView): string => liveLine(x as Task, live.get(x.id));
+  const freshLive = (id: string): Live | undefined => {
+    const x = tasks.get(id);
+    return x && currentLive(x as Task, tasks.get(x.rootId) as Task | undefined, live.get(id));
+  };
+  const liveOf = (x: TaskView): string => liveLine(x as Task, freshLive(x.id));
 
   /** What is known about a profile's plan, in a few words. Nothing when nothing is known. */
   function useText(p: { agent: Task["agent"]; configDir?: string }): string {
@@ -304,7 +311,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
         <button type="button" class="tk-chip" data-folder></button>
         <label class="tk-chip tk-chip-select">${icons.bot(12)}<select data-lead></select></label>
-        <button type="submit" class="primary tk-start" data-start></button>
+        <button type="submit" class="primary tk-start" data-start aria-live="polite"></button>
       </div>
     </form>
     <div class="nw-modes" role="radiogroup" data-modes></div>
@@ -363,8 +370,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     l("[data-project-add]").innerHTML = `${icons.folderPlus(13)}<span>${esc(t("project.add"))}</span>`;
     l<HTMLInputElement>("[data-find]").placeholder = t("task.chat.find");
     l<HTMLInputElement>("[data-find]").setAttribute("aria-label", t("task.chat.find"));
-    startEl.textContent = t("task.new.start");
-    startEl.disabled = !goalEl.value.trim();
+    startEl.textContent = t(starting ? "task.input.sending" : "task.new.start");
+    startEl.disabled = starting || !goalEl.value.trim();
     leadEl.title = t("task.new.lead");
     leadEl.setAttribute("aria-label", t("task.new.lead"));
     const o = q("[data-origin]");
@@ -425,12 +432,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   };
   goalEl.addEventListener("input", () => {
     growGoal();
-    startEl.disabled = !goalEl.value.trim();
+    startEl.disabled = starting || !goalEl.value.trim();
   });
   goalEl.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      void start();
+      if (!e.repeat) void start(false, e.timeStamp);
     }
   });
   composerEl.addEventListener("change", (e) => {
@@ -445,9 +452,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else return;
     if (name) renderComposer();
   });
-  q<HTMLFormElement>("[data-new]").addEventListener("submit", (e) => {
+  const newForm = q<HTMLFormElement>("[data-new]");
+  const newStart = submitStart(newForm);
+  newForm.addEventListener("submit", (e) => {
     e.preventDefault();
-    void start();
+    void start(false, newStart(e));
   });
 
   /** "-" = the user wants no folder: Drift makes one for the task. */
@@ -552,7 +561,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let starting = false;
   /** The project a draft went along to while its task was being made. */
   let along: string | null = null;
-  async function start(takeOver = false): Promise<void> {
+  async function start(takeOver = false, started = performance.now()): Promise<void> {
     const goal = goalEl.value.trim();
     const criteria = criteriaEl.value;
     const doneCriteria = criteria.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
@@ -569,10 +578,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     starting = true;
     along = null;
     startEl.disabled = true;
-    const r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
-    starting = false;
+    startEl.textContent = t("task.input.sending");
+    const mark = sendTiming("create", started);
+    mark("ipc");
+    let r: Awaited<ReturnType<typeof api.create>>;
+    try {
+      r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
+    } catch {
+      showToast(t("task.new.failed"), "error");
+      return;
+    } finally {
+      mark("reply");
+      starting = false;
+      startEl.textContent = t("task.new.start");
+      startEl.disabled = !goalEl.value.trim();
+    }
     if ("error" in r) {
-      startEl.disabled = false;
       if (r.error === "busy") {
         if (await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") })) await start(true);
         return;
@@ -614,6 +635,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     worktree = null;
     mode = null;
     renderComposer();
+    receipts.set(r.id, { requestId: "" });
     open(r.id, wide);
   }
 
@@ -930,13 +952,19 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-split"><div class="tk-main">
       <div class="tk-body" data-body tabindex="-1"></div>
       <form class="tk-say hidden" data-say>
+        <div class="tk-follow" data-queue></div>
+        <div class="tk-say-row" data-instructions>
+          <select class="tk-btn" data-intent></select>
+          <button type="button" class="ghost tk-btn" data-progress></button>
+          <span class="tk-hint" role="status" data-receipt></span>
+        </div>
         <textarea rows="1" data-say-text spellcheck="false"></textarea>
         <div class="tk-say-row">
           <button type="button" class="icon ghost" data-say-attach>${icons.attach(15)}</button>
           <span data-say-how></span>
           <span class="tk-hint" data-say-note></span>
           <button type="button" class="ghost" data-act="pause" data-say-stop></button>
-          <button type="submit" class="primary" data-say-send></button>
+          <button type="submit" class="primary" data-say-send aria-live="polite"></button>
         </div>
       </form>
       </div><aside class="tk-peek hidden" data-peek-pane tabindex="-1"></aside></div>
@@ -956,7 +984,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     family,
     nameOf: (x) => `${taskName(x)} · ${profileLabel(x as TaskView)}`,
     projectName,
-    live: (id) => live.get(id),
+    live: freshLive,
     redraw: () => { if (view === "task" && drawerOpen && !held()) renderDrawer(); },
     openFile: (f) => {
       const x = sel ? tasks.get(sel) : undefined;
@@ -987,7 +1015,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const beside = isFinished(x.status) ? undefined : roots().find((r) => r.id !== x.rootId && !isFinished(r.status) && family(r.id).some((k) => k.session === "working" && k.cwd === x.cwd));
     const now = x.status === "queued" || isFinished(x.status) ? "" : `${decisionsFor(x.id).length ? "" : standHtml(x)}${progress.nowHtml(x)}`;
     const other = beside && x.session === "working" ? `<p class="tk-hint tk-warn">${esc(t("task.chat.sameFolder", { name: beside.title }))}</p>` : "";
-    return `${now}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-peek="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
+    const review = isRoot && (x.status === "checking" || x.statusReason === "fixing") ? reviewHtml(x, true) : "";
+    return `${now}${review}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-peek="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
   }
 
   /** The board, a file or a page is to be seen: the chat steps beside it. */
@@ -1191,6 +1220,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   function roundHtml(root: TaskView, r: QaRound, latest: boolean): string {
+    latest = latest && r.n === root.qa.at(-1)?.n && !reviewPending(root);
+    const key = `round:${root.id}:${r.n}`;
     const verdict = verdictOf(asTask(root), r);
     const kind = (k: QaKind): string => {
       const res = r.results[k];
@@ -1221,14 +1252,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const next = root.qa.find((k) => k.n === r.n + 1);
     const lines = versionLines(r);
     return `
-      <div class="tk-round is-${state}">
+      <details class="tk-round is-${state}" data-key="${esc(key)}" data-default="${latest}"${(toggled.get(key) ?? latest) ? " open" : ""}>
+        <summary>${latest ? "" : esc(t("task.follow.previous")) + " · "}${esc(t("task.qa.round", { n: String(r.n) }))}</summary>
         <div class="tk-round-head">${esc(t("task.qa.round", { n: String(r.n) }))} ${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</div>
         ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
         ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
-        ${next && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
-        ${r.verify && r.verify.status !== "skipped" ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(t(r.verify.status === "passed" ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), r.verify.status === "passed" ? "ok" : "bad")}</div><p>${esc(r.verify.summary)}</p>${r.verify.detail && r.verify.status !== "passed" ? `<pre>${esc(r.verify.detail)}</pre>` : ""}</div>` : ""}
+        ${next?.verdict && !next.stopped && next.verdict !== "skipped" && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
+        ${r.verify ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(t("task.step." + r.verify.status), r.verify.status === "passed" ? "ok" : r.verify.status === "skipped" ? "rest" : "bad")}</div>
+          <p>${esc(r.verify.summary)}</p>${stepsHtml(r.verify.steps)}
+          ${r.verify.detail && r.verify.status !== "passed" ? `<pre>${esc(r.verify.detail)}</pre>` : ""}
+          ${!r.verify.steps?.length && r.verify.status !== "passed" ? `<p>${esc(t(r.verify.status === "skipped" ? "task.step.skip" : r.verify.cause === "timeout" ? "task.step.late" : "task.step.retry"))}</p>` : ""}</div>` : ""}
         ${kinds.map(kind).join("")}
-      </div>`;
+      </details>`;
   }
 
   /** Who has checked what, what it means now, and the one thing to do about it. */
@@ -1245,23 +1280,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${r.next ? `<p>${esc(r.next)}</p>` : ""}
       ${r.open.length ? `<p class="tk-hint">${esc(t("task.review.open", { list: r.open.slice(0, 3).map((k) => plain(k).slice(0, 120)).join(" / ") }))}${r.open.length > 3 ? ` ${esc(t("task.stand.more", { n: String(r.open.length - 3) }))}` : ""}</p>` : ""}
       ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: files.slice(0, 3).join(", ") }))}${files.length > 3 ? ` ${esc(t("task.stand.more", { n: String(files.length - 3) }))}` : ""}</p>` : ""}
-      ${conditionHtml(asTask(x), kind => children(x.id).find(c => c.role === `qa-${kind}`)?.id ?? x.id)}
+      ${currentSteps(asTask(x))}
+      ${reviewPending(x) ? "" : conditionHtml(asTask(x), kind => children(x.id).find(c => c.role === `qa-${kind}`)?.id ?? x.id)}
       ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>`;
   }
 
   function qaHtml(root: TaskView): string {
     if (!root.qa.length) return root.status === "checking" ? reviewHtml(root) : root.report || isSettled(root.status) ? "" : `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`;
-    const [last, ...older] = [...root.qa].reverse();
-    // Several rounds in which nobody looked say one thing.
-    const idle = (r: QaRound): boolean => r.verdict === "skipped";
-    const past = older.filter((r) => !idle(r));
-    const skipped = older.length - past.length;
-    return `
-      ${reviewHtml(root)}
+    return `${reviewHtml(root)}
       <h3 class="tk-h">${esc(t("task.review.history"))}</h3>
-      ${roundHtml(root, last!, true)}
-      ${past.length ? `<details class="tk-more" data-key="rounds:${esc(root.id)}"${toggled.get(`rounds:${root.id}`) ? " open" : ""}><summary>${past.slice(0, 8).map((r) => esc(`${t("task.qa.round", { n: String(r.n) })} ${t(`task.verdict.${verdictOf(asTask(root), r)}`)}`)).join(" · ")}${past.length > 8 ? ` ${esc(t("task.stand.more", { n: String(past.length - 8) }))}` : ""}</summary>${past.map((r) => roundHtml(root, r, false)).join("")}</details>` : ""}
-      ${skipped ? `<p class="tk-hint">${esc(t("task.review.skipped", { n: String(skipped) }))}</p>` : ""}`;
+      ${[...root.qa].reverse().map((round, index) => roundHtml(root, round, index === 0)).join("")}`;
   }
 
   function resultHtml(x: TaskView, r = x.report): string {
@@ -1330,7 +1358,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       case "changes": return progress.changesHtml(x);
       case "qa": return x.id === x.rootId
         ? qaHtml(x) || `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`
-        : root.qa.length ? roundHtml(root, { ...root.qa.at(-1)!, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, true) : "";
+        : root.qa.filter(round => round.kinds.includes(qaKindOf(x.role))).reverse()
+          .map(round => roundHtml(root, { ...round, kinds: [qaKindOf(x.role)], carried: [], verify: undefined }, true)).join("")
+          || `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`;
       default: return detailHtml(x);
     }
   }
@@ -1396,6 +1426,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   // Only while the details of a task are open in front of somebody.
   window.setInterval(() => {
     const x = active && drawerOpen && view === "task" && sel ? tasks.get(sel) : undefined;
+    if (x && preparing(x)) for (const el of bodyEl.querySelectorAll<HTMLElement>("[data-step-time]")) {
+      const step = x.checkSteps?.[Number(el.dataset.stepTime)];
+      if (step) el.textContent = stepTimes(step, Date.now());
+    }
     if (!x || tabOf(x) !== "info") return;
     void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
   }, 5000);
@@ -1555,9 +1589,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const answering = x.waitingFor === "question";
     sayEl.placeholder = t(answering ? "task.input.answer" : "task.input.instruct");
     sayEl.setAttribute("aria-label", sayEl.placeholder);
+    renderInstructions(x);
     showSending(x.id);
     const stop = d("[data-say-stop]");
-    stop.textContent = t("task.act.pause");
+    stop.textContent = t(x.status === "checking" ? "task.follow.pause" : "task.act.pause");
     stop.classList.toggle("hidden", isSettled(x.status) || x.status === "paused");
     const how = d("[data-say-how]");
     const choice = x.id === x.rootId && !x.archived ? `<select class="tk-btn" data-say-mode aria-label="${esc(t("task.mode"))}" title="${esc(t(x.mode ? `task.mode.${x.mode}.hint` : "task.mode"))}">${x.mode ? "" : `<option value="">${esc(t("task.mode.project"))}</option>`}${TASK_MODES.map((m) => `<option value="${m}"${m === x.mode ? " selected" : ""}>${esc(t(`task.mode.${m}`))}</option>`).join("")}</select>` : "";
@@ -1578,14 +1613,116 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** Files to go with the next message, per task. */
   const sayFiles = new Map<string, string[]>();
   const sends = new SendRequests();
+  const controls = new SendRequests();
+  type Intent = "auto" | "now" | "after";
+  const intents = new Map<string, Intent>();
+  const intent = d<HTMLSelectElement>("[data-intent]");
+  const queue = d("[data-queue]");
+  const progressButton = d<HTMLButtonElement>("[data-progress]");
+  const receipts = new Map<string, Receipt>();
+  let drawnQueue = "";
+
+  function renderInstructions(x: TaskView): void {
+    const lead = x.role === "lead";
+    const canQueue = lead && !isFinished(x.status);
+    intent.classList.toggle("hidden", !canQueue);
+    intent.setAttribute("aria-label", t("task.follow.mode"));
+    const choices = (["auto", "after", "now"] as const).map(mode =>
+      `<option value="${mode}">${esc(t("task.follow." + (mode === "auto" && x.status === "checking" ? "queue" : mode)))}</option>`).join("");
+    if (intent.dataset.was !== choices) {
+      intent.innerHTML = choices;
+      intent.dataset.was = choices;
+    }
+    intent.value = intents.get(x.id) ?? "auto";
+    progressButton.textContent = t("task.follow.status");
+    const html = lead ? queueHtml(x.activeFollowUp, x.followUps) : "";
+    if (queue.dataset.task !== x.id || drawnQueue !== html) {
+      drawnQueue = html;
+      queue.innerHTML = html;
+      queue.dataset.task = x.id;
+    }
+    const ack = receipts.get(x.id);
+    const event = x.events.at(-1);
+    const status = ack?.status || (event?.type === "progress:status" && (!ack || x.instructionIds?.at(-1) === ack.requestId));
+    d("[data-receipt]").textContent = status ? [statusText(asTask(x)), taskClock(asTask(x)), liveOf(x)].filter(Boolean).join(" · ")
+      : receiptText(x, ack);
+  }
+  intent.addEventListener("change", () => {
+    if (sel) intents.set(sel, intent.value as Intent);
+  });
   function showSending(id: string): void {
-    const busy = sends.busy(id);
+    const busy = sends.busy(id) || controls.busy(id);
+    progressButton.disabled = intent.disabled = busy;
+    for (const button of queue.querySelectorAll("button")) button.disabled = busy;
     const button = d<HTMLButtonElement>("[data-say-send]");
     button.disabled = busy;
     button.textContent = t(busy ? "task.input.sending" : "task.input.send");
     sayEl.readOnly = busy;
     d<HTMLButtonElement>("[data-say-attach]").disabled = busy;
   }
+  async function control(id: string, options: InstructionOptions, text: string, started: number): Promise<boolean> {
+    const x = tasks.get(id);
+    if (!x || x.archived || isQaRole(x.role) || sends.busy(id) || sel !== id) return false;
+    const requestId = controls.begin(id, text, [], options);
+    if (!requestId) return false;
+    showSending(id);
+    const mark = sendTiming("instruct", started);
+    let success = false;
+    try {
+      mark("ipc");
+      const result = await api.instruct(id, text, [], requestId, options);
+      mark("reply");
+      if ("error" in result) {
+        showToast(t("task.act.failed"), "error", { detail: result.error === "not_ready" ? t("task.follow.changed") : errorLine(result.error) });
+        return false;
+      }
+      success = true;
+      if (options.mode === "status") receipts.set(id, { requestId, status: true });
+      else if (options.mode === "cancel" && x.followUps?.find(f => f.id === options.id)?.requestId === receipts.get(id)?.requestId)
+        receipts.delete(id);
+      return true;
+    } catch {
+      showToast(t("task.act.failed"), "error");
+      return false;
+    } finally {
+      controls.finish(id, success);
+      if (sel === id) renderDrawer();
+    }
+  }
+  progressButton.addEventListener("click", e => {
+    if (sel) void control(sel, { mode: "status" }, "", e.timeStamp);
+  });
+  queue.addEventListener("click", async e => {
+    const button = (e.target as Element).closest<HTMLButtonElement>("[data-follow]");
+    const id = sel;
+    if (!id || !button || queue.dataset.task !== id || button.disabled) return;
+    const item = tasks.get(id)?.followUps?.find(f => f.id === button.dataset.item && f.revision === Number(button.dataset.revision));
+    if (!item) return showToast(t("task.follow.changed"), "error");
+    const target = { id: item.id, revision: item.revision };
+    if (button.dataset.follow === "cancel") {
+      if (await askFsConfirm({ title: t("task.follow.cancel"), body: item.text || item.files?.map(f => f.name).join(", ") || "", okLabel: t("task.follow.cancel"), cancelLabel: t("files.dialogCancel"), danger: true }))
+        await control(id, { mode: "cancel", ...target }, "", performance.now());
+      return;
+    }
+    const dialog = document.createElement("dialog");
+    dialog.className = "tk-follow-edit";
+    dialog.innerHTML = `<form><label>${esc(t("task.follow.edit"))}<textarea rows="6" required></textarea></label>
+      <button type="button" class="ghost">${esc(t("files.dialogCancel"))}</button>
+      <button type="submit" class="primary">${esc(t("task.web.save"))}</button></form>`;
+    const input = dialog.querySelector("textarea")!;
+    input.value = item.text;
+    dialog.querySelector("button")!.onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    dialog.querySelector("form")!.onsubmit = async event => {
+      event.preventDefault();
+      if (!input.value.trim() || input.readOnly) return;
+      input.readOnly = true;
+      if (await control(id, { mode: "edit", ...target }, input.value.trim(), event.timeStamp)) dialog.close();
+      input.readOnly = false;
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+  });
   d("[data-say-attach]").addEventListener("click", () => {
     const id = sel;
     if (!id || sends.busy(id)) return;
@@ -1941,7 +2078,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     (e) => {
       const el = e.target as HTMLDetailsElement;
       if (el.dataset?.key) {
-        toggled.set(el.dataset.key, el.open);
+        // Opening a new <details open> also emits toggle. Only remember user changes.
+        if (el.dataset.default === undefined || toggled.has(el.dataset.key) || el.open !== (el.dataset.default === "true"))
+          toggled.set(el.dataset.key, el.open);
         // The whole record is long: it is put together when somebody opens it.
         if (el.dataset.key.startsWith("flow:") && el.open && !el.querySelector(".tp-tools")) {
           progress.load(el.dataset.key.slice(5), "flow", true);
@@ -1970,22 +2109,30 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     growSay();
     if (sel) drafts.set(sel, sayEl.value);
   });
-  bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async () => {
+  bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async started => {
     const text = sayEl.value.trim();
     const id = sel;
     if (!id) return;
+    const x = tasks.get(id);
+    if (!x || isQaRole(x.role) || x.archived || controls.busy(id)) return;
+    const options: InstructionOptions = { mode: x.role === "lead" && !isFinished(x.status) ? intents.get(id) ?? "auto" : "auto" };
     const extra = sayFiles.get(id) ?? [];
-    const requestId = sends.begin(id, text, extra);
+    const requestId = sends.begin(id, text, extra, options);
     if (!requestId) return;
     showSending(id);
+    const mark = sendTiming("instruct", started);
     let success = false;
     try {
-      const r = await api.instruct(id, text, extra, requestId);
+      mark("ipc");
+      const r = await api.instruct(id, text, extra, requestId, options);
+      mark("reply");
       if ("error" in r) {
         showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
         return;
       }
       success = true;
+      receipts.set(id, { requestId, previous: lastInstruction(x)?.id });
+      intents.delete(id);
       drafts.delete(id);
       sayFiles.delete(id);
       if (sel === id) {
@@ -2099,11 +2246,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const kids = isRoot ? children(x.id).filter((k) => !isQaRole(k.role) && k.status !== "cancelled") : [];
     const p = progressOf(asTask(x), kids.map(asTask));
     // Only what counts for the result as it is: a pass for what was there before is none.
-    const last = isRoot ? (reviewNow(asTask(x)) ?? undefined) : undefined;
-    const old = last && last.verdict && x.qaStale ? qaShort(x) : null;
+    const last = isRoot && !reviewPending(x) ? reviewNow(asTask(x)) : null;
+    const old = isRoot && reviewPending(x) ? qaShort(x) : null;
     const doing = liveOf(x);
     const why = doing || note.split("\n")[0]!;
-    const plan = doing ? planLine(live.get(x.id)) : "";
+    const plan = doing ? planLine(freshLive(x.id)) : "";
     body.innerHTML = `
       <div class="task-card-top"><span class="tk-pill tk-${tn}">${esc(text)}</span><span class="task-card-who">${esc(`${t(`task.role.${x.role}`)} · ${profileLabel(x)}`)}</span><time>${esc(taskClock(asTask(x)))}</time></div>
       <p class="task-card-why${doing ? " is-live" : ""}">${esc(plain(why))}</p>
@@ -2277,7 +2424,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const x = sel && drawerOpen && view === "task" ? tasks.get(sel) : undefined;
       if (x && family(x.rootId).some((k) => stirred.has(k.id))) {
         const tab = tabOf(x);
-        if (tab === "chat" || tab === "changes" ? stirred.has(x.id) || tab === "changes" : live.get(x.id)?.plan && stirred.has(x.id)) loadTab(x);
+        if (tab === "chat" || tab === "changes" ? stirred.has(x.id) || tab === "changes" : freshLive(x.id)?.plan && stirred.has(x.id)) loadTab(x);
         else if (tab === "chat" || !held()) renderDrawer();
       }
       stirred.clear();

@@ -16,7 +16,9 @@ export const readExternalOff = (v: unknown): ExternalId[] => EXTERNAL.filter((x)
 
 export type LoginState = "in" | "out" | "unknown";
 /** `blocked`: it is there but cannot be started, for example because the organisation does not allow it. */
-export type AiTool = { agent: KnownAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean };
+export type AiTool = { agent: KnownAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean;
+  successor?: { path: string; version: string };
+};
 export type HealthItem = { id: "git" | "folder" | "secrets" | "team" | "updates"; ok: boolean; detail: string };
 export type Health = { tools: AiTool[]; items: HealthItem[] };
 
@@ -38,6 +40,12 @@ export const INSTALL_PAGE: Record<KnownAgent, string> = {
 
 /** Reads what a tool's own status command answered. Anything not understood stays unknown. */
 export function readLogin(agent: TaskAgent, code: number | null, text: string): LoginState {
+  if (agent === "cursor") {
+    if (code !== 0 && code !== 1) return "unknown";
+    const clean = text.replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ");
+    if (/\b(?:not (?:logged in|signed in|authenticated)|login required|logged out|signed out)\b/i.test(clean)) return "out";
+    return code === 0 && /\b(?:logged in|signed in|authenticated as)\b/i.test(clean) ? "in" : "unknown";
+  }
   if (agent === "claude") {
     const m = /"loggedIn"\s*:\s*(true|false)/.exec(text);
     return m ? (m[1] === "true" ? "in" : "out") : "unknown";

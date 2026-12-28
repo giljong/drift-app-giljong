@@ -139,7 +139,10 @@ it("runs the checks of the repository a file was found in", async () => {
   const asked: string[] = [];
   const s = await scene(undefined, { prepare: waits, verify: async (dir) => { asked.push(dir); return { status: "failed", summary: "" }; } });
   forward(s.repo);
-  await s.report(A);
+  await s.h.report(s.id, { changed_files: [A] });
+  await until(() => s.t().status === "waiting");
+  expect(s.t()).toMatchObject({ statusReason: "verify_failed", qa: [{ verdict: "unverified" }] });
+  expect(s.h.w.tokens[s.id + ".Q1"]).toBeUndefined();
   expect(asked.map((d) => d.endsWith("cache/a/b/lib"))).toEqual([true]);
 });
 it("finds it also from the top of the repository when the task works below it", async () => {

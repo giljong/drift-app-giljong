@@ -4,6 +4,7 @@
  */
 
 import { maskSecrets } from "./task-handoff";
+import type { CheckStep, LocalVerify } from "./task-core";
 export type VerifyTrigger = "auto" | "manual";
 export type VerifyStatus = "passed" | "failed" | "error" | "skipped";
 export type VerifySkipReason = "not_repo" | "no_code_changes" | "no_commands" | "auto_off";
@@ -19,6 +20,8 @@ export type VerifyCommandResult = {
 };
 
 export type VerifyRunResult = {
+  steps?: CheckStep[];
+  cause?: LocalVerify["cause"];
   status: VerifyStatus;
   at: number;
   trigger: VerifyTrigger;
@@ -54,6 +57,25 @@ const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export function stripAnsi(text: string): string {
   return text.replace(ANSI_RE, "");
+}
+
+export function cleanVerifyText(text: string): string {
+  return maskSecrets(stripAnsi(text), true);
+}
+
+/** A location in a changed file alone cannot establish a regression. */
+export function verifyFailure(r: VerifyCommandResult): { cause: NonNullable<LocalVerify["cause"]>; reason: string } {
+  if (r.timedOut) return { cause: "timeout", reason: "검사 제한 시간 초과" };
+  const patterns = [
+    ["permission", /\b(?:EACCES|EPERM|permission denied|access is denied)\b/i, "권한 오류"],
+    ["transient", /\b(?:ECONNRESET|EAI_AGAIN|ETIMEDOUT|EADDRINUSE|EBUSY)\b/i, "일시적인 연결 또는 자원 오류"],
+    ["environment", /\b(?:command not found|is not recognized as an internal|spawn .+ ENOENT|ENOSPC|EBADENGINE|ERR_PNPM_NO_IMPORTER_MANIFEST_FOUND)\b/i, "실행 환경 오류"],
+  ] as const;
+  for (const [cause, pattern, label] of patterns) {
+    const match = pattern.exec(r.output);
+    if (match) return { cause, reason: label + " (" + match[0].slice(0, 120) + ")" };
+  }
+  return { cause: "unknown", reason: r.exitCode === null ? "명령 비정상 종료" : "종료 코드 " + r.exitCode + " · 변경과의 인과관계 미확인" };
 }
 
 /**
@@ -224,7 +246,7 @@ export function extractErrorSummary(
   const maxLines = opts.maxLines ?? MAX_ERROR_SUMMARY_LINES;
   const maxChars = opts.maxChars ?? MAX_ERROR_SUMMARY_CHARS;
   const maxLineLength = opts.maxLineLength ?? 240;
-  const clean = stripAnsi(String(log || "")).replace(/\r\n?/g, "\n");
+  const clean = cleanVerifyText(String(log || "")).replace(/\r\n?/g, "\n");
   const lines = clean.split("\n").map((l) => l.replace(/\s+$/, ""));
   if (!lines.some((l) => l.trim())) return "";
 

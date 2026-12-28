@@ -6,29 +6,51 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
 import java.util.UUID
+import app.drift.workspace.link.FollowUp
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+data class Instruction(val mode: String = "auto", val target: FollowUp? = null) {
+    init {
+        require(if (mode == "edit" || mode == "cancel") target != null && target.id.isNotBlank()
+                else mode in listOf("auto", "after", "now", "status") && target == null)
+    }
+
+    fun options() = buildJsonObject {
+        put("mode", JsonPrimitive(mode))
+        target?.let {
+            put("id", JsonPrimitive(it.id))
+            put("revision", JsonPrimitive(it.revision))
+        }
+    }
+}
 
 /** Shared by the task's buttons, including while the screen is recreated. */
 class InstructionSend {
     private data class Draft(val text: String, val files: List<File>)
-    private var pending: Draft? = null
-    private var requestId = ""
+    private val retries = mutableMapOf<Instruction, Pair<Draft, String>>()
+    private var active = Instruction()
+    var mode by mutableStateOf("auto")
     var busy by mutableStateOf(false)
         private set
     var delivered by mutableIntStateOf(0)
         private set
 
-    fun begin(text: String, files: List<File>): String? {
-        if (busy || (text.isBlank() && files.isEmpty())) return null
+    fun begin(text: String, files: List<File>, action: Instruction = Instruction()): String? {
+        if (busy || (action.mode in listOf("status", "cancel", "edit") && files.isNotEmpty())) return null
+        if (text.isBlank() && files.isEmpty() && action.mode !in listOf("status", "cancel")) return null
         val draft = Draft(text, files.toList())
-        if (pending != draft) requestId = UUID.randomUUID().toString()
-        pending = draft
+        val requestId = retries[action]?.takeIf { it.first == draft }?.second ?: UUID.randomUUID().toString()
+        retries[action] = draft to requestId
+        active = action
         busy = true
         return requestId
     }
 
     fun finish(success: Boolean, clearComposer: Boolean = false) {
         if (success && clearComposer) delivered++
-        if (success) pending = null
+        if (success) retries.remove(active)
+        if (success && clearComposer) mode = "auto"
         busy = false
     }
 }

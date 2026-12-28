@@ -163,9 +163,10 @@ fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 
 @Composable
 fun Fold(title: String, open: Boolean, key: String = title, small: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    var shown by rememberSaveable(key) { mutableStateOf(open) }
+    var choice by rememberSaveable(key) { mutableStateOf<Boolean?>(null) }
+    val shown = choice ?: open
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().clickable { shown = !shown }.heightIn(min = 44.dp).padding(vertical = 6.dp).semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().clickable { choice = !shown }.heightIn(min = 44.dp).padding(vertical = 6.dp).semantics { heading() }, verticalAlignment = Alignment.CenterVertically) {
             Text(title, Modifier.weight(1f), style = if (small) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Icon(if (shown) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown, stringResource(if (shown) R.string.collapse else R.string.expand), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }

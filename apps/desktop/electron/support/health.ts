@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { readLogin, type AiTool, type KnownAgent, type LoginState } from "../../src/shared/support";
 import { CLI_AGENTS, type TaskAgent } from "../../src/shared/task-core";
-import { cliSpawnArgs } from "../agent-cli";
+import { cliSpawnArgs, cursorScripts } from "../agent-cli";
+import { cursorInstall } from "../cursor-cli";
 import { ownCliPath } from "../cli-paths";
 
 type Answer = { code: number | null; text: string };
@@ -19,7 +20,8 @@ export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms
     const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text: code === null ? "" : text }); };
     child.stdin?.on("error", () => done(null));
     const collect = (d: string) => {
-      if (capture && text.length < 65536) text += d;
+      if (capture && /application control policy has blocked|응용 프로그램 제어 정책.*차단/i.test(d)) text = "Application Control policy has blocked this file";
+      else if (capture && text.length < 65536) text += d.slice(0, 65536 - text.length);
       interact?.(d, value => !!child.stdin?.writable && child.stdin.write(value + "\n"));
     };
     child.stdout!.setEncoding("utf8").on("data", collect);
@@ -45,6 +47,11 @@ export function loginStatus(agent: TaskAgent, { code, text }: Answer): LoginStat
 }
 
 export async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.ProcessEnv): Promise<LoginState> {
+  // 후속 CLI에서 status는 첫 지시가 될 수 있다.
+  if (agent === "cursor") {
+    const help = await answerOf(cli, ["--help"], env);
+    if (help.code !== 0 || !/^\s*status(?:\s|$)/im.test(help.text)) return "unknown";
+  }
   const args = STATUS[agent];
   if (args) {
     const r = await answerOf(cli, args, env);
@@ -62,6 +69,16 @@ export function aiTools(find: (agent: KnownAgent) => string | null, env: () => N
   return Promise.all(
     CLI_AGENTS.map(async (agent): Promise<AiTool> => {
       const cli = find(agent);
+      if (!cli && agent === "cursor") {
+        const e = env();
+        const found = cursorInstall(e, ownCliPath(agent), cursorScripts);
+        if (found.successor) {
+          const v = await answerOf(found.successor, ["--version"], e);
+          return { agent, installed: false, blocked: found.blocked, login: "unknown", version: "",
+            successor: { path: found.successor, version: v.code === 0 ? versionOf(v.text) : "" } };
+        }
+        if (found.blocked || ownCliPath(agent)) return { agent, installed: false, blocked: true, login: "unknown", version: "" };
+      }
       if (!cli) return { agent, installed: false, version: "", login: "unknown" };
       const [v, login] = await Promise.all([answerOf(cli, ["--version"], env()), loginOf(agent, cli, env())]);
       const at = { path: cli, ...(ownCliPath(agent) === cli ? { own: true } : {}) };

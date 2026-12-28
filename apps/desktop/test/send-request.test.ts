@@ -1,5 +1,31 @@
 import { expect, it } from "vitest";
-import { bindSend, SendRequests } from "../src/renderer/send-request";
+import { bindSend, SendRequests, sendTiming } from "../src/renderer/send-request";
+
+it("같은 지시도 실행 시점이나 예약 버전이 바뀌면 새 요청으로 보낸다", () => {
+  const sends = new SendRequests();
+  const retry = (options: Parameters<SendRequests["begin"]>[3]) => {
+    const token = sends.begin("가", "수정", [], options);
+    sends.finish("가", false);
+    return token;
+  };
+  const first = retry({ mode: "auto" });
+  expect(retry({ mode: "after" })).not.toBe(first);
+  const edit = { mode: "edit", id: "예약", revision: 1 } as const;
+  const token = retry(edit);
+  expect(retry(edit)).toBe(token);
+  expect(retry({ ...edit, revision: 2 })).not.toBe(token);
+  expect(sends.begin("나", "", [], { mode: "status" })).toBeTruthy();
+  expect(sends.begin("다", "", [], { ...edit, mode: "cancel" })).toBeTruthy();
+});
+
+it.each(["create", "instruct"] as const)("전송 구간에 고정 이름과 소요 시간만 기록한다 (%s)", kind => {
+  const mark = sendTiming(kind);
+  mark("ipc");
+  mark("reply");
+  const entries = ["ui", "ipc", "reply"].map(key => performance.getEntriesByName(`drift.send.${kind}.${key}`).at(-1)!);
+  expect(entries.every(e => e.duration >= 0 && (e as PerformanceMeasure).detail == null)).toBe(true);
+  expect(entries[2]!.duration).toBeGreaterThanOrEqual(entries[0]!.duration);
+});
 
 it.each(["클릭 연타", "Enter 연타", "클릭 직후 Enter"])("%s 시 응답 전 중복 접수를 막고 다른 업무는 허용한다", async (kind) => {
   const sends = new SendRequests();

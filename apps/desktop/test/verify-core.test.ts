@@ -9,7 +9,19 @@ import {
   isCodeFile,
   normalizeVerifyCommands,
   resolveVerifyCommands,
+  verifyFailure,
+  cleanVerifyText,
 } from "../src/shared/verify-core";
+
+it("실패 근거를 남기고 파일 위치만으로 이번 변경을 원인으로 단정하지 않는다", () => {
+  for (const [output, cause] of [["EACCES", "permission"], ["EAI_AGAIN", "transient"],
+    ["command not found", "environment"], ["src/a.ts(1,2): error TS2322", "unknown"], ["시간", "timeout"]]) {
+    const failure = verifyFailure({ output, timedOut: cause === "timeout", command: "test", exitCode: 1, durationMs: 1 });
+    expect(failure.cause).toBe(cause);
+    expect(failure.reason).toBeTruthy();
+  }
+  expect(cleanVerifyText("API_TOKEN=abcdef1234567890")).not.toContain("abcdef1234567890");
+});
 
 describe("detectVerifyCommands", () => {
   it("picks typecheck, test and lint when present", () => {

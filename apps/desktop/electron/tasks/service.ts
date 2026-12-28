@@ -43,6 +43,7 @@ import type { StartHow } from "../../src/shared/task-waits";
 import type { ClaudeAgentStatus } from "../claude-hooks";
 import { addWorktree, removeWorktree } from "../claude-projects";
 import { isOwnWorktree, mainWorktree, markWorktree } from "./worktree";
+import { measured, prepareIntake } from "./intake";
 import { gitOut } from "../git-worker";
 import { findProgram, lookAgain } from "../agent-cli";
 import { ownCliPath } from "../cli-paths";
@@ -353,7 +354,7 @@ export function createTaskService(deps: Deps) {
     saveTimer = null;
     if (!pending) return;
     try {
-      writeJson(stateFile(), pending);
+      measured("save", () => writeJson(stateFile(), pending));
       pending = null;
     } catch (err) {
       console.error("[tasks] state could not be saved", codeOf(err));
@@ -484,7 +485,8 @@ export function createTaskService(deps: Deps) {
       // Pasted, not entered yet: Ctrl+C empties the line, so that nothing is left there to be sent later.
       const wiped = acp ? isTyping(cardId) : entering.has(cardId) && !entering.get(cardId)!.sent;
       forget(cardId);
-      void deps.writeToCard(cardId, acp || wiped ? "\x03" : "\x1b");
+      const cursor = engine.taskByCard(cardId)?.agent === "cursor";
+      void deps.writeToCard(cardId, acp || wiped || cursor ? "\x03" : "\x1b");
       if (!wiped && engine.taskByCard(cardId)?.agent === "claude") left.add(cardId);
       if (acp || wiped) lines.delete(cardId);
       if (wiped) return "wiped";
@@ -956,6 +958,15 @@ export function createTaskService(deps: Deps) {
     const task = engine.taskByCard(cardId);
     if (!task) return;
     if (agentSessionId) engine.signal(cardId, { type: "session-id", id: agentSessionId });
+    if (task.agent === "cursor" && (status === "error" || event === "sessionEnd")) {
+      forget(cardId);
+      if (task.status === "paused" || task.status === "cancelled") return;
+      const reason = (raw as { status?: unknown } | null)?.status;
+      if (event === "sessionEnd") engine.signal(cardId, { type: "closed" });
+      else if (reason === "aborted" || reason === "cancelled") engine.signal(cardId, { type: "unanswered" });
+      else engine.signal(cardId, { type: "runtime-error", message: "Cursor CLI 작업이 중단됐습니다. / Cursor CLI stopped without completing the turn." });
+      return;
+    }
     if (event === "StopFailure") {
       const o = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
       const error = String(o.error ?? "unknown");
@@ -1269,7 +1280,7 @@ export function createTaskService(deps: Deps) {
     const attachments = files.attach(incoming);
     if ("error" in attachments) return attachments;
     const made = cwd ? "" : (cwd = newWorkFolder(String(input.goal)));
-    const r = engine.create({ ...input, cwd: path.resolve(cwd), attachments });
+    const r = measured("create", () => engine.create({ ...input, cwd: path.resolve(cwd), attachments }));
     if ("error" in r) {
       files.detach(attachments);
       if (made) try { rmdirSync(made); } catch { /* not empty: not ours any more */ }
@@ -1318,19 +1329,22 @@ export function createTaskService(deps: Deps) {
 
   /** A new task; one made from a team task first tells the team who takes it. */
   async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
-    if (typeof input.cwd === "string" && input.cwd.trim()) {
-      const at = path.resolve(input.cwd.trim());
-      // Asked each time: another repository may lie there by now.
-      const main = await mainOf(at);
+    const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
+    const chosen = settings.profiles.find((p) => p.id === wanted);
+    const folder = typeof input.cwd === "string" && input.cwd.trim() ? path.resolve(input.cwd.trim()) : "";
+    // Both probes must finish before resolving policy or claiming team work.
+    const main = await prepareIntake(
+      () => folder ? mainOf(folder) : Promise.resolve(""),
+      () => checkSignIns(chosen && isOut(chosen) ? 0 : 30_000),
+    );
+    if (folder) {
+      const at = folder;
       // The project on screen counts, also when the task works in another folder.
       const chosen = typeof input.project === "string" && input.project ? input.project : "";
       const found = projectFor(at, main);
       input = { ...input, main, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
     } else if (typeof input.project === "string" && input.project) input = { ...input, projectSet: true as const };
     // Somebody who has just signed in must not be told otherwise by an old answer.
-    const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
-    const chosen = settings.profiles.find((p) => p.id === wanted);
-    await checkSignIns(chosen && isOut(chosen) ? 0 : 30_000);
     if (chosen && isOut(chosen) && !input.hold) return { error: "ai_signed_out" };
     const ref = input.origin?.team;
     if (!ref) return newTask(input, incoming);
@@ -1407,7 +1421,7 @@ export function createTaskService(deps: Deps) {
     const first = rootOf(t).attachments?.[0];
     const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
     if ("error" in added) return added;
-    const r = engine.instruct(id, text, false, added, requestId, options);
+    const r = measured("instruct", () => engine.instruct(id, text, false, added, requestId, options));
     if ("error" in r) files.detach(added);
     return r;
   }

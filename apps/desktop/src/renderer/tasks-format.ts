@@ -59,7 +59,21 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 
 type Said = { text: string; tone: Tone };
 const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
-type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReason">;
+type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReason" | "requirementRevision" | "checkSteps">;
+
+export function reviewPending(x: Checked): boolean {
+  const last = x.qa.at(-1);
+  return !!last && (x.statusReason === "fixing" || (x.requirementRevision ?? 0) > (last.requirementRevision ?? 0) ||
+    (!!last.verdict && (x.qaStale || outdated(x))));
+}
+
+function checkStatus(x: Checked): string {
+  const steps = x.checkSteps;
+  if (!steps?.length) return t("task.verdict.running");
+  const state = (["running", "queued", "timeout", "error", "failed", "passed", "skipped"] as const)
+    .find(status => steps.some(step => step.status === status));
+  return t("task.step." + state);
+}
 /** The last review is about a result that is being changed again. */
 const outdated = (x: Checked): boolean => Boolean(x.qa.length) && roundState(x, x.qa.at(-1)!) === "earlier";
 /** Checking has begun and there is no new round yet: the last verdict is about older work. */
@@ -70,9 +84,9 @@ export const verdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound): string =>
 export const kindVerdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string => (r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict && !r.stopped ? "unverified" : verdictOf(x, r))));
 /** Every check of the current round by itself: the project's own, and each reviewer's. */
 export function checksOf(x: Checked): Array<Said & { name: string }> {
-  if (preparing(x)) return [{ name: t("task.qa.verify"), text: t("task.verdict.running"), tone: "review" }];
+  if (preparing(x)) return [{ name: t("task.qa.verify"), text: checkStatus(x), tone: "review" }];
   const r = x.qa.at(-1);
-  if (!r || outdated(x) || (r.verdict === "skipped" && !verifyFailed(r))) return [];
+  if (!r || reviewPending(x) || (r.verdict === "skipped" && !verifyFailed(r))) return [];
   const v = r.verify;
   return [
     ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
@@ -84,7 +98,7 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
 }
 /** What a verdict alone would hide: small defects and what nobody could check. */
 export function qaNotes(x: Checked): string {
-  if (preparing(x) || outdated(x)) return "";
+  if (preparing(x) || reviewPending(x)) return "";
   const all = Object.values(x.qa.at(-1)?.results ?? {});
   const found = all.flatMap((k) => k?.defects ?? []);
   const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
@@ -99,10 +113,12 @@ export function qaShort(x: Checked): Said | null {
   const r = x.qa.at(-1);
   // Not the user's turn: an AI can look again. Never looked at is something else than looked at too early.
   if (r?.verdict === "skipped" && x.qaStale && !outdated(x)) return { text: t("task.qa.unseen"), tone: "review" };
+  if (reviewPending(x) && !x.qaStale && !r?.stopped) return { text: t("task.follow.pending"), tone: "review" };
+  if (r?.verdict && x.qaStale && !outdated(x)) return { text: t("task.qa.again"), tone: "review" };
   // Nobody reviewed it, and still its own checks have failed.
   if (r?.verdict === "skipped" && verifyFailed(r) && !outdated(x)) return { text: `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}`, tone: "need" };
   if (!r || r.verdict === "skipped" || outdated(x)) return null;
-  if (r.verdict && x.qaStale) return { text: t("task.qa.again"), tone: "review" };
+
   const v = verdictOf(x, r);
   const bad = verifyFailed(r);
   return {
@@ -131,12 +147,12 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const r = x.qa.at(-1);
   if (!r && x.status !== "checking") return null;
   const running = preparing(x) || (x.status === "checking" && !r?.verdict);
-  const old = outdated(x) && !running;
+  const old = (outdated(x) || (!x.qaStale && reviewPending(x))) && !running;
   const stale = Boolean(x.qaStale) && !old && !running;
   const seen = Boolean(r && (r.kinds.length || r.carried.length));
   const v = r?.verdict;
   const checks = ((): Said => {
-    if (preparing(x)) return { text: t("task.verdict.running"), tone: "review" };
+    if (preparing(x)) return { text: checkStatus(x), tone: "review" };
     const k = r?.verify?.status;
     if (!k || k === "skipped") return { text: t("task.review.notRun"), tone: "rest" };
     const s: Said = { text: t(`task.verdict.${k === "passed" ? "pass" : k === "failed" ? "fail" : "error"}`), tone: k === "passed" ? "ok" : "bad" };
@@ -147,6 +163,7 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
     if (!seen || v === "skipped") return { text: t("task.review.notDone"), tone: "rest" };
     // Stopped or given up in the middle of it: there is no result, not even an older one.
     if (verdictOf(x, r!) === "stopped") return { text: t("task.review.stopped"), tone: "rest" };
+    if (x.statusReason === "fixing") return { text: t("task.follow.pending"), tone: "review" };
     if (old) return { text: t("task.review.onlyEarlier"), tone: "rest" };
     if (stale) return v === "pass" ? { text: t("task.review.void"), tone: "review" } : { text: t("task.review.old", { text: t(`task.verdict.${v}`) }), tone: "rest" };
     return v === "fail" ? { text: t("task.review.fail"), tone: "bad" } : { text: t(`task.verdict.${v!}`), tone: verdictTone(v!) };

@@ -10,7 +10,7 @@ import { permitted } from "../../src/shared/project-access";
 import { asAsked, type Decision } from "../../src/shared/decisions";
 import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
-  type AgentProfile, type QaKind, type QaRound, type Task,
+  type AgentProfile, type QaKind, type QaRound, type Task, type CheckStep, type FollowUp,
   projectOf,
   ownProjects,
   canRunProfile,
@@ -22,6 +22,8 @@ import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
+import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
+import { reviewPending } from "../../src/renderer/tasks-format.js";
 import {
   agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
@@ -85,6 +87,11 @@ export type ChatView = { key: string; at: number; k: "user" | "ai" | "steps" | "
 export type WaitInfo = { line: string; hint: string; by: Array<{ id: string; title: string; sub: string; pill: Pill }> };
 export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string; /** What it does, said next to the button. */ hint: string };
 export type TaskDetail = {
+  instructionModes?: Array<{ id: string; label: string }>;
+  followUps?: ReturnType<typeof phoneInstruction>[];
+  activeFollowUp?: ReturnType<typeof phoneInstruction>;
+  reviewStart: number;
+  instructionState?: string;
   retryConditions?: string;
   id: string; rootId: string; parent: { id: string; title: string } | null; title: string; status: Pill; who: string; session: string;
   workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
@@ -168,16 +175,47 @@ const stepForPhone = (k: Step): Step => (k.kind === "tool" && k.state === "fail"
 /** What an AI does right now, without folders, addresses and passwords. */
 const nearby = (l: Live, cwd: string): Live => ({ ...l, ...(l.what ? { what: maskSecrets(placeless(nearPath(l.what, cwd))) } : {}), ...(l.note ? { note: maskSecrets(placeless(l.note)) } : {}), ...(l.said ? { said: maskSecrets(l.said) } : {}) });
 
-/**
- * Reasons and records as they may leave this computer: codes, without folders and names of other computers.
- * What the user and the AIs wrote themselves (questions, reports) stays as it is.
- */
+function phoneInstruction(item: FollowUp) {
+  const text = maskSecrets(item.text, true).replace(/^.*[\\/].*$/gm, "…");
+  return { id: item.id, revision: item.revision, text, attachments: item.files?.length ?? 0, editable: text === item.text };
+}
+
+// Only display known command words. Arguments and arbitrary output stay on the PC.
+function phoneSteps(steps: CheckStep[]): CheckStep[] {
+  return steps.map(({ command, status, queuedAt, startedAt, finishedAt, reused, reason }) => ({
+    command: command.trim().split(/\s+/).filter(word => /^(?:npm|npx|pnpm|yarn|bun|run|exec|node|tsc|vitest|jest|test|build|lint|type-?check|check|pytest|cargo|go|gradlew?)$/.test(word)).join(" ") || t("phone.onlyPc"),
+    status, queuedAt, startedAt, finishedAt, reused,
+    reason: reason && /^(unchanged|no changes|cached|disabled|not configured|no scripts?|no tests?|cancelled|timeout|skipped|reused|previous failure|변경 없음|설정 없음|취소됨)$/i.test(reason) ? reason : reason ? t(`task.reason.${ON_PC}`) : undefined,
+  }));
+}
+
+function checkRows(steps: CheckStep[], current: boolean): Block {
+  return { t: "rows", items: steps.map(step => {
+    const failed = ["failed", "timeout", "error"].includes(step.status);
+    const past = !current && ["queued", "running"].includes(step.status);
+    const action = step.status === "timeout" ? "late" : failed ? "retry" : step.status === "skipped" ? "skip" : "";
+    return {
+      title: step.command,
+      pill: { text: t(past ? "task.follow.previous" : "task.step." + step.status), tone: past || step.status === "skipped" ? "rest" : failed ? "bad" : step.status === "passed" ? "ok" : "work" },
+      sub: [step.reused && t("task.step.reused"), !past && stepTimes(step, Date.now()), step.reason,
+        action && t("task.step." + action)].filter(Boolean).join(" · "),
+    };
+  }) };
+}
+
+function currentRound(x: TaskView) {
+  const r = reviewNow(asTask(x));
+  return r && !r.stopped && !reviewPending(asTask(x)) ? r : null;
+}
+
+/** Keep machine-specific reasons and raw command output on the computer. */
 export function forPhone(s: TasksState): TasksState {
   const tasks = s.tasks.map((x): TaskView => {
     const own = new Set([...x.questions.map((q) => q.text), ...x.addenda.map((a) => a.text), x.report?.summary ?? ""]);
     const why = (r: string): string => (own.has(r) || r === "answered" ? r : bareReason(r));
     return {
       ...x,
+      checkSteps: x.checkSteps && phoneSteps(x.checkSteps),
       title: titleForPhone(x.title, x.id !== x.rootId),
       ...(x.statusReason ? { statusReason: why(x.statusReason) } : {}),
       ...(x.hold ? { hold: { ...x.hold, text: t(`task.reason.${ON_PC}`) } } : {}),
@@ -190,7 +228,10 @@ export function forPhone(s: TasksState): TasksState {
       qa: x.qa.map((r) => ({
         ...r,
         ...(r.verify ? { // What a check printed can name anything of this computer.
-          verify: r.verify.status === "passed" || r.verify.status === "skipped" ? { status: r.verify.status, summary: [...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ") } : { status: r.verify.status, summary: [[...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
+          verify: { status: r.verify.status, steps: r.verify.steps && phoneSteps(r.verify.steps),
+            summary: r.verify.status === "passed" || r.verify.status === "skipped"
+              ? [...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ")
+              : [[...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
         results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
       })),
     };
@@ -199,7 +240,13 @@ export function forPhone(s: TasksState): TasksState {
     ...s,
     tasks: tasks.map((x) => asAsked(x as Task, s.decisions) as TaskView),
     hosts: s.hosts.map((h) => (h.bare ? { ...h, name: "" } : h)),
-    live: Object.fromEntries(Object.entries(s.live).map(([id, l]) => [id, l?.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : l && nearby(l, s.tasks.find((x) => x.id === id)?.cwd ?? "")])),
+    live: Object.fromEntries(Object.entries(s.live).flatMap(([id, l]): [string, Live][] => {
+      const task = tasks.find(x => x.id === id);
+      const root = tasks.find(x => x.id === task?.rootId);
+      const start = root?.qa.at(-1)?.startedAt ?? 0;
+      if (!task || l.at < start || !currentLive(asTask(task), root && asTask(root), l)) return [];
+      return [[id, l.state === "fail" ? { ...l, note: undefined, what: programOf(l.what ?? "") } : nearby(l, task.cwd)]];
+    })),
     decisions: s.decisions.map((o) => {
       const x = tasks.find((k) => k.id === o.taskId);
       const d = { ...o, taskTitle: titleForPhone(o.taskTitle, o.taskId !== o.rootId) };
@@ -257,7 +304,7 @@ export function createView(raw: () => TasksState) {
     const brief = returnGroup(all, s.decisions.some(d => d.rootId === x.id));
     return {
       ...(brief ? { brief, receipt: familyReceipt(all).receipt } : {}),
-      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify(all.map((k) => s.live[k.id] ?? null))), who: profile(s, x),
+      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
       folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
@@ -275,13 +322,16 @@ export function createView(raw: () => TasksState) {
       if (of.length) out.push({ t: "facts", rows: [[t("task.qa.of"), of.join("\n")]] });
       if (r.left?.length) out.push({ t: "hint", text: t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }) });
       const next = root.qa.find((k) => k.n === r.n + 1);
-      if (next && r.verdict && r.verdict !== "skipped") out.push({ t: "hint", text: t(tookOver(next) ? "task.qa.keptBy" : r.verdict === "fail" ? "task.qa.fixed" : "task.qa.after", { n: String(next.n) }) });
+      if (next && r.verdict && r.verdict !== "skipped") out.push({ t: "hint", text: t(tookOver(next) ? "task.qa.keptBy" : "task.qa.after", { n: String(next.n) }) });
     }
     if (!only && r.verify && r.verify.status !== "skipped") {
       const ok = r.verify.status === "passed";
       out.push({ t: "rows", items: [{ title: t("task.qa.verify"), sub: r.verify.summary, pill: { text: t(ok ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), tone: ok ? "ok" : "bad" } }] });
       if (r.verify.detail && !ok) out.push({ t: "code", text: r.verify.detail });
     }
+    if (!only && r.verify?.status === "skipped") out.push({ t: "hint", text: [t("task.qa.verify"), t("task.step.skipped"), t("task.step.skip")].join(" · ") });
+    if (!only && r.verify?.steps?.length) out.push(checkRows(r.verify.steps, currentRound(root) === r));
+    if (kinds.length) out.push({ t: "h", text: getLocale() === "ko" ? "독립 검수" : "Independent review" });
     for (const k of kinds) {
       const res = r.results[k];
       const v = kindVerdictOf(asTask(root), r, k);
@@ -358,7 +408,7 @@ export function createView(raw: () => TasksState) {
       switch (i.k) {
         case "user": return { ...v, text: cut(i.text) };
         case "ai": return { ...v, text: cut(i.text) };
-        case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: maskSecrets(k.title).slice(0, 300), state: k.state === "run" && x.session !== "working" ? "" : k.state ?? "" })) };
+        case "steps": return { ...v, title: stepsText(i.items), tone: i.items.some((k) => k.state === "fail") ? "bad" : "", rows: i.items.slice(-60).map((k) => ({ title: maskSecrets(k.title).slice(0, 300), state: k.state === "run" && (x.session !== "working" || i.at < (root.qa.at(-1)?.startedAt ?? 0)) ? "" : k.state ?? "" })) };
         case "move": { const m = movesText(told(i), name); return { ...v, title: m.title, text: cut(m.body), tone: m.tone }; }
         case "note": return { ...v, text: i.lines.join("\n"), tone: i.tone };
         default: {
@@ -411,12 +461,16 @@ export function createView(raw: () => TasksState) {
       // Masked before it is cut and before its marks are taken out.
       const steps = safe(log.steps);
       const told = (k: TaskView): Task => ({ ...asTask(k), events: k.events.map((e) => ({ ...e, text: maskSecrets(e.text) })) });
-      const l = liveOf(steps, log.plan);
+      const root = s.tasks.find(k => k.id === x.rootId);
+      const start = root?.qa.at(-1)?.startedAt ?? 0;
+      const recent = steps.filter(k => (k.at ?? 0) >= start);
+      const plan = (start && !recent.length) || (isQaRole(x.role) && !s.live[id]) ? [] : log.plan;
+      const l = currentLive(asTask(x), root && asTask(root), liveOf(recent, plan));
       const items = flowOf(told(x), family(s, x.rootId).map(told), { steps }, (k) => maskSecrets(`${taskName(k)} · ${profile(s, k as TaskView)}`), (dir) => nameOfProject(s, dir)).reverse().slice(0, 250);
       return {
         chat: safe(talk(s, x, log)),
-        items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && x.session !== "working" ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
-        plan: log.plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
+        items: items.map((i) => ({ key: `${i.kind}${i.at}:${mark(i.key).toString(36)}`, at: i.at, kind: i.kind, who: i.who ?? "", title: i.title, body: (i.body ?? "").length > 6000 ? `${i.body!.slice(0, 6000)}…` : (i.body ?? ""), md: Boolean(i.md), diff: Boolean(i.diff), state: i.state === "run" && (x.session !== "working" || i.at < start) ? "" : (i.state ?? ""), ms: i.ms ?? 0 })),
+        plan, said: l?.said ?? "", now: liveLine(asTask(x), l), at: l?.at ?? 0,
         note: log.source === "none" && x.sessions.length && x.agent !== "claude" && x.agent !== "codex" ? t("task.flow.noRecord") : log.source === "calls" ? t("task.flow.callsOnly") : "",
         steps: steps.slice(-120).map((k) => ({ kind: k.kind, text: k.kind === "tool" ? `[${k.tool}] ${oneLine(nearPath(k.text, x.cwd)).slice(0, 300)}` : k.text })),
       };
@@ -455,9 +509,18 @@ export function createView(raw: () => TasksState) {
       const add = (key: string, title: string, blocks: Block[], open = true): void => { if (blocks.length) sections.push({ id: key, title, open, blocks }); };
 
 
+      const current = currentRound(root);
+      const pending = isRoot && x.qa.length > 0 && !current;
       const stand = stands(s, x);
       const ko = getLocale() === "ko";
       const uncertain = family(s, root.id).some(v => v.uncertainInstructions?.length);
+      const event = x.events.at(-1)?.type;
+      const instructionState = event === "progress:status"
+        ? [statusText(asTask(x)), taskClock(asTask(x)), live(s, x)].filter(Boolean).join(" · ")
+        : event === "follow:queued" && x.followUps?.length ? t("task.event.follow:queued") : receiptText(x);
+      if (preparing(asTask(x)) && isRoot && !x.checkSteps?.length) add("automatic", t("task.qa.verify"), [{ t: "hint", text: t("task.qa.preparing") }]);
+      if (isRoot && x.checkSteps?.length && x.status === "checking" && !current?.verify?.steps?.length)
+        add("automatic", t("task.qa.verify"), [checkRows(x.checkSteps, true)]);
       if (uncertain) add("recovery", t("phone.onlyPc"), [{ t: "p", text: ko ? "전달 여부가 불명확한 지시를 PC에서 확인한 뒤 재개하세요." : "Confirm pending instructions on the PC before resuming." }]);
       const checks = isRoot && x.doneCriteria?.length ? reviewEvidence(asTask(x)) : null;
       if (checks) {
@@ -512,16 +575,17 @@ export function createView(raw: () => TasksState) {
           ];
         })());
       if (isRoot && kids.length) add("collab", t("task.collab.talk"), together(s, x));
-      if (isRoot && x.qa.length) {
-        const [now, ...older] = [...x.qa].reverse();
-        add("qa", t("task.sec.qaAll"), [
-          ...(x.qaStale ? [{ t: "hint", text: t("task.qa.stale") } as Block] : []),
-          ...(preparing(asTask(x)) ? [{ t: "hint", text: t("task.qa.preparing") } as Block] : []),
-          ...(reviewNow(asTask(x)) === now ? [{ t: "h", text: roundTitle(x, now!) } as Block, ...round(s, x, now!)] : [...(preparing(asTask(x)) ? [] : [{ t: "hint", text: t("task.qa.earlierNote") } as Block]), { t: "fold", title: roundTitle(x, now!), blocks: round(s, x, now!) } as Block]),
-          ...older.map((o): Block => ({ t: "fold", title: roundTitle(x, o), blocks: round(s, x, o) })),
-        ]);
+      if (pending && !preparing(asTask(x))) add("recheck-pending", t("task.sec.qa"), [{ t: "hint", text: t("task.follow.pending") }]);
+      if (isRoot) for (const r of [...x.qa].reverse()) {
+        const active = current === r;
+        const prefix = t(active ? "task.sec.qa" : "task.follow.previous");
+        add("qa-" + r.n, prefix + " · " + roundTitle(x, r), round(s, x, r), active);
       }
-      if (qa && root.qa.length) add("qa", t("task.sec.qa"), round(s, root, root.qa.at(-1)!, qaKindOf(x.role)));
+      if (qa && root.qa.length) {
+        const r = root.qa.at(-1)!;
+        add("qa-" + r.n, [current === r ? t("task.sec.qa") : t("task.follow.previous"), roundTitle(root, r)].join(" · "),
+          round(s, root, r, qaKindOf(x.role)), current === r);
+      }
       // What went between this one and the others, read beside its result.
       if (!isRoot) {
         const mine = movesOf(asTask(root), family(s, root.id).map(asTask)).filter((m) => m.kind !== "final" && (m.from === x.id || m.to === x.id)).slice(-40);
@@ -579,6 +643,17 @@ export function createView(raw: () => TasksState) {
         id: x.id, rootId: x.rootId, parent: isRoot ? null : { id: root.id, title: root.title }, title: qa ? `${t(`task.role.${x.role}`)} · ${root.title}` : x.title, status: st,
         who: [isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
+        reviewStart: root.qa.at(-1)?.startedAt ?? 0,
+        ...(isRoot && x.role === "lead" ? {
+          instructionState,
+          followUps: (x.followUps ?? []).map(phoneInstruction),
+          ...(x.activeFollowUp ? { activeFollowUp: phoneInstruction(x.activeFollowUp) } : {}),
+          instructionModes: x.archived ? [] : [
+            { id: "auto", label: t(x.status === "checking" ? "task.follow.queue" : "task.follow.auto") },
+            ...(!isFinished(x.status) ? [{ id: "after", label: t("task.follow.after") }] : []),
+            { id: "now", label: t("task.follow.now") },
+          ],
+        } : {}),
         // A reviewer is briefed by Drift only, so nobody steers its verdict.
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
         ...(checks && x.report && !x.archived ? { retryConditions: retryConditions(asTask(x), ko) } : {}),

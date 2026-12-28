@@ -1,33 +1,67 @@
-export function bindSend(form: HTMLFormElement, input: HTMLTextAreaElement, submit: () => void): void {
+import type { InstructionOptions } from "../shared/task-core.js";
+
+/** User Timing only. No request identifiers, payloads or paths. */
+export function sendTiming(kind: "create" | "instruct", start = performance.now()) {
+  const mark = (phase: "ui" | "frame" | "ipc" | "reply") => {
+    const name = `drift.send.${kind}.${phase}`;
+    const end = performance.now();
+    if (!Number.isFinite(start) || start < 0 || start > end) return;
+    performance.clearMeasures(name);
+    performance.measure(name, { start, end });
+  };
+  mark("ui");
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => mark("frame"));
+  return mark;
+}
+
+/** Native submit fires after click. Retain its timestamp only for this activation. */
+export function submitStart(form: HTMLFormElement): (event: SubmitEvent) => number {
+  let clicked: number | undefined;
+  form.addEventListener("click", event => {
+    if (!(event.target as Element).closest?.('button[type="submit"]')) return;
+    clicked = event.timeStamp;
+    setTimeout(() => { clicked = undefined; }, 0);
+  });
+  return event => clicked ?? event.timeStamp;
+}
+
+export function bindSend(form: HTMLFormElement, input: HTMLTextAreaElement, submit: (start: number) => void): void {
+  const start = submitStart(form);
+  let entered: number | undefined;
   input.addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!e.repeat && !input.readOnly) form.requestSubmit();
+      if (!e.repeat && !input.readOnly) {
+        entered = e.timeStamp;
+        form.requestSubmit();
+        entered = undefined;
+      }
     }
   });
   form.addEventListener("submit", (e) => {
     e.preventDefault();
-    submit();
+    submit(entered ?? start(e));
   });
 }
 
 /** One pending draft per task. A lost reply leaves its identity available for retry. */
 export class SendRequests {
-  private readonly drafts = new Map<string, { text: string; files: string[]; id: string; busy: boolean }>();
+  private readonly drafts = new Map<string, { text: string; files: string[]; id: string; busy: boolean; intent: string }>();
 
   busy(task: string): boolean {
     return !!this.drafts.get(task)?.busy;
   }
 
-  begin(task: string, text: string, files: string[]): string | undefined {
+  begin(task: string, text: string, files: string[], options: InstructionOptions = { mode: "auto" }): string | undefined {
     const old = this.drafts.get(task);
-    if (old?.busy || (!text && !files.length)) return;
-    if (old && old.text === text && old.files.length === files.length && files.every((f, i) => old.files[i] === f)) {
+    if (old?.busy || (!text && !files.length && options.mode !== "cancel" && options.mode !== "status")) return;
+    const intent = JSON.stringify("id" in options ? [options.mode, options.id, options.revision] : [options.mode]);
+    if (old && old.intent === intent && old.text === text && old.files.length === files.length && files.every((f, i) => old.files[i] === f)) {
       old.busy = true;
       return old.id;
     }
     const id = crypto.randomUUID();
-    this.drafts.set(task, { text, files: [...files], id, busy: true });
+    this.drafts.set(task, { text, files: [...files], id, busy: true, intent });
     return id;
   }
 

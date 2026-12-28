@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { forgetLoginPath } from "@drift/host-local";
 import { registerVerifyIpc } from "../electron/verify-runner";
 
@@ -15,11 +15,117 @@ function setup(dataDir: string) {
       handlers.set(channel, fn);
     },
   };
-  registerVerifyIpc(ipc as never, { dataDir: () => dataDir });
+  const { runChecks } = registerVerifyIpc(ipc as never, { dataDir: () => dataDir });
   const call = (channel: string, payload?: unknown) =>
     handlers.get(channel)!(null, payload);
-  return { call };
+  return { call, runChecks };
 }
+
+async function fixture(script = "setTimeout(() => {}, 500)") {
+  const cwd = tempDir();
+  execFileSync("git", ["-C", cwd, "init", "-q"]);
+  writeFileSync(path.join(cwd, ".gitignore"), "ran\n.env\nnode_modules/\n");
+  writeFileSync(path.join(cwd, "check.js"), `require('fs').appendFileSync('ran','x');${script}`);
+  const api = setup(tempDir());
+  await api.call("verify:set-config", { cwd, commands: ["node check.js"] });
+  return { ...api, cwd, runs: () => readFileSync(path.join(cwd, "ran"), "utf8").length };
+}
+
+it("동일 조건의 채팅과 업무 검사 소요 시간 및 실행 횟수를 측정한다", async () => {
+  const { cwd, call, runChecks, runs } = await fixture();
+  for (const phase of ["첫 요청", "반복 요청"]) {
+    const start = Date.now();
+    const [chat, task] = await Promise.all([call("verify:run", { cwd }), runChecks(cwd)]);
+    expect([chat.status, task.status]).toEqual(["passed", "passed"]);
+    console.info(phase, Date.now() - start, "밀리초, 누적 명령", runs());
+    expect(runs()).toBe(1);
+    if (phase === "반복 요청") expect(task.steps?.[0]).toMatchObject({ reused: true, status: "passed" });
+  }
+}, 30000);
+
+it("명시한 순서와 진행 시각을 유지하고 실패한 검사를 다시 실행한다", async () => {
+  const { cwd, call, runChecks, runs } = await fixture("console.error('EPERM API_TOKEN=abcdef1234567890');process.exit(1)");
+  await call("verify:set-config", { cwd, commands: ["node check.js --token abcdef1234567890", "node -v"] });
+  const history: unknown[] = [];
+  const result = await runChecks(cwd, { files: ["a.test.ts"], progress: steps => history.push(steps) });
+  expect(result.cause).toBe("permission");
+  expect(result.steps?.map(s => s.status)).toEqual(["failed", "skipped"]);
+  expect(history[0]).toMatchObject([{ status: "queued" }, { status: "queued" }]);
+  expect(history[1]).toMatchObject([{ status: "running" }, { status: "queued" }]);
+  expect(history.at(-1)).toEqual(result.steps);
+  const step = result.steps![0];
+  expect(step.startedAt!).toBeGreaterThanOrEqual(step.queuedAt);
+  expect(step.finishedAt!).toBeGreaterThanOrEqual(step.startedAt!);
+  const chat = await call("verify:run", { cwd });
+  expect(JSON.stringify([result, history, chat])).not.toContain("abcdef1234567890");
+  expect(runs()).toBe(2);
+}, 30000);
+
+it("동시 요청 하나를 취소해도 나머지 요청은 완료한다", async () => {
+  const { cwd, runChecks, runs } = await fixture("setTimeout(() => {}, 1500)");
+  const controller = new AbortController();
+  const request = () => runChecks(cwd, { signal: controller.signal, progress: steps => {
+    if (steps.some(s => s.reused && s.status === "running")) controller.abort();
+  } });
+  const [first, second] = await Promise.all([request(), runChecks(cwd, { progress: steps => {
+    if (steps.some(s => s.reused && s.status === "running")) controller.abort();
+  } })]);
+  expect(first.status).toBe("error");
+  expect(second.status).toBe("passed");
+  expect(runs()).toBe(1);
+}, 30000);
+
+it("마지막 요청 취소 시 직접 실행한 프로세스를 종료하고 다음 요청을 실행한다", async () => {
+  const { cwd, runChecks, runs, call } = await fixture(`
+    if (require('fs').statSync('ran').size === 1) {
+      require('fs').writeFileSync('pid', String(process.pid));
+      setTimeout(() => {}, 10000);
+    }
+  `);
+  const controller = new AbortController();
+  await call("verify:set-config", { cwd, commands: [`"${process.execPath}" check.js`] });
+  const pending = runChecks(cwd, { signal: controller.signal });
+  const file = path.join(cwd, "pid");
+  try {
+    await vi.waitFor(() => expect(existsSync(file)).toBe(true), { timeout: 8000 });
+  } finally {
+    controller.abort();
+  }
+  expect((await pending).status).toBe("error");
+  const pid = Number(readFileSync(file, "utf8"));
+  expect(pid).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5000 });
+  expect((await runChecks(cwd)).status).toBe("passed");
+  expect(runs()).toBe(2);
+}, 30000);
+
+it("중단, 수동 요청, 설치 상태 및 환경 변경 후 재실행한다", async () => {
+  const { cwd, runChecks, call, runs } = await fixture("");
+  const controller = new AbortController();
+  const canceled = await runChecks(cwd, { signal: controller.signal, progress: steps => {
+    if (steps[0].status === "running") controller.abort();
+  } });
+  expect(canceled.steps?.[0].status).toBe("skipped");
+  expect((await runChecks(cwd)).status).toBe("passed");
+  await call("verify:run", { cwd, trigger: "manual" });
+  expect(runs()).toBe(2);
+  mkdirSync(path.join(cwd, "node_modules"));
+  const lock = path.join(cwd, "node_modules", ".package-lock.json");
+  for (const content of ["1", "2"]) {
+    writeFileSync(lock, content);
+    await runChecks(cwd);
+  }
+  expect(runs()).toBe(4);
+  const previous = process.env.DRIFT_TEST_VERIFY_ENV;
+  try {
+    process.env.DRIFT_TEST_VERIFY_ENV = "changed";
+    await runChecks(cwd);
+    expect(runs()).toBe(5);
+  } finally {
+    if (previous === undefined) delete process.env.DRIFT_TEST_VERIFY_ENV;
+    else process.env.DRIFT_TEST_VERIFY_ENV = previous;
+  }
+}, 30000);
 
 function initRepo(dir: string): void {
   const git = (...args: string[]) =>

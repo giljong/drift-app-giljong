@@ -13,14 +13,18 @@
  * manual/auto send-back at 1.
  */
 import type { IpcMain } from "electron";
+import { createHash } from "node:crypto";
+import { selectVerifyCommands } from "./verify-scope";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { localShellEnv } from "@drift/host-local";
 import {
   buildVerifySummary,
+  cleanVerifyText,
+  verifyFailure,
   changedSinceSnapshot,
   detectVerifyCommands,
   extractErrorSummary,
@@ -31,7 +35,7 @@ import {
   type VerifyRunResult,
   type VerifyTrigger,
 } from "../src/shared/verify-core";
-import type { LocalVerify } from "../src/shared/task-core";
+import type { CheckOptions, CheckStep, LocalVerify } from "../src/shared/task-core";
 import { resolveGitRoot } from "./claude-projects";
 import { parsePorcelain } from "./git-changes";
 
@@ -110,14 +114,14 @@ function dirtyFiles(root: string): Promise<string[] | null> {
   });
 }
 
-/** path → "mtime:size" ("gone" when deleted) for the dirty files. */
+/** Include change time for edits that restore the original modification time. */
 async function fingerprint(root: string, files: string[]): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   await Promise.all(
     files.map(async (f) => {
       try {
         const st = await stat(path.join(root, f));
-        out[f] = `${st.mtimeMs}:${st.size}`;
+        out[f] = `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
       } catch {
         out[f] = "gone";
       }
@@ -133,6 +137,8 @@ function killTree(child: ChildProcess): void {
       spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
         windowsHide: true,
         stdio: "ignore",
+      }).on("error", () => child.kill()).once("close", code => {
+        if (code !== 0 && child.exitCode === null && !child.signalCode) child.kill();
       });
     } catch {
       /* ignore */
@@ -150,38 +156,40 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+// Keep a direct handle for explicit executables. If taskkill /T is denied,
+// killing a shell wrapper alone cannot stop its children.
+function launch(command: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
+  const options = { cwd, windowsHide: true, detached: process.platform !== "win32", env };
+  if (process.platform === "win32") {
+    const match = /^(?:"([^"%!]+\.exe)"|([\w.:\\/-]+\.exe))((?: +[\w.:\\/=-]+)*)$/i.exec(command);
+    if (match && path.isAbsolute(match[1] || match[2])) {
+      return spawn(match[1] || match[2], match[3].split(/ +/).filter(Boolean), options);
+    }
+  }
+  return spawn(command, { ...options, shell: true });
+}
+
 function runShellCommand(
   command: string,
   cwd: string,
-  timeoutMs: number
+  timeoutMs: number,
+  signal: AbortSignal,
+  env: NodeJS.ProcessEnv
 ): Promise<VerifyCommandResult> {
   return new Promise((resolve) => {
     const started = Date.now();
     let buf = "";
     let timedOut = false;
     let settled = false;
-    const env = {
-      // An app opened from Finder has a bare PATH; checks need the one the user's terminal has.
-      ...localShellEnv(),
-      CI: "1",
-      FORCE_COLOR: "0",
-      NO_COLOR: "1",
-    };
     let child: ChildProcess;
     try {
-      child = spawn(command, {
-        cwd,
-        shell: true,
-        windowsHide: true,
-        detached: process.platform !== "win32",
-        env,
-      });
+      child = launch(command, cwd, env);
     } catch (err) {
       resolve({
-        command,
+        command: cleanVerifyText(command),
         exitCode: null,
         durationMs: 0,
-        output: err instanceof Error ? err.message : String(err),
+        output: cleanVerifyText(String(err)),
       });
       return;
     }
@@ -194,28 +202,33 @@ function runShellCommand(
     child.stderr?.setEncoding("utf8");
     child.stdout?.on("data", append);
     child.stderr?.on("data", append);
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const stop = () => {
       killTree(child);
       // Give the shell a moment, then make sure it is gone.
       setTimeout(() => {
-        if (!settled) killTree(child);
+        if (!settled && child.pid) {
+          if (process.platform === "win32") killTree(child);
+          else try { process.kill(-child.pid, "SIGKILL"); } catch { /* 종료됨 */ }
+        }
       }, 2000).unref?.();
-    }, timeoutMs);
+    };
+    signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
     const finish = (code: number | null, errMsg?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
       let output = buf;
       if (timedOut) {
         output += `\n[verify] timed out after ${Math.round(timeoutMs / 1000)}s`;
       }
       if (errMsg) output += `\n[verify] ${errMsg}`;
       resolve({
-        command,
+        command: cleanVerifyText(command),
         exitCode: timedOut ? null : code,
         durationMs: Date.now() - started,
-        output: capText(output, MAX_OUTPUT_CHARS),
+        output: capText(cleanVerifyText(output), MAX_OUTPUT_CHARS),
         ...(timedOut ? { timedOut: true } : {}),
       });
     };
@@ -224,23 +237,98 @@ function runShellCommand(
   });
 }
 
-/** Run in order, stop at the first failure. */
-async function runCommands(
-  commands: string[],
-  dir: string
-): Promise<{ results: VerifyCommandResult[]; failed?: VerifyCommandResult }> {
+type Batch = LocalVerify & { results: VerifyCommandResult[]; steps: CheckStep[] };
+type Job = {
+  steps: CheckStep[];
+  controller: AbortController;
+  listeners: Set<() => void>;
+  result: Promise<Batch>;
+};
+
+function snapshot(steps: CheckStep[]): CheckStep[] {
+  return steps.map(s => ({ ...s }));
+}
+
+function stopped(steps: CheckStep[], reason = "검사 취소됨"): Batch {
+  return {
+    status: "error", summary: reason, cause: "unknown", results: [],
+    steps: steps.map(s => s.status === "running" || s.status === "queued"
+      ? { ...s, status: "skipped", finishedAt: Date.now(), reason } : { ...s }),
+  };
+}
+
+function observe(job: Job, options: CheckOptions, shared: boolean): Promise<Batch> {
+  const { signal, progress } = options;
+  return new Promise(resolve => {
+    const view = () => snapshot(job.steps).map(s => shared ? { ...s, reused: true, reason: s.reason ?? "동시 요청 공유" } : s);
+    const notify = () => progress?.(view());
+    const detach = () => {
+      job.listeners.delete(notify);
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      detach();
+      if (!job.listeners.size) job.controller.abort();
+      const result = stopped(view());
+      resolve(result);
+      progress?.(snapshot(result.steps));
+    };
+    job.listeners.add(notify);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    else if (shared) notify();
+    void job.result.then(result => {
+      detach();
+      resolve({ ...result, steps: shared ? view() : snapshot(result.steps) });
+    });
+  });
+}
+
+async function runCommands(commands: string[], dir: string, job: Job, env: NodeJS.ProcessEnv, scoped: boolean): Promise<Batch> {
   const results: VerifyCommandResult[] = [];
-  for (const command of commands) {
-    const r = await runShellCommand(command, dir, VERIFY_TIMEOUT_MS);
+  const { steps, controller: { signal } } = job;
+  const notify = () => job.listeners.forEach(fn => fn());
+  for (let i = 0; i < commands.length; i++) {
+    const step = steps[i];
+    if (signal.aborted) return stopped(steps);
+    step.status = "running";
+    step.startedAt = Date.now();
+    notify();
+    if (signal.aborted) return stopped(steps);
+    const r = await runShellCommand(commands[i], dir, VERIFY_TIMEOUT_MS, signal, env);
+    if (signal.aborted) return stopped(steps);
+    step.finishedAt = Date.now();
+    // A runner unable to locate related tests cannot certify a partial pass.
+    if (scoped && !r.timedOut && commands[i].startsWith("npm test -- ") && /^no test(?: files| suites|s)? found/im.test(r.output)) {
+      step.status = "skipped";
+      step.reason = "관련 테스트를 찾지 못해 전체 테스트 실행";
+      commands.splice(i + 1, 0, "npm test");
+      steps.splice(i + 1, 0, { command: "npm test", status: "queued", queuedAt: Date.now(), reused: false });
+      notify();
+      continue;
+    }
     results.push(r);
-    if (r.exitCode !== 0 || r.timedOut) return { results, failed: r };
+    if (r.exitCode !== 0 || r.timedOut) {
+      const { cause, reason } = verifyFailure(r);
+      step.status = r.timedOut ? "timeout" : r.exitCode === null ? "error" : "failed";
+      step.reason = reason;
+      for (const later of steps.slice(i + 1)) {
+        later.status = "skipped";
+        later.finishedAt = Date.now();
+        later.reason = "앞선 검사 실패";
+      }
+      notify();
+      return { status: "failed", results, steps, cause, summary: buildVerifySummary(results), detail: extractErrorSummary(r.output) || reason };
+    }
+    step.status = "passed";
+    notify();
   }
-  return { results };
+  return { status: "passed", results, steps, summary: buildVerifySummary(results) };
 }
 
 /** The project's checks for one folder, for callers in the main process. */
 /** `fresh`: run them, whatever is known already. */
-export type ProjectChecks = (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
+export type ProjectChecks = (cwd: string, o?: CheckOptions) => Promise<LocalVerify>;
 
 /** How long a passed run speaks for the same files: what lies outside of them changes, too. */
 const REUSE_MS = 30 * 60_000;
@@ -255,8 +343,8 @@ export async function contentId(root: string, dir = root): Promise<string | null
   const git = (args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> =>
     new Promise((resolve, reject) => execFile("git", ["-C", root, ...args], { windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: 20_000, env: { ...process.env, ...env } }, (err, out) => (err ? reject(err) : resolve(String(out).trim()))));
   try {
-    const at = async (what: string): Promise<string> => path.resolve(root, await git(["rev-parse", "--git-path", what]));
-    const [index, objects] = [await at("index"), await at("objects")];
+    const paths = await git(["rev-parse", "--git-path", "index", "--git-path", "objects"]);
+    const [index, objects] = paths.split(/\r?\n/).map(p => path.resolve(root, p));
     const env = { GIT_INDEX_FILE: path.join(tmp, "index"), GIT_OBJECT_DIRECTORY: path.join(tmp, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
     await mkdir(env.GIT_OBJECT_DIRECTORY);
     if (existsSync(index)) {
@@ -271,8 +359,27 @@ export async function contentId(root: string, dir = root): Promise<string | null
     const tree = await git(["write-tree"], env);
     // Git leaves these out, but the checks read them.
     const beside = await Promise.all([...new Set([root, dir])].map(async (d) => {
-      const names = [...(await readdir(d)).filter((f) => f.startsWith(".env")).sort(), "node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.yarn-state.yml"];
-      return JSON.stringify(await fingerprint(d, names), names);
+      const names = (await readdir(d)).filter(f =>
+        /^(?:\.env|\.npmrc|\.yarnrc|\.pnp\.|tsconfig|jsconfig)|\.config\.|^(?:package.*\.json|.*lock(?:b|\.yaml|\.json)?)$/i.test(f)
+      ).sort();
+      names.push("node_modules/.package-lock.json", "node_modules/.modules.yaml", "node_modules/.yarn-state.yml");
+      const hash = createHash("sha256");
+      for (const name of names) {
+        const file = path.join(d, name);
+        try {
+          const info = await lstat(file);
+          if (!info.isFile() || info.size > 32 * 1024 * 1024) throw new Error("검사 입력을 확인할 수 없음");
+          hash.update(JSON.stringify(name)).update(createHash("sha256").update(await readFile(file)).digest());
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+          hash.update("missing");
+        }
+      }
+      const modules = await stat(path.join(d, "node_modules")).catch((err) => {
+        if (err.code !== "ENOENT") throw err;
+        return null;
+      });
+      return hash.update(String(modules?.mtimeMs)).digest("hex");
     }));
     return [tree, ...beside].join("\n");
   } catch {
@@ -419,7 +526,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runCh
       const snapshot = cardId ? turnSnapshots.get(cardId) : undefined;
       if (cardId && trigger === "auto") turnSnapshots.delete(cardId);
       const at0 = Date.now();
-      const base = { at: at0, trigger, cwd, commands: [] as VerifyCommandResult[], changedFiles: [] as string[], summary: "", logTail: "" };
+      const base = { at: at0, trigger, cwd, steps: [], commands: [] as VerifyCommandResult[], changedFiles: [] as string[], summary: "", logTail: "" };
       if (!cwd || !existsSync(cwd)) {
         return { ...base, status: "error", message: "Folder not found" };
       }
@@ -427,103 +534,166 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runCh
       if (!root) {
         return { ...base, status: "skipped", reason: "not_repo" };
       }
-      return enqueue(keyFor(root), async (): Promise<VerifyRunResult> => {
-        const at = Date.now();
-        try {
-          const stored =
-            (await loadConfig()).projects[keyFor(root)] ?? {};
-          if (trigger === "auto" && stored.autoRun === false) {
-            return { ...base, at, status: "skipped", reason: "auto_off", root };
-          }
-          const dirty = (await dirtyFiles(root)) ?? [];
-          // With a turn-start snapshot, only what this turn touched counts;
-          // older uncommitted edits do not re-trigger verify on every turn.
-          const allChanged =
-            snapshot && snapshot.root === keyFor(root)
-              ? changedSinceSnapshot(snapshot.files, await fingerprint(root, dirty))
-              : dirty;
-          const codeChanged = filterCodeFiles(allChanged);
-          // Auto runs only when code files changed (skip pure Q&A / docs-only turns).
-          if (trigger === "auto" && codeChanged.length === 0) {
-            return { ...base, at, status: "skipped", reason: "no_code_changes", root, changedFiles: allChanged };
-          }
-          const detected = await detectedCommandsFor(cwd, root);
-          const configured = Array.isArray(stored.commands)
-            ? normalizeVerifyCommands(stored.commands)
-            : null;
-          const commands = configured !== null ? configured : detected.commands;
-          const runDir = configured !== null ? root : detected.dir;
-          if (!commands.length) {
-            return {
-              ...base,
-              at,
-              status: "skipped",
-              reason: "no_commands",
-              root,
-              changedFiles: codeChanged.length ? codeChanged : allChanged,
-            };
-          }
-          const { results, failed } = await runCommands(commands, runDir);
-          const log = results
-            .map((r) => `$ ${r.command}\n${r.output}`)
-            .join("\n\n");
-          const logTail = capText(log, MAX_LOG_TAIL_CHARS);
-          const errorSummary = failed ? extractErrorSummary(failed.output) : "";
-          return {
-            status: failed ? "failed" : "passed",
-            at: Date.now(),
-            trigger,
-            cwd,
-            root,
-            commands: results,
-            changedFiles: codeChanged.length ? codeChanged : allChanged,
-            summary: buildVerifySummary(results),
-            ...(errorSummary ? { errorSummary } : {}),
-            logTail,
-          };
-        } catch (err) {
+      const at = Date.now();
+      try {
+        const stored =
+          (await loadConfig()).projects[keyFor(root)] ?? {};
+        if (trigger === "auto" && stored.autoRun === false) {
+          return { ...base, at, status: "skipped", reason: "auto_off", root };
+        }
+        const listed = await dirtyFiles(root);
+        const dirty = listed ?? [];
+        // With a turn-start snapshot, only what this turn touched counts;
+        // older uncommitted edits do not re-trigger verify on every turn.
+        const allChanged =
+          snapshot && snapshot.root === keyFor(root)
+            ? changedSinceSnapshot(snapshot.files, await fingerprint(root, dirty))
+            : dirty;
+        const codeChanged = filterCodeFiles(allChanged);
+        // Auto runs only when code files changed (skip pure Q&A / docs-only turns).
+        if (trigger === "auto" && listed && codeChanged.length === 0 && !allChanged.some(f => /(^|\/)(\.env.*|\.npmrc|.*lock(?:b|\.json|\.yaml)?)$/i.test(f))) {
+          return { ...base, at, status: "skipped", reason: "no_code_changes", root, changedFiles: allChanged };
+        }
+        const batch = await check(cwd, root, stored, { fresh: trigger === "manual", files: listed ? allChanged : undefined });
+        if (batch.status === "skipped") {
           return {
             ...base,
-            at: Date.now(),
-            status: "error",
+            at,
+            status: "skipped",
+            reason: "no_commands",
             root,
-            message: err instanceof Error ? err.message : String(err),
+            changedFiles: codeChanged.length ? codeChanged : allChanged,
           };
         }
-      });
+        const { results, steps, cause, detail: errorSummary } = batch;
+        const log = results
+          .map((r) => `$ ${r.command}\n${r.output}`)
+          .join("\n\n");
+        const logTail = capText(log, MAX_LOG_TAIL_CHARS);
+        return {
+          status: batch.status,
+          steps,
+          cause,
+          ...(batch.status === "error" ? { message: batch.summary } : {}),
+          at: Date.now(),
+          trigger,
+          cwd,
+          root,
+          commands: results,
+          changedFiles: codeChanged.length ? codeChanged : allChanged,
+          summary: buildVerifySummary(results),
+          ...(errorSummary ? { errorSummary } : {}),
+          logTail,
+        };
+      } catch (err) {
+        return {
+          ...base,
+          at: Date.now(),
+          status: "error",
+          root,
+          message: cleanVerifyText(String(err)),
+        };
+      }
     }
   );
 
-  /** Checks that passed: folder and commands → the files they passed on. */
-  const passed = new Map<string, { id: string; at: number; result: LocalVerify }>();
+  const active = new Map<string, Job>();
+  const passed = new Map<string, { key: string; id: string; at: number; result: Batch }>();
+
+  async function check(cwd: string, root: string | null, stored: StoredProjectConfig, options: CheckOptions): Promise<Batch> {
+    const queuedAt = Date.now();
+    const repo = keyFor(root || cwd);
+    const configured = normalizeVerifyCommands(stored.commands);
+    if (configured === null && options.configuredOnly) {
+      return { status: "skipped", summary: "문서 변경, 지정 검사 없음", steps: [], results: [] };
+    }
+    const detected = configured === null ? await detectedCommandsFor(cwd, root) : null;
+    const dir = detected?.dir ?? root ?? cwd;
+    const original = configured ?? detected?.commands ?? [];
+    if (!original.length) {
+      options.progress?.([]);
+      return { status: "skipped", summary: "", steps: [], results: [] };
+    }
+    const commands = detected && root && options.files?.length
+      ? await selectVerifyCommands(original, (await readPackageJson(dir)).pkg, dir, root, options)
+      : original;
+    const queued = (plan: string[]): CheckStep[] => plan.map(command => ({
+      command: cleanVerifyText(command), status: "queued", queuedAt, reused: false,
+      ...(plan !== original && command.startsWith("npm test -- ") ? { reason: "변경 관련 테스트" } : {}),
+    }));
+    const steps = queued(commands);
+    options.progress?.(snapshot(steps));
+    const cancel = () => {
+      const result = stopped(steps);
+      options.progress?.(snapshot(result.steps));
+      return result;
+    };
+    if (options.signal?.aborted) return cancel();
+    const env = { ...localShellEnv(), CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" };
+    const key = createHash("sha256").update(JSON.stringify([repo, keyFor(dir), stored, commands, env])).digest("hex");
+    const identify = () => root ? contentId(root, dir).catch(() => null) : null;
+    const id = await identify();
+    if (options.signal?.aborted) return cancel();
+    const token = key + id;
+    const other = id && !options.fresh && active.get(token);
+    if (other && !other.controller.signal.aborted) return observe(other, options, true);
+
+    const waiting = queues.has(repo);
+    const controller = new AbortController();
+    const job: Job = { steps, controller, listeners: new Set(), result: enqueue(repo, async (): Promise<Batch> => {
+      try {
+        if (controller.signal.aborted) return stopped(steps);
+        const before = waiting ? await identify() : id;
+        if (controller.signal.aborted) return stopped(steps);
+        const known = passed.get(repo);
+        const stable = !!before && before === id;
+        if (!options.fresh && stable && known?.key === key && known.id === before && Date.now() - known.at < REUSE_MS) {
+          const now = Date.now();
+          job.steps = known.result.steps.map(s => ({
+            ...s, queuedAt, startedAt: now, finishedAt: now, reused: true, reason: "동일 조건 성공 결과 재사용",
+          }));
+          job.listeners.forEach(fn => fn());
+          return { ...known.result, steps: job.steps };
+        }
+        passed.delete(repo);
+        const plan = stable ? commands : original;
+        if (plan !== commands) {
+          job.steps = queued(plan);
+          job.listeners.forEach(fn => fn());
+        }
+        const result = await runCommands([...plan], dir, job, env, plan !== original);
+        if (result.status === "passed" && stable && !controller.signal.aborted && await identify() === before && !controller.signal.aborted) {
+          if (passed.size >= 32) passed.delete(passed.keys().next().value!);
+          passed.set(repo, { key, id: before, at: Date.now(), result });
+        }
+        return result;
+      } catch (err) {
+        const result = stopped(job.steps, cleanVerifyText(String(err)));
+        job.steps = result.steps;
+        job.listeners.forEach(fn => fn());
+        return result;
+      } finally {
+        if (active.get(token) === job) active.delete(token);
+      }
+    }) };
+    if (id && !options.fresh) active.set(token, job);
+    return observe(job, options, false);
+  }
 
   return {
-    // Same commands, config and per-repo queue as the card's verify gate.
-    async runChecks(cwd, o = {}) {
-      const root = (await resolveGitRoot(cwd)) || null;
-      const view = await configView(cwd);
-      if (!view.effective.length) return { status: "skipped", summary: "" };
-      const dir = view.configured !== null ? (root ?? cwd) : (await detectedCommandsFor(cwd, root)).dir;
-      return enqueue(keyFor(root || cwd), async () => {
-        try {
-          const key = JSON.stringify([keyFor(dir), view.effective]);
-          const id = root ? await contentId(root, dir) : null;
-          const known = passed.get(key);
-          if (!o.fresh && id && known?.id === id && Date.now() - known.at < REUSE_MS) return { ...known.result };
-          const { results, failed } = await runCommands(view.effective, dir);
-          const result: LocalVerify = {
-            status: failed ? "failed" : "passed",
-            summary: buildVerifySummary(results),
-            ...(failed ? { detail: extractErrorSummary(failed.output) } : {}),
-          };
-          // Files that were changed meanwhile were not all checked. A failure is always looked at again.
-          if (!failed && id && (await contentId(root!, dir)) === id) passed.set(key, { id, at: Date.now(), result });
-          else passed.delete(key);
-          return result;
-        } catch (err) {
-          return { status: "error", summary: err instanceof Error ? err.message : String(err) };
+    async runChecks(cwd, options = {}) {
+      try {
+        if (options.signal?.aborted) {
+          options.progress?.([]);
+          return { status: "error", cause: "unknown", summary: "검사 취소됨", steps: [] };
         }
-      });
+        const root = (await resolveGitRoot(cwd)) || null;
+        const stored = (await loadConfig()).projects[keyFor(root || cwd)] ?? {};
+        const { results: _results, ...result } = await check(cwd, root, stored, options);
+        return result;
+      } catch (err) {
+        return { status: "error", cause: "unknown", summary: cleanVerifyText(String(err)), steps: [] };
+      }
     },
   };
 }

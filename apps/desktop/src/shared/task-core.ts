@@ -318,6 +318,7 @@ export type CheckStep = {
 };
 
 export type CheckOptions = {
+  configuredOnly?: boolean;
   fresh?: boolean;
   files?: string[];
   full?: boolean;
@@ -334,6 +335,7 @@ export type LocalVerify = {
 };
 
 export type QaRound = {
+  checksPending?: boolean;
   requirementRevision?: number;
   n: number;
   kinds: QaKind[];
@@ -405,6 +407,7 @@ export type TaskMessage = {
   text: string;
   at: number;
   sentAt?: number;
+  acknowledgedAt?: number;
   /** Sent, but its AI has not been seen to begin with it: otherwise it is said again. */
   open?: true;
 };

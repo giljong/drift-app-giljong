@@ -82,7 +82,13 @@ data class Block(
 @Serializable data class Blocker(val id: String, val title: String = "", val sub: String = "", val pill: Pill = Pill())
 
 @Serializable
+data class FollowUp(val id: String, val revision: Int, val text: String, val attachments: Int = 0, val editable: Boolean = false)
+
+@Serializable
 data class TaskDetail(
+    val followUps: List<FollowUp> = emptyList(), val activeFollowUp: FollowUp? = null,
+    val instructionModes: List<Choice> = emptyList(), val reviewStart: Long = 0,
+    val instructionState: String = "",
     val id: String, val rootId: String = "", val parent: Parent? = null, val title: String = "", val status: Pill = Pill(), val who: String = "",
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),

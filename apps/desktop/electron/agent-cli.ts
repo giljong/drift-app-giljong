@@ -3,6 +3,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ownCliPath } from "./cli-paths";
+import { cursorInstall } from "./cursor-cli";
 
 /**
  * Codex CLI and Gemini CLI cards. They run as `kind: "claude"` board cards with
@@ -251,8 +252,8 @@ export function isAgentSessionId(id: unknown): id is string {
 /** Session id a hook payload carries: `session_id`, in Cursor `conversation_id`. */
 export function hookSessionId(raw: unknown): string | undefined {
   if (!raw || typeof raw !== "object") return undefined;
-  const id = (raw as Record<string, unknown>).session_id ?? (raw as Record<string, unknown>).conversation_id;
-  return isAgentSessionId(id) ? id : undefined;
+  const { session_id, conversation_id } = raw as Record<string, unknown>;
+  return [session_id, conversation_id].find(isAgentSessionId);
 }
 
 /**
@@ -312,7 +313,7 @@ export function buildAgentCommand(input: AgentCommandInput): string {
     // Hooks and Drift's tools come from a plugin folder of this session (see cursorPluginFiles).
     const resume = input.resumeId ? ` --resume ${q(input.resumeId)}` : "";
     const more = dirs.map((d) => ` --add-dir ${q(d)}`).join("");
-    return `${cli}${resume}${extra}${more}${prompt ? ` ${q(prompt)}` : ""}`;
+    return `${cli}${resume}${extra}${more}${prompt ? ` ${prompt.startsWith("-") ? "-- " : ""}${q(prompt)}` : ""}`;
   }
   // Gemini: hooks live in ~/.gemini/settings.json (see mergeGeminiHooks).
   const resume = input.resumeId ? ` --resume ${q(input.resumeId)}` : "";
@@ -329,8 +330,8 @@ export function buildAgentCommand(input: AgentCommandInput): string {
  * A Cursor plugin for one session: Drift's hooks and tools, without a change to the user's own
  * ~/.cursor files (which the Cursor editor reads too).
  */
-export function cursorPluginFiles(hookCommand: string, mcp?: { name: string; url: string }): Record<string, string> {
-  const hooks = Object.fromEntries(CURSOR_HOOK_EVENTS.map((e) => [e, [{ command: hookCommand }]]));
+export function cursorPluginFiles(hookCommand: string, mcp?: { name: string; url: string }, policyCommand = hookCommand): Record<string, string> {
+  const hooks = Object.fromEntries(CURSOR_HOOK_EVENTS.map((e) => [e, [{ command: e === "preToolUse" ? policyCommand : hookCommand }]]));
   return {
     ".cursor-plugin/plugin.json": JSON.stringify({ name: "drift", version: "1.0.0", description: "Drift task tools and session state" }, null, 2),
     "hooks/hooks.json": JSON.stringify({ version: 1, hooks }, null, 2),
@@ -436,13 +437,14 @@ function knownAgentPaths(bin: string, home = os.homedir()): string[] {
 }
 
 /** Its starters are scripts PowerShell cannot be given safe arguments through: newest version first. */
-export function cursorScripts(versions: string): string[] {
+export function cursorScripts(versions: string, denied?: () => void): string[] {
   try {
     return readdirSync(versions)
-      .filter((d) => /^\d{4}\.\d{1,2}\.\d{1,2}/.test(d))
+      .filter((d) => /^\d+\.\d+\.\d+(?:[-+.][\w.-]+)?$/.test(d))
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
       .map((d) => path.join(versions, d, "index.js"));
-  } catch {
+  } catch (error) {
+    if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) denied?.();
     return [];
   }
 }
@@ -496,6 +498,11 @@ export function findProgram(bin: string, env: NodeJS.ProcessEnv): string | null 
 
 export function detectAgentCli(agent: AgentKind, env: NodeJS.ProcessEnv): AgentCliDetect {
   const own = ownCliPath(agent);
+  if (agent === "cursor") {
+    const found = cursorInstall(env, own, cursorScripts);
+    if (found.cli) return { ok: true, path: found.cli };
+    return { ok: false, error: found.error ?? "후속 Grok CLI가 감지됐습니다. 별도 ACP 프로필에서 grok agent stdio를 지정하세요.", install: AGENT_INSTALL_HINT.cursor };
+  }
   const bin = AGENT_BIN[agent];
   const file = own || findProgram(bin, env);
   if (file) return { ok: true, path: file };
