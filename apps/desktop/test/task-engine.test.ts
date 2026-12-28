@@ -1709,7 +1709,7 @@ describe("what the third review found", () => {
     const q = `${a}.Q1`;
     await h.work(q);
     const old = h.w.tokens[q]!;
-    h.e.instruct(a, "범위 변경");
+    h.e.instruct(a, "범위 변경", false, [], undefined, { mode: "now" });
     await h.settle();
     expect(h.w.closed).toContain(h.w.cards[q]);
     const late = () => h.e.callTool(old, "qa_report", { verdict: "pass", summary: "정상 ok", cases: [{ name: "main", result: "pass" }] });

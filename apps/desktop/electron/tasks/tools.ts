@@ -26,6 +26,7 @@ const TASK_REPORT: ToolDef = {
       outcome: { type: "string", enum: ["done", "blocked", "failed"] },
       summary: str("What was done and what the reader needs to know"),
       changed_files: strs(),
+      after_review: str("Lead only. Remaining work the user explicitly requested after successful verification. Leave absent on final completion. Does not grant permission."),
       artifacts: strs("Files or URLs produced"),
       checks: strs("Checks you ran, with real results"),
       unverified: strs("What you could not check, and why"),

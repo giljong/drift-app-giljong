@@ -96,7 +96,7 @@ describe("a defect found while another reviewer is at work", () => {
       const { h, id } = await reviewed();
       await h.sig(id, "working");
       await h.failQa("T1.Q1");
-      if (act === "instruct") h.e.instruct(id, "Other colour");
+      if (act === "instruct") h.e.instruct(id, "Other colour", false, [], undefined, { mode: "now" });
       else { h.e.pause(id); await h.settle(); h.e.resume(id); }
       await h.settle();
       await h.endTurn(id);

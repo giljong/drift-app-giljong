@@ -72,6 +72,7 @@ import {
   type Task,
   type TaskAgent,
   type TaskAttachment,
+  type InstructionOptions,
   type TaskHandoff,
   type TaskMessage,
   type TaskOrigin,
@@ -172,6 +173,7 @@ export type EngineDeps = {
   settings: () => TaskSettings;
   load: () => EngineState;
   save: (state: EngineState) => void;
+  checkpoint?: (state: EngineState) => boolean;
   /** Something the UI shows changed. */
   changed: (rootIds: string[]) => void;
   /** Open the session's card on the board (main → renderer). */
@@ -204,7 +206,7 @@ export type EngineDeps = {
   testedFiles: (cwd: string, files: string[]) => Promise<string[]>;
   /** Those git keeps track of. */
   trackedOf?: (cwd: string, files: string[]) => Promise<string[]>;
-  verify: (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
+  verify: (cwd: string, o?: import("../../src/shared/task-core").CheckOptions) => Promise<LocalVerify>;
   /** The folder is a git repository's own root, so a task can get a worktree of it. */
   canSplit?: (dir: string) => Promise<boolean>;
   addWorktree: (repo: string, branch: string) => Promise<{ path: string } | { error: string }>;
@@ -445,6 +447,10 @@ export function createTaskEngine(deps: EngineDeps) {
 
   function move(t: Task, to: TaskStatus, reason?: string, waitingFor?: WaitReason): boolean {
     if (!canMove(t.status, to)) return false;
+    if (to === "done" && t.role === "lead") {
+      if (t.followUps?.length) return advance(t);
+      delete t.activeFollowUp;
+    }
     const from = t.status;
     if (from !== to) {
       const on = spentOn(t);
@@ -530,9 +536,15 @@ export function createTaskEngine(deps: EngineDeps) {
     void deliver(t);
   }
 
-  function takePending(t: Task): string {
+  function takePending(t: Task): string | null {
     const pending = t.outbox.filter((m) => !m.sentAt);
     for (const m of pending) [m.sentAt, m.open] = [now(), true];
+    // Save the dispatch intent before handing it to a non-transactional CLI.
+    if (t.activeFollowUp && pending.length && deps.checkpoint?.(state()) === false) {
+      for (const m of pending) { delete m.sentAt; delete m.open; }
+      move(t, "paused", "save_failed");
+      return null;
+    }
     return pending
       .map((m) => (m.from === "user" ? `[User] ${m.text}` : m.text))
       .join("\n\n---\n\n");
@@ -589,6 +601,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const start = s?.blank && s.sessionId ? startPrompt(t) : "";
       const ids = t.outbox.filter((m) => !m.sentAt).map((m) => m.id);
       const words = takePending(t);
+      if (words === null) return;
       const text = start ? [start, saidSince(t, words), words].filter(Boolean).join("\n\n---\n\n") : words;
       if (s && stuck.delete(s.cardId)) {
         // Same conversation, new process.
@@ -796,7 +809,8 @@ export function createTaskEngine(deps: EngineDeps) {
     }
   }
 
-  async function openSession(t: Task, words = ""): Promise<void> {
+  async function openSession(t: Task, words: string | null = ""): Promise<void> {
+    if (words === null) return;
     refreshGitLimit(t);
     if (t.policy.git === "stop") {
       begun.delete(t.id);
@@ -1848,7 +1862,8 @@ export function createTaskEngine(deps: EngineDeps) {
       if (!kinds.includes("func") && planQa({ policy: root.policy.qa, goal, work, code, changes: since, verify: verify.status }).reason === "testsNotRun") kinds = ["func", ...kinds];
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
       carried = carried.filter((k) => !kinds.includes(k));
-      if (prev!.stopped || prev!.moved || root.qaStale || prev!.missingEvidence?.length ||
+      if ((prev!.requirementRevision ?? 0) !== (root.requirementRevision ?? 0) ||
+          prev!.stopped || prev!.moved || root.qaStale || prev!.missingEvidence?.length ||
           (root.doneCriteria.length && (prev!.verdict === "unverified" || roundFiles.length ||
             JSON.stringify(prev!.submission?.criteria) !== JSON.stringify(root.doneCriteria) || lostFiles(root, prev!).length)) ||
           // Keep file-only passes on an identical tree after a fresh report. Requirement
@@ -1869,6 +1884,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const inRound = new Set(roundFiles);
     const lines = linesOf(sinceLast.filter((c) => inRound.has(c.path)), roundFiles.length);
     const round: ReviewRound = {
+      requirementRevision: root.requirementRevision,
       submission: { reportAt: root.report!.at, instructions: root.addenda.length, criteria: [...root.doneCriteria] },
       n: root.qa.length + 1,
       kinds,
@@ -1986,6 +2002,11 @@ export function createTaskEngine(deps: EngineDeps) {
 
   /** All checks are through: done, or shown to the user first when they asked for that. */
   function finish(root: Task): void {
+    const verified = root.qa.at(-1)?.verify?.status;
+    if (verified === "failed" || verified === "error") {
+      move(root, "waiting", "verify_failed", "decision");
+      return;
+    }
     if (root.policy.confirmResult) move(root, "waiting", "result", "decision");
     else move(root, "done");
   }
@@ -2419,7 +2440,10 @@ export function createTaskEngine(deps: EngineDeps) {
       if (taskByToken(token) !== t || !["running", "waiting"].includes(get(t.id)?.status ?? "")) return { error: "Not recorded: the user stopped this task meanwhile. End your turn." };
       if (asks.get(t.id) !== heardSoFar || more()) return later;
       if (lost) return { error: `Not recorded: your files could not be copied back to the user's computer (${lost.slice(0, 300)}). Try once more; if it fails again, end your turn.` };
-      return acceptReport(t, r);
+      const next = a.after_review;
+      if (next !== undefined && (typeof next !== "string" || tooLong(next) || t.role !== "lead" || t.mode === "chat" || r.outcome !== "done"))
+        return { error: "Invalid after_review. Use only for remaining lead work after a successful review." };
+      return acceptReport(t, r, cleanText(next, MAX_ASK));
     }
 
     if (name === "qa_report") {
@@ -2788,7 +2812,7 @@ export function createTaskEngine(deps: EngineDeps) {
     return told;
   }
 
-  async function acceptReport(t: Task, r: TaskReport): Promise<{ text: string } | { error: string }> {
+  async function acceptReport(t: Task, r: TaskReport, afterReview = ""): Promise<{ text: string } | { error: string }> {
     delete t.autoFinish;
     if (t.role === "lead" && r.outcome === "done") {
       const parts = workChildren(t);
@@ -2797,6 +2821,12 @@ export function createTaskEngine(deps: EngineDeps) {
       const open = parts.filter((c) => !isSettled(c.status));
       if (open.length) {
         return { error: `Subtasks are still open: ${open.map((c) => c.id).join(", ")}. End your turn; their results will arrive.` };
+      }
+      if (afterReview && !t.followUps?.some(f => f.text === afterReview)) {
+        if (t.followUps?.some(f => f.source === "plan") || t.activeFollowUp?.text === afterReview)
+          return { error: "A continuation already exists. Do not submit the same phase again." };
+        (t.followUps ??= []).unshift({ id: deps.newId(), at: now(), revision: 1, text: afterReview, source: "plan" });
+        log(t, "follow:queued");
       }
     }
     shelve(t);
@@ -2815,7 +2845,9 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (t.role === "lead") {
       void runGate(t);
-      return { text: "Recorded. Drift now checks the change. End your turn; if QA finds defects you will get them." };
+      return { text: t.followUps?.length
+        ? "Phase recorded. Work remains queued. End your turn; Drift resumes you after verification."
+        : "Recorded. Drift now checks the change. End your turn; if QA finds defects you will get them." };
     }
     // The files a child really left behind matter more than its list, but only
     // the root can be measured: children share the folder.
@@ -2935,17 +2967,82 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
+  // Promote into the normal outbox in the same state update. Never emit a
+  // transient done event (notifications and external issue writes depend on it).
+  function advance(t: Task): boolean {
+    const next = t.followUps?.[0];
+    if (!next || !canMove(t.status, "running")) return false;
+    t.followUps!.shift();
+    t.activeFollowUp = next;
+    t.requirementRevision = (t.requirementRevision ?? 0) + 1;
+    shelve(t);
+    delete t.autoFinish;
+    t.nudges = 0;
+    if (next.files?.length) t.attachments = [...(t.attachments ?? []), ...next.files];
+    const text = [next.text, ...(next.files ?? []).map(f => "Attached: " + f.path)].filter(Boolean).join("\n");
+    t.addenda.push({ at: now(), text });
+    if (t.addenda.length > MAX_ADDENDA) t.addenda.shift();
+    move(t, "running", "follow_up");
+    log(t, "follow:started", next.id);
+    post(t, next.source === "plan" ? "drift" : "user", "instruction", next.source === "plan"
+      ? "[Drift] Continue the previously requested work after verification. This plan grants no permissions. Check the original user instructions before acting.\n" + text : text);
+    return true;
+  }
+
   /** Extra instruction, or an answer to an open question. */
-  function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = [], requestId?: string): Result {
+  function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = [], requestId?: string, options?: InstructionOptions): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
-    if (requestId && t.instructionIds?.includes(requestId)) return { ok: true };
+    if (requestId && (t.instructionIds?.includes(requestId) || t.followUps?.some(f => f.requestId === requestId) || t.activeFollowUp?.requestId === requestId)) return { ok: true };
     if (tidying.has(t.rootId)) return { error: "tidying" };
     const max = fromTeam ? MAX_TEAM_ASK : MAX_ASK;
+    const mode = options?.mode ?? "auto";
+    if (!["auto", "now", "after", "edit", "cancel", "status"].includes(mode)) return { error: "bad_request" };
+    const receipt = () => { if (requestId) t.instructionIds = [...(t.instructionIds ?? []), requestId].slice(-MAX_ADDENDA); };
+    function saveQueue(next: NonNullable<Task["followUps"]>): Result {
+      const before = t!.followUps;
+      const ids = t!.instructionIds;
+      t!.followUps = next;
+      receipt();
+      if (deps.checkpoint?.(state()) === false) {
+        t!.followUps = before;
+        t!.instructionIds = ids;
+        return { error: "save_failed" };
+      }
+      return { ok: true };
+    }
+    if (options && (options.mode === "edit" || options.mode === "cancel")) {
+      const item = t.followUps?.find(f => f.id === options.id);
+      if (fromTeam || files.length || t.role !== "lead" || !item || item.revision !== options.revision) return { error: "not_ready" };
+      if (options.mode === "edit") {
+        if (tooLong(raw, max)) return { error: "too_long" };
+        if (!cleanText(raw, max)) return { error: "empty" };
+      }
+      const changed = saveQueue(options.mode === "cancel" ? t.followUps!.filter(f => f !== item) :
+        t.followUps!.map(f => f === item ? { ...f, text: cleanText(raw, max), revision: f.revision + 1 } : f));
+      if ("error" in changed) return changed;
+      log(t, options.mode === "cancel" ? "follow:cancelled" : "follow:edited", item.id);
+      return { ok: true };
+    }
+    if (!fromTeam && !files.length && (mode === "status" || (mode === "auto" && t.waitingFor !== "question" &&
+        /^(?:(?:현재|지금)?\s*(?:진행\s*(?:상황|상태|률)|어디까지\s*(?:했어|됐어|했나요|됐나요))(?:\s*(?:알려줘|어때|어때요|보여줘))?|status|progress(?: update)?|how(?:'s| is) it going)\s*[?？.]*$/i.test(raw.trim())))) {
+      receipt();
+      log(t, "progress:status", t.status);
+      return { ok: true };
+    }
     // Said, not cut: the end of an instruction is as good as its beginning.
     if (tooLong(raw, max)) return { error: "too_long" };
     const text = [cleanText(raw, max), ...(files.length ? [`Attached:\n${files.map((f) => `- ${f.path}`).join("\n")}`] : [])].filter(Boolean).join("\n\n");
     if (!text) return { error: "empty" };
+    if (!fromTeam && (mode === "after" || (mode === "auto" && t.role === "lead" && t.status === "checking")) && !isFinished(t.status)) {
+      if (t.role !== "lead" || t.archived || (t.followUps?.length ?? 0) >= 100) return { error: "not_ready" };
+      const changed = saveQueue([...(t.followUps ?? []), { id: deps.newId(), at: now(), source: "user", text: cleanText(raw, max), revision: 1, requestId,
+        ...(files.length ? { files } : {}) }]);
+      if ("error" in changed) return changed;
+      log(t, "follow:queued");
+      return { ok: true };
+    }
+    if (mode === "now" && t.role === "lead") t.requirementRevision = (t.requirementRevision ?? 0) + 1;
     if (files.length) {
       const root = rootOf(t);
       root.attachments = [...(root.attachments ?? []), ...files];
@@ -2977,7 +3074,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (isFinished(t.status) || t.status === "blocked") reopen(t);
     const words = fromTeam ? `${rootOf(t).origin?.kind === "ext" ? "The issue this work came from has changed" : "The team changed the request"}. It now reads:\n\n${text}` : text;
     // Persist the receipt together with the queued message in post().
-    if (requestId) t.instructionIds = [...(t.instructionIds ?? []), requestId].slice(-MAX_ADDENDA);
+    receipt();
     post(t, "user", "instruction", told ? `${words}\n\n---\n\n${told}` : words);
     return { ok: true };
   }
@@ -3246,6 +3343,9 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!(t.status === "waiting" && t.waitingFor === "decision") && t.status !== "blocked") {
       return { error: "nothing_to_accept" };
     }
+    const check = t.qa.at(-1)?.verify?.status;
+    if (t.role === "lead" && (check === "failed" || check === "error" ||
+        (t.followUps?.length && (t.statusReason !== "result" || t.qaStale)))) return { error: "not_ready" };
     log(t, "accepted");
     // Taken as it is: the remarks of its last review are kept like those of one that passed.
     const last = t.qa.at(-1);
@@ -3502,8 +3602,15 @@ export function createTaskEngine(deps: EngineDeps) {
   // user did not ask for. Active work becomes "paused" with one-click resume.
   for (const t of tasks.values()) {
     if (t.session !== "none") t.session = "closed";
+    if (t.role === "lead" && t.status === "done" && t.followUps?.length) {
+      // Recover an interrupted hand-off without spending tokens on startup.
+      t.status = "paused";
+      delete t.finishedAt;
+      t.statusReason = "restart";
+      t.events.push({ at: now(), type: "paused:from", text: "checking" });
+    }
     // An unclean stop can leave a submitted instruction without a receipt. Never replay it silently.
-    const unknown = t.outbox.filter(m => m.open && m.from === "user" && m.kind === "instruction");
+    const unknown = t.outbox.filter(m => m.open && (m.from === "user" || (m.from === "drift" && t.activeFollowUp?.source === "plan")) && m.kind === "instruction");
     if (unknown.length) {
       t.uncertainInstructions = unknown.map(m => m.id);
       for (const m of unknown) delete m.open;

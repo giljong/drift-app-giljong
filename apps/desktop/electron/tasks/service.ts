@@ -126,7 +126,7 @@ type Deps = {
   writeToCard: (cardId: string, data: string) => boolean;
   /** End a card's terminal with everything that runs in it. */
   closeCard: (cardId: string) => void;
-  verify: (cwd: string, o?: { fresh?: boolean }) => Promise<LocalVerify>;
+  verify: (cwd: string, o?: import("../../src/shared/task-core").CheckOptions) => Promise<LocalVerify>;
   webTool: (cardId: string, tool: string, args: unknown) => Promise<ToolResult>;
   /** What the user opened of other services for the work in a folder (electron/issues). */
   external?: { offers: (taskId: string) => boolean; lookUp: (taskId: string, what: { text?: string; id?: string }) => Promise<ToolResult> };
@@ -426,6 +426,11 @@ export function createTaskService(deps: Deps) {
   const engine = createTaskEngine({
     settings: () => settings,
     load: () => initial,
+    checkpoint: s => {
+      pending = s;
+      flushSave();
+      return pending === null;
+    },
     save: (s) => {
       pending = s;
       saveTimer ??= setTimeout(flushSave, 300);
@@ -1393,16 +1398,16 @@ export function createTaskService(deps: Deps) {
   }
 
   /** More instructions, with files when there are some. */
-  function instruct(id: string, text: string, incoming: IncomingFile[] = [], requestId?: string): { ok: true } | { error: string } {
+  function instruct(id: string, text: string, incoming: IncomingFile[] = [], requestId?: string, options?: import("../../src/shared/task-core").InstructionOptions): { ok: true } | { error: string } {
     const t = engine.get(id);
     if (!t) return { error: "not_found" };
     if (requestId !== undefined && (typeof requestId !== "string" || !/^[\w:-]{1,160}$/.test(requestId))) return { error: "bad_request" };
-    if (requestId && t.instructionIds?.includes(requestId)) return { ok: true };
+    if (requestId && (t.instructionIds?.includes(requestId) || t.followUps?.some(f => f.requestId === requestId) || t.activeFollowUp?.requestId === requestId)) return { ok: true };
     if (tooLong(text)) return { error: "too_long" };
     const first = rootOf(t).attachments?.[0];
     const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
     if ("error" in added) return added;
-    const r = engine.instruct(id, text, false, added, requestId);
+    const r = engine.instruct(id, text, false, added, requestId, options);
     if ("error" in r) files.detach(added);
     return r;
   }
@@ -1517,7 +1522,7 @@ export function createTaskService(deps: Deps) {
       return notes.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {
       const t = engine.get(String(id));

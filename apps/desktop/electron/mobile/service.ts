@@ -148,7 +148,7 @@ export function createMobileService(deps: MobileDeps) {
         const slow = new Promise<Reply>((r) => { timer = setTimeout(() => r({ ok: true, pending: true, later: did.then(said, () => ({ error: "failed" })) }), deps.patience ?? 10_000); });
         return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
-      case "instruct": return deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160)) as Reply;
+      case "instruct": return deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160), args.options as import("../../src/shared/task-core").InstructionOptions | undefined) as Reply;
       case "edit": {
         const title = str(args.title, 200);
         return deps.tasks.edit(id, title ? { title } : { mode: str(args.mode, 20) });

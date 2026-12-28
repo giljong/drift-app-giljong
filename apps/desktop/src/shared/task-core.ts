@@ -307,13 +307,34 @@ export type QaReport = {
   at: number;
 };
 
+export type CheckStep = {
+  command: string;
+  status: "queued" | "running" | "passed" | "failed" | "timeout" | "error" | "skipped";
+  queuedAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+  reused?: boolean;
+  reason?: string;
+};
+
+export type CheckOptions = {
+  fresh?: boolean;
+  files?: string[];
+  full?: boolean;
+  progress?: (steps: CheckStep[]) => void;
+  signal?: AbortSignal;
+};
+
 export type LocalVerify = {
   status: "passed" | "failed" | "error" | "skipped";
   summary: string;
   detail?: string;
+  steps?: CheckStep[];
+  cause?: "change" | "existing" | "transient" | "timeout" | "environment" | "permission" | "unknown";
 };
 
 export type QaRound = {
+  requirementRevision?: number;
   n: number;
   kinds: QaKind[];
   /** Kinds whose earlier pass still counts (nothing they cover changed). */
@@ -451,7 +472,25 @@ export type OriginChange =
   /** Someone else took it on. */
   | { kind: "taken"; at: number; by: string };
 
+export type InstructionOptions =
+  | { mode: "auto" | "now" | "after" | "status" }
+  | { mode: "edit" | "cancel"; id: string; revision: number };
+
+export type FollowUp = {
+  id: string;
+  revision: number;
+  text: string;
+  at: number;
+  files?: TaskAttachment[];
+  source: "user" | "plan";
+  requestId?: string;
+};
+
 export type Task = {
+  checkSteps?: CheckStep[];
+  followUps?: FollowUp[];
+  activeFollowUp?: FollowUp;
+  requirementRevision?: number;
   activitySeq?: number;
   assignedAccount?: string;
   triedAccounts?: string[];
@@ -1452,6 +1491,7 @@ function leadRules(t: Task, ctx: BriefContext): string {
     `${DECIDE[t.policy.decisions]} Asking the user (to:"user") ends your turn.`,
     CONSENT_RULE,
     "Learned something about the project that later tasks need and the files do not say (a rule, a decision and its reason, a preference)? memory_save, one sentence each. Nothing about this task's progress, no secrets.",
+    "When the user requires further work AFTER review (such as a merge or another development stage), include that remaining work in task_report.after_review. Drift resumes you after the gate. This is a plan, never additional consent. Omit it when the requested work is finished. Do not repeat work already queued by the user.",
     "The task ends only through task_report. Call it once when everything is finished and integrated.",
     languageRule(t.goal),
     ...COMMON_RULES,
