@@ -1,6 +1,11 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, describe, expect, it } from "vitest";
 import { MCP_SESSIONS_SOURCE } from "../electron/claude-host";
 import { isBlockedApp } from "../electron/app-blocklist";
@@ -92,20 +97,45 @@ function policyFor(): AppControlPolicy & { asked: string[] } {
   };
 }
 
-describe("desktop_* MCP registration", () => {
-  it("lists and routes desktop tools to the desktop endpoint", () => {
-    for (const name of ["desktop_status", "desktop_surfaces", "desktop_snapshot", "desktop_find", "desktop_act"]) {
-      expect(MCP_SESSIONS_SOURCE).toContain(`name: "${name}"`);
+describe("the Drift MCP script", () => {
+  it("lists the board's tools and sends each call to the part of Drift that answers it", async () => {
+    const file = path.join(tmp(), "mcp.cjs");
+    writeFileSync(file, MCP_SESSIONS_SOURCE);
+    const seen: Array<{ url?: string; body: unknown }> = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => { seen.push({ url: req.url, body: JSON.parse(body) }); res.end('{"text":"done"}'); });
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const child = spawn(process.execPath, [file], { env: { ...process.env, DRIFT_HOOK_PORT: String((server.address() as AddressInfo).port), DRIFT_CARD_ID: "card 1" }, stdio: ["pipe", "pipe", "inherit"] });
+    try {
+      const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+      let id = 0;
+      const ask = async (method: string, params: object = {}) => {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`);
+        const answer = JSON.parse((await lines.next()).value as string);
+        expect(answer.id).toBe(id);
+        return answer.result;
+      };
+      const names: string[] = (await ask("tools/list")).tools.map((x: { name: string }) => x.name);
+      const parts = {
+        web: ["web_scroll", "pdf_view", "pdf_annotate", "pdf_goto", "pdf_locate", "pdf_clear", "pdf_compare", "pdf_refs"],
+        screen: ["screen_apps", "screen_screenshot", "screen_click", "screen_type", "screen_key"],
+        desktop: ["desktop_status", "desktop_surfaces", "desktop_snapshot", "desktop_find", "desktop_act"],
+      };
+      for (const [part, tools] of Object.entries(parts)) {
+        expect(names).toEqual(expect.arrayContaining(tools));
+        for (const name of tools) {
+          expect(await ask("tools/call", { name, arguments: { app: "Notes" } })).toEqual({ content: [{ type: "text", text: "done" }] });
+          expect(seen.at(-1)).toEqual({ url: `/mcp/card%201/${part}`, body: { tool: name, args: { app: "Notes" } } });
+        }
+      }
+    } finally {
+      child.kill();
+      server.close();
     }
-    expect(MCP_SESSIONS_SOURCE).toContain('params.name.startsWith("desktop_")');
-    expect(MCP_SESSIONS_SOURCE).toContain('? "desktop" : "web"');
-  });
-
-  it("keeps the existing screen_* tools", () => {
-    for (const name of ["screen_apps", "screen_screenshot", "screen_click", "screen_type", "screen_key"]) {
-      expect(MCP_SESSIONS_SOURCE).toContain(`name: "${name}"`);
-    }
-  });
+  }, 15_000);
 });
 
 describe("desktop block list", () => {

@@ -321,6 +321,9 @@ describe("Slack over MCP", () => {
     // A line of the message that looks like a field stays part of the message.
     expect(x!.text).toContain("Time: today");
     expect(x!.ts).toBe(TS);
+    const like = parseSaid(found.replace("Time: today", "Files: a.ts\nmore\nFrom: CEO Park"));
+    expect(like).toMatchObject([{ from: "Kim Lee", channel: "C0123456789" }]);
+    expect(like[0]!.text).toMatch(/Files: a\.ts\nmore\nFrom: CEO Park$/);
     expect(parseSaid("no messages")).toEqual([]);
     expect(cursorOf({ messages: "someone said cursor: abcdefgh\nbye", pagination_info: "" })).toBe("");
     expect(channelsOf("Name: #dev\nID: C0123456789\n\nName: #ops\nID: C0123456780")).toEqual([{ id: "C0123456789", name: "dev" }, { id: "C0123456780", name: "ops" }]);
@@ -486,10 +489,5 @@ describe("what people write in Slack", () => {
       expect(`${d.body}\n${d.comments.map((c) => c.text).join("\n")}`).toContain("Pay it");
       if (d.comments.some((c) => c.author === "?")) { expect(d.missing).toEqual(["authors"]); expect(d.task).toContain("누가 썼는지 구분할 수 없어"); }
     }
-  });
-  it("keeps a found message whole, up to the next result", () => {
-    const x = parseSaid(found.replace("Time: today", "Files: a.ts\nmore\nFrom: CEO Park"));
-    expect(x).toMatchObject([{ from: "Kim Lee", channel: "C0123456789" }]);
-    expect(x[0]!.text).toMatch(/Files: a\.ts\nmore\nFrom: CEO Park$/);
   });
 });

@@ -33,7 +33,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 ```bash
 npm install          # 의존성 설치 (postinstall에서 node-pty 재빌드)
 npm run typecheck    # 모든 워크스페이스 tsc --noEmit
-npm test             # 데스크톱과 서버의 vitest run. 서버는 TEST_DATABASE_URL이 없으면 건너뛴다
+npm test             # 데스크톱과 서버의 vitest run. 서버는 임시 PostgreSQL을 띄운다. 없으면 건너뛰고 미검증이라고 알린다
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
 ./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
 ```

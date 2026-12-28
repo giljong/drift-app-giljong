@@ -27,7 +27,7 @@
 | 실제 CLI·Git·파일 시스템·운영체제 | 환경 테스트 (`process` 묶음) | `place-*`, `env-runner`, `git-policy`, `acp` |
 | 화면 조작 | 화면 문자열과 상태는 단위 테스트, 실제 조작은 실행 중인 앱에서 확인 | `tasks-composer`, `task-chat` |
 | Android의 자체 로직 | `apps/mobile/app/src/test` | `LinkTest`, `FollowUpTest` |
-| 협업 서버 | `apps/server/test` (`TEST_DATABASE_URL` 필요) | `server`, `desktop-client` |
+| 협업 서버 | `apps/server/test`. DB가 필요 없는 규칙은 `rules`, 실제 PostgreSQL이 필요한 것은 나머지 | `rules`, `server`, `desktop-client` |
 
 - 한 규칙의 모든 조합은 한 계층에서만 확인한다. 위 계층은 그 규칙이 **연결됐는지**만 대표 사례로 본다.
 - PC와 휴대폰이 함께 쓰는 규칙은 엔진과 `src/shared`에서 확인한다. Android는 받은 값을 어떻게 보여 주고 무엇을 보내는지만 확인한다.
@@ -87,10 +87,12 @@
 | 결함을 고친 뒤 | 그 결함의 테스트와 이어진 테스트 | `test:related` |
 | `src/shared`, `engine`, `main`, 설정, 의존성을 바꿨을 때 | 전체 | `npm run typecheck`, `npm test` |
 | main 병합이나 배포 전 | 전체와 빌드 | `./scripts/verify.sh` |
+| 협업 서버나 `electron/team`을 바꿨을 때 | 임시 PostgreSQL로 서버 통합 검사 | `npm run test -w @drift/server` |
 | 휴대폰 앱 | Android 단위 테스트 | `apps/mobile`에서 `./gradlew testDebugUnitTest` |
 
 - **부분 검사의 통과를 전체 통과라고 쓰지 않는다.** 무엇을 돌렸는지 함께 적는다.
 - 실패, 오류, 시간 초과, 취소, 건너뜀은 통과가 아니다.
+- 서버 통합 검사는 `TEST_DATABASE_URL`, 받아 둔 배포용 Postgres 이미지, `PATH`의 PostgreSQL 순서로 DB를 찾아 이번 실행에만 쓰고 지운다. 아무것도 없으면 `NOT VERIFIED`라고 적고 건너뛴다. 이때는 **미검증**이라고 보고한다. `verify.sh`는 서버를 바꾼 상태에서 DB가 없으면 종료 코드 3으로 끝난다.
 - 앞선 결과는 코드, 설정, 의존성, 실행 환경이 같을 때만 다시 쓴다.
 - `test:related`는 import로 이어진 테스트만 찾는다. 파일을 직접 읽거나 명령으로 실행하는 관계는 찾지 못하므로 설정, YAML, CSS, 삭제한 파일은 전체를 돌린다.
 - 가끔 실패하는 테스트는 제한 시간을 늘리거나 제외하지 않는다. 먼저 무엇이 겹쳤는지 찾는다.
@@ -103,6 +105,8 @@
 - 바뀐 파일을 모두 알고 실행기가 확실할 때만 범위를 줄인다. 하나라도 불확실하면 전체를 돌린다. 규칙은 `electron/verify-scope.ts`에 있다.
 - 완료 조건이나 요청에 전체 검사, main 병합, 배포가 있으면 완료 전에 전체를 돌린다.
 - 이 저장소의 규칙은 이 저장소에만 적용한다. 다른 프로젝트는 그 프로젝트가 정한 명령을 그대로 쓴다.
+
+합치거나 옮길 만하지만 아직 손대지 않은 테스트는 [TEST-REVIEW.md](TEST-REVIEW.md)의 3순위에 있다. 그 파일을 고칠 때 함께 본다.
 
 ## 8. 독립 검수와 나누는 일
 

@@ -33,8 +33,8 @@ describe("Excel", () => {
 
 describe("PowerPoint", () => {
   const md = "# 표지\n\n부제\n\n---\n\n## 현황\n\n- 첫째\n  - 세부\n\n```\n---\n```\n\n---\n\n## 표\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
-  it("splits at rules, not inside code", () => expect(splitSlides(md)).toHaveLength(3));
-  it("makes one slide per part with its text", async () => {
+  it("splits at rules, not inside code, and makes one slide per part with its text", async () => {
+    expect(splitSlides(md)).toHaveLength(3);
     const slides = readPptx(await makePptx(md, "."));
     expect(slides).toHaveLength(3);
     expect(slides[0]!.text).toContain("표지");

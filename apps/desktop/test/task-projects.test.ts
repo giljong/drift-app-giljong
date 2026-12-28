@@ -69,6 +69,7 @@ describe("what a list says", () => {
     expect(busyLine(kids, who)).toBe("codex · Tests 외 1개");
     expect(sessionText(root)).toBe("맡긴 업무를 기다리는 중");
     expect(sessionText({ status: "done", session: "idle" })).toBe("");
+    expect(sessionText({ status: "paused", session: "none" })).toBe("");
   });
   it("tells a running call from one that ended", () => {
     const at = (state: "run" | "ok" | "fail", more: Step[] = []) => liveLine(task({}), liveOf([{ kind: "tool", tool: "Bash", text: "npm test", state }, ...more], []));

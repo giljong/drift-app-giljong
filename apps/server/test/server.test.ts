@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { isAppAddress } from "../src/oidc.js";
 import type { TeamTask } from "../src/protocol.js";
 import { DATABASE, PASSWORD, provider, uid, world, type World } from "./world.js";
 
@@ -287,7 +286,5 @@ suite("single sign-on", () => {
   it("gives the session only to the app that began", async () => {
     const r = await signIn({ sub: "u1" }, undefined, { verifier: "x".repeat(43) });
     expect("body" in r && r.body.error).toBe("sso_failed");
-    for (const bad of ["https://evil.test/team-login", "http://127.0.0.1:5000@evil.test/team-login", "http://localhost:5000/team-login", "http://127.0.0.1:5000/other"]) expect(isAppAddress(bad)).toBe(false);
-    expect(isAppAddress("driftworkspace://team-login")).toBe(true);
   });
 });

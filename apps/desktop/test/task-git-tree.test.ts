@@ -57,13 +57,6 @@ describe("what a task changed", { timeout: 30_000 }, () => {
     expect(await diffSince(dir, from, "새 파일.md")).toMatchObject({ diff: expect.stringContaining("+hello") });
     expect((await changesSince(dir, from, ["a.txt"])).files.map((f) => f.path)).toEqual(["a.txt"]);
   });
-  it("works in a folder without Git, and says that there is nothing to compare with", async () => {
-    put("a.txt", "1");
-    const from = await takeSnapshot(dir);
-    put("a.txt", "22");
-    expect(await changesSince(dir, from)).toMatchObject({ git: false, files: [{ path: "a.txt", kind: "changed" }] });
-    expect(await diffSince(dir, from, "a.txt")).toEqual({ error: "no_before" });
-  });
 });
 
 describe("task snapshots", { timeout: 30_000 }, () => {
@@ -123,14 +116,18 @@ describe("task snapshots", { timeout: 30_000 }, () => {
     expect(await changeDetails(dir, moved, ["people.ts"])).toEqual([{ path: "people.ts", text: "run();\n", gone: ["guard();"] }]);
   });
 
-  it("works in a folder without git", async () => {
+  it("works in a folder without git, and says that there is nothing to compare with", async () => {
     put("a.txt", "one");
     put("node_modules/x.js", "skip");
     const before = await takeSnapshot(dir);
+    put("a.txt", "longer");
     put("b.txt", "new");
+    put("node_modules/x.js", "changed as well");
     const after = await takeSnapshot(dir);
     expect(before.git).toBe(false);
-    expect(await changedFiles(dir, before, after)).toEqual(["b.txt"]);
+    expect(await changedFiles(dir, before, after)).toEqual(["a.txt", "b.txt"]);
+    expect(await changesSince(dir, before)).toMatchObject({ git: false, files: [{ path: "a.txt", kind: "changed" }, { path: "b.txt" }] });
+    expect(await diffSince(dir, before, "a.txt")).toEqual({ error: "no_before" });
     const [d] = await changeDetails(dir, before, ["b.txt"]);
     expect(d).toEqual({ path: "b.txt", text: "new" });
     expect(await gitPlace(dir)).toBeNull();

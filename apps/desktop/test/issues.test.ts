@@ -293,6 +293,17 @@ describe("GitLab", () => {
     expect(await w.s.look(r)).toMatchObject({ write: false, issue: { due: "2026-12-31", comments: [], missing: ["blocks"], files: [{ name: "log.txt" }] } });
     const p = await w.s.prepare({ ref: r, files: ["0123456789abcdef0123456789abcdef/log.txt"] });
     expect(p).toMatchObject({ ok: true, files: [{ name: "log.txt" }], lost: [] });
+
+    // With a token that may write, a report goes out without commands too.
+    const may = mock({ "GET /api/v4/user": () => ({ json: { id: 3, name: "Me" } }), "GET /api/v4/personal_access_tokens/self": () => ({ json: { scopes: ["api"] } }), "GET /api/v4/projects/34/issues/4": () => ({ json: glIssue() }), "GET /api/v4/projects/34/issues/4/notes": () => ({ json: [] }), "GET /api/v4/projects/34/issues/4/links": () => ({ json: [] }), "POST /api/v4/projects/34/issues/4/notes": () => ({ status: 201, json: { id: 2 } }) });
+    const x = world(may.fetch);
+    await signedIn(x, { service: "gitlab", site: "", auth: "token", token: "glpat", write: true });
+    expect(await x.s.take({ ref: r, start: false })).toMatchObject({ ok: true, id: "T1" });
+    Object.assign(x.tasks[0]!, done());
+    expect(await x.s.send({ taskId: "T1", text: "끝\n/close" })).toEqual({ ok: true, waiting: false });
+    const sent = may.asked("POST /api/v4/projects/34/issues/4/notes").map((c) => (c.body as { body: string }).body);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("끝\n\\/close");
   });
 });
 

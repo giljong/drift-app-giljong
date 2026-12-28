@@ -19,11 +19,11 @@ it("이전 기록, 같은 시각의 추가 이벤트, 재시작과 미해결 승
   expect(returnGroup([{ ...x, ...restored.view(x) }], true)).toBe("answer");
 });
 
-it.each(["deepseek-chat", "qwen/qwen3", "llama3:latest"])("OpenCode 모델과 한글 계정 폴더를 격리한다 (%s)", model => {
-  const c = { id: "a", label: "개인", api: "chat" as const, auth: "bearer" as const, baseUrl: "https://example.org/v1", model };
-  const make = (id: string) => managedOpenCode(c, undefined, "한글 경로/" + id, "http://127.0.0.1:1234/ai/" + id);
+it("OpenCode에 여러 형식의 모델 이름을 그대로 전달하고 한글 계정 폴더를 격리한다", () => {
+  const make = (id: string, model = "deepseek-chat") => managedOpenCode({ id: "a", label: "개인", api: "chat", auth: "bearer", baseUrl: "https://example.org/v1", model },
+    undefined, "한글 경로/" + id, "http://127.0.0.1:1234/ai/" + id);
+  for (const model of ["deepseek-chat", "qwen/qwen3", "llama3:latest"]) expect(make("a", model).model).toBe("drift/" + model);
   const a = make("a");
-  expect(a.model).toBe("drift/" + model);
   expect(a.env.XDG_DATA_HOME).not.toEqual(make("b").env.XDG_DATA_HOME);
   expect(JSON.parse(a.env.OPENCODE_CONFIG_CONTENT).provider.drift.options.baseURL).toBe("http://127.0.0.1:1234/ai/a");
   expect(isolatedEnvironment({ OpenAI_API_KEY: "x", OPENCODE_CONFIG: "y", PATH: "z" })).toEqual({ PATH: "z" });

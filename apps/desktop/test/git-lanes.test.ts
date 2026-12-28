@@ -14,7 +14,7 @@ describe("layoutLanes", () => {
     expect(rows[2].down).toEqual([]);
   });
 
-  it("opens a lane for a branch and joins it at the fork point", () => {
+  it("opens a lane for a branch, lists it for headers inserted between the rows, and joins it at the fork point", () => {
     // f (feature) and m (main) both branch from a.
     const rows = layoutLanes([c("f", "a"), c("m", "a"), c("a")]);
     expect(rows.map((r) => r.col)).toEqual([0, 1, 0]);
@@ -25,6 +25,8 @@ describe("layoutLanes", () => {
     ]);
     // m's row passes the feature lane straight through.
     expect(rows[1].down.map((s) => [s.from, s.to])).toContainEqual([0, 0]);
+    expect(rows[1].through.map((s) => s.from)).toEqual([0, 1]);
+    expect(rows[2].through).toEqual([]);
   });
 
   it("draws a merge from the dot to the second parent's lane", () => {
@@ -59,12 +61,6 @@ describe("layoutLanes", () => {
     expect(rows[2].color).toBe(MAIN_COLOR);
     expect(rows[3].color).toBe(MAIN_COLOR);
   });
-
-  it("lists lanes running past a row for headers inserted after it", () => {
-    const rows = layoutLanes([c("f", "a"), c("m", "a"), c("a")]);
-    expect(rows[1].through.map((s) => s.from)).toEqual([0, 1]);
-    expect(rows[2].through).toEqual([]);
-  });
 });
 
 describe("dateGroup", () => {
@@ -76,6 +72,27 @@ describe("dateGroup", () => {
     expect(dateGroup(new Date(2026, 11, 7, 10).getTime(), now).group).toBe("week");
     expect(dateGroup(new Date(2026, 11, 1, 10).getTime(), now).group).toBe("lastWeek");
     expect(dateGroup(new Date(2026, 10, 20).getTime(), now)).toEqual({ group: "month", key: "2026-10" });
+  });
+});
+
+describe("splitRows (side-by-side diff)", () => {
+  it("numbers lines and pairs removed with added", async () => {
+    const { splitRows } = await import("../src/renderer/git-detail");
+    const rows = splitRows([
+      { kind: "hunk", text: "@@ -10,3 +10,4 @@" },
+      { kind: "ctx", text: " keep" },
+      { kind: "del", text: "-old" },
+      { kind: "add", text: "+new" },
+      { kind: "add", text: "+extra" },
+      { kind: "ctx", text: " tail" },
+    ]);
+    expect(rows).toEqual([
+      { hunk: "@@ -10,3 +10,4 @@" },
+      { left: { no: 10, text: "keep", kind: "ctx" }, right: { no: 10, text: "keep", kind: "ctx" } },
+      { left: { no: 11, text: "old", kind: "del" }, right: { no: 11, text: "new", kind: "add" } },
+      { left: null, right: { no: 12, text: "extra", kind: "add" } },
+      { left: { no: 12, text: "tail", kind: "ctx" }, right: { no: 13, text: "tail", kind: "ctx" } },
+    ]);
   });
 });
 

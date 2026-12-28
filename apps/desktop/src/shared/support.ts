@@ -38,17 +38,13 @@ export const INSTALL_PAGE: Record<KnownAgent, string> = {
   opencode: "https://opencode.ai/docs/",
 };
 
-/** Reads what a tool's own status command answered. Anything not understood stays unknown. */
-export function readLogin(agent: TaskAgent, code: number | null, text: string): LoginState {
+/** Reads what a tool's own status command answered. Anything not understood stays unknown. Claude answers in JSON: see loginStatus. */
+export function readLogin(agent: Exclude<TaskAgent, "claude">, code: number | null, text: string): LoginState {
   if (agent === "cursor") {
     if (code !== 0 && code !== 1) return "unknown";
     const clean = text.replace(/\x1b\[[0-9;]*m/g, "").replace(/\s+/g, " ");
     if (/\b(?:not (?:logged in|signed in|authenticated)|login required|logged out|signed out)\b/i.test(clean)) return "out";
     return code === 0 && /\b(?:logged in|signed in|authenticated as)\b/i.test(clean) ? "in" : "unknown";
-  }
-  if (agent === "claude") {
-    const m = /"loggedIn"\s*:\s*(true|false)/.exec(text);
-    return m ? (m[1] === "true" ? "in" : "out") : "unknown";
   }
   if (/not (logged|signed) in|not authenticated|login required/i.test(text)) return "out";
   if (code === 0 && /(logged|signed) in/i.test(text)) return "in";

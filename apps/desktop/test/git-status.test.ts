@@ -48,10 +48,6 @@ describe("readGitOp", () => {
   });
   const gitDir = () => (dir = mkdtempSync(path.join(os.tmpdir(), "drift-gitop-")));
 
-  it("is undefined when nothing is in progress", () => {
-    expect(readGitOp(gitDir())).toBeUndefined();
-  });
-
   it("reads rebase progress from rebase-merge", () => {
     const g = gitDir();
     mkdirSync(path.join(g, "rebase-merge"));
@@ -60,8 +56,9 @@ describe("readGitOp", () => {
     expect(readGitOp(g)).toEqual({ kind: "rebase", step: 2, total: 5 });
   });
 
-  it("ignores rebase-apply left by git am", () => {
+  it("sees nothing in progress in a plain folder, nor in a rebase-apply left by git am", () => {
     const g = gitDir();
+    expect(readGitOp(g)).toBeUndefined();
     mkdirSync(path.join(g, "rebase-apply"));
     expect(readGitOp(g)).toBeUndefined();
     writeFileSync(path.join(g, "rebase-apply", "rebasing"), "");

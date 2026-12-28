@@ -4,11 +4,8 @@ import {
   buildVerifySummary,
   detectVerifyCommands,
   extractErrorSummary,
-  filterCodeFiles,
-  hasCodeChanges,
   isCodeFile,
   normalizeVerifyCommands,
-  resolveVerifyCommands,
   verifyFailure,
   cleanVerifyText,
 } from "../src/shared/verify-core";
@@ -53,7 +50,7 @@ describe("detectVerifyCommands", () => {
   });
 });
 
-describe("normalizeVerifyCommands / resolveVerifyCommands", () => {
+describe("normalizeVerifyCommands", () => {
   it("normalizes arrays and treats non-arrays as auto (null)", () => {
     expect(normalizeVerifyCommands(undefined)).toBeNull();
     expect(normalizeVerifyCommands("npm test")).toBeNull();
@@ -63,20 +60,6 @@ describe("normalizeVerifyCommands / resolveVerifyCommands", () => {
     ]);
     expect(normalizeVerifyCommands([])).toEqual([]);
     expect(normalizeVerifyCommands(Array.from({ length: 12 }, (_, i) => `echo ${i}`))).toHaveLength(8);
-  });
-
-  it("prefers configured commands and reports the source", () => {
-    const pkg = { scripts: { typecheck: "tsc", test: "vitest" } };
-    expect(resolveVerifyCommands(["pnpm verify"], pkg)).toEqual({
-      commands: ["pnpm verify"],
-      source: "config",
-    });
-    expect(resolveVerifyCommands(null, pkg)).toEqual({
-      commands: ["npm run typecheck", "npm test"],
-      source: "auto",
-    });
-    expect(resolveVerifyCommands([], pkg)).toEqual({ commands: [], source: "none" });
-    expect(resolveVerifyCommands(null, {})).toEqual({ commands: [], source: "none" });
   });
 });
 
@@ -94,12 +77,6 @@ describe("code change detection", () => {
     expect(isCodeFile("node_modules/pkg/index.js")).toBe(false);
     expect(isCodeFile("dist/app.js")).toBe(false);
     expect(isCodeFile("bundle.min.js")).toBe(false);
-  });
-
-  it("filters and checks lists", () => {
-    expect(filterCodeFiles(["README.md", "src/a.ts", "a.png"])).toEqual(["src/a.ts"]);
-    expect(hasCodeChanges(["README.md", "a.png"])).toBe(false);
-    expect(hasCodeChanges(["README.md", "src/a.ts"])).toBe(true);
   });
 });
 

@@ -29,9 +29,6 @@ describe("buildSnippet", () => {
     expect(s.endsWith("…")).toBe(true);
     expect(s).toContain("target");
   });
-  it("is empty when nothing matches", () => {
-    expect(buildSnippet("abc", ["zzz"])).toBe("");
-  });
 });
 
 describe("searchNotes", () => {

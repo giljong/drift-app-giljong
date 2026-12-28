@@ -2,10 +2,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => { (globalThis as { document?: unknown }).document = { addEventListener() {}, documentElement: { style: {} } }; });
 import { setLocale } from "../src/renderer/i18n";
-import { renderMarkdown } from "../src/renderer/markdown";
 import { chatOf, movesText } from "../src/renderer/tasks-chat";
 import { mapHtml, movesHtml, type CollabDeps } from "../src/renderer/tasks-collab";
-import { checksOf, dayTime, elapsed, qaShort, reviewOf, sessionText, verdictOf } from "../src/renderer/tasks-format";
+import { checksOf, dayTime, elapsed, qaShort, reviewOf, verdictOf } from "../src/renderer/tasks-format";
 import { tellApart } from "../src/renderer/tasks-projects";
 import { tipPlace } from "../src/renderer/tips";
 import { movesOf } from "../src/shared/collab";
@@ -49,9 +48,16 @@ describe("who has checked a task", () => {
     expect(reviewOf(task({ status: "waiting", waitingFor: "decision", qa: [round({ verdict: "unverified" })] }))!.rows[2]).toMatchObject({ text: "지금 필요", tone: "need" });
     expect(reviewOf(task({}))).toBeNull();
   });
-  it("a check that ended before it was over has not passed", () => {
+  it("a check that ended before it was over has not passed, and its reviewer is not at work any more", () => {
     const open = round({ verdict: undefined, finishedAt: undefined, results: {} });
-    for (const status of ["paused", "cancelled"] as const) expect(texts(task({ status, qa: [open], report: report() }))[1]).toBe("끝나지 않음");
+    for (const status of ["paused", "cancelled"] as const) {
+      const x = task({ status, qa: [open], report: report() });
+      expect(texts(x)[1]).toBe("끝나지 않음");
+      expect(qaShort(x)).toMatchObject({ text: expect.stringContaining("끝나지 않음"), tone: "rest" });
+      expect(checksOf(x).map((c) => c.text)).not.toContain("진행 중");
+    }
+    expect(checksOf(task({ status: "checking", qa: [open] })).map((c) => c.text)).toContain("진행 중");
+    expect(verdictOf(task({ status: "checking", qa: [open, round({ n: open.n + 1 })] }), open)).toBe("stopped");
     const given = task({ status: "cancelled", qa: [round({})], report: report(), addenda: [{ at: 40, text: "more" }] as never });
     expect(reviewOf(given)!.next).toBe("");
   });
@@ -68,23 +74,10 @@ describe("who has checked a task", () => {
     expect(reviewOf(task({ status: "running", qa: [cut], addenda: [{ at: 999, text: "more" }] as never }))!.rows[1]).toMatchObject({ text: "끝나지 않음", tone: "rest" });
     expect(qaShort(task({ status: "waiting", waitingFor: "decision", qa: [round({ verdict: "unverified", results: {} })] }))!.text).toContain("판단 보류");
   });
-  it("a reviewer that was stopped is not at work any more", () => {
-    const open = round({ verdict: undefined, finishedAt: undefined, results: {} });
-    for (const status of ["paused", "cancelled"] as const) {
-      const x = task({ status, qa: [open] });
-      expect(qaShort(x)).toMatchObject({ text: expect.stringContaining("끝나지 않음"), tone: "rest" });
-      expect(checksOf(x).map((c) => c.text)).not.toContain("진행 중");
-    }
-    expect(checksOf(task({ status: "checking", qa: [open] })).map((c) => c.text)).toContain("진행 중");
-    expect(verdictOf(task({ status: "checking", qa: [open, round({ n: open.n + 1 })] }), open)).toBe("stopped");
-  });
   it("failed checks show although nobody was asked to review", () => {
     const x = task({ status: "waiting", waitingFor: "decision", qa: [round({ kinds: [], results: {}, verdict: "skipped", verify: { status: "failed", summary: "typecheck" } })], report: report() });
     expect(qaShort(x)).toEqual({ text: "자동 검사 실패", tone: "need" });
     expect(checksOf(x).map((c) => c.text)).toEqual(["실패: typecheck"]);
-  });
-  it("a paused task does not speak of its session", () => {
-    expect(sessionText({ status: "paused", session: "none" })).toBe("");
   });
 });
 
@@ -149,10 +142,6 @@ describe("words and places every screen shares", () => {
   it("tells three apart that no single folder does", () => {
     const names = tellApart(["/a/one/app", "/b/one/app", "/a/two/app"].map((dir) => ({ dir, name: "app" })));
     expect([...names.values()]).toEqual(["app · a/one", "app · b/one", "app · a/two"]);
-  });
-  it("a single tilde is a range, two strike out", () => {
-    expect(renderMarkdown("6~7초에서 11~14초")).not.toContain("<del>");
-    expect(renderMarkdown("~~old~~ new")).toContain("<del>old</del>");
   });
   it("a tooltip stays inside the window", () => {
     const win = { w: 1000, h: 600 };

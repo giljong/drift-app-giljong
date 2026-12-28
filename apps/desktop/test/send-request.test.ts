@@ -18,11 +18,11 @@ it("같은 지시도 실행 시점이나 예약 버전이 바뀌면 새 요청�
   expect(sends.begin("다", "", [], { ...edit, mode: "cancel" })).toBeTruthy();
 });
 
-it.each(["create", "instruct"] as const)("전송 구간에 고정 이름과 소요 시간만 기록한다 (%s)", kind => {
-  const mark = sendTiming(kind);
+it("전송 구간에 고정 이름과 소요 시간만 기록한다", () => {
+  const mark = sendTiming("create");
   mark("ipc");
   mark("reply");
-  const entries = ["ui", "ipc", "reply"].map(key => performance.getEntriesByName(`drift.send.${kind}.${key}`).at(-1)!);
+  const entries = ["ui", "ipc", "reply"].map(key => performance.getEntriesByName(`drift.send.create.${key}`).at(-1)!);
   expect(entries.every(e => e.duration >= 0 && (e as PerformanceMeasure).detail == null)).toBe(true);
   expect(entries[2]!.duration).toBeGreaterThanOrEqual(entries[0]!.duration);
 });

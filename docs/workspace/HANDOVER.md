@@ -1,4 +1,17 @@
-# 인수인계 (2026-12-28, 안정화와 beta.13)
+# 인수인계 (2026-12-29, 테스트 구조 개선)
+
+## 테스트 구조 개선 (T14)
+
+브랜치 `work/test-quality`. 테스트와 검사 방법을 고쳤고, 쓰이지 않는 코드를 지운 것과 검사 범위 규칙 하나 말고는 앱의 동작이 그대로다. 설치 파일은 만들지 않았다.
+
+- **무엇을 왜 바꿨는지**는 [TEST-REVIEW.md](TEST-REVIEW.md)에 사례별로 있다. 1·2순위 73개를 적용했고 3순위 33개는 해당 파일을 고칠 때 참고한다.
+- **서버 통합 검사가 실제로 돈다.** `npm test`가 임시 PostgreSQL을 띄운다. 찾는 순서는 [서버 문서](../../apps/server/README.md#개발과-테스트). DB가 없으면 통과가 아니라 **미검증**이다. `verify.sh`는 서버를 바꾼 상태에서 DB가 없으면 종료 코드 3으로 끝난다.
+- **CI.** `.github/workflows/server-tests.yml`이 서버나 팀 기능의 변경에서 PostgreSQL 17로 실행한다. 푸시 전이라 GitHub에서 돌려 보지는 않았다.
+- **검사 범위.** `electron/team`을 바꾸면 전체 검사를 돌린다. 서버 테스트가 그 코드를 실제 서버와 맞춰 보기 때문이다.
+- **Drift 업무의 터미널에서 직접 테스트할 때.** Git 상한이 Push 미만이면 `GIT_ALLOW_PROTOCOL` 때문에 가짜 원격을 쓰는 `place-*` 등이 실패한다. 코드 결함이 아니다. 제한을 풀지 말고 `project_checks`로 확인한다.
+- **미검증.** Windows와 Linux에서 바뀐 테스트와 서버 검사 명령, Docker 이미지로 띄우는 경로, PostgreSQL 17, GitHub Actions 실행.
+
+# 이전 기록 (2026-12-28, 안정화와 beta.13)
 
 ## 안정화 결과
 
@@ -60,7 +73,7 @@ node scripts/board-diff.mjs "<백업 폴더>\drift\board.json" "$env:APPDATA\Dri
 | 휴대폰의 Git 권한 화면 | 미확인. PC가 보내는 문구를 테스트로만 확인했다. 휴대폰을 다른 작업이 쓰고 있어 건드리지 않았다 |
 | fish 셸에서 AI 시작 | 미확인. fish가 설치돼 있지 않다 |
 | 실제 AI 로그인과 계정 전환, 여러 AI 동시 실행의 체감, 외부 네트워크, macOS 업데이트 설치 | 미확인. 사용자의 인증이나 비용이 필요하다 |
-| 협업 서버 테스트 27개 | 건너뜀. 이 Mac에 Docker가 실행되지 않아 `TEST_DATABASE_URL`이 없다. 서버 코드는 바꾸지 않았다 |
+| 협업 서버 테스트 27개 | 당시에는 건너뜀. 2026-12-29에 임시 PostgreSQL 16으로 27개 모두 통과했다 |
 
 ## T2 인계 결과
 
@@ -463,7 +476,7 @@ Drift의 `협업 → 팀 업무`에 서버 주소와 초대 코드를 넣고 가
 
 - **자체 계정**이 기본이다. 비밀번호 초기화와 계정 닫기는 서버의 명령줄(`cli.js`)에서 한다.
 - **SSO**는 제공자에 `<PUBLIC_URL>/api/auth/oidc/callback`을 등록하고 `.env`의 `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`을 채운다. 제공자별 값, HTTPS, 백업은 [서버 문서](../../apps/server/README.md).
-- 서버 테스트는 서버 문서의 [개발과 테스트](../../apps/server/README.md#개발과-테스트)대로 PostgreSQL을 띄우고 실행한다. 27개가 통과해야 한다.
+- 서버 테스트는 서버 문서의 [개발과 테스트](../../apps/server/README.md#개발과-테스트)대로 실행한다. 임시 PostgreSQL은 명령이 직접 띄운다. 27개가 통과해야 하고, `NOT VERIFIED`가 나오면 통과가 아니다.
 
 ## 10. 환경별 설정과 주의사항
 

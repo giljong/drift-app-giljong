@@ -27,7 +27,8 @@ export async function selectVerifyCommands(
   if (workspace) {
     // Only scope the exact, opt-in workspace script. Cross-cutting and dynamic
     // entry points, hooks, deletions and unknown workspaces keep the root gate.
-    if (!paths.every(f => /^apps\/desktop\/(?:test\/.+\.test|electron\/.+|src\/renderer\/.+)\.tsx?$/.test(f)
+    // So does the team client: the server's tests run it against a real server.
+    if (!paths.every(f => /^apps\/desktop\/(?:test\/.+\.test|electron\/(?!team\/).+|src\/renderer\/.+)\.tsx?$/.test(f)
       && !/(?:^|\/)(?:main|index|preload|engine|i18n|bootstrap|shared|common|core)(?:[./-]|$)/i.test(f))) return commands;
     const desktop = path.join(root, "apps/desktop");
     try {

@@ -256,6 +256,10 @@ describe("verify-runner IPC", () => {
 
     const reset = await call("verify:set-config", { cwd: dir, commands: null });
     expect(reset.source).toBe("auto");
+
+    // Turned off on purpose: what the project has is shown, but not run.
+    const off = await call("verify:set-config", { cwd: dir, commands: [] });
+    expect(off).toMatchObject({ source: "none", configured: [], effective: [], detected: ["npm run typecheck", "npm test"] });
   });
 
   it("skips when there are no commands and when the folder is not a git repo", async () => {
