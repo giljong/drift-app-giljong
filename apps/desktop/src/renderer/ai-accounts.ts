@@ -95,7 +95,7 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[], ensure?
       <div><label class="tk-check"><input type="radio" name="preferred-${a.agent}" data-pref ${a.preferred ? "checked" : ""}>${msg("preferred")}</label>
       <label class="tk-check"><input type="checkbox" data-switch ${a.allowSwitch && eligible ? "checked" : ""}>${msg("switch")}</label>
       </div>
-      <div data-account-actions><span data-primary>${signed ? (!linked.length ? button("addProfile", "use") : "") : button("login")}</span>${button("refresh")}</div>
+      <div data-account-actions>${button("refresh")}<span data-primary>${signed ? (!linked.length ? button("addProfile", "use") : "") : button("login")}</span></div>
       <details data-manage ${expanded.has(key) ? "open" : ""}><summary>${msg("manage")}</summary>
         <div class="tk-account-tools">${button("rename")}<span data-session>${signed ? button("login", "relogin") + button("logout") : ""}</span>${button("addProfile")}${a.configDir ? button("remove") : ""}</div>
         <label>${msg("priority")} <input type="number" min="1" max="999" data-priority value="${a.priority}"></label>
@@ -313,7 +313,13 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[], ensure?
     const a = rows[Number(row?.dataset.row)];
     if (action === "refresh" && a) {
       const status = row?.querySelector?.("[data-status]");
-      if (status) status.innerHTML = msg("checking");
+      if (status) {
+        // Fewer lines than before would pull the button away from under the pointer: a second click must not hit what comes up.
+        // It stays that high with the answer, too, which may be a short one.
+        const head = status.parentElement;
+        if (head) head.style.minHeight = `${head.offsetHeight}px`;
+        status.innerHTML = msg("checking");
+      }
       return void refresh([a], true);
     }
     notice = "";
