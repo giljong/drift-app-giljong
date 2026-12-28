@@ -1,4 +1,7 @@
 import { defineConfig } from "vitest/config";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 /**
  * Tests that start real processes (git, node, cmd). Windows creates processes one
@@ -24,12 +27,17 @@ const PROCESS_TESTS = [
 ];
 
 const shared = { environment: "node" as const, setupFiles: ["test/setup-git.ts"] };
+// A nested worktree can resolve this ESM bundle from the parent install.
+// Permit only its distribution folder in addition to the test workspace.
+const workspace = fileURLToPath(new URL("../../", import.meta.url));
+const pptxDist = path.dirname(createRequire(import.meta.url).resolve("pptxgenjs"));
+const server = { fs: { allow: [workspace, pptxDist] } };
 
 // Separate from vite.config.ts so the Electron plugins don't load for unit tests.
 export default defineConfig({
   test: {
     projects: [
-      { test: { ...shared, name: "unit", include: ["test/**/*.test.ts"], exclude: PROCESS_TESTS, sequence: { groupOrder: 0 } } },
+      { server, test: { ...shared, name: "unit", include: ["test/**/*.test.ts"], exclude: PROCESS_TESTS, sequence: { groupOrder: 0 } } },
       { test: { ...shared, name: "process", include: PROCESS_TESTS, pool: "forks", poolOptions: { forks: { singleFork: true } }, sequence: { groupOrder: 1 } } },
     ],
   },
