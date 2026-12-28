@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFi
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { changeDetails, changedFiles, gitRootOf, takeSnapshot, trackedOf } from "../electron/tasks/git-tree";
 import type { LocalVerify } from "../src/shared/task-core";
 import { world } from "./helpers/engine-world";
@@ -28,25 +28,39 @@ const until = async (ok: () => unknown): Promise<void> => {
   throw new Error("timeout");
 };
 
-/** A repository that ignores `inner`, which is one of its own. */
-async function scene(inner = "cache/a/b/lib", o: { own?: boolean; under?: string; verify?: (dir: string) => Promise<LocalVerify>; cwd?: string; prepare?: (repo: string) => void } = {}) {
-  const top = path.join(base, o.under ?? "", "main");
-  const repo = path.join(top, inner);
+// Each case gets independent files, objects, index and refs. Never copy a linked worktree.
+let fixtures = "";
+beforeAll(() => {
+  fixtures = mkdtempSync(path.join(os.tmpdir(), "drift-bounds-fixtures-"));
+  const top = path.join(fixtures, "top");
+  const repo = path.join(fixtures, "repo");
   put(path.join(top, ".gitignore"), "cache/\n.claude/worktrees/\n");
   put(path.join(top, "app/start.py"));
   git(top, "init", "-q", "-b", "main");
   commit(top);
+  put(path.join(repo, "src/a.py"));
+  put(path.join(repo, "b.py"));
+  git(repo, "init", "-q", "-b", "main");
+  commit(repo);
+  const ready = path.join(fixtures, "ready");
+  cpSync(repo, ready, { recursive: true });
+  waits(ready);
+});
+afterAll(() => { if (fixtures) rmSync(fixtures, { recursive: true, force: true }); });
+
+/** A repository that ignores `inner`, which is one of its own. */
+async function scene(inner = "cache/a/b/lib", o: { own?: boolean; under?: string; verify?: (dir: string) => Promise<LocalVerify>; cwd?: string; prepare?: (repo: string) => void } = {}) {
+  const top = path.join(base, o.under ?? "", "main");
+  const repo = path.join(top, inner);
+  cpSync(path.join(fixtures, "top"), top, { recursive: true });
   if (o.own) {
     renameSync(top, path.join(base, "source"));
     git(path.join(base, "source"), "worktree", "add", "-qb", "task", top);
     git(top, "worktree", "add", "-qb", "side", repo);
   } else {
-    put(path.join(repo, "src/a.py"));
-    put(path.join(repo, "b.py"));
-    git(repo, "init", "-q", "-b", "main");
-    commit(repo);
+    cpSync(path.join(fixtures, o.prepare === waits ? "ready" : "repo"), repo, { recursive: true });
   }
-  o.prepare?.(repo);
+  if (o.own || o.prepare !== waits) o.prepare?.(repo);
   const h = world({ deps: { ...(o.verify ? { verify: o.verify } : {}), addWorktree: async () => ({ path: top }), snapshot: takeSnapshot, changedFiles, changeDetails, trackedOf, topOf: async (p) => (await gitRootOf(p)) ?? p } });
   const id = await h.start("Update Python code", { worktree: Boolean(o.own), cwd: o.own ? path.join(base, "source") : path.join(top, o.cwd ?? "") });
   await until(() => h.w.tokens[id]);

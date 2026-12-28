@@ -29,4 +29,6 @@ R5를 실행한 이전 엔진은 검수 통과 시 업무를 종료했다. 검�
 - Windows에서 데스크톱 타입 검사와 빌드 통과. 모바일 통신 45건, Android Gradle 단위 검사 32건 통과. release APK 조립과 v2 서명 확인. PC 및 Android 화면과 실기기 네트워크는 미확인이다.
 - 엔진·검수 경계·검사 실행기·Cursor 집중 실행 212건 통과, 1건 운영체제 조건 제외, 1건 시간 초과. 마지막 사례는 실패한 검사 뒤에도 검수자 실행을 기다리던 테스트였다. 기존 저장소 경로 검증을 유지하고 판단 대기와 검수자 미실행을 추가 검증해 단독 통과했다. 접수 병렬화와 실패 전파 2건도 통과했다.
 - Cursor는 [설치 관측](CURSOR-BETA.md)대로 Windows 애플리케이션 제어에서 중단된다. 실제 Cursor 모델, 정상 완료, 한도, 재개 및 권한 훅은 미확인이다. 다른 실계정, macOS, 장기 병렬 부하, 실제 AI 사용량과 첫 응답, CPU·메모리 변화, 검수 품질 변화는 측정하지 못했다. Windows에서 프로세스 트리 종료 권한이 없으면 자손 종료를 보장할 수 없다.
-- 설치 후보 경로는 `apps/desktop/release-beta/beta.12/`와 `apps/mobile/app/build/beta12/outputs/apk/release/app-release.apk`다. 공개 배포와 사용자 데이터 교체는 수행하지 않는다.
+- `7acc615` 통합 검사에서 루트 타입 검사와 중첩 작업 폴더의 타입 검사·테스트가 통과했지만 루트 테스트가 240초 제한에 걸렸다. 이 결과는 병합 근거로 사용할 수 없다.
+- R2는 Git 상태, 브랜치 및 HEAD를 porcelain v2 한 번으로 읽고 해석 불가 시 기존 경로를 사용한다. 작업 폴더 탐색과 상태 조회를 병렬로 진행한다. 검수 경계 시험은 초기 저장소를 복사해 매번 독립된 파일과 인덱스를 사용한다. 시간 제한과 검증 조건은 유지했다. Git 상태 해석과 트리·경계 검사 44건 통과, 운영체제 조건 3건 제외. 시험 준비 변경 후 경계 22건은 105.61초에 통과했다. 타입 검사와 Windows 빌드가 통과했다. 통합 검사와 독립 검수는 이번 수정 기준으로 확인해야 한다.
+- Windows 설치 후보는 `apps/desktop/release-beta/beta.12-r2/Drift-Workspace-0.40.2-beta.12-win-x64.exe`이며 SHA256은 `bb2c02f40ccf03e19c8abc698d557e5b3e9a1eb820db404f2d36f3be2b6346de`다. Windows 서명은 생략됐다. 빌드 직후 TypeScript 전용 빈 배열 타입을 명시했다. Android는 `apps/mobile/app/build/beta12/outputs/apk/release/app-release.apk`이며 SHA256은 `e0ce0c9d8af7a65d4d96a6ce71cf82a871ac4f924473e145ea9b7ae63dffa9f6`다. 공개 배포와 사용자 데이터 교체는 수행하지 않는다.

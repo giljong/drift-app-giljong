@@ -154,19 +154,61 @@ async function eachOf<T, R>(list: T[], fn: (x: T) => Promise<R>, wide = 6): Prom
 export async function takeSnapshot(cwd: string, alone = false, also: string[] = []): Promise<TreeSnapshot> {
   const at = Date.now();
   const root = await gitRootOf(cwd);
-  const linked = root ? await linkedTo(root) : [];
-  const kinds = root ? await innerOf(root) : new Map<string, NonNullable<TreeSnapshot["kind"]>>();
+  const [linked, kinds, current] = await Promise.all([
+    root ? linkedTo(root) : [] as string[],
+    root ? innerOf(root) : new Map<string, NonNullable<TreeSnapshot["kind"]>>(),
+    root ? snapshotOf(root) : null,
+  ]);
   const inner = root ? [...kinds.keys()].filter((r) => !linked.includes(r)).slice(0, MAX_REPOS) : [];
   const more: string[] = [];
   if (root) for (const r of also) if (!r.startsWith("..") && !inner.includes(r) && (alone || !linked.includes(r)) && (await lstat(path.join(root, r, ".git")).catch(() => null))) more.push(r);
   const found: Walked = root ? { files: {}, repos: [...(alone ? [] : linked), ...inner, ...more], cut: false } : await walk(cwd);
-  const own = root ? await snapshotOf(root) : { git: false, head: "", files: found.files };
+  const own = current ?? { git: false, head: "", files: found.files };
   const states = await eachOf(found.repos, async (r) => [r, { ...(await snapshotOf(path.join(root ?? cwd, r))), ...(linked.includes(r) ? { linked: true as const } : kinds.has(r) ? { kind: kinds.get(r)! } : more.includes(r) ? { kind: "ignored" as const, deep: true as const } : {}) }] as const);
   return { ...own, at, ...(root ? { inner: true as const } : {}), repos: Object.fromEntries(states), ...(found.cut || own.cut ? { cut: true as const } : {}) };
 }
 
-/** One repository, without what lies in or next to it. */
-async function snapshotOf(root: string): Promise<TreeSnapshot> {
+/** NUL-delimited v2 keeps HEAD, branch and paths in the same Git observation.
+ * Only split metadata fields: even the first byte of a name can be a space. */
+export function snapshotStatus(raw: string) {
+  const records = raw.split("\0");
+  const names = new Set<string>();
+  let head: string | undefined, branch: string | undefined;
+  for (let i = 0; i < records.length; i++) {
+    const row = records[i]!;
+    if (row.startsWith("# branch.oid ")) {
+      head = row.slice(13);
+      if (head === "(initial)") head = "";
+      else if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head)) return null;
+    } else if (row.startsWith("# branch.head ")) {
+      branch = row.slice(14);
+      if (branch === "(detached)") branch = "";
+    } else if (row && !row.startsWith("# ")) {
+      const fields = row.startsWith("? ") ? 1 : row.startsWith("1 ") ? 8 : row.startsWith("2 ") ? 9 : row.startsWith("u ") ? 10 : 0;
+      if (!fields) return null;
+      let pos = 0;
+      for (let n = 0; n < fields; n++) {
+        pos = row.indexOf(" ", pos) + 1;
+        if (!pos) return null;
+      }
+      const name = row.slice(pos);
+      if (!name) return null;
+      if (!name.endsWith("/")) names.add(name);
+      if (fields === 9) {
+        const old = records[++i];
+        if (!old) return null;
+        names.add(old);
+      }
+    }
+  }
+  return head === undefined || branch === undefined ? null : { head, branch, names, cut: false };
+}
+
+async function readStatus(root: string) {
+  const raw = await git(root, ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "-uall"]);
+  const parsed = raw && snapshotStatus(raw);
+  if (parsed) return parsed;
+  // Keep the old path for versions without v2 or unknown record formats.
   const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]))?.trim() ?? "";
   const [status, branch] = await Promise.all([
     git(root, ["status", "--porcelain=v1", "-z", "-uall"]),
@@ -178,6 +220,11 @@ async function snapshotOf(root: string): Promise<TreeSnapshot> {
     if (!r.path.endsWith("/")) names.add(r.path);
     if (r.oldPath) names.add(r.oldPath);
   }
+  return { head, branch, names, cut: status === null };
+}
+
+async function snapshotOf(root: string): Promise<TreeSnapshot> {
+  const { head, branch, names, cut } = await readStatus(root);
   const list = [...names].sort().slice(0, MAX_FILES);
   const files: Record<string, string> = {};
   const present: string[] = [];
@@ -200,7 +247,7 @@ async function snapshotOf(root: string): Promise<TreeSnapshot> {
   return {
     git: true, head, files, ...(process.platform === "win32" ? {} : { modes: true }), ...(branch?.trim() ? { branch: branch.trim() } : {}),
     // Not read is not "clean".
-    ...(status === null || names.size > MAX_FILES ? { cut: true as const } : {}),
+    ...(cut || names.size > MAX_FILES ? { cut: true as const } : {}),
   };
 }
 
