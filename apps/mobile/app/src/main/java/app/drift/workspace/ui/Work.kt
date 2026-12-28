@@ -124,8 +124,10 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     LaunchedEffect(withIssues, shown.all { it.state.conn == Conn.Online }) { if (page == "issues" && !withIssues && shown.all { it.state.conn == Conn.Online }) page = "work" }
     val mine = shown.flatMap { p -> p.state.snapshot.rows.filter { project == null || it.folder == project.second.dir }.map { p to it } }.sortedByDescending { it.second.updatedAt }
     val rows = mine.filter { it.second.matches(words) }
-    val live = rows.filter { !it.second.archived && it.second.at != "finished" }
-    val done = rows.filter { if (archived) it.second.archived else !it.second.archived && it.second.at == "finished" }
+    val changed = rows.filter { !it.second.archived && it.second.brief in setOf("done", "stopped") }
+    val rest = rows.filter { it.second.archived || it.second.brief !in setOf("done", "stopped") }
+    val live = rest.filter { !it.second.archived && it.second.at != "finished" }
+    val done = rest.filter { if (archived) it.second.archived else !it.second.archived && it.second.at == "finished" }
     val card: @Composable (Pair<PcView, TaskRow>) -> Unit = { (p, x) -> TaskCard(p, x, pcs.size > 1, project == null, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
     // The list keeps its place by item, so what comes in above the first one would stay out of sight.
     val at = rememberLazyListState()
@@ -170,6 +172,10 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
         val need = live.filter { it.second.at == "need" }
         if (need.isNotEmpty()) { item("stage-need") { StageTitle("need", need.size) }; items(need, { "${it.first.pc.id}/${it.second.id}" }) { card(it) } }
         // How each project stands comes after what needs the user and before the single tasks.
+        if (changed.isNotEmpty()) {
+            item("brief") { Text(stringResource(R.string.return_brief), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall) }
+            items(changed, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
+        }
         val here = every.filter { (p, _) -> p in shown }.sortedByDescending { (_, x) -> (if (x.need > 0) 4 else 0) + (if (x.working > 0) 2 else 0) + (if (x.waiting > 0) 1 else 0) }
         if (project == null && words.isEmpty() && here.size > 1) {
             item("projects") { Row(Modifier.padding(top = 8.dp).semantics { heading() }, Arrangement.spacedBy(8.dp)) { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleSmall); Hint(here.size.toString()) } }
@@ -182,7 +188,7 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
             item("stage-$s") { StageTitle(s, at2.size) }
             items(at2, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
         }
-        if (mine.any { it.second.finished }) item("done") {
+        if (rest.any { it.second.finished }) item("done") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 TextButton({ archived = !archived }) { Text(stringResource(if (archived) R.string.group_done else R.string.group_archived)) }
@@ -328,6 +334,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
     KeepUnsent(draft) { words to emptyList() }
     val may = p.state.conn == Conn.Online && p.pc.level != "view" && !busy
     fun answer(option: String?) {
+        if (!may || p.link.state.value.snapshot.decisions.none { it.id == d.id }) return
         busy = true
         scope.attempt(c, { busy = false }) {
             p.link.command("decide", buildMap {

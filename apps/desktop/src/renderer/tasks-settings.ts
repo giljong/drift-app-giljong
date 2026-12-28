@@ -4,10 +4,13 @@ import type { ServiceInfo } from "../../electron/tasks/service";
 import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
 import { mountConnections } from "./tasks-connections.js";
+import { accountPanel, accountLabel, profileFromCard } from "./ai-accounts.js";
+import { aiAccountsOf } from "../shared/task-core.js";
+import { preferredHome } from "../shared/ai-accounts.js";
 import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, placeWorks, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
 import { ACP_COMMANDS, placeFrom, profilePlaceHtml } from "./tasks-env.js";
 import { mergeSettings } from "../shared/settings-merge.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { agentName, clockTime, esc, whyText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -29,6 +32,20 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   const checked = new Map<string, string>();
   const checking = new Map<string, symbol>();
   let accounts: Record<string, AccountState> = {};
+  const panel = accountPanel(api, (aiAccounts) => {
+    if (!s) return;
+    s = { ...s, aiAccounts };
+    void save();
+  }, async account => {
+    if (!s) return;
+    const profile = profileFromCard(account, s.profiles);
+    const id = profile.id;
+    s = { ...s, profiles: [...s.profiles, profile] };
+    await save();
+    const input = host.querySelector<HTMLInputElement>(`[data-profile="${id}"] [data-f="model"]`);
+    input?.scrollIntoView({ block: "center" });
+    input?.focus();
+  });
   let services: Record<string, ServiceInfo> = {};
   // Its own part of the page: redrawing the settings must not throw away a half-filled form.
   const servicesEl = document.createElement("div");
@@ -112,12 +129,16 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
 
   /** Suggestions only: any other name can still be typed. */
   function modelLists(): string {
-    const lists: Array<[TaskAgent, ReadonlyArray<{ id: string; label: string }>]> = [
+    const lists: Array<[string, ReadonlyArray<{ id: string; label: string }>]> = [
       ["claude", [...claudeModelsPrimary(), ...claudeModelsMore()].filter((m) => m.id !== "default")],
       ["codex", codexModels().filter((m) => !m.hidden)],
       ["gemini", geminiModels()],
     ];
-    return lists.map(([agent, rows]) => `<datalist id="tk-models-${agent}">${rows.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</datalist>`).join("");
+    for (const c of s?.connections ?? []) {
+      const models = [...new Set(c.check?.models ?? [])];
+      lists.push([`connection-${c.id}`, models.map(id => ({ id, label: id }))]);
+    }
+    return lists.map(([agent, rows]) => `<datalist id="tk-models-${esc(agent)}">${rows.map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join("")}</datalist>`).join("");
   }
 
   function profileHtml(p: AgentProfile): string {
@@ -127,11 +148,14 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       <div class="tk-profile" data-profile="${esc(p.id)}">
         <label class="tk-field"><span>${esc(t("task.set.label"))}</span><input data-f="label" maxlength="60" value="${esc(p.label)}" /></label>
         <label class="tk-field"><span>${esc(t("task.set.agent"))}</span>${builtin ? `<output>${esc(agentName(p.agent))}</output>` : `<select data-runs>${options([...TASK_AGENTS.map((a): [string, string] => [a, agentName(a)]), ...s!.connections.map((c): [string, string] => [`c:${c.id}`, c.label])], p.connection ? `c:${p.connection}` : p.agent)}</select>`}</label>
-        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" ${p.connection ? "" : `list="tk-models-${esc(p.agent)}"`} spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
+        <label class="tk-field"><span>${esc(t("task.set.model"))}</span><input data-f="model" list="tk-models-${conn ? "connection-" + esc(conn.id) : esc(p.agent)}" spellcheck="false" placeholder="${esc(conn?.model || t("task.set.modelHint"))}" value="${esc(p.model ?? "")}" /></label>
         ${p.agent === "codex" && !p.connection ? `<label class="tk-field"><span>${esc(t("task.ai.effort"))}</span><select data-f="effort">${options([["", t("task.set.modelHint")], ...codexEfforts(p).map((e): [string, string] => [e, effortName(e)])], p.effort ?? "")}</select></label>` : ""}
         <label class="tk-field"><span>${esc(t("task.set.strength"))}</span><select data-f="strength">${options([["", t(`task.set.strength.auto`)], ...STRENGTHS.map((x): [string, string] => [x, t(`task.set.strength.${x}`)])], p.strength ?? "")}</select></label>
-        ${p.connection || !hasAccounts(p.agent) ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.set.configDir"))}</span><input data-f="configDir" spellcheck="false" placeholder="${esc(t("task.set.configDirHint"))}" value="${esc(p.configDir ?? "")}" /></label>`}
-        ${profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "", images.get(p.id))}
+        ${p.connection || !hasAccounts(p.agent) ? "" : `<label class="tk-field tk-grow"><span>${esc(t("task.account.account"))}</span><select data-f="configDir">${options(aiAccountsOf(s!).filter(a => a.agent === p.agent).map(a => [a.configDir ?? "", accountLabel(a) + (a.preferred ? " ★" : "")]), p.configDir ?? "")}</select></label>`}
+        ${conn ? `<small class="tk-hint">${esc(agentName(p.agent))} · ${esc(conn.api === "chat" ? "Chat Completions" : conn.api === "anthropic" ? "Anthropic Messages" : "OpenAI Responses")} ${getLocale() === "ko" ? "호환 연결" : "compatible connection"}</small>` : profilePlaceHtml(p, hosts, picked.get(p.id), checked.get(p.id) ?? "", images.get(p.id))}
+        <label class="tk-check"><input type="checkbox" data-transfer-profile ${s!.handoffTo.includes(p.id) ? "checked" : ""}>${getLocale() === "ko" ? "자동 인계 후보" : "Automatic handoff candidate"}</label>
+        ${!conn && s!.handoffTo.includes(p.id) && s!.aiAccounts?.some(a => accountKey(a) === accountKey(p) && !a.allowSwitch) ?
+          `<small class="tk-warn">${getLocale() === "ko" ? "AI 계정에서 자동 전환을 허용해야 인계됩니다." : "Allow switching in AI accounts to enable this handoff."}</small>` : ""}
         <label class="tk-check"><input type="checkbox" data-auto ${mayAutoUse(p, Boolean(conn && paysPerCall(conn))) ? "checked" : ""}/>${esc(t("task.set.auto"))}</label>
         ${builtin ? "" : `<button type="button" class="icon ghost" data-remove title="${esc(t("task.set.remove"))}" aria-label="${esc(t("task.set.remove"))}">${icons.trash(13)}</button>`}
         ${useHtml(p)}
@@ -151,14 +175,17 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       `<label class="tk-field"><span>${esc(t(`task.opt.${name}`))}</span><select data-policy="${name}">${options(values.map((v) => [v, t(`task.opt.${name}.${v}`)]), p[name])}</select></label>`;
     host.innerHTML = `
       <div class="tk-settings">
+        <div data-accounts>
+          <div data-logins></div>
+          <h3>${esc(t("task.ai.title"))}</h3>
+          <div data-services></div>
+        </div>
         <h3>${esc(t("task.set.profiles"))}</h3>
         <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
         ${s.profiles.map(profileHtml).join("")}
         ${modelLists()}
         <datalist id="tk-acp-commands">${ACP_COMMANDS.map((c) => `<option value="${esc(c)}"></option>`).join("")}</datalist>
         <button type="button" class="ghost tk-btn" data-add>${icons.plus(12)} ${esc(t("task.set.add"))}</button>
-        <h3>${esc(t("task.ai.title"))}</h3>
-        <div data-services></div>
         <h3>${esc(t("task.set.roles"))}</h3>
         <p class="tk-hint">${esc(t("task.set.autoHint"))}</p>
         <div class="tk-grid">
@@ -186,6 +213,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <label class="tk-check"><input type="checkbox" data-mem ${s.memory ? "checked" : ""}/>${esc(t("task.opt.memory"))}</label>
         <p class="tk-hint">${esc(t("task.opt.decisions.hint"))} ${esc(t("task.opt.permission.hint"))}</p>
       </div>`;
+    host.querySelector("[data-logins]")!.append(panel.el);
+    panel.show(s, accounts);
     host.querySelector("[data-services]")!.append(servicesEl);
     connections.show({ settings: s, services });
   }
@@ -221,9 +250,12 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           const { connection: _c, configDir: _d, model: _m, effort: _e, command: _k, auto: _a, ...old } = p;
           for (const m of [checked, picked, images]) m.delete(id);
           const rest = { ...old, runtime: { kind: "local" as const } };
-          return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent };
+          return c ? { ...rest, agent: agentOf(c.api), connection: c.id } : { ...rest, agent: el.value as TaskAgent, ...preferredHome(s!, el.value) };
         }),
       };
+      s = { ...s, handoffTo: s.handoffTo.filter(key => key !== id) };
+    } else if (id && el.matches("[data-transfer-profile]")) {
+      s = { ...s, handoffTo: el.checked ? [...new Set([...s.handoffTo, id])] : s.handoffTo.filter(key => key !== id) };
     } else if (id && el.matches("[data-auto]")) s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? { ...p, auto: el.checked } : p)) };
     else if (id && el.matches("[data-place], [data-place-image], [data-place-cwd]")) {
       const box = el.closest<HTMLElement>("[data-profile]")!;
@@ -242,6 +274,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     } else if (id && el.dataset.f) {
       checked.delete(id);
       const f = el.dataset.f;
+      if (f === "configDir") s = { ...s, handoffTo: s.handoffTo.filter(key => key !== id) };
       // Another model may not take the effort that was picked: the CLI would refuse to start.
       if (f === "model") s = { ...s, profiles: s.profiles.map((p) => (p.id === id && p.effort && !codexModels().find((m) => m.id === el.value.trim())?.efforts.includes(p.effort) ? { ...p, effort: undefined } : p)) };
       s = { ...s, profiles: s.profiles.map((p) => (p.id === id ? (f === "command" ? elsewhere(p, { command: el.value.trim() || undefined }) : { ...p, [f]: el.value.trim() || (f === "label" ? p.label : undefined) }) : p)) };
@@ -269,7 +302,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     if (!el || !s) return;
     if (el.matches("[data-add]")) {
       const id = `p-${Date.now().toString(36)}`;
-      s = { ...s, profiles: [...s.profiles, { id, label: `Claude Code ${s.profiles.filter((p) => p.agent === "claude").length + 1}`, agent: "claude", runtime: { kind: "local" } }] };
+      s = { ...s, profiles: [...s.profiles, { id, label: `Claude Code ${s.profiles.filter((p) => p.agent === "claude").length + 1}`, agent: "claude", ...preferredHome(s, "claude"), runtime: { kind: "local" } }] };
       void save();
     } else if (el.matches("[data-check]")) {
       const id = el.closest<HTMLElement>("[data-profile]")!.dataset.profile!;
@@ -310,6 +343,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       missing = st.missing;
       hosts = st.hosts;
       render();
+      void panel.refresh();
     },
   };
 }

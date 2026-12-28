@@ -6,7 +6,7 @@ import type { TeamView } from "../../electron/team/service";
 import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health, type KnownAgent } from "../shared/support.js";
 import { AUTO_PROFILE, canRunProfile, type AgentProfile, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
 import { askFsConfirm } from "./files-tree.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { agentName, clockTime, esc, shortPath } from "./tasks-format.js";
 import type { TaskSeed } from "./tasks-ui.js";
@@ -37,6 +37,44 @@ const pill = (tone: string, text: string): string => `<span class="tk-pill tk-${
 
 export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportUi {
   let tools: AiTool[] | null = null;
+  // API accounts require the runtime, not a separate subscription login.
+  document.addEventListener("drift:runtime", e => {
+    const host = e.target;
+    const agent = (e as CustomEvent).detail as KnownAgent;
+    if (!(host instanceof HTMLElement) || !host.matches("[data-runtime-status]") ||
+        !["opencode", "claude", "codex"].includes(agent) || host.dataset.agent === agent) return;
+    host.dataset.agent = agent;
+    let request = 0;
+    const refresh = async (again = false, choose = false) => {
+      const seq = ++request;
+      host.textContent = t("ai.checking");
+      const current = () => host.isConnected && host.dataset.agent === agent && request === seq;
+      try {
+        const list = choose ? (await deps.api.setTool(agent)).tools : await deps.api.tools(again);
+        if (!current()) return;
+        const tool = list.find(x => x.agent === agent);
+        const ko = getLocale() === "ko";
+        const status = tool?.installed ? (ko ? "버전 확인됨" : "Version checked") : t(tool?.blocked ? "ai.state.blocked" : "ai.state.missing");
+        const guide = agent === "opencode" && !tool?.installed ? (ko
+          ? "모델 목록과 API 연결은 지금 확인할 수 있습니다. 이 경로로 업무를 실행하려면 OpenCode를 설치한 뒤 다시 확인하세요. Claude Code와 Codex는 필요 없습니다."
+          : "You can check the API and browse models now. Install OpenCode and check again to run tasks here. Claude Code and Codex are optional.") : "";
+        host.innerHTML = `<div class="tk-actions"><small role="status">${esc([agentName(agent), tool?.version, status].filter(Boolean).join(" · "))}</small>
+          ${tool?.installed ? "" : `<button type="button" class="ghost tk-btn" data-runtime-install>${esc(t("ai.install"))}</button>`}
+          <button type="button" class="ghost tk-btn" data-runtime-refresh>${esc(t("ai.check"))}</button>
+          <details><summary>${ko ? "고급" : "Advanced"}</summary><button type="button" class="ghost tk-btn" data-runtime-path>${esc(t("ai.path"))}</button></details></div>
+          ${guide ? `<p class="tk-hint">${esc(guide)}</p>` : ""}`;
+      } catch { if (current()) host.textContent = t("ai.path.bad"); }
+    };
+    host.onclick = event => {
+      const button = (event.target as HTMLElement).closest("button");
+      if (button?.hasAttribute("data-runtime-install")) {
+        window.addEventListener("focus", () => { if (host.isConnected && host.dataset.agent === agent) void refresh(true); }, { once: true });
+        deps.openExternal(INSTALL_PAGE[agent]);
+      } else if (button?.hasAttribute("data-runtime-refresh")) void refresh(true);
+      else if (button?.hasAttribute("data-runtime-path")) void refresh(true, true);
+    };
+    void refresh();
+  });
   deps.api.onKeyStore((s) => {
     const mac = /Mac/i.test(navigator.platform);
     if (s === "waiting" && mac) showToast(t("keys.waiting"), "info", { detail: t("keys.waiting.sub"), ms: 45_000 });
@@ -71,13 +109,38 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     else {
       close();
       const agent = b.dataset.login as KnownAgent;
-      void deps.runInTerminal(LOGIN_COMMAND[agent]).then(() => waitForLogin(agent, back));
+      if (agent === "claude" || agent === "codex") void loginHere(agent, back);
+      else void deps.runInTerminal(LOGIN_COMMAND[agent]).then(() => waitForLogin(agent, back));
     }
     return true;
   }
 
   /** Stays until the user is signed in or goes back: a sign-in can also be given up. */
   let waiting: HTMLElement | null = null;
+  // Use the detected binary, including a Windows executable chosen outside PATH.
+  async function loginHere(agent: "claude" | "codex", back: () => void) {
+    if (waiting) return;
+    const el = (waiting = document.createElement("div"));
+    el.className = "sp-signin";
+    el.setAttribute("role", "status");
+    el.innerHTML = `<b>${esc(t("ai.login.of", { name: agentName(agent) }))}</b><p>${esc(t("task.account.wait"))}</p>
+      <button type="button" class="ghost tk-btn">${esc(t("task.account.cancel"))}</button>`;
+    document.body.append(el);
+    const cancel = el.querySelector("button")!;
+    cancel.focus();
+    cancel.onclick = () => {
+      cancel.disabled = true;
+      void deps.tasks.aiAccount({ action: "cancel" }).catch(() => undefined);
+    };
+    const result = await deps.tasks.aiAccount({ action: "login", agent }).catch(() => ({ state: "failed" }));
+    if (waiting !== el) return;
+    el.remove();
+    waiting = null;
+    if (result.state === "in") showToast(t("ai.login.done", { name: agentName(agent) }), "ok");
+    else if (result.state !== "cancelled") showToast(t("task.account." + (result.state === "busy" ? "busy" : "failed")), "error");
+    back();
+    if (!guideEl) void loadTools();
+  }
   function waitForLogin(agent: TaskAgent, back: () => void): void {
     waiting?.remove();
     const el = (waiting = document.createElement("div"));

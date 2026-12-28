@@ -138,8 +138,13 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val root = x?.rootId ?: id
     // Loaded again whenever the computer says that this task or its decisions changed.
     val mark = snap.rows.find { it.id == root } to snap.decisions.filter { it.rootId == root }.map { it.id }
+    var displayedReceipt by remember(place, mark, p.state.conn) { mutableStateOf("") }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tries) {
-        if (p.state.conn == Conn.Online) try { x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }; failed = null } catch (e: java.io.IOException) { failed = e }
+        if (p.state.conn == Conn.Online) try {
+            x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }
+            displayedReceipt = mark.first?.receipt.orEmpty()
+            failed = null
+        } catch (e: java.io.IOException) { failed = e }
     }
     val d = x.takeIf { p.state.conn != Conn.Removed }
     if (d == null) {
@@ -183,6 +188,17 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val again = d.actions.find { it.id == "recheck" }.takeIf { d.review != null }
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val receipt = displayedReceipt
+            if (root == id && receipt.isNotEmpty() && p.pc.level != "view") {
+                TextButton({ run("seen", "receipt" to JsonPrimitive(receipt)) }, enabled = online && !busy && failed == null) {
+                    Text(stringResource(R.string.mark_task_seen))
+                }
+            }
+            if (d.retryConditions.isNotEmpty() && full) {
+                FilledTonalButton({ run("instruct", "text" to JsonPrimitive(d.retryConditions)) }, enabled = !busy && failed == null) {
+                    Text(stringResource(R.string.retry_unverified))
+                }
+            }
             // Each AI at work by itself, and its own record behind it.
             if (d.crew.isNotEmpty()) Panel {
                 Hint(stringResource(R.string.now))

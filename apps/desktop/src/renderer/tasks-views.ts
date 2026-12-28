@@ -14,6 +14,7 @@ import { clockTime, decisionLine, elapsed, esc, plain, shortPath, qaShort, taskC
 import { busyLine, familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
+import { returnGroup } from "../shared/return-brief.js";
 
 export const VIEWS = ["home", "work", "issues", "sessions", "results", "board"] as const;
 export type ViewId = (typeof VIEWS)[number];
@@ -60,7 +61,7 @@ export type TaskViewsDeps = {
   sideAction: (what: string, arg: string) => void;
   /** Tokens of all projects lately, and what is left of the plans. */
   usage: () => string;
-  space: { sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; computer: () => string; head: (dir: string) => string };
+  space: { seen?: (rows: TaskView[]) => void; sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; computer: () => string; head: (dir: string) => string };
   /** Work of other services: draws itself, in an element of its own. */
   issues: { list: HTMLElement; show: () => void; hide: () => void };
   /** What its AI does right now, in one line; "" when nothing is known. */
@@ -157,7 +158,9 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
 
   // ── overview ────────────────────────────────────────────────────────────
 
+  let shown = new Map<string, TaskView[]>();
   function home(list: TaskView[]): string {
+    shown = new Map();
     const roots = new Set(list.map((r) => r.id));
     const asks = deps.decisions().filter((d) => roots.has(d.rootId));
     const asked = new Set(asks.map((d) => d.rootId));
@@ -220,6 +223,15 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const doing = all.filter((x) => x.profileId === p.id && x.session === "working" && !isFinished(x.status)).length;
       return `<li class="tv-ai"><b>${esc(p.label)}</b><small>${[p.out ? `<span class="tk-tone-need">${esc(t("ai.state.out"))}</span>` : doing ? `<span class="tk-tone-work">${esc(t("task.view.nDoing", { n: String(doing) }))}</span>` : esc(t("task.view.idle")), esc(p.use)].filter(Boolean).join(" · ")}</small></li>`;
     });
+    const ko = getLocale() === "ko";
+    const brief = rest.flatMap(r => {
+      const family = deps.family(r.id);
+      const group = returnGroup(family, false);
+      if (!group) return [];
+      shown.set(r.id, family);
+      const label = group === "done" ? (ko ? "완료" : "Done") : (ko ? "중단·실패" : "Interrupted");
+      return [line(r, r.title, at(r) + esc(label), "", group === "done" ? "ok" : "need")];
+    });
     return `<div class="tv-home"><div class="tv-main">
         ${dir ? deps.space.head(dir) : ""}
         ${stats()}
@@ -229,6 +241,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           ${asks.length > (dir ? 5 : 2) ? `<button type="button" class="ghost tk-btn" data-pj-do="decisions" data-arg="">${esc(t("space.asksAll", { n: String(asks.length) }))}</button>` : ""}
           ${ul(waits.map(halted))}
           ${asks.length + waits.length ? "" : empty(t("task.view.asksNone"))}</section>
+        ${brief.length ? `<section><h2>${ko ? "지난 확인 이후" : "Since you last checked"}<em>${brief.length}</em><button type="button" class="ghost tk-btn" data-seen>${ko ? "표시된 업무 확인" : "Mark shown tasks as read"}</button></h2>${ul(brief)}</section>` : ""}
         ${sec(t("space.stuck"), stuck.length, ul(stuck.map(halted)))}
         ${dir ? "" : projects()}
         ${sec(t("task.view.now"), busy.length, ul(busy.map(({ x, r }) => line(r, x.id === r.id ? r.title : `${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}`, [esc(place(r)), esc(deps.who(x)), x.id === r.id ? "" : esc(r.title), esc(deps.status(x).text)].filter(Boolean).join(" · "), `<time>${esc(taskClock(deps.asTask(x)))}</time>`, deps.status(x).tone, x.id, deps.live(x)))))}
@@ -493,7 +506,11 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     if (!el) return;
     const d = el.dataset;
     if (d.act) deps.act(d.act as TaskAction, d.for!);
-    else if (d.open) deps.open(d.open);
+    else if (d.seen !== undefined) deps.space.seen?.([...shown.values()].flat());
+    else if (d.open) {
+      if (view === "home" && shown.has(d.open)) deps.space.seen?.(shown.get(d.open)!);
+      deps.open(d.open);
+    }
     else if (d.fold) {
       if (!openRows.delete(d.fold)) openRows.add(d.fold);
       draw();

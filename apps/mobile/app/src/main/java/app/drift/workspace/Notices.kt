@@ -93,6 +93,10 @@ class Notices(private val app: Context) {
     fun follow(list: List<PcView>) {
         for (p in list) if (p.state.conn == Conn.Online) {
             val waiting = p.state.snapshot.decisions.mapTo(HashSet()) { "${p.pc.id}/${it.taskId}" }
+            // After a service restart Android may still hold notifications absent from memory.
+            app.getSystemService(NotificationManager::class.java).activeNotifications
+                .filter { it.notification.channelId == ASK && it.tag?.startsWith("${p.pc.id}/") == true && !open.has(it.tag) && it.tag !in waiting }
+                .forEach { nm.cancel(it.tag, it.id) }
             open.gone("${p.pc.id}/", waiting, System.currentTimeMillis()).forEach { nm.cancel(it, 1) }
         }
         val before = lastRunning

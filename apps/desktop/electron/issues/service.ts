@@ -7,7 +7,8 @@
  * - Tokens stay in the system's key store and in this process.
  * - A service that does not answer costs its own list and nothing else.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { reviewEvidence } from "../../src/shared/review-evidence";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
@@ -34,7 +35,15 @@ import { slack, SLACK_TOOLS } from "./slack";
 export type Failed = { error: IssueErrorCode | string; detail?: string };
 export type ConnectInput = { id?: string; service: IssueService; site: string; auth: "token" | "gh" | "oauth"; email?: string; token?: string; write: boolean; /** Of the app the user made at the service. */ clientId?: string; clientSecret?: string; dm?: boolean };
 export type SendInput = { taskId: string; text: string; to?: string; /** State the user saw when deciding. */ from?: string };
-type Tasks = Pick<TaskService["client"], "state" | "begin" | "setOrigin" | "setOriginAccount" | "markShared">;
+type Tasks = Pick<TaskService["client"], "state" | "begin" | "setOrigin" | "setOriginAccount" | "markShared"> & Partial<Pick<TaskService["client"], "act">>;
+type Completion = IssuePush & { reviewVersion?: string };
+
+function completionVersion(t: TaskView): string | undefined {
+  if (t.archived || !settledWell(t as Task) || !reviewEvidence(t as Task).eligible) return;
+  return createHash("sha256").update(JSON.stringify([
+    t.uid, t.report, t.qa.at(-1), t.doneCriteria, t.addenda, t.policy?.qa, t.mode,
+  ])).digest("hex");
+}
 
 export type IssuesDeps = {
   dir: () => string;
@@ -153,15 +162,24 @@ export function createIssuesService(deps: IssuesDeps) {
         if (!store.connections.some((k) => k.id === id)) throw new IssueError("not_connected");
         if (!(await deps.secrets.set(keyOf(id), JSON.stringify(g)))) throw new IssueError("no_secret_store");
       });
-      else x = open({ ...c, service: s }, c.auth === "gh" ? ghOf(c.site) : async () => { await deps.secrets.ready(); return deps.secrets.get(keyOf(id)); });
+      else x = open({ ...c, service: s }, c.auth === "gh" ? ghOf(c.site, c.account?.id ?? "") : async () => { await deps.secrets.ready(); return deps.secrets.get(keyOf(id)); });
       live.set(id, x);
     }
     return x;
   }
-  function ghOf(site: string): () => Promise<string> {
+  function ghOf(site: string, expected?: string): () => Promise<string> {
     let kept: { at: number; token: string } | null = null;
     return async () => {
-      if (!kept || now() - kept.at > 10 * 60_000) kept = { at: now(), token: (await deps.ghToken(new URL(site).hostname)) ?? "" };
+      if (!kept || now() - kept.at >= 10 * 60_000) {
+        const token = await deps.ghToken(new URL(site).hostname);
+        if (!token) throw new IssueError("no_gh");
+        // connect() already calls me(). For existing links verify this exact token before caching it.
+        if (expected !== undefined) {
+          const probe = open({ site, service: "github", auth: "gh", account: { id: expected, name: "" } }, async () => token);
+          if (!expected || (await probe.adapter.me()).account.id !== expected) throw new IssueError("auth");
+        }
+        kept = { at: now(), token };
+      }
       return kept.token;
     };
   }
@@ -309,7 +327,12 @@ export function createIssuesService(deps: IssuesDeps) {
     try {
       // What the server offers may have changed: it is asked again.
       live.get(id)?.http.again?.();
-      const me = await on(id, (a) => a.me());
+      const me = await on(id, async (a) => {
+        const result = await a.me();
+        const saved = connection(id);
+        if (saved.auth === "gh" && (!result.account.id || result.account.id !== saved.account.id)) throw new IssueError("auth");
+        return result;
+      });
       const { mayWrite: _m, expiresAt: _e, lacks: _l, ...c } = connection(id);
       store.connections = store.connections.map((x) => (x.id === id ? { ...c, account: me.account, state: "ok", checkedAt: now(), ...(me.mayWrite === undefined ? {} : { mayWrite: me.mayWrite }), ...(me.expiresAt ? { expiresAt: me.expiresAt } : {}), ...(me.lacks?.length ? { lacks: me.lacks } : {}) } : x));
       touch();
@@ -696,6 +719,19 @@ export function createIssuesService(deps: IssuesDeps) {
       }
     }).catch((err: unknown) => console.warn("[issues] could not be sent", (err as Error)?.name)));
   }
+  async function ensureCurrent(p: Completion): Promise<void> {
+    if (p.by !== "auto" || p.begins) return;
+    const detail = ko() ? "완료 결과를 다시 확인한 뒤 직접 반영해 주세요." : "Review the latest result before sending manually.";
+    const check = await deps.tasks.act?.("check", p.taskId);
+    const t = roots().find(x => x.id === p.taskId);
+    const ref = t?.origin?.ext;
+    const link = ref && linkOf(ref);
+    if (!(check as { ok?: boolean })?.ok || closed || !store.pushes.some(x => x.id === p.id) ||
+        !t || !ref || ref.uid !== p.ref.uid || !p.reviewVersion || completionVersion(t) !== p.reviewVersion ||
+        link?.sync !== "auto" || link.connectionId !== connectionFor(ref, true)?.id ||
+        link.connectionId !== mustFor(p.ref, true).id || (p.text && !link.auto.comment) ||
+        (p.to && (!link.auto.states || link.states.done !== p.to))) throw new IssueError("moved", detail);
+  }
   /** null: done. */
   async function deliver(p: IssuePush): Promise<IssuePush | null> {
     let x: IssuePush = { ...p, tries: p.tries + 1 };
@@ -703,6 +739,7 @@ export function createIssuesService(deps: IssuesDeps) {
     delete x.detail;
     delete x.now;
     try {
+      await ensureCurrent(p);
       const c = mustFor(p.ref, true);
       // Asked again: the user may have taken the permission back while it waited.
       if (!mayWrite(c, linkOf(p.ref))) throw new IssueError("read_only");
@@ -720,12 +757,18 @@ export function createIssuesService(deps: IssuesDeps) {
         // Kept before it is sent: Drift may end before the answer comes.
         store.pushes = store.pushes.map((k) => (k.id === p.id ? { ...k, tries: x.tries } : k));
         save();
-        if (!there) await on(c.id, (a) => a.comment(at, tagged(p.text, p.id)));
+        if (!there) {
+          await ensureCurrent(p);
+          await on(c.id, (a) => a.comment(at, tagged(p.text, p.id)));
+        }
         x = { ...x, said: true };
         store.pushes = store.pushes.map((k) => (k.id === p.id ? { ...k, said: true } : k));
         save();
       }
-      if (move) await on(c.id, (a) => a.setState(at, move, head.project));
+      if (move) {
+        await ensureCurrent(p);
+        await on(c.id, (a) => a.setState(at, move, head.project));
+      }
       const name = move ? ((await statesOf(c.id, head.project).catch((): IssueState[] => [])).find((s) => s.id === move)?.name ?? "") : "";
       store.sent = [...store.sent, { id: p.id, taskId: p.taskId, uid: p.ref.uid, at: now(), by: p.by, comment: Boolean(p.text), state: name }].slice(-300);
       deps.tasks.markShared(p.taskId, { at: now(), channel: p.ref.key, name: name });
@@ -755,7 +798,7 @@ export function createIssuesService(deps: IssuesDeps) {
       const c = connectionFor(ref, true);
       if (!c || c.id !== l.connectionId || !mayWrite(c, l)) continue;
       const key = t.uid ?? t.id;
-      const queue = (what: string, mark: string, p: Partial<IssuePush>): void => {
+      const queue = (what: string, mark: string, p: Partial<Completion>): void => {
         if (store.told[`${key}:${what}`] === mark) return;
         store.told[`${key}:${what}`] = mark;
         if (!p.text && !p.to) return;
@@ -763,7 +806,9 @@ export function createIssuesService(deps: IssuesDeps) {
         news = true;
       };
       if (["running", "delegated", "checking"].includes(t.status) && !isFinished(t.status) && t.startedAt) queue("working", "1", l.auto.states && l.states.working ? { to: l.states.working, begins: true } : {});
-      if (settledWell(t as Task)) queue("done", String(t.report!.at), { ...(l.auto.comment ? { text: reportText(t as Task, { brief: true, ko: ko() }).slice(0, SERVICE_CAN[ref.service].text ?? 30_000) } : {}), ...(l.auto.states && l.states.done ? { to: l.states.done } : {}) });
+      if (store.told[`${key}:done`] === String(t.report?.at)) continue;
+      const reviewVersion = completionVersion(t);
+      if (reviewVersion) queue("done", String(t.report!.at), { reviewVersion, ...(l.auto.comment ? { text: reportText(t as Task, { brief: true, ko: ko() }).slice(0, SERVICE_CAN[ref.service].text ?? 30_000) } : {}), ...(l.auto.states && l.states.done ? { to: l.states.done } : {}) });
     }
     if (!news) return;
     touch();

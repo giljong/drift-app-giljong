@@ -56,19 +56,21 @@ function claudeServiceEnv({ connection: c, url }: LaunchService, model: string):
 
 export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: LaunchService): TaskLaunch {
   const model = spec.profile.model || service?.connection.model;
-  const configDir = spec.profile.configDir?.replace(/^~(?=[\\/]|$)/, os.homedir()) || undefined;
+  const home = spec.profile.configDir?.replace(/^~(?=[\\/]|$)/, os.homedir());
+  const configDir = home && !path.isAbsolute(home) ? path.resolve(home) : home;
   const out: TaskLaunch = {
     mcpUrl,
     ...(model ? { model } : {}),
     args: [],
     env: { ...spec.env },
-    ...(configDir ? { configDir: path.resolve(configDir) } : {}),
+    ...(configDir ? { configDir } : {}),
     // --add-dir makes Claude ask "do you trust this directory?" in every new
     // session; rules for Drift's own evidence folder say the same without a stop.
     allow: [`mcp__${TASK_MCP}`, ...spec.addDirs.flatMap((d) => [claudePathRule("Read", d), claudePathRule("Edit", d)]), ...spec.readDirs.map((d) => claudePathRule("Read", d))],
     deny: [...(spec.readOnlyDir ? [spec.readOnlyDir] : []), ...spec.readDirs].map((d) => claudePathRule("Edit", d)),
   };
   if (spec.agent === "claude") {
+    if (configDir && !service) Object.assign(out.env, { ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
     if (configDir) out.env.CLAUDE_CONFIG_DIR = configDir;
     if (service) Object.assign(out.env, claudeServiceEnv(service, model ?? ""));
     if (model) out.args.push("--model", model);
@@ -77,6 +79,7 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: Laun
     return out;
   }
   if (spec.agent === "codex") {
+    if (configDir && !service) Object.assign(out.env, { OPENAI_API_KEY: "", CODEX_API_KEY: "" });
     if (configDir) out.env.CODEX_HOME = configDir;
     out.approvals = spec.permission !== "auto";
     out.args.push(

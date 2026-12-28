@@ -291,6 +291,7 @@ function hideSpans(s: string, find: (s: string) => Span[]): string {
 
 /** Obvious secrets do not travel from one account's log to another service. */
 export function maskSecrets(s: string, output = false): string {
+  s = s.replace(/(https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/(?:ai|task)\/)[\w-]{12,}/gi, "$1[hidden]");
   return hideFlags(hideFields(hideSpans(hideBlocks(s), (x) => [...loginsIn(x, LOGIN_PART), ...headersIn(x, true)])
     .replace(/\b(sk-[\w-]{16,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+)/g, "[hidden]")
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----|$)/g, "[hidden]"), output))

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { managedOpenCode } from "../electron/tasks/provider-runtime";
 import { afterEach, describe, expect, it } from "vitest";
 import { createAcpBackend, probeAcp, type AcpEvents, type AcpLaunch, type AcpPermission, type AcpTool } from "../electron/tasks/acp";
 
@@ -131,6 +132,22 @@ describe("ACP 세션", () => {
     const r = run("요청 기록", scenario, { model: "m2" });
     await r.idle();
     expect(JSON.parse(r.texts[0])[2]).toEqual({ method, params: { sessionId: "새 세션", ...change } });
+  });
+
+  it.each(["deepseek-chat", "qwen/qwen3", "llama3:latest"])("구독 CLI 없이 모의 ACP에서 %s 업무를 시작한다", async model => {
+    const managed = managedOpenCode({ api: "chat", label: "테스트", id: "demo", auth: "none", baseUrl: "http://localhost:11434/v1", model },
+      undefined, "한글 검증 계정", "http://127.0.0.1:1234/ai/mock");
+    const r = run("요청 기록", "managed", { ...managed, strictModel: true, mcp: { name: "drift", url: "http://localhost/mcp" } });
+    await r.idle();
+    expect(r.errors).toEqual([]);
+    expect(JSON.parse(r.texts[0])[2].method).toBe("session/prompt");
+  });
+
+  it("관리 계정의 모델이 없으면 다른 모델로 지시를 보내지 않는다", async () => {
+    const r = run("요청 기록", "model", { model: "없는 모델", strictModel: true });
+    await r.wait(() => r.exits.length === 1);
+    expect(r.errors[0]?.text).toContain("선택한 계정");
+    expect(r.texts).toEqual([]);
   });
 
   it("지정한 모델이 없으면 알리고 현재 모델로 진행한다", async () => {

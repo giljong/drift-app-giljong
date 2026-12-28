@@ -3,6 +3,10 @@
  * functions as in the window (src/renderer/tasks-format.ts), so the app on the phone only draws.
  */
 import path from "node:path";
+import { createHash } from "node:crypto";
+import { returnGroup } from "../../src/shared/return-brief";
+import { reviewEvidence, retryConditions } from "../../src/shared/review-evidence";
+import { permitted } from "../../src/shared/project-access";
 import { asAsked, type Decision } from "../../src/shared/decisions";
 import {
   accountKey, accountUse, groupUsage, isFinished, isQaRole, isSettled, needsUser, progressOf, qaKindOf, qaRole, totalTokens,
@@ -56,6 +60,8 @@ export type DecisionView = {
   options: Array<{ id: string; label: string; detail: string; tone: "primary" | "danger" | ""; recommended: boolean }>;
 };
 export type TaskRow = {
+  brief?: string;
+  receipt?: string;
   id: string; title: string; status: Pill; note: string; who: string; folder: string; project: string; done: number; total: number; waiting: number;
   updatedAt: number; workedMs: number; workingSince: number; finished: boolean; archived: boolean; team: string;
   /** Where it stands for the user (src/shared/task-views.ts). */
@@ -78,6 +84,7 @@ export type ChatView = { key: string; at: number; k: "user" | "ai" | "steps" | "
 export type WaitInfo = { line: string; hint: string; by: Array<{ id: string; title: string; sub: string; pill: Pill }> };
 export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string; /** What it does, said next to the button. */ hint: string };
 export type TaskDetail = {
+  retryConditions?: string;
   id: string; rootId: string; parent: { id: string; title: string } | null; title: string; status: Pill; who: string; session: string;
   workedMs: number; workingSince: number; updatedAt: number; say: string; actions: ActionView[]; decisions: DecisionView[]; need: string;
   /** What it waits for, when that is not the user. */
@@ -204,6 +211,11 @@ export function forPhone(s: TasksState): TasksState {
   };
 }
 
+export function familyReceipt(all: TaskView[]) {
+  const rows = all.filter(x => x.unseen && x.cursor).map(x => ({ id: x.id, cursor: x.cursor! }));
+  return { rows, receipt: rows.length ? createHash("sha256").update(JSON.stringify(rows)).digest("hex") : "" };
+}
+
 export function createView(raw: () => TasksState) {
   const state = (): TasksState => forPhone(raw());
   const family = (s: TasksState, rootId: string): TaskView[] => s.tasks.filter((x) => x.rootId === rootId);
@@ -241,7 +253,9 @@ export function createView(raw: () => TasksState) {
     const st = statusOf(asTask(says), x);
     const held = waitView(asTask(says), s.tasks.map(asTask));
     const qa = qaShort(asTask(x));
+    const brief = returnGroup(all, s.decisions.some(d => d.rootId === x.id));
     return {
+      ...(brief ? { brief, receipt: familyReceipt(all).receipt } : {}),
       id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify(all.map((k) => s.live[k.id] ?? null))), who: profile(s, x),
       folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
@@ -420,7 +434,7 @@ export function createView(raw: () => TasksState) {
       const per = new Map<string, number>();
       return all.filter((x) => {
         // A failed one that waits for an answer is not over for the user.
-        if (!x.finished || x.stage === "need" || x.waiting > 0) return true;
+        if (x.brief || !x.finished || x.stage === "need" || x.waiting > 0) return true;
         const n = (per.get(x.folder) ?? 0) + 1;
         per.set(x.folder, n);
         return ++done <= MAX_DONE || n <= MIN_DONE;
@@ -440,6 +454,20 @@ export function createView(raw: () => TasksState) {
       const add = (key: string, title: string, blocks: Block[], open = true): void => { if (blocks.length) sections.push({ id: key, title, open, blocks }); };
 
       const stand = stands(s, x);
+      const ko = getLocale() === "ko";
+      const uncertain = family(s, root.id).some(v => v.uncertainInstructions?.length);
+      if (uncertain) add("recovery", t("phone.onlyPc"), [{ t: "p", text: ko ? "전달 여부가 불명확한 지시를 PC에서 확인한 뒤 재개하세요." : "Confirm pending instructions on the PC before resuming." }]);
+      const checks = isRoot && x.doneCriteria?.length ? reviewEvidence(asTask(x)) : null;
+      if (checks) {
+        const labels = ko ? { pass: "확인됨", fail: "실패", unverified: "미확인" } : { pass: "Verified", fail: "Failed", unverified: "Unverified" };
+        add("conditions", t("task.sec.done"), [
+          ...(checks.obsolete ? [{ t: "hint" as const, text: ko ? "이전 검수 · 다시 확인해야 합니다." : "Earlier review · recheck required" }] : []),
+          { t: "rows", items: checks.rows.map(row => ({
+            title: row.id + " · " + row.text, side: labels[row.status as keyof typeof labels],
+            sub: row.cases.map(c => [c.name, c.evidence, ...((c.files ?? []).map(f => path.basename(f)))].filter(Boolean).join(" · ")).join("\n"),
+          })) },
+        ]);
+      }
       if (stand) add("stand", t("task.sec.stand"), [{ t: "p", text: stand.line }, { t: "hint", text: [stand.then, stand.facts].filter(Boolean).join("\n") }]);
 
       const r = x.report;
@@ -550,9 +578,13 @@ export function createView(raw: () => TasksState) {
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         // A reviewer is briefed by Drift only, so nobody steers its verdict.
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
-        actions: actions(s, x, root), decisions: mine,
+        ...(checks && x.report && !x.archived ? { retryConditions: retryConditions(asTask(x), ko) } : {}),
+        actions: actions(s, x, root).filter(a => !uncertain || a.id !== "resume"), decisions: mine,
         need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
-        handoff: closed ? [] : profiles(s).filter((p) => p.ready && p.id !== x.profileId && (!x.sessions.length || canTakeOver(s.settings.profiles.find((k) => k.id === p.id)!, x))).map(({ id: pid, label }) => ({ id: pid, label })),
+        handoff: closed || uncertain ? [] : profiles(s).filter((p) => {
+          const target = s.settings.profiles.find(k => k.id === p.id);
+          return p.ready && target && permitted(s.settings, projectOf(root), target) && p.id !== x.profileId && (!x.sessions.length || canTakeOver(target, x));
+        }).map(({ id: pid, label }) => ({ id: pid, label })),
         git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(pageOf(root))), sections,
         review: ((r) => (r?.ask ? { line: r.next, act: r.ask === "again" ? t("task.act.recheck") : t("task.act.firstcheck") } : null))(isRoot && x.status === "done" ? reviewOf(asTask(x)) : null),
         mode: isRoot ? x.mode ?? "" : "", modes: isRoot && !x.archived ? [...(x.mode ? [] : [""]), ...TASK_MODES].map((m) => ({ id: m, label: t(`task.mode.${m || "project"}`) })) : [],

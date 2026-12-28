@@ -24,6 +24,7 @@ export type AcpLaunch = {
   /** The messages in the prompt. */
   ids?: string[];
   model?: string;
+  strictModel?: boolean;
   readOnly?: boolean;
   cancelMs?: number;
   /** Asked before the first prompt goes out: false when the task was stopped meanwhile. */
@@ -103,7 +104,7 @@ function errorKind(error: unknown, message: string): AcpErrorKind {
   const detail = rec(data);
   const text = [code, message, str(data), detail.message, detail.status, detail.statusCode, detail.code]
     .filter((v) => typeof v === "string" || typeof v === "number").join(" ");
-  if (code === -32000) return "auth";
+  if (code === -32000 || /\b(?:401|403)\b|invalid[ _-]*(?:api[ _-]*)?key|unauthorized|authentication failed/i.test(text)) return "auth";
   if (/\b429\b|quota|(?:rate|usage)[ _-]*limit|too many requests/i.test(text)) return "limit";
   if (/\b5\d\d\b|network|timed? ?out|temporar|connection (?:lost|reset|refused)|socket hang up|fetch failed|ECONN|EAI_AGAIN|ENET|ENOTFOUND|EHOSTUNREACH|EPIPE/i.test(text)) return "transient";
   return "other";
@@ -122,16 +123,20 @@ export function endAllAcp(): void {
 }
 
 async function shutdown(child: ChildProcessWithoutNullStreams, closed: Promise<void>): Promise<void> {
-  child.stdin.end();
+  // Windows taskkill /T needs the parent to still exist when it enumerates descendants.
+  if (!windows) child.stdin.end();
   const pid = child.pid;
   if (!pid) return;
-  await Promise.race([closed, delay(300)]);
+  if (!windows) await Promise.race([closed, delay(300)]);
   if (windows) {
     if (child.exitCode !== null || child.signalCode !== null) return void running.delete(pid);
     await new Promise<void>((resolve) => {
       const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
       killer.on("error", () => child.kill());
-      killer.once("close", () => resolve());
+      killer.once("close", code => {
+        if (code !== 0 && child.exitCode === null && !child.signalCode) child.kill();
+        resolve();
+      });
     });
   } else {
     // The leader may have exited on EOF while its children still own the group.
@@ -720,6 +725,7 @@ export function createAcpBackend(launch: AcpLaunch, events: AcpEvents): LocalPty
     // With something to say to it, it is told all (freshPrompt).
     events.onSession(sessionId, Boolean(existing) && method === "session/new" && !queue.length);
     if (launch.model && !await setModel(rpc, sessionId, session, launch.model)) {
+      if (launch.strictModel) throw new Error(ko ? "선택한 계정의 모델을 확인할 수 없습니다." : "Could not verify the selected account’s model.");
       screen.line(ko ? `모델을 찾을 수 없어 현재 모델을 유지합니다 (${launch.model}).` : `Model unavailable, keeping current model (${launch.model}).`, 33);
     }
     if (disposed || ended) return;

@@ -23,6 +23,7 @@ data class TaskRow(
     val updatedAt: Long = 0, val workedMs: Long = 0, val workingSince: Long = 0,
     val finished: Boolean = false, val archived: Boolean = false, val team: String = "",
     val stage: String = "", val qa: Pill? = null, val files: Int = 0, val live: String = "", val pulse: Long = 0,
+    val brief: String = "", val receipt: String = "",
 ) {
     /** An older computer does not say where a task stands. */
     val at: String get() = stage.ifEmpty { if (waiting > 0) "need" else if (finished) "finished" else "working" }
@@ -88,6 +89,7 @@ data class TaskDetail(
     val handoff: List<Choice> = emptyList(), val git: Boolean = false, val log: Boolean = false, val preview: Boolean = false, val sections: List<Section> = emptyList(),
     /** How it is worked on, and what can be chosen instead. */
     val mode: String = "", val modes: List<Choice> = emptyList(),
+    val retryConditions: String = "",
     /** An AI should look (again) at the result; said with the button for it. */
     val review: Review? = null,
     val wait: Wait? = null, val live: String = "", val plan: String = "", val crew: List<Blocker> = emptyList(),

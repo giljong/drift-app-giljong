@@ -44,6 +44,48 @@ enum class Conn { Connecting, Online, Offline, /** The computer does not know th
 
 data class PcState(val conn: Conn = Conn.Connecting, val snapshot: Snapshot = Snapshot(), val since: Long = 0)
 
+internal class Incoming {
+    private var fresh = true
+
+    fun hello(pc: Pc, data: String): Pc {
+        val h = json.decodeFromString<Hello>(data)
+        if (h.v != PROTOCOL) throw LinkError("version")
+        fresh = true
+        return pc.copy(level = h.level, addresses = (h.addresses + pc.addresses).distinct().take(12),
+            alertN = if (pc.alertN < 0 || pc.alertN > h.alertN) h.alertN else pc.alertN)
+    }
+
+    fun next(previous: Snapshot, data: String, at: Long): Snapshot {
+        val base = if (fresh) Snapshot() else previous
+        return base.with(json.parseToJsonElement(data).jsonObject, at).also { fresh = false }
+    }
+
+    fun alert(pc: Pc, data: String) = json.decodeFromString<Alert>(data).takeIf { it.n > pc.alertN }
+}
+
+/** Retries of a lost reply must carry exactly the same command ID and payload. */
+internal suspend fun deliverCommand(cmd: String, args: Map<String, JsonElement>, kick: () -> Unit,
+    post: suspend (String) -> JsonObject): JsonObject {
+    val body = buildJsonObject {
+        put("id", JsonPrimitive(UUID.randomUUID().toString()))
+        put("cmd", JsonPrimitive(cmd))
+        put("args", JsonObject(args))
+    }.toString()
+    for (pause in longArrayOf(0, 1500, 4000)) {
+        delay(pause)
+        try {
+            val r = post(body)
+            r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it, r["say"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
+            return r
+        } catch (e: LinkError) {
+            throw e
+        } catch (_: IOException) {
+            kick()
+        }
+    }
+    throw LinkError("no_answer")
+}
+
 /** The connection to one computer: follows its state and carries commands to it. */
 class PcLink(
     pc: Pc,
@@ -66,7 +108,7 @@ class PcLink(
     private var job: Job? = null
     @Volatile private var good: String? = null
     @Volatile private var stream: Call? = null
-    private var fresh = true
+    private val incoming = Incoming()
 
     fun start() {
         if (job?.isActive == true) return
@@ -84,6 +126,7 @@ class PcLink(
 
     /** The network is another one or gone. A connection over the old one says nothing for up to 40 seconds, so it is given up. */
     fun renew() {
+        _state.update { if (it.conn == Conn.Online) it.copy(conn = Conn.Connecting) else it }
         stream?.cancel()
         kick()
     }
@@ -165,23 +208,16 @@ class PcLink(
     private fun take(type: String, data: String) {
         when (type) {
             "hello" -> {
-                val h = json.decodeFromString<Hello>(data)
-                if (h.v != PROTOCOL) throw LinkError("version")
-                // Addresses the user typed in stay, those of the computer follow it.
-                change { p -> p.copy(level = h.level, addresses = (h.addresses + p.addresses).distinct().take(12), alertN = if (p.alertN < 0) h.alertN else p.alertN) }
-                fresh = true
+                change { incoming.hello(it, data) }
             }
             "state" -> {
                 // A new connection starts from everything, the later events only say what changed.
-                val base = if (fresh) Snapshot() else _state.value.snapshot
-                fresh = false
-                val next = base.with(json.parseToJsonElement(data).jsonObject, now())
+                val next = incoming.next(_state.value.snapshot, data, now())
                 _state.value = PcState(Conn.Online, next, now())
                 saved(pc, next)
             }
             "alert" -> {
-                val a = json.decodeFromString<Alert>(data)
-                if (a.n <= pc.alertN) return
+                val a = incoming.alert(pc, data) ?: return
                 change { it.copy(alertN = a.n) }
                 onAlert(pc, a)
             }
@@ -248,26 +284,9 @@ class PcLink(
      */
     suspend fun command(cmd: String, args: Map<String, JsonElement>): JsonObject {
         if (_state.value.conn != Conn.Online) throw LinkError("offline")
-        val body = buildJsonObject {
-            put("id", JsonPrimitive(UUID.randomUUID().toString()))
-            put("cmd", JsonPrimitive(cmd))
-            put("args", JsonObject(args))
-        }.toString()
-        var sent = false
-        for (pause in longArrayOf(0, 1500, 4000)) {
-            delay(pause)
-            try {
-                sent = true
-                val r = send(slow, "cmd", body = body.toRequestBody(JSON)) { json.parseToJsonElement(it.body.string()).jsonObject }
-                r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it, r["say"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
-                return r
-            } catch (e: LinkError) {
-                throw e
-            } catch (_: IOException) {
-                kick()
-            }
+        return deliverCommand(cmd, args, ::kick) { body ->
+            send(slow, "cmd", body = body.toRequestBody(JSON)) { json.parseToJsonElement(it.body.string()).jsonObject }
         }
-        throw LinkError(if (sent) "no_answer" else "offline")
     }
 
     companion object {

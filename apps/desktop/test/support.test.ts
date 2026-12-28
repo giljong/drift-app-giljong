@@ -162,6 +162,16 @@ describe("support service", () => {
     expect(ownCliPath("codex")).toBeNull();
   });
 
+  it("OpenCode 미설치에서 재탐지 후 실행 도구 버전과 구독 로그인 상태를 구분한다", async () => {
+    const a = start();
+    const row = async (again: boolean) => (await a.ask("tools", again)).find((x: { agent: string }) => x.agent === "opencode");
+    expect(await row(false)).toMatchObject({ installed: false, version: "", login: "unknown" });
+    // A local executable stands in only for the CLI's --version response.
+    tool = agent => agent === "opencode" ? process.execPath : null;
+    expect(await row(true)).toMatchObject({ installed: true, version: process.versions.node, login: "unknown" });
+    expect(calls).toEqual(["path", "changed"]);
+  });
+
   it("looks at the PATH anew when the user checks again and something is missing", async () => {
     const a = start();
     await a.ask("tools");

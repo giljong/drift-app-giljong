@@ -129,7 +129,10 @@ const QA_REPORT: ToolDef = {
       summary: str(),
       cases: {
         type: "array",
-        items: obj({ name: str(), result: { type: "string", enum: ["pass", "fail", "skipped"] }, evidence: str() }, ["name", "result"]),
+        items: obj({ name: str(), result: { type: "string", enum: ["pass", "fail", "skipped"] }, evidence: str(),
+          condition_ids: strs("Applicable condition IDs from the brief, e.g. C1"),
+          evidence_files: strs("Exact paths from this report's evidence for this case"),
+        }, ["name", "result"]),
       },
       defects: {
         type: "array",

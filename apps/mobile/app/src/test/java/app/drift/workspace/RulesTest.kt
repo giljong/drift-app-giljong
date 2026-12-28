@@ -1,6 +1,12 @@
 package app.drift.workspace
 
 import app.drift.workspace.link.Flow
+import app.drift.workspace.link.Incoming
+import app.drift.workspace.link.Pc
+import app.drift.workspace.link.LinkError
+import app.drift.workspace.link.deliverCommand
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
 import app.drift.workspace.link.Snapshot
 import app.drift.workspace.link.json
 import app.drift.workspace.team.Space
@@ -16,6 +22,61 @@ import org.junit.Test
 
 class RulesTest {
     private fun change(s: String) = json.parseToJsonElement(s).jsonObject
+
+    @Test fun 재연결시이전승인을지우고새알림만받는다() {
+        val feed = Incoming()
+        val pc = Pc("1", "개인", listOf("old"), "pin", "test", alertN = 3)
+        val hello = """{"v":1,"level":"answer","addresses":["new"],"alertN":5}"""
+        val connected = feed.hello(pc, hello)
+        assertEquals(listOf("new", "old"), connected.addresses)
+        assertEquals("answer", connected.level)
+        assertEquals(3L, connected.alertN)
+        val first = feed.next(Snapshot(), """{"decisions":[{"id":"old"}],"rows":[{"id":"a"}]}""", 1)
+        val partial = feed.next(first, """{"rows":[{"id":"b"}]}""", 2)
+        assertEquals(2, partial.rows.size)
+        assertEquals(1, partial.decisions.size)
+        val next = feed.hello(connected, hello)
+        val restored = feed.next(partial, """{"rows":[{"id":"b"}]}""", 3)
+        assertEquals(listOf("b"), restored.rows.map { it.id })
+        assertEquals(0, restored.decisions.size)
+        val alert = feed.alert(next, """{"n":4}""")!!
+        assertNull(feed.alert(next.copy(alertN = alert.n), """{"n":4}"""))
+        for (cursor in listOf(-1L, 99L)) assertEquals(5L, feed.hello(pc.copy(alertN = cursor), hello).alertN)
+    }
+
+    @Test fun 응답유실시같은승인번호를보내고거절은반복하지않는다() = runTest {
+        val bodies = mutableListOf<String>()
+        var kicks = 0
+        val args = mapOf("id" to JsonPrimitive("T1:approval:1"), "option" to JsonPrimitive("allow"))
+        deliverCommand("decide", args, { kicks++ }) {
+            bodies += it
+            if (bodies.size == 1) throw java.io.IOException()
+            change("""{"ok":true}""")
+        }
+        assertEquals(2, bodies.size)
+        assertEquals(1, bodies.distinct().size)
+        assertEquals(1, kicks)
+        val error = runCatching {
+            deliverCommand("decide", args, { kicks++ }) {
+                bodies += it
+                change("""{"error":"gone"}""")
+            }
+        }.exceptionOrNull()
+        assertEquals("gone", (error as LinkError).code)
+        assertEquals(3, bodies.size)
+        assertEquals(1, kicks)
+    }
+
+    @Test fun 이전PC와복귀요약을주고받아도확인위치가남지않는다() {
+        val old = Snapshot().with(change("""{"rows":[{"id":"a","finished":true}]}"""), 1)
+        assertEquals("", old.rows.single().receipt)
+        val fresh = old.with(change("""{"rows":[{"id":"a","brief":"done","receipt":"v1","finished":true}]}"""), 2)
+        assertEquals("done", fresh.rows.single().brief)
+        assertEquals("v1", fresh.rows.single().receipt)
+        val read = fresh.with(change("""{"rows":[{"id":"a","finished":true}]}"""), 3)
+        assertEquals("", read.rows.single().receipt)
+        assertEquals("finished", read.rows.single().at)
+    }
 
     @Test fun aStateEventOnlyChangesWhatItNames() {
         val a = Snapshot().with(change("""{"rows":[{"id":"a","updatedAt":1},{"id":"b","updatedAt":2}],"decisions":[{"id":"d"}],"folders":[{"path":"/x"}],"defaultProfile":"p"}"""), 10)

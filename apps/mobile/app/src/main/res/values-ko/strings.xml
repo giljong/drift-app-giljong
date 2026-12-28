@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="return_brief">지난 확인 이후</string>
+    <string name="mark_task_seen">여기까지 확인</string>
+    <string name="retry_unverified">미확인 조건만 다시 요청</string>
     <string name="tab_tasks">업무</string>
     <string name="tab_decisions">확인</string>
     <string name="tab_team">팀</string>

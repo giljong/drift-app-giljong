@@ -15,7 +15,7 @@ function fields<T extends object>(now: T, base: Partial<T>, next: T): T {
 }
 
 /** The program and the place an AI runs in: the leave to choose it automatically was given for these. */
-const runsAs = (p: AgentProfile): unknown => [p.agent, p.connection, p.command, p.runtime];
+const runsAs = (p: AgentProfile): unknown => [p.agent, p.connection, p.configDir, p.command, p.runtime];
 
 function profile(now: AgentProfile, base: AgentProfile, next: AgentProfile): AgentProfile {
   const out = fields(now, base, next);

@@ -165,5 +165,9 @@ export function mountSpace(deps: SpaceDeps) {
     <div class="pj-head-do">${([["new", icons.plus(13), "space.new"], ["session", icons.bot(13), "space.session"], ["terminal", icons.terminal(13), "space.terminal"], ["git", icons.gitBranch(13), "space.git"], ["settings", icons.settings(13), "space.settings"]] as const)
       .map(([what, icon, label]) => `<button type="button" class="tk-btn ghost" data-pj-do="${what}" data-arg="">${icon}${esc(t(label))}</button>`).join("")}</div></header>`;
 
-  return { sessions, results, activity, computer, head };
+  const seen = (rows: TaskView[]) => {
+    const receipts = rows.filter(x => x.unseen && x.cursor).map(({ id, cursor }) => ({ id, cursor }));
+    if (receipts.length) void deps.api.act("seen", JSON.stringify(receipts));
+  };
+  return { sessions, results, activity, computer, head, seen };
 }

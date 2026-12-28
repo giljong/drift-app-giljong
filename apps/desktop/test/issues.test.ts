@@ -52,6 +52,7 @@ function world(fetch: ReturnType<typeof mock>["fetch"], o: { dir?: string; tasks
     fetch,
     tasks: {
       state: () => ({ tasks }) as never,
+      act: () => ({ ok: true }),
       begin: async (input) => {
         const x = input as unknown as Record<string, unknown>;
         begun.push(x);
@@ -438,11 +439,11 @@ describe("several accounts at one service", () => {
 });
 
 describe("reports", () => {
-  const setup = (o: { state?: () => string; post?: (n: number) => Reply | Error } = {}) => {
+  const setup = (o: { state?: () => string; post?: (n: number) => Reply | Error | undefined } = {}) => {
     const said: string[] = [];
     let n = 0;
     const m = mock({
-      ...ghUser,
+      "GET /user": (r) => r.headers.get("authorization") === "Bearer B" ? { json: { id: 8, login: "personal" } } : ghUser["GET /user"](),
       "GET /issues": () => ({ json: [ghIssue(1)] }),
       "GET /repos/o/r/issues/1": () => ({ json: ghIssue(1, { state: o.state?.() ?? "open", comments: said.length }) }),
       "GET /repos/o/r/issues/1/comments": () => ({ json: said.map((body, i) => ({ id: i, body, user: { id: 7 } })) }),
@@ -452,6 +453,110 @@ describe("reports", () => {
     return { m, said };
   };
   const linked = { ...done(), origin: { kind: "ext", ext: { ...ref(), connectionId: "before", account: "7" } } };
+  async function automatic(t: FakeTask, options: Parameters<typeof setup>[0] = {}) {
+    const { m, said } = setup(options);
+    const w = world(m.fetch, { tasks: [t] });
+    const c = await signedIn(w);
+    w.s.saveLink({ connectionId: c, project: ref().project, sync: "auto", auto: { comment: true, states: true }, states: { done: "closed" } });
+    Object.assign(t, done(), { origin: { kind: "ext", ext: ref() } });
+    w.s.tasksChanged();
+    return { w, m, said };
+  }
+  it.each([
+    ["추가 지시", { addenda: [{ text: "수정", at: 7 }] }],
+    ["파일 변경", { qaStale: true }],
+    ["검수 중단", { qa: [{ verdict: "pass", stopped: true }] }],
+    ["검수 교체", { qa: [{ verdict: "pass", startedAt: 7 }] }],
+    ["보고 교체", done("다른 결과")],
+  ] as const)("예약 후 %s 발생 시 댓글과 상태 변경을 보류한다", async (_, change) => {
+    const t = task("T1");
+    const { w, m, said } = await automatic(t, { state: () => { Object.assign(t, change); return "open"; } });
+    await w.s.poll();
+    expect(w.s.view().pushes[0]).toMatchObject({ stopped: true, error: "moved" });
+    expect(said).toHaveLength(0);
+    expect(m.asked("PATCH")).toHaveLength(0);
+  });
+  it("댓글 직후 파일 변경 시 상태만 보류하고 재시도해도 댓글은 한 번만 보낸다", async () => {
+    const t = task("T1");
+    const { w, m, said } = await automatic(t, { post: () => { t.qaStale = true; return undefined; } });
+    await w.s.poll();
+    const p = w.s.view().pushes[0]!;
+    expect(p).toMatchObject({ stopped: true, said: true });
+    await w.s.settle(p.id, true);
+    expect(said).toHaveLength(1);
+    expect(m.asked("PATCH")).toHaveLength(0);
+  });
+  it("독립 검수 필수 업무의 생략 판정은 예약하지 않는다", async () => {
+    const { w, said } = await automatic(task("T1", { policy: { qa: "always" }, qa: [{ verdict: "skipped" }] }));
+    await w.s.poll();
+    expect(w.s.view().pushes).toHaveLength(0);
+    expect(said).toHaveLength(0);
+  });
+  it.each([true, false])("오프라인 대기 후 다시 열어 보고 교체 여부에 따라 처리한다 · 교체 %s", async (changed) => {
+    let offline = true;
+    const t = task("T1");
+    const { w, m, said } = await automatic(t, { state: () => {
+      if (offline) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+      return "open";
+    } });
+    await w.s.poll();
+    expect(w.s.view().pushes[0]?.error).toBe("network");
+    w.s.dispose();
+    offline = false;
+    if (changed) Object.assign(t, done("새로 작성한 결과"));
+    const again = world(m.fetch, { dir: w.dir, tasks: [t], secrets: w.secrets });
+    await again.s.poll();
+    await again.s.poll();
+    expect(said).toHaveLength(changed ? 0 : 1);
+    expect(m.asked("PATCH")).toHaveLength(changed ? 0 : 1);
+    if (changed) expect(again.s.view().pushes[0]?.stopped).toBe(true);
+  });
+  it.each([false, true])("CLI 전환 후 다른 계정으로 조회하거나 쓰지 않는다 (캐시 있음 %s)", async (warm) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { m, said } = setup();
+    const o = { tasks: [task("T1", linked)], gh: "A" };
+    const w = world(m.fetch, o);
+    const id = await signedIn(w, { ...ghIn, auth: "gh", token: "" });
+    const list = () => w.s.list({ scope: "mine", open: true, text: "", fresh: true });
+    if (warm) await list();
+    o.gh = "B";
+    if (warm) {
+      vi.setSystemTime(Date.now() + 599000);
+      expect((await list()).issues).toHaveLength(1);
+      vi.setSystemTime(Date.now() + 2000);
+    }
+    expect((await list()).problems).toMatchObject([{ error: "auth" }]);
+    expect(await w.s.look({ ...ref(), connectionId: id }, true)).toMatchObject({ error: "auth" });
+    expect(await w.s.draft("T1")).toMatchObject({ error: "auth" });
+    await w.s.send({ taskId: "T1", text: "완료", to: "closed", from: "open" });
+    expect(await w.s.check(id)).toMatchObject({ error: "auth" });
+    expect(w.s.view().connections[0]!.account.id).toBe("7");
+    expect(m.seen.filter(r => r.url.pathname !== "/user" && r.headers.get("authorization") === "Bearer B")).toEqual([]);
+    expect(said).toHaveLength(0);
+    expect(m.asked("PATCH")).toHaveLength(0);
+    o.gh = "A2";
+    expect((await list()).issues).toHaveLength(1);
+  });
+  it("댓글 이후 CLI 계정이 바뀌면 원래 계정 복구 후 상태만 다시 보낸다", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const o = { tasks: [task("T1", linked)], gh: "A" };
+    const { m, said } = setup({ post: () => {
+      o.gh = "B";
+      vi.setSystemTime(Date.now() + 601000);
+      return undefined;
+    } });
+    const w = world(m.fetch, o);
+    await signedIn(w, { ...ghIn, auth: "gh", token: "" });
+    await w.s.send({ taskId: "T1", text: "완료", to: "closed", from: "open" });
+    const id = w.s.view().pushes[0]!.id;
+    await w.s.settle(id, true);
+    expect(m.asked("PATCH")).toHaveLength(0);
+    expect(m.seen.filter(r => r.url.pathname !== "/user" && r.headers.get("authorization") === "Bearer B")).toEqual([]);
+    o.gh = "A2";
+    await w.s.settle(id, true);
+    expect(said).toHaveLength(1);
+    expect(m.asked("PATCH")).toHaveLength(1);
+  });
   it("writes nothing where it was not allowed", async () => {
     const { m } = setup();
     const w = world(m.fetch, { tasks: [task("T1", linked)] });

@@ -30,12 +30,13 @@ describe("what Drift answers for the user", () => {
     const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-acp-")));
     try {
       mkdirSync(path.join(dir, "w"));
-      symlinkSync(os.tmpdir(), path.join(dir, "w", "out"));
-      symlinkSync(path.join(dir, "nowhere"), path.join(dir, "w", "dangling"));
+      const link = (target: string, name: string) => symlinkSync(target, path.join(dir, "w", name), process.platform === "win32" ? "junction" : "dir");
+      link(os.tmpdir(), "out");
+      link(path.join(dir, "nowhere"), "dangling");
       const e = (p: string, far = false) => answersItself(tool({ kind: "edit", paths: [path.join(dir, "w", p)] }), "edits", path.join(dir, "w"), far);
       mkdirSync(path.join(dir, "away", "deep"), { recursive: true });
-      symlinkSync(path.join(dir, "away", "deep"), path.join(dir, "w", "far"));
-      symlinkSync("later", path.join(dir, "w", "soon"));
+      link(path.join(dir, "away", "deep"), "far");
+      link(process.platform === "win32" ? path.join(dir, "w", "later") : "later", "soon");
       // ".." after a link is the parent of what it leads to.
       expect([answersItself(tool({ kind: "edit", paths: [`${dir}/w/far/../x.js`] }), "edits", path.join(dir, "w")), e("soon")]).toEqual([false, true]);
       expect([e("new/a.js"), e("out/a.js"), e("dangling"), e("a.js", true)]).toEqual([true, false, false, false]);

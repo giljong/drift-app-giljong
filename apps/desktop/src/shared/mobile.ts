@@ -9,6 +9,7 @@ export type Level = (typeof LEVELS)[number];
 
 /** Every command a phone can send, and the least level it needs. Nothing else is reachable. */
 export const COMMANDS = {
+  seen: "answer",
   decide: "answer",
   pause: "answer",
   create: "full",

@@ -68,6 +68,15 @@ function session(id, method, params) {
     return;
   }
   const config = {};
+  if (scenario === "managed") {
+    const data = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+    assert.deepEqual(data.enabled_providers, ["drift"]);
+    assert.equal(data.provider.drift.options.apiKey, "local-relay");
+    assert.ok(data.provider.drift.models[data.model.slice(6)]);
+    assert.equal(process.env.OPENAI_API_KEY, undefined);
+    assert.ok(process.env.XDG_DATA_HOME.includes("검증 계정"));
+    config.models = { currentModelId: data.model, availableModels: [{ name: "연결 모델", modelId: data.model }] };
+  }
   if (scenario === "model") {
     config.configOptions = [
       { category: "mode", id: "mode", type: "select", options: [{ value: "m2" }] },

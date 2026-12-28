@@ -1,15 +1,21 @@
 import { defineConfig } from "vite";
 import electron from "vite-plugin-electron/simple";
 import path from "node:path";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { cpSync, createReadStream, existsSync, statSync } from "node:fs";
 import type { Plugin } from "vite";
+
+const desktopRoot = path.dirname(fileURLToPath(import.meta.url));
+const verify = process.env.DRIFT_VERIFY_BUILD === "1";
+const mainOutput = verify ? "out/verify/dist-electron" : "dist-electron";
 
 /**
  * pdf.js CJK CMaps + standard fonts, served at ./pdfjs/ (dev) and copied into
  * dist/pdfjs (build). PDFs that don't embed their Korean fonts need them.
  */
 function pdfjsAssets(): Plugin {
-  const src = path.dirname(require.resolve("pdfjs-dist/package.json"));
+  const src = path.dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json"));
   const dirs = ["cmaps", "standard_fonts"];
   return {
     name: "drift-pdfjs-assets",
@@ -23,25 +29,25 @@ function pdfjsAssets(): Plugin {
       });
     },
     writeBundle(options) {
-      const out = options.dir ?? path.resolve(__dirname, "dist");
+      const out = options.dir ?? path.resolve(desktopRoot, "dist");
       for (const d of dirs) cpSync(path.join(src, d), path.join(out, "pdfjs", d), { recursive: true });
     },
   };
 }
 
 export default defineConfig({
-  root: path.resolve(__dirname),
+  root: desktopRoot,
   // Electron loads the renderer via file:// — absolute /asset paths break.
   base: "./",
   resolve: {
     alias: {
-      "@drift/core": path.resolve(__dirname, "../../packages/core/src"),
+      "@drift/core": path.resolve(desktopRoot, "../../packages/core/src"),
       "@drift/host-local": path.resolve(
-        __dirname,
+        desktopRoot,
         "../../packages/host-local/src"
       ),
       "@drift/host-ssh": path.resolve(
-        __dirname,
+        desktopRoot,
         "../../packages/host-ssh/src"
       ),
     },
@@ -53,7 +59,7 @@ export default defineConfig({
         entry: "electron/main.ts",
         vite: {
           build: {
-            outDir: "dist-electron",
+            outDir: mainOutput,
             rollupOptions: {
               external: [
                 "electron",
@@ -69,15 +75,15 @@ export default defineConfig({
           resolve: {
             alias: {
               "@drift/core": path.resolve(
-                __dirname,
+                desktopRoot,
                 "../../packages/core/src"
               ),
               "@drift/host-local": path.resolve(
-                __dirname,
+                desktopRoot,
                 "../../packages/host-local/src"
               ),
               "@drift/host-ssh": path.resolve(
-                __dirname,
+                desktopRoot,
                 "../../packages/host-ssh/src"
               ),
             },
@@ -88,7 +94,7 @@ export default defineConfig({
         input: "electron/preload.ts",
         vite: {
           build: {
-            outDir: "dist-electron",
+            outDir: mainOutput,
             rollupOptions: {
               external: ["electron"],
             },
@@ -103,9 +109,9 @@ export default defineConfig({
     // `r ||= {}` in xterm's requestMode and drops the `let r` — vim's DECRQM query
     // then throws ReferenceError and freezes the terminal.
     target: "chrome130",
-    outDir: "dist",
+    outDir: verify ? "out/verify/dist" : "dist",
     emptyOutDir: true,
-    rollupOptions: { input: { index: path.resolve(__dirname, "index.html"), docview: path.resolve(__dirname, "docview.html") } },
+    rollupOptions: { input: { index: path.resolve(desktopRoot, "index.html"), docview: path.resolve(desktopRoot, "docview.html") } },
   },
   server: {
     port: 5173,

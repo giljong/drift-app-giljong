@@ -36,11 +36,13 @@ import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { askFsConfirm } from "./files-tree.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
+import { conditionHtml } from "./review-evidence.js";
+import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
-import { ago } from "./tasks-format.js";
+import { ago, eventText } from "./tasks-format.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -60,6 +62,7 @@ import { stageOf } from "../shared/task-views.js";
 import type { Live } from "../shared/activity.js";
 import { movesOf, type MoveGroup } from "../shared/collab.js";
 import { modePolicy, TASK_MODES, type TaskMode } from "../shared/task-mode.js";
+import { nextAllowed, permitted } from "../shared/project-access.js";
 import { mountChat } from "./tasks-chat-view.js";
 import { collabHtml, drawLinks, movesHtml, type CollabDeps } from "./tasks-collab.js";
 import { askMenu, sidebarHtml, type Chat, type MenuItem } from "./tasks-sidebar.js";
@@ -165,6 +168,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let logAsked = 0;
   const canRun = (p: AgentProfile): boolean => canRunProfile(p, { agents, missing });
   let accounts: TasksState["accounts"] = {};
+  let services: TasksState["services"] = {};
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
   let sel: string | null = null;
@@ -184,7 +188,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** What was open in each project. */
   const openIn = new Map<string, string | null>();
   /** What was being written for a new task in each project. */
-  const goals = new Map<string, { text: string; files: Array<{ name: string; path: string }>; origin?: TaskOrigin }>();
+  const goals = new Map<string, { text: string; criteria?: string; files: Array<{ name: string; path: string }>; origin?: TaskOrigin }>();
   /** Folder chosen by hand while a project is selected. */
   let other: string | null = null;
   let leadPicked = false;
@@ -209,14 +213,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   try {
     folder = localStorage.getItem(FOLDER_KEY) ?? "";
     project = localStorage.getItem(PROJECT_KEY) ?? "";
-    const kept = JSON.parse(localStorage.getItem(PLACE_KEY) ?? "{}") as { open?: Record<string, string>; goals?: Record<string, string>; says?: Record<string, string> };
+    const kept = JSON.parse(localStorage.getItem(PLACE_KEY) ?? "{}") as { open?: Record<string, string>; criteria?: Record<string, string>; goals?: Record<string, string>; says?: Record<string, string> };
     wide = localStorage.getItem(WIDE_KEY) !== "0";
     for (const [dir, m] of Object.entries(JSON.parse(localStorage.getItem(MODE_KEY) ?? "{}") as Record<string, TaskMode>)) if (TASK_MODES.includes(m)) modes.set(dir, m);
     const fold = JSON.parse(localStorage.getItem(FOLD_KEY) ?? "{}") as { dirs?: string[]; archived?: boolean };
     for (const dir of fold.dirs ?? []) if (typeof dir === "string") folded.add(dir);
     showArchived = fold.archived === true;
     for (const [dir, id] of Object.entries(kept.open ?? {})) if (typeof id === "string") openIn.set(dir, id);
-    for (const [dir, text] of Object.entries(kept.goals ?? {})) if (typeof text === "string") goals.set(dir, { text, files: [] });
+    for (const [dir, text] of Object.entries(kept.goals ?? {})) if (typeof text === "string") goals.set(dir, { text, criteria: typeof kept.criteria?.[dir] === "string" ? kept.criteria[dir] : "", files: [] });
     for (const [id, text] of Object.entries(kept.says ?? {})) if (typeof text === "string") drafts.set(id, text);
   } catch {
     /* no storage */
@@ -261,7 +265,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function handoffSelect(x: TaskView, primary = false): string {
     const root = tasks.get(x.rootId);
     const closed = x.status === "cancelled" || root?.archived || (x.id !== x.rootId && (!root || isFinished(root.status))) || (isQaRole(x.role) && root?.status !== "checking");
-    const others = (settings?.profiles ?? []).filter((p) => p.id !== x.profileId && canRun(p) && (!x.sessions.length || canTakeOver(p, x)) && !signedOut.includes(p.id));
+    const others = (settings?.profiles ?? []).filter((p) => permitted(settings!, projectOf(root ?? x), p) && p.id !== x.profileId && canRun(p) && (!x.sessions.length || canTakeOver(p, x)) && !signedOut.includes(p.id));
     if (closed || !others.length) return "";
     return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
       <option value="">${esc(t("task.act.handoff"))}</option>
@@ -290,6 +294,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     <form class="tk-new" data-new>
       <div class="tk-new-origin hidden" data-origin></div>
       <textarea rows="4" data-goal spellcheck="false"></textarea>
+      <details class="tk-more" data-criteria-box><summary data-criteria-label></summary>
+        <textarea rows="3" data-criteria spellcheck="false"></textarea>
+      </details>
       <div class="tk-files-in hidden" data-files></div>
       <div class="tk-new-row">
         <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
@@ -303,9 +310,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <summary><span data-options-label></span></summary>
       <div class="tk-options-body" data-options-body></div>
     </details>
+    <p class="tk-hint" data-plan aria-live="polite"></p>
     <p class="tk-hint" data-nw-keys></p>`;
   const q = <T extends HTMLElement>(s: string): T => composerEl.querySelector<T>(s)!;
   const goalEl = q<HTMLTextAreaElement>("[data-goal]");
+  const criteriaEl = q<HTMLTextAreaElement>("[data-criteria]");
+  function restoreCriteria(value = ""): void {
+    criteriaEl.value = value;
+    q<HTMLDetailsElement>("[data-criteria-box]").open = Boolean(value);
+  }
   const leadEl = q<HTMLSelectElement>("[data-lead]");
   const startEl = q<HTMLButtonElement>("[data-start]");
 
@@ -326,6 +339,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     host.setAttribute("aria-label", t("task.mode"));
     host.innerHTML = TASK_MODES.map((m) => `<button type="button" role="radio" aria-checked="${m === how}" class="${m === how ? "on" : ""}" data-mode="${m}"><b>${esc(t(`task.mode.${m}`))}</b><small>${esc(t(`task.mode.${m}.hint`))}</small></button>`).join("");
     goalEl.placeholder = t("task.new.placeholder");
+    q("[data-criteria-label]").textContent = t("task.sec.done");
+    criteriaEl.placeholder = getLocale() === "ko" ? "선택 사항 · 한 줄에 한 조건씩 입력하세요" : "Optional · One condition per line";
+    criteriaEl.setAttribute("aria-label", t("task.sec.done"));
     goalEl.setAttribute("aria-label", t("task.new.placeholder"));
     const cwd = cwdNow();
     const f = q<HTMLButtonElement>("[data-folder]");
@@ -361,13 +377,24 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     leadEl.innerHTML =
       `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
       settings.profiles
-        .filter(canRun)
+        .filter(p => canRun(p) && permitted(effective, cwd, p))
         .map((p) => `<option value="${esc(p.id)}"${signedOut.includes(p.id) ? " disabled" : ""}>${esc([p.label, p.model, signedOut.includes(p.id) ? t("ai.state.out") : ""].filter(Boolean).join(" · "))}</option>`)
         .join("");
     const open = (id: string): boolean => [...leadEl.options].some((x) => x.value === id && !x.disabled);
     leadEl.value = leadPicked && open(keep) ? keep : open(base) ? base : AUTO_PROFILE;
     if (!leadEl.value && leadEl.options.length) leadEl.selectedIndex = 0;
     const p = modePolicy(how, effective!.policy);
+    const ko = getLocale() === "ko";
+    const selected = effective.profiles.find(x => x.id === leadEl.value);
+    const strategy = policy.handoff ?? p.handoff;
+    const next = strategy === "auto" && selected && nextAllowed(effective, cwd, selected, accounts, Date.now(),
+      x => canRun(x) && !signedOut.includes(x.id) && (!x.connection || (services[x.connection]?.state === "ready" && !services[x.connection]?.overLimit)), new Set(), true);
+    const fallback = strategy === "ask" ? (ko ? "직접 선택" : "Ask me")
+      : strategy === "auto" && !selected ? (ko ? "배정 후 허용 목록 확인" : "Check allowed alternatives after assignment")
+      : (ko ? "초기화 시각까지 대기, 시각 미확인 시 직접 재시도" : "Wait for reset, or retry manually if unknown");
+    const hint = next ? [next.profile.label, ko ? "허용 순서·가용량 기준" : "By priority and availability",
+      useText(next.profile) || (ko ? "잔여량 미확인" : "Usage unknown")].join(" · ") : fallback;
+    q("[data-plan]").textContent = t(`task.mode.${how}.hint`) + " " + (ko ? "한도 도달 시 " : "At limit, ") + hint;
     const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     // A plain chat has no report to check and no parts to give away.
     const plainChat = how === "chat";
@@ -405,7 +432,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   composerEl.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
-    if (el === leadEl) leadPicked = true;
+    if (el === leadEl) { leadPicked = true; renderComposer(); return; }
     if (name) policy = { ...policy, [name]: el.value };
     else if (el.matches("[data-opt-fix]")) policy = { ...policy, autoFix: (el as HTMLInputElement).checked };
     else if (el.matches("[data-opt-confirm]")) policy = { ...policy, confirmResult: (el as HTMLInputElement).checked };
@@ -523,6 +550,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let along: string | null = null;
   async function start(takeOver = false): Promise<void> {
     const goal = goalEl.value.trim();
+    const criteria = criteriaEl.value;
+    const doneCriteria = criteria.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const message = modeNow() === "chat" && doneCriteria.length
+      ? [goal, t("task.sec.done"), ...doneCriteria].join("\n") : goal;
     if (!goal || starting) return;
     const cwd = cwdNow();
     // The user may go on elsewhere while it is being made.
@@ -530,11 +561,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const asked = origin;
     const paths = (list: Array<{ path: string }>): string => list.map((f) => f.path).join("\n");
     const sent = paths(files);
-    const isSent = (d: { text: string; files: Array<{ path: string }>; origin?: TaskOrigin }): boolean => d.text.trim() === goal && d.origin === asked && paths(d.files) === sent;
+    const isSent = (d: { text: string; criteria?: string; files: Array<{ path: string }>; origin?: TaskOrigin }): boolean => (d.criteria ?? "") === criteria && d.text.trim() === goal && d.origin === asked && paths(d.files) === sent;
     starting = true;
     along = null;
     startEl.disabled = true;
-    const r = await api.create({ goal, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
+    const r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
     starting = false;
     if ("error" in r) {
       startEl.disabled = false;
@@ -547,7 +578,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     if (asked?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(asked.entryId, cwd);
     // Something else is being written by now, in another project or for one: that stays.
-    const now = isSent({ text: goalEl.value, files, ...(origin ? { origin } : {}) });
+    const now = isSent({ text: goalEl.value, criteria: criteriaEl.value, files, ...(origin ? { origin } : {}) });
     if (project !== at || !now) {
       const left = goals.get(at);
       if (project !== at && left && isSent(left)) goals.delete(at);
@@ -556,6 +587,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (there && isSent(there)) goals.delete(along!);
       if (project !== at && project === along && now) {
         goalEl.value = "";
+        restoreCriteria();
         files = [];
         origin = undefined;
         growGoal();
@@ -571,6 +603,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     files = [];
     kind = "";
     goalEl.value = "";
+    restoreCriteria();
     growGoal();
     origin = undefined;
     policy = {};
@@ -1109,6 +1142,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   /** Who worked, from when to when, why it changed, and how far each one got. */
+  function recoveryHtml(x: TaskView): string {
+    const ko = getLocale() === "ko";
+    const paused = x.status === "paused" && x.statusReason === "restart";
+    const h = x.handoffs.at(-1);
+    const handoff = !h ? "" : !h.delivered ? t("task.handoff.pending") : h.workStartedAt ?
+      (ko ? "인계 전달 후 작업 시작" : "Handoff delivered and work started") : (ko ? "전달됨 · 작업 재개 미확인" : "Delivered · restart unconfirmed");
+    const rows = (x.id === x.rootId ? family(x.id) : [x]).filter(v => v.status === "paused" && v.uncertainInstructions?.length);
+    if (!paused && !rows.length && (!handoff || isFinished(x.status))) return "";
+    const last = x.events.filter(e => e.type.startsWith("status:") && e.type !== "status:paused").at(-1);
+    return `<div class="tk-hint">${paused ? esc((ko ? "재시작으로 중단 · 마지막 상태 " : "Paused on restart · last state ") + (last ? eventText(last) : x.title)) : ""}
+      ${esc(handoff)}
+      ${rows.map(v => `<details open><summary>${esc(v.id)} · ${ko ? "전달 여부를 확인하고 재개하세요" : "Check delivery before resuming"}</summary>
+        ${v.outbox.filter(m => v.uncertainInstructions?.includes(m.id)).map(m => `<p>${esc(m.text)}</p>`).join("")}
+        <button class="ghost tk-btn" type="button" data-act="keep-instructions" data-for="${esc(v.id)}">${ko ? "이미 전달됨" : "Already sent"}</button>
+        <button class="ghost tk-btn" type="button" data-act="resend-instructions" data-for="${esc(v.id)}">${ko ? "재개할 때 다시 보내기" : "Resend on resume"}</button></details>`).join("")}</div>`;
+  }
   function workersHtml(x: TaskView): string {
     if (!x.handoffs.length) return "";
     const line = (label: string, from: number, to: number | undefined, h?: TaskHandoff, i = 0): string => `
@@ -1192,6 +1241,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${r.next ? `<p>${esc(r.next)}</p>` : ""}
       ${r.open.length ? `<p class="tk-hint">${esc(t("task.review.open", { list: r.open.slice(0, 3).map((k) => plain(k).slice(0, 120)).join(" / ") }))}${r.open.length > 3 ? ` ${esc(t("task.stand.more", { n: String(r.open.length - 3) }))}` : ""}</p>` : ""}
       ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: files.slice(0, 3).join(", ") }))}${files.length > 3 ? ` ${esc(t("task.stand.more", { n: String(files.length - 3) }))}` : ""}</p>` : ""}
+      ${conditionHtml(asTask(x), kind => children(x.id).find(c => c.role === `qa-${kind}`)?.id ?? x.id)}
       ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>`;
   }
 
@@ -1367,6 +1417,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           ${isRoot ? `<button type="button" class="ghost tk-btn" data-menu aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(t("task.chat.menu"))}">${icons.more(14)}</button>` : `${btn("board")}${isFinished(x.status) ? "" : btn("cancel", "danger")}`}
         </span>
       </div>
+      ${recoveryHtml(x)}
       ${tabsHtml(x)}`;
   }
 
@@ -1509,7 +1560,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       how.innerHTML = choice;
       how.dataset.was = choice;
     }
-    d("[data-say-note]").textContent = sayFiles.get(x.id)?.length ? t("task.new.attached", { n: String(sayFiles.get(x.id)!.length) }) : x.tellMode ? t("task.chat.tellMode") : "";
+    d("[data-say-note]").textContent = sayFiles.get(x.id)?.length ? t("task.new.attached", { n: String(sayFiles.get(x.id)!.length) }) : x.tellMode ? t("task.chat.tellMode") : x.mode ? t(`task.mode.${x.mode}.hint`) : "";
     if (drawnFor !== x.id) {
       sayEl.value = drafts.get(x.id) ?? "";
       growSay();
@@ -1559,6 +1610,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   async function openEvidence(taskId: string, file: string): Promise<void> {
     const r = await api.evidence(taskId, file);
     if ("error" in r) {
+      const root = tasks.get(taskId)?.rootId;
+      if (root) void api.act("check", root);
       showToast(t("task.evidence.missing"), "error", { detail: file });
       return;
     }
@@ -1716,10 +1769,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function leavePlace(): void {
     if (arrived) openIn.set(project, drawerOpen && view === "task" ? sel : null);
     if (sel && drawnFor === sel) drafts.set(sel, sayEl.value);
-    if (goalEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, files, ...(origin ? { origin } : {}) });
+    if (goalEl.value.trim() || criteriaEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, criteria: criteriaEl.value, files, ...(origin ? { origin } : {}) });
     else goals.delete(project);
     try {
-      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), goals: Object.fromEntries([...goals].filter(([, g]) => g.text).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text])) }));
+      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), criteria: Object.fromEntries([...goals].map(([dir, g]) => [dir, g.criteria ?? ''])), goals: Object.fromEntries([...goals].filter(([, g]) => g.text || g.criteria).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text])) }));
     } catch {
       /* no storage */
     }
@@ -1739,6 +1792,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (starting) along = dir;
     }
     goalEl.value = goals.get(dir)?.text ?? "";
+    restoreCriteria(goals.get(dir)?.criteria);
     files = goals.get(dir)?.files ?? [];
     origin = goals.get(dir)?.origin;
     mode = null;
@@ -1841,6 +1895,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
+    else if (el.dataset.retryConditions && el.dataset.retryConditions === sel) {
+      const root = tasks.get(sel);
+      const request = root && retryConditions(asTask(root), getLocale() === "ko");
+      if (request) {
+        if (!sayEl.value.includes(request)) sayEl.value = [sayEl.value, request].filter(Boolean).join("\n\n");
+        sayEl.dispatchEvent(new Event("input"));
+        sayEl.focus();
+      }
+    }
     else if (el.dataset.evidence) void openEvidence(el.dataset.task ?? sel ?? "", el.dataset.evidence);
     else if (el.dataset.attached && sel) void api.openOutput(sel, el.dataset.attached);
     else if (el.dataset.file && sel) {
@@ -1984,6 +2047,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     example(goal) {
       write();
       goalEl.value = goal;
+      restoreCriteria();
       growGoal();
       renderComposer();
       goalEl.focus();
@@ -2158,7 +2222,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     renderList();
     // Others change files too: is the verdict still about what is there?
     const root = tasks.get(tasks.get(taskId)!.rootId);
-    if (root?.status === "done" && root.qa.length && !root.qaStale) void api.act("check", root.id);
+    if (root && (root.status === "done" || root.status === "waiting") && root.qa.length && !root.qaStale) void api.act("check", root.id);
   }
   function close(): void {
     drawerOpen = false;
@@ -2208,6 +2272,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   renderComposer();
   renderList();
   const ready = api.state().then((s) => {
+    services = s.services;
     settings = s.settings;
     agents = s.agents;
     signedOut = s.signedOut;
@@ -2223,8 +2288,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       known.add(x.id);
     }
     owners = null;
-    if (!goalEl.value && !files.length) {
+    if (!goalEl.value && !criteriaEl.value && !files.length) {
       goalEl.value = goals.get(project)?.text ?? "";
+      restoreCriteria(goals.get(project)?.criteria);
       growGoal();
     }
     renderComposer();
@@ -2267,6 +2333,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     // A task for another project than the one on screen goes there; what was being written here stays here.
     write(project && seed.cwd && allProjects().some((p) => p.dir === seed.cwd) ? seed.cwd : undefined);
     goalEl.value = seed.goal;
+    restoreCriteria();
     origin = seed.origin;
     files = seed.files ?? [];
     if (seed.cwd) setFolder(seed.cwd);
@@ -2291,6 +2358,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         missing = s.missing;
         hosts = s.hosts;
         settings = s.settings;
+        services = s.services;
         accounts = s.accounts;
         owners = null;
         renderComposer();

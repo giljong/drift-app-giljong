@@ -91,6 +91,7 @@ import { registerJournalIpc } from "./journal-ipc";
 import { initAutoUpdater } from "./updater";
 import { edition, originalDataDir } from "./edition";
 import { loginOf } from "./support/health";
+import { accountEnv, createAiAccounts } from "./ai-accounts";
 import { createLog } from "./support/log";
 import { createBackground } from "./background";
 import { createMobileService, type MobileService } from "./mobile/service";
@@ -4227,9 +4228,11 @@ app.whenReady().then(async () => {
       if (rec) rec.status = status;
       mainWindow?.webContents.send("claude:hook", { cardId, event: "TerminalState", status, agent });
     },
-    signedOut: async (agent) => {
+    signedOut: async (agent, configDir) => {
       const cli = findTool(agent);
-      return cli !== null && (await loginOf(agent, cli, localShellEnv())) === "out";
+      const env = localShellEnv();
+      const scoped = configDir && (agent === "claude" || agent === "codex") ? accountEnv(env, agent, configDir) : env;
+      return cli !== null && (await loginOf(agent, cli, scoped)) === "out";
     },
     notify: (task, kind) => {
       notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind: kind === "done" && task.statusReason === "answered" ? "answered" : kind });
@@ -4280,6 +4283,18 @@ app.whenReady().then(async () => {
   registerIssuesIpc(ipcMain, issuesService);
   issuesService.start();
   powerMonitor.on("resume", () => issuesService?.refresh());
+  const aiAccounts = createAiAccounts({
+    dataDir: dataDir(), find: findTool, env: localShellEnv,
+    registered: () => taskService!.client.state().settings.aiAccounts ?? [],
+  });
+  app.once("will-quit", aiAccounts.stop);
+  ipcMain.handle("tasks:ai-account", async (e, input: import("../src/shared/ai-accounts").AccountRequest) => {
+    if (e.sender !== mainWindow?.webContents || e.senderFrame !== e.sender.mainFrame) return { state: "failed" };
+    const result = await aiAccounts.request(input);
+    if ((input?.action === "login" || input?.action === "logout") &&
+      (result.state === "in" || result.state === "out")) taskService?.toolsChanged();
+    return result;
+  });
   ipcMain.handle("tasks:check-agent", async (_e, id: string) => taskService!.checkAgent(String(id), await ensureClaudeHost().startServer()));
   mobileService = createMobileService({
     dataDir,

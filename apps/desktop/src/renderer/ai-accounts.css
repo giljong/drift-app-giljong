@@ -1,0 +1,14 @@
+.tk-settings > [data-accounts], .tk-accounts, .tk-accounts fieldset, .tk-account { display: grid; gap: 9px; min-width: 0; }
+.tk-accounts fieldset { margin: 0; padding: 0; border: none; }
+.tk-accounts fieldset > button { justify-self: start; }
+.tk-account { padding: 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
+.tk-account > div { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; }
+.tk-account [data-priority] { width: 64px; }
+.tk-account summary { cursor: pointer; }
+.tk-account [data-status], .tk-account details { font-size: 12px; }
+.tk-login { font-weight: 600; }
+.tk-login::before { content: "●"; margin-right: 5px; }
+.tk-login[data-state=in] { color: var(--ok); }
+.tk-login:is([data-state=out],[data-state=failed],[data-state=missing]) { color: var(--warn); }
+.tk-accounts [role=status]:empty { display: none; }
+.tk-accounts fieldset:disabled { opacity: .65; }

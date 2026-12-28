@@ -10,14 +10,15 @@ import { ownCliPath } from "../cli-paths";
 type Answer = { code: number | null; text: string };
 
 /** Output of a short command of an installed tool. */
-export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000): Promise<Answer> {
+export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000, signal?: AbortSignal, capture = true): Promise<Answer> {
   return new Promise((resolve) => {
     let text = "";
-    const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
-    const timer = setTimeout(() => child.kill(), ms);
+    const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal });
+    const timer = setTimeout(() => { child.kill(); done(null); }, ms);
     const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text }); };
-    child.stdout.on("data", (d) => (text += d));
-    child.stderr.on("data", (d) => (text += d));
+    const collect = (d: string) => { if (capture && text.length < 65536) text += d; };
+    child.stdout.setEncoding("utf8").on("data", collect);
+    child.stderr.setEncoding("utf8").on("data", collect);
     child.on("error", () => done(null));
     child.on("close", done);
   });

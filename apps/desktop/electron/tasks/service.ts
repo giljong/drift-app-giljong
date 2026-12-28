@@ -1,5 +1,6 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
 import { markOfSession } from "./first-words";
+import { loginChecks } from "../ai-accounts";
 import type { IpcMain } from "electron";
 import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
@@ -60,6 +61,8 @@ import { changeDetails, changedFiles, changesSince, diffSince, gitPlace, gitRoot
 import { MAX_ASK, MAX_TEAM_ASK, tooLong, type TreeSnapshot } from "../../src/shared/task-core";
 import { connectionState, normalizeConnections, paysPerCall, type Connection, type ConnectionState } from "../../src/shared/connections";
 import { createAiRelay, type MonthUse } from "../ai-relay";
+import { isolatedEnvironment, managedOpenCode } from "./provider-runtime";
+import { readPositions, type Receipt } from "../../src/shared/return-brief";
 import type { SecretStore } from "../secret-store";
 import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
@@ -71,9 +74,10 @@ import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
 /** `git`: the folder was a Git repository when the task began; not known before that. */
-export type TaskView = Omit<Task, "baseline" | "reviewed"> & { git?: boolean };
+export type TaskView = Omit<Task, "baseline" | "reviewed"> & { git?: boolean; cursor?: string; unseen?: boolean };
 
 export type TaskAction =
+  | "seen" | "resend-instructions" | "keep-instructions"
   | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | "server-start" | "server-stop" | "tidy" | StartHow;
 
 export type TaskOpenRequest = OpenRequest & { reqId: string };
@@ -133,7 +137,7 @@ type Deps = {
   /** An ACP agent has no hooks: this shows its state on the card. */
   cardState: (cardId: string, agent: TaskAgent, state: "working" | "attention" | "idle") => void;
   /** The CLI's own status command says that nobody is signed in. Uses no AI. */
-  signedOut: (agent: TaskAgent) => Promise<boolean>;
+  signedOut: (agent: TaskAgent, configDir?: string) => Promise<boolean>;
   notify: (task: Task, kind: TaskNotice) => void;
   upload: (req: { channels: string[]; name: string; text: string }) => Promise<{ ok: true } | { error: string }>;
   reveal: (file: string) => void;
@@ -277,9 +281,13 @@ export function createTaskService(deps: Deps) {
     if (before && key === undefined && new URL(before.baseUrl).origin !== new URL(c.baseUrl).origin && hasKey(before)) return { error: "key_again" };
     const given = key?.trim();
     const ready = c.model && (c.auth === "none" || (given === undefined ? hasKey(c) : given));
+    const rebind = before && (given !== undefined || before.baseUrl !== c.baseUrl || before.api !== c.api || before.auth !== c.auth);
+    if (rebind && engine.list().some(t => !["done", "cancelled", "failed"].includes(t.status) &&
+      settings.profiles.some(p => p.id === t.profileId && p.connection === c.id))) return { error: "busy" };
     const check = ready ? await relay.check(c, given ?? keyOf(c)) : undefined;
     const next = check ? { ...c, check } : c;
     if (removed()) return over();
+    if (rebind) relay.forget(c.id);
     const old = before ? keyOf(before) : "";
     if (given === "") await dropKey(c.id);
     else if (given) {
@@ -313,7 +321,29 @@ export function createTaskService(deps: Deps) {
   } catch {
     /* first run */
   }
-  settings = withHomes(settingsFromDisk(saved, load().tasks));
+  const initial = load();
+  settings = withHomes(settingsFromDisk(saved, initial.tasks));
+  const marksFile = path.join(dir(), "read-positions.json");
+  let previous: Record<string, string> | undefined;
+  try {
+    const data = JSON.parse(readFileSync(marksFile, "utf8"));
+    if (data && typeof data === "object" && !Array.isArray(data)) previous = data;
+  } catch { /* First use starts with the existing history read. */ }
+  const positions = readPositions(initial.tasks, previous);
+  function savePositions() {
+    try { writeJson(marksFile, positions.snapshot()); }
+    catch (err) { console.warn("[tasks] read positions", codeOf(err)); }
+  }
+  if (!previous) savePositions();
+  function acknowledge(rows: Receipt[]) {
+    const changed = new Set<string>();
+    for (const row of rows) {
+      const x = engine.get(row?.id);
+      if (x && positions.acknowledge(x, row.cursor)) changed.add(x.rootId);
+    }
+    if (changed.size) { savePositions(); tell([...changed]); }
+    return { ok: true as const };
+  }
   let saveTimer: NodeJS.Timeout | null = null;
   function flushSave(): void {
     if (saveTimer) clearTimeout(saveTimer);
@@ -329,7 +359,7 @@ export function createTaskService(deps: Deps) {
 
   const view = (t: Task): TaskView => {
     const { baseline, reviewed: _omit2, ...rest } = t;
-    return baseline ? { ...rest, git: baseline.git } : rest;
+    return { ...rest, ...positions.view(t), ...(baseline ? { git: baseline.git } : {}) };
   };
 
   const files = createTaskFiles({ filesDir: () => path.join(dir(), "files"), docs: deps.docs });
@@ -392,7 +422,7 @@ export function createTaskService(deps: Deps) {
     speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? hasDraft(cardId) : lines.get(cardId)?.open === true;
   const engine = createTaskEngine({
     settings: () => settings,
-    load,
+    load: () => initial,
     save: (s) => {
       pending = s;
       saveTimer ??= setTimeout(flushSave, 300);
@@ -869,7 +899,29 @@ export function createTaskService(deps: Deps) {
       // Stopped while its window was being made: nothing is said to it.
       wanted: () => !spec.prompt || engine.mayRun(spec.token),
       addDirs: spec.agent === "claude" ? [] : spec.addDirs,
-      ...(speaksAcp(spec.agent) ? { acp: (port: number) => openAcpSession({ ...acp, wanted: () => engine.mayRun(spec.token), current: () => engine.taskByToken(spec.token) !== undefined }, cardId, spec, port) } : {}),
+      ...(speaksAcp(spec.agent) ? { acp: async (port: number) => {
+        const deps = { ...acp, wanted: () => engine.mayRun(spec.token), current: () => engine.taskByToken(spec.token) !== undefined };
+        if (!spec.profile.connection) return openAcpSession(deps, cardId, spec, port);
+        const c = connectionOf(spec.profile);
+        if (!c || c.api !== "chat" || spec.agent !== "opencode" || spec.profile.runtime.kind !== "local" ||
+            spec.profile.command || stateOf(c) !== "ready" || relay.overLimit(c)) return { ok: false as const, error: "not_ready" };
+        seedConfig(c);
+        const lease = relay.lease(c.id);
+        const release = () => relay.release(lease);
+        try {
+          const managed = managedOpenCode(c, spec.profile.model, serviceDir(c.id), `http://127.0.0.1:${port}${lease}`);
+          const session = await openAcpSession({ ...deps, env: () => isolatedEnvironment(acp.env()) }, cardId, {
+            ...spec, profile: { ...spec.profile, model: managed.model }, env: { ...isolatedEnvironment(spec.env), ...managed.env },
+          }, port);
+          if (!session.ok) { release(); return session; }
+          const { backend } = session;
+          backend.onExit(release);
+          return { ok: true as const, backend: { ...backend, dispose: () => { release(); return backend.dispose(); } } };
+        } catch (error) {
+          release();
+          throw error;
+        }
+      } } : {}),
       build: (port) => {
         const here = `http://127.0.0.1:${port}`;
         const c = settings.connections.find((x) => x.id === spec.profile.connection);
@@ -1123,6 +1175,14 @@ export function createTaskService(deps: Deps) {
 
   function act(action: TaskAction, id: string): unknown {
     switch (action) {
+      case "seen": {
+        try {
+          const rows = JSON.parse(id);
+          if (Array.isArray(rows)) return acknowledge(rows);
+        } catch { /* malformed receipt */ }
+        return { error: "bad_request" };
+      }
+      case "resend-instructions": case "keep-instructions": return engine.recoverInstructions(id, action === "resend-instructions");
       case "pause": return engine.pause(id);
       case "resume": return engine.resume(id);
       case "cancel": return engine.cancel(id);
@@ -1250,9 +1310,9 @@ export function createTaskService(deps: Deps) {
       input = { ...input, main, project: chosen || found, ...(chosen && chosen !== found ? { projectSet: true as const } : {}) };
     } else if (typeof input.project === "string" && input.project) input = { ...input, projectSet: true as const };
     // Somebody who has just signed in must not be told otherwise by an old answer.
-    await checkSignIns(out.size ? 0 : 30_000);
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
     const chosen = settings.profiles.find((p) => p.id === wanted);
+    await checkSignIns(chosen && isOut(chosen) ? 0 : 30_000);
     if (chosen && isOut(chosen) && !input.hold) return { error: "ai_signed_out" };
     const ref = input.origin?.team;
     if (!ref) return newTask(input, incoming);
@@ -1397,23 +1457,11 @@ export function createTaskService(deps: Deps) {
     return value;
   }
 
-  const out = new Set<TaskAgent>();
-  let checked = { at: 0, done: Promise.resolve() };
-  /** Only the CLI's normal login is known; other accounts and connected services have their own. */
-  function isOut(p: AgentProfile): boolean {
-    return !p.connection && !p.configDir && !p.command && p.runtime.kind === "local" && out.has(p.agent);
-  }
+  const { check, isOut } = loginChecks(deps.signedOut, () => tell([]));
   function checkSignIns(olderThan = 30_000): Promise<void> {
-    if (Date.now() - checked.at < olderThan) return checked.done;
-    const before = [...out].sort().join();
-    const done = Promise.all(
-      CLI_AGENTS.filter((a) => deps.agentInstalled(a)).map(async (a) => ((await deps.signedOut(a).catch(() => false)) ? out.add(a) : out.delete(a)))
-    ).then(() => {
-      // Asked in the background: the window and the phone may already show the old answer.
-      if ([...out].sort().join() !== before) tell([]);
-    });
-    checked = { at: Date.now(), done };
-    return done;
+    const known = agents && Date.now() - agents.at <= 60_000 ? agents.value : null;
+    const installed = new Set<TaskAgent>(CLI_AGENTS.filter(a => known ? known[a] : deps.agentInstalled(a)));
+    return check(settings.profiles.filter(p => installed.has(p.agent)), olderThan);
   }
 
   function registerIpc(ipc: IpcMain): void {
@@ -1470,6 +1518,15 @@ export function createTaskService(deps: Deps) {
     ipc.handle("tasks:edit", (_e, p: { id: string; change: { title?: string; mode?: string; grants?: false } }) => edit(String(p?.id ?? ""), p?.change));
     ipc.handle("tasks:remove", (_e, id: string) => remove(String(id)));
     ipc.handle("tasks:settings", (_e, raw, base?: unknown): TaskSettings => saveSettings(raw, base));
+    ipc.handle("tasks:provider-models", async (_e, p: { connection: unknown; key?: string }) => {
+      const [c] = normalizeConnections([p?.connection]);
+      if (!c) return { models: [], error: "bad_address" };
+      const before = settings.connections.find(x => x.id === c.id);
+      const key = typeof p.key === "string" ? p.key.trim() :
+        before && new URL(before.baseUrl).origin === new URL(c.baseUrl).origin ? keyOf(before) : "";
+      if (c.auth !== "none" && !key) return { models: [], error: "no_key" };
+      return relay.listProviderModels(c, c.auth === "none" ? "" : key);
+    });
     ipc.handle("tasks:connection-save", (_e, p: { connection: unknown; key?: string }) => saveConnection(p?.connection, typeof p?.key === "string" ? p.key : undefined));
     ipc.handle("tasks:connection-remove", (_e, id: string) => removeConnection(String(id)));
     ipc.handle("tasks:changes", (_e, id: string) => changes(String(id)));
@@ -1500,6 +1557,7 @@ export function createTaskService(deps: Deps) {
   }
 
   const client = {
+    acknowledge,
     state,
     begin,
     instruct,

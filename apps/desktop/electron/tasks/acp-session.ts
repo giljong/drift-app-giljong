@@ -275,6 +275,7 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
       freshPrompt: spec.freshPrompt,
       ids: spec.ids,
       model: spec.profile.model,
+      strictModel: Boolean(spec.profile.connection),
       readOnly,
       wanted: deps.wanted,
       locale: deps.locale(),

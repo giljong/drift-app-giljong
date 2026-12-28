@@ -6,7 +6,8 @@
 import { projectEnvHtml, readProjectEnv } from "./tasks-env.js";
 import type { TasksBridge } from "../../electron/preload";
 import { AUTO_PROFILE, HANDOFF_MODES, TASK_ROLES, settingsFor, type ProjectSettings, type TaskPolicy, type TaskRole, type TaskSettings } from "../shared/task-core.js";
-import { t } from "./i18n.js";
+import { getLocale, t } from "./i18n.js";
+import { identity, type ProjectAccess } from "../shared/project-access.js";
 import { icons } from "./icons.js";
 import { esc, shortPath } from "./tasks-format.js";
 import { showToast } from "./toast.js";
@@ -288,7 +289,9 @@ export const alsoRow = (d: string): string =>
   `<li><input type="hidden" data-pj-folder value="${esc(d)}"/><span title="${esc(d)}">${esc(shortPath(d, 4))}</span><button type="button" class="icon ghost" data-pj-drop title="${esc(t("space.alsoDrop", { name: folderName(d) }))}" aria-label="${esc(t("space.alsoDrop", { name: folderName(d) }))}">${icons.close(11)}</button></li>`;
 
 export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean, others: Array<{ dir: string; name: string }> = []): string {
-  const p = s.projects[dir] ?? {};
+  const p: ProjectSettings & ProjectAccess = s.projects[dir] ?? {};
+  const ko = getLocale() === "ko";
+  const accounts = new Map(s.profiles.map(x => [identity(s, x), s.connections.find(c => c.id === x.connection)?.label || x.label]));
   const opts = (rows: Array<[string, string]>, now: string): string => rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("");
   const general = (what: string): string => t("project.general", { what });
   const profile = (id: string | undefined): string => (id === AUTO_PROFILE ? t("task.set.autoPick") : (s.profiles.find((x) => x.id === id)?.label ?? ""));
@@ -306,13 +309,25 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
       ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
     <section class="tk-sec"><h3>${esc(t("space.also"))}</h3><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
       <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div></section>
+    <section class="tk-sec"><h3>${ko ? "프로젝트 자료 공유 범위" : "Project data access"}</h3>
+      <label class="tk-check"><input type="checkbox" data-restrict ${p.allowedAccounts ? "checked" : ""}>${ko ? "선택한 계정으로만 업무 실행" : "Allow only selected accounts"}</label>
+      <div class="tk-grid">${[...accounts].map(([key,label]) => `<label class="tk-check"><input type="checkbox" data-access value="${esc(key)}" ${p.allowedAccounts?.includes(key) ? "checked" : ""}>${esc(label)}</label>`).join("")}</div>
+      <label class="tk-field"><span>${ko ? "자동 인계 시 자료 전달" : "Automatic transfer"}</span><select data-transfer>${opts([
+        ["listed", ko ? "허용한 다른 제공사 포함" : "Include allowed providers"],
+        ["account", ko ? "같은 서비스의 다른 계정만" : "Another account on the same service"],
+        ["model", ko ? "같은 모델의 다른 실행 도구만" : "Another runtime for the same model"],
+      ], p.transfer ?? "listed")}</select></label></section>
     ${projectEnvHtml(p.env)}
     ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
 }
 
 /** What the form says, next to what was set before. Empty choices follow the general settings again. */
 export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): ProjectSettings {
-  const out: ProjectSettings = {};
+  const out: ProjectSettings & ProjectAccess = {};
+  if (host.querySelector<HTMLInputElement>("[data-restrict]")?.checked)
+    out.allowedAccounts = [...host.querySelectorAll<HTMLInputElement>("[data-access]:checked")].map(x => x.value);
+  const transfer = host.querySelector<HTMLSelectElement>("[data-transfer]")?.value;
+  if (transfer === "account" || transfer === "model") out.transfer = transfer;
   const name = host.querySelector<HTMLInputElement>("[data-pj-name]")?.value.trim();
   if (name) out.name = name;
   const policy: Partial<TaskPolicy> = {};

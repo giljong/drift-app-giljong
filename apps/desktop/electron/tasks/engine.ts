@@ -99,10 +99,13 @@ import {
 import { decisionsOf, needsConsent, type Approval, type Decision } from "../../src/shared/decisions";
 import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
 import { spentOn } from "../../src/shared/task-standing";
+import { conditionBrief, linkCases, missingEvidence } from "./review-evidence";
+import { reviewEvidence, type ReviewRound } from "../../src/shared/review-evidence";
 import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { quoted } from "../../src/shared/issues";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
+import { identity, nextAllowed, permitted } from "../../src/shared/project-access";
 
 export type LaunchSpec = {
   taskId: string;
@@ -399,8 +402,9 @@ export function createTaskEngine(deps: EngineDeps) {
 
   const state = (): EngineState => ({ seq, tasks: [...tasks.values()], accounts });
 
-  function log(t: Task, type: string, text = ""): void {
-    t.events.push({ at: now(), type, text: text.slice(0, 500) });
+  function log(t: Task, type: string, text = "", decisionId?: string): void {
+    t.activitySeq = (t.activitySeq ?? t.events.length) + 1;
+    t.events.push({ at: now(), type, text: text.slice(0, 500), ...(decisionId ? { decisionId } : {}) });
     if (t.events.length > MAX_EVENTS) t.events.splice(0, t.events.length - MAX_EVENTS);
     touch(t);
   }
@@ -480,6 +484,7 @@ export function createTaskEngine(deps: EngineDeps) {
       dependsOn: [],
       relatedIds: [],
       profileId: profile.id,
+      assignedAccount: identity(deps.settings(), profile),
       agent: profile.agent,
       ...(profile.model ? { model: profile.model } : {}),
       status: "queued",
@@ -565,6 +570,7 @@ export function createTaskEngine(deps: EngineDeps) {
     // Stopped before its window opened: there is nobody yet to send it to.
     if (t.session === "idle" && openings.has(t.id)) t.session = "closed";
     if (t.session === "idle") {
+      if (!stillAssigned(t)) return fail(t, "not_usable");
       const s = cur(t);
       if (s && !stuck.has(s.cardId) && deps.halfTyped?.(s.cardId)) {
         // Theirs first: it goes on by itself once they have sent or emptied the line (lineFree).
@@ -628,7 +634,7 @@ export function createTaskEngine(deps: EngineDeps) {
   function briefOf(t: Task): BriefContext {
     const team =
       t.policy.delegation === "auto"
-        ? deps.settings().profiles.filter((p) => (deps.usable?.(p) ?? true) && (mayUse(p) || p.id === t.profileId)).map((p) => ({
+        ? delegationProfiles(t).map((p) => ({
             id: p.id,
             desc: [p.agent, p.model, p.runtime.kind === "ssh" ? "remote" : ""].filter(Boolean).join(", "),
           }))
@@ -663,14 +669,37 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Works in a copy of the folder on another computer. */
   const away = (p: AgentProfile): boolean => p.runtime.kind === "ssh";
   /** Can go on with this task: files are only carried to another computer from a folder that is the task's alone. */
-  const usableFor = (t: Task) => (p: AgentProfile): boolean => (deps.usable?.(p) ?? true) && placeWorks(p) && canTakeOver(p, t);
+  const allowed = (t: Task, p: AgentProfile) => permitted(deps.settings(), projectOf(rootOf(t)), p);
+  const usableFor = (t: Task) => (p: AgentProfile): boolean => allowed(t, p) && (deps.usable?.(p) ?? true) && placeWorks(p) && canTakeOver(p, t);
+  function stillAssigned(t: Task): boolean {
+    const p = profileOf(t);
+    if (!allowed(t, p) || p.id !== t.profileId || p.agent !== t.agent) return false;
+    if (t.assignedAccount) return identity(deps.settings(), p) === t.assignedAccount;
+    const old = t.sessions.at(-1);
+    return !old || old.profileId !== p.id || accountKey(old) === accountKey(p);
+  }
+  function successor(t: Task) {
+    const tried = new Set(t.triedAccounts ?? []);
+    tried.add(accountKey(profileOf(t)));
+    return nextAllowed(deps.settings(), projectOf(rootOf(t)), profileOf(t), accounts, now(), usableFor(t), tried, true)?.profile;
+  }
   const mayUse = (p: AgentProfile): boolean => mayAutoUse(p, deps.traits?.(p).paid ?? false);
+  function delegationProfiles(t: Task): AgentProfile[] {
+    return deps.settings().profiles.filter(p =>
+      allowed(t, p) && (deps.usable?.(p) ?? true) && (mayUse(p) || p.id === t.profileId));
+  }
 
   /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
   function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent; own?: AgentProfile } = {}): { profile: AgentProfile; why?: RouteReason[]; none?: true } {
     const all = settingsFor(deps.settings(), project);
     // Reviewers look at the folder on this computer.
-    const settings = isQaRole(role) ? { ...all, profiles: all.profiles.filter((p) => !away(p) && placeWorks(p)) } : all;
+    const settings = { ...all, profiles: all.profiles.filter(p => permitted(all, project, p) &&
+      (!want.own || ((deps.usable?.(p) ?? true) && (mayUse(p) || p.id === want.own.id))) &&
+      (!isQaRole(role) || (!away(p) && placeWorks(p)))) };
+    const requested = want.profileId ?? (want.agent ? undefined : all.roles[role] ?? all.defaultProfileId);
+    const denied = all.profiles.find(p => p.id === requested &&
+      (!permitted(all, project, p) || (want.own && !settings.profiles.some(x => x.id === p.id))));
+    if (denied) return { profile: denied, none: true };
     const own = want.own && settings.profiles.find((p) => p.id === want.own!.id);
     if (!settings.profiles.length) return { profile: want.own ?? all.profiles[0]!, none: true };
     const asked = settings.profiles.find((p) => p.id === want.profileId);
@@ -731,10 +760,11 @@ export function createTaskEngine(deps: EngineDeps) {
   };
   /** What the user said since the start: an AI that begins anew has not heard it. */
   function saidSince(t: Task, already: string): string {
+    const uncertain = new Set(t.outbox.filter(m => t.uncertainInstructions?.includes(m.id)).map(m => m.text));
     const said = [
       ...t.addenda.slice(-TOLD_ADDENDA).map((a) => a.text),
       ...t.questions.filter((q) => q.from === t.id && q.answer && q.answer !== "-" && !t.addenda.some((a) => a.text === q.answer)).map((q) => `${q.text} → ${q.answer}`),
-    ].filter((x) => !already.includes(x));
+    ].filter((x) => !already.includes(x) && !uncertain.has(x));
     return said.length ? `## Asked by the user after the start\n${said.map((x) => `- ${x}`).join("\n")}` : "";
   }
 
@@ -747,6 +777,10 @@ export function createTaskEngine(deps: EngineDeps) {
 
   async function openSession(t: Task, words = ""): Promise<void> {
     begun.delete(t.id);
+    if (!stillAssigned(t)) {
+      putBack(t);
+      return fail(t, "not_usable");
+    }
     const extra = [openings.get(t.id)?.extra, words].filter(Boolean).join("\n\n---\n\n");
     const mine = { extra };
     openings.set(t.id, mine);
@@ -990,6 +1024,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (withdrawn.has(cardId)) return { error: "stopped" };
     const t = [...tasks.values()].find((x) => cur(x)?.cardId === cardId);
     if (!t) return null;
+    if (!stillAssigned(t)) return { error: "not_usable" };
     byCard.set(cardId, t.id);
     const ready = launches.get(cardId);
     if (ready) {
@@ -1097,6 +1132,8 @@ export function createTaskEngine(deps: EngineDeps) {
       clearTimer(`turn:${t.id}`);
       if (t.session === "working") return;
       t.session = "working";
+      const transfer = t.handoffs.at(-1);
+      if (transfer && transfer.to.profileId === t.profileId && !transfer.workStartedAt) transfer.workStartedAt = now();
       markWorking(t);
       const wasPrompt = t.status === "waiting" && t.waitingFor === "approval";
       // The user picked the session up by hand: follow what actually happens.
@@ -1235,8 +1272,8 @@ export function createTaskEngine(deps: EngineDeps) {
   async function outOfReach(t: Task, error: TurnError): Promise<void> {
     const mode = t.policy.handoff;
     const why = error.kind === "limit" ? "limit" : "account";
-    if (mode === "auto") {
-      const next = pickSuccessor(deps.settings(), profileOf(t), accounts, now(), usableFor(t));
+    if (mode === "auto" && why === "limit") {
+      const next = successor(t);
       if (next) {
         await handOver(t, next, "policy", why);
         return;
@@ -1283,6 +1320,7 @@ export function createTaskEngine(deps: EngineDeps) {
   // ── handover ──────────────────────────────────────────────────────────
 
   function assign(t: Task, to: AgentProfile): void {
+    t.assignedAccount = identity(deps.settings(), to);
     t.profileId = to.id;
     t.agent = to.agent;
     if (to.model) t.model = to.model;
@@ -1296,6 +1334,8 @@ export function createTaskEngine(deps: EngineDeps) {
     /** Cancelled meanwhile, also when it was started again since. */
     const off = (): boolean => switching.get(t.id) !== mine;
     const from = workerOf(t);
+    if (by === "policy") t.triedAccounts = [...new Set([...(t.triedAccounts ?? []), accountKey(profileOf(t))])];
+    else delete t.triedAccounts;
     const fromLabel = profileOf(t).label;
     // Decided before anything is awaited: what the task was doing.
     const wasActive = ["running", "waiting", "failed", "blocked"].includes(t.status);
@@ -1340,7 +1380,10 @@ export function createTaskEngine(deps: EngineDeps) {
       const next: TaskHandoff = { at: now(), by, reason, from, to: workerOf(t), files, note };
       const last = t.handoffs.at(-1);
       // The one before never started: its note is replaced, not lost.
-      if (last && !last.delivered) t.handoffs[t.handoffs.length - 1] = { ...next, from: last.from };
+      if (last && !last.delivered) {
+        t.failedTransfers = (t.failedTransfers ?? 0) + 1;
+        t.handoffs[t.handoffs.length - 1] = { ...next, from: last.from };
+      }
       else t.handoffs.push(next);
       hiccups.delete(t.id);
       log(t, `handoff:${reason}`, `${fromLabel} → ${to.label}`);
@@ -1384,7 +1427,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const to = deps.settings().profiles.find((p) => p.id === profileId);
     if (!t || !to) return { error: "not_found" };
     if (t.status === "cancelled") return { error: "cancelled" };
-    if (!(deps.usable?.(to) ?? true)) return { error: "not_usable" };
+    if (!allowed(t, to) || !(deps.usable?.(to) ?? true)) return { error: "not_usable" };
     if (tidying.has(t.rootId)) return { error: "tidying" };
     if (away(to) && t.worktree?.part) return { error: "place:not_root" };
     // Before the first start it still gets a folder of its own.
@@ -1474,13 +1517,23 @@ export function createTaskEngine(deps: EngineDeps) {
 
   /** The user kept working in a finished session: the QA verdict may no longer hold. */
   async function checkStale(root: Task, onlyOwn = false): Promise<void> {
-    if (root.status !== "done" || root.qaStale || !root.qa.at(-1)?.verdict) return;
-    const own = new Set(root.qa.flatMap((r) => r.files));
+    const settled = () => root.status === "done" || (root.status === "waiting" && root.waitingFor === "decision");
+    if (!settled() || root.qaStale || !root.qa.at(-1)?.verdict) return;
+    const round: ReviewRound = root.qa.at(-1)!;
+    const own = new Set([...root.qa.flatMap((r) => r.files), ...(root.report?.changedFiles ?? [])]);
     const missed = await missedThen(root).catch(() => []);
-    const moved = missed.length ? missed : (await movedSince(root).catch(() => [])).filter((f) => !onlyOwn || own.has(f));
-    if (!moved.length || root.status !== "done" || root.qaStale) return;
+    const moved = round.submission && !root.reviewed ? ["?"] : missed.length ? missed :
+      (await movedSince(root).catch(() => ["?"])).filter((f) => f === "?" || !onlyOwn || own.has(f));
+    if (root.qa.at(-1) !== round || !settled() || root.qaStale) return;
+    const lost = lostFiles(root, round);
+    if (lost.length) round.missingEvidence = lost;
+    if (!moved.length && !lost.length) return;
     root.qaStale = true;
     log(root, missed.length ? "qa:missed" : "qa:stale", moved.slice(0, 10).join(", "));
+  }
+
+  function lostFiles(root: Task, round: QaRound): string[] {
+    return missingEvidence(root, round, k => qaTask(root, k as QaKind), deps.taskDir);
   }
 
   /** Asked when the user looks at a finished task: other people and tools change files too. */
@@ -1628,13 +1681,15 @@ export function createTaskEngine(deps: EngineDeps) {
     if (use.state === "out" && use.resetsAt) {
       const next =
         t.policy.handoff === "auto" && !t.sessions.length
-          ? pickSuccessor(deps.settings(), profileOf(t), accounts, now(), usableFor(t))
+          ? successor(t)
           : undefined;
       if (!next) {
         begun.delete(t.id);
         return outOfReach(t, { kind: "limit", text: "", resetsAt: use.resetsAt });
       }
+      t.triedAccounts = [accountKey(profileOf(t))];
       assign(t, next);
+      deps.notify(t, "handoff");
       log(t, "profile", next.label);
     }
     await openSession(t, takePending(t));
@@ -1690,7 +1745,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (bad) return void move(root, "waiting", bad, "decision");
     }
     if (!move(root, "checking", "verify")) return;
-    const prev = root.qa.at(-1);
+    const prev: ReviewRound | undefined = root.qa.at(-1);
     const goal = [root.goal, ...root.doneCriteria, ...root.addenda.slice(-TOLD_ADDENDA).map((a) => a.text)].join("\n");
     let files: string[];
     let changes: FileChange[];
@@ -1758,12 +1813,26 @@ export function createTaskEngine(deps: EngineDeps) {
       if (!kinds.includes("func") && planQa({ policy: root.policy.qa, goal, work, code, changes: since, verify: verify.status }).reason === "testsNotRun") kinds = ["func", ...kinds];
       if (force === "recheck" && !kinds.length) kinds = prev!.kinds.length ? prev!.kinds : prev!.carried;
       carried = carried.filter((k) => !kinds.includes(k));
+      if (prev!.stopped || prev!.moved || root.qaStale || prev!.missingEvidence?.length ||
+          (root.doneCriteria.length && (prev!.verdict === "unverified" || roundFiles.length ||
+            JSON.stringify(prev!.submission?.criteria) !== JSON.stringify(root.doneCriteria) || lostFiles(root, prev!).length)) ||
+          // Keep file-only passes on an identical tree after a fresh report. Requirement
+          // verdicts and mandatory independent reviews also cover the instructions.
+          ((root.doneCriteria.length || root.policy.qa === "always") &&
+            (root.addenda.some(a => a.at > prev!.startedAt) ||
+              (prev!.submission && prev!.submission.instructions !== root.addenda.length)))) {
+        kinds = [...new Set([...kinds, ...carried])];
+        carried = [];
+        roundFiles = files;
+        sinceLast = changes;
+      }
     }
     // The user wants somebody to look, whatever the rules make of the change.
     else if (force === "recheck" && !kinds.length) kinds = [work === "dev" ? "func" : "doc"];
     const inRound = new Set(roundFiles);
     const lines = linesOf(sinceLast.filter((c) => inRound.has(c.path)), roundFiles.length);
-    const round: QaRound = {
+    const round: ReviewRound = {
+      submission: { reportAt: root.report!.at, instructions: root.addenda.length, criteria: [...root.doneCriteria] },
       n: root.qa.length + 1,
       kinds,
       carried,
@@ -1923,7 +1992,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (old && cur(old)?.sessionId && again(old)) {
       old.report = undefined;
       move(old, "running");
-      post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind], root.addenda.filter((a) => a.at > (prev?.startedAt ?? 0)).map((a) => a.text)));
+      post(old, "drift", "instruction", recheckText(round, root.report!, prev?.results[kind], root.addenda.filter((a) => a.at > (prev?.startedAt ?? 0)).map((a) => a.text)) + conditionBrief(root));
       return;
     }
     const id = old?.id ?? `${root.id}.Q${QA_KINDS.indexOf(kind) + 1}`;
@@ -1948,7 +2017,7 @@ export function createTaskEngine(deps: EngineDeps) {
       work: root.kind ?? "dev",
       attachments: root.attachments,
       artifacts: root.report!.artifacts,
-    });
+    }) + conditionBrief(root);
     if (old) {
       // Chosen again: the one that broke down may be the reason why.
       const fits = again(old);
@@ -2068,9 +2137,21 @@ export function createTaskEngine(deps: EngineDeps) {
         log(root, "qa:moved", edited.slice(0, 10).join(", "));
       }
     } catch {
-      /* the verdict stands; only the staleness check is missing */
+      if (verdict === "pass") verdict = "unverified";
+    }
+    if (gates.get(root.id) !== run || root.status !== "checking" || round.verdict) return;
+    if (root.doneCriteria.length) {
+      const lost = lostFiles(root, round);
+      if (lost.length) {
+        (round as ReviewRound).missingEvidence = lost;
+        root.qaStale = true;
+        if (verdict === "pass") verdict = "unverified";
+      }
     }
     round.verdict = verdict;
+    if (verdict === "pass" && reviewEvidence(root).rows.some(row => row.status !== "pass")) {
+      round.verdict = verdict = "unverified";
+    }
     round.finishedAt = now();
     dropEarly(root);
     // The verdict is the reviewers'; failing project checks are said next to it.
@@ -2193,9 +2274,8 @@ export function createTaskEngine(deps: EngineDeps) {
         if (/^At most/.test(parsed.error)) log(t, "limit:parts", String(MAX_CHILDREN));
         return parsed;
       }
-      const settings = deps.settings();
       // A service that costs money per call is the user's to choose, not an AI's.
-      const open = settings.profiles.filter((p) => mayUse(p) || p.id === t.profileId);
+      const open = delegationProfiles(t);
       const bad = parsed.items.find((i) => i.profileId && !open.some((p) => p.id === i.profileId));
       if (bad) return { error: `Unknown profile "${bad.profileId}". Use one of: ${open.map((p) => p.id).join(", ")}` };
       const other = parsed.items.find((i) => !i.profileId && i.agent && !open.some((p) => p.agent === i.agent));
@@ -2205,11 +2285,20 @@ export function createTaskEngine(deps: EngineDeps) {
         sendBack(`review:${t.id}:${saidAt(t)}`);
         return { error: "Nothing was created. This task has changed files, and Drift has the whole result reviewed independently after your task_report; a review now would be paid for twice. Finish and report. Only if the user named who shall review, or it is about something else than your own changes, send the same call once more." };
       }
+      // Resolve the entire batch before creating any task. Settings may have changed during hasChanged.
+      const available = delegationProfiles(t);
+      const batch = parsed.items.map(it => ({ it, pick: pickProfile(it.role, {
+        kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope,
+        author: it.role === "review" ? profileOf(t) : undefined,
+      }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) }) }));
+      if (batch.some(({ it, pick }) => pick.none || !available.some(p => p.id === pick.profile.id) ||
+        (it.profileId && it.profileId !== pick.profile.id) || (!it.profileId && it.agent && it.agent !== pick.profile.agent))) {
+        return { error: "No eligible profile for this delegation. Nothing was created. Check the project and signed-in accounts." };
+      }
       const ids = new Map<string, string>();
       let n = workChildren(t).length;
       for (const it of parsed.items) ids.set(it.key, `${t.id}.${++n}`);
-      for (const it of parsed.items) {
-        const pick = pickProfile(it.role, { kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope, author: it.role === "review" ? profileOf(t) : undefined }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) });
+      for (const { it, pick } of batch) {
         const child = newTask(
           {
             id: ids.get(it.key)!,
@@ -2293,6 +2382,7 @@ export function createTaskEngine(deps: EngineDeps) {
         r.adjusted = "no_screen";
       }
       r.evidence = [...new Set([...r.evidence, ...evidenceOf(t)])];
+      linkCases(root, r, a.cases);
       round.results[kind] = r;
       move(t, "done");
       log(root, `qa:${kind}:${r.verdict}`, r.summary);
@@ -2445,7 +2535,7 @@ export function createTaskEngine(deps: EngineDeps) {
       approvals.set(id, { ...a, ...(kinds.length ? { grants: kinds } : {}), id, taskId: t.id, cardId, call, at: now(), resolve });
       signal(cardId, { type: "attention", text: "prompt" });
       // A question of the AI's own program: its words, not the call they came in.
-      log(t, "approval:asked", a.question ? a.question.text : `${a.tool}: ${a.detail}`);
+      log(t, "approval:asked", a.question ? a.question.text : `${a.tool}: ${a.detail}`, id);
     });
   }
 
@@ -2513,8 +2603,8 @@ export function createTaskEngine(deps: EngineDeps) {
     approvals.delete(id);
     a.resolve(answer);
     // An answer to a question is told as any other answer, not as a permission.
-    if (a.question) log(t, "decided", `${by}|question|${(answer.pick === undefined ? (answer.message ?? "") : (a.question.options[answer.pick]?.label ?? "")).slice(0, 200)}`);
-    else log(t, answer.allow ? "approval:allow" : "approval:deny", `${by}|${a.tool}: ${a.detail}`);
+    if (a.question) log(t, "decided", `${by}|question|${(answer.pick === undefined ? (answer.message ?? "") : (a.question.options[answer.pick]?.label ?? "")).slice(0, 200)}`, id);
+    else log(t, answer.allow ? "approval:allow" : "approval:deny", `${by}|${a.tool}: ${a.detail}`, id);
     if (![...approvals.values()].some((x) => x.cardId === a.cardId)) signal(a.cardId, { type: "working" });
     return { ok: true };
   }
@@ -2894,6 +2984,7 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     if (t.status !== "paused") return { error: "not_paused" };
     const targets = t.role === "lead" ? [t, ...family(t.id).filter((x) => x.id !== t.id && (x.status === "paused" || x.hold))] : [t];
+    if (targets.some(x => x.uncertainInstructions?.length)) return { error: "not_ready" };
     for (const x of targets) {
       if (x.hold && !isQaRole(x.role)) {
         // Still out of quota, or its reset passed while the task was stopped.
@@ -3311,7 +3402,12 @@ export function createTaskEngine(deps: EngineDeps) {
   // user did not ask for. Active work becomes "paused" with one-click resume.
   for (const t of tasks.values()) {
     if (t.session !== "none") t.session = "closed";
-    // What its AI had not begun with when Drift ended went with it.
+    // An unclean stop can leave a submitted instruction without a receipt. Never replay it silently.
+    const unknown = t.outbox.filter(m => m.open && m.from === "user" && m.kind === "instruction");
+    if (unknown.length) {
+      t.uncertainInstructions = unknown.map(m => m.id);
+      for (const m of unknown) delete m.open;
+    }
     putBack(t);
     if (t.workingSince) {
       t.activeMs += Math.max(0, t.updatedAt - t.workingSince);
@@ -3351,6 +3447,14 @@ export function createTaskEngine(deps: EngineDeps) {
     pause,
     resume,
     cancel,
+    recoverInstructions(id: string, resend: boolean): Result {
+      const t = get(id);
+      if (!t?.uncertainInstructions?.length || t.status !== "paused") return { error: "not_paused" };
+      if (resend) for (const m of t.outbox) if (t.uncertainInstructions.includes(m.id)) delete m.sentAt;
+      delete t.uncertainInstructions;
+      touch(t);
+      return { ok: true };
+    },
     retry,
     startNow,
     recheck,
@@ -3398,6 +3502,11 @@ export function createTaskEngine(deps: EngineDeps) {
     setCost,
     tick,
     dispose(): void {
+      // On orderly shutdown the terminal still knows which messages never left the input queue.
+      for (const t of tasks.values()) {
+        const held = onWay(t);
+        for (const m of held) { delete m.open; delete m.sentAt; }
+      }
       for (const h of timers.values()) clearTimeout(h);
       timers.clear();
       for (const a of approvals.values()) a.resolve(null);

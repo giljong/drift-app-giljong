@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="return_brief">Since your last check</string>
+    <string name="mark_task_seen">Mark this update as read</string>
+    <string name="retry_unverified">Request only unverified checks</string>
     <string name="app_name" translatable="false">Drift</string>
     <string name="tab_tasks">Tasks</string>
     <string name="tab_decisions">Decisions</string>

@@ -603,6 +603,67 @@ describe("simple task", () => {
 });
 
 describe("delegation", () => {
+  it.each(["deepseek-chat", "qwen/qwen3", "llama3:latest"])("OpenCode 단독으로 위임·모바일 승인·독립 검수를 처리한다 (%s)", async model => {
+    const settings = {
+      defaultProfileId: "lead-oc", roles: { implement: "dev-oc", "qa-func": "review-oc" },
+      connections: [{ id: "api", label: "모의 제공사", api: "chat", baseUrl: "https://provider.invalid/v1", auth: "bearer", model }],
+      profiles: ["lead-oc", "dev-oc", "review-oc"].map(id => ({ id, agent: "opencode", connection: "api", auto: true, model })),
+    };
+    const h = world({ settings, deps: { usable: p => p.agent === "opencode" && p.connection === "api" } });
+    const id = await h.start("파일 처리 수정");
+    await h.work(id);
+    expect(await h.call(id, "task_delegate", plan({ key: "a", role: "implement" }))).toHaveProperty("text");
+    await h.endTurn(id);
+    const dev = id + ".1";
+    expect(h.t(dev).profileId).toBe("dev-oc");
+    await h.work(dev);
+    const answer = h.e.askApproval(h.w.cards[dev]!, { tool: "Bash", detail: "npm test", risks: [] });
+    await h.settle();
+    const decision = h.e.decisions().find(d => d.kind === "approval")!;
+    h.e.decide(decision.id, { option: "allow" }, "phone");
+    expect(await answer).toMatchObject({ allow: true });
+    expect(h.e.decide(decision.id, { option: "deny" })).toEqual({ error: "gone" });
+    h.w.tree.files = { "src/a.ts": "1" };
+    await h.report(dev, { changed_files: ["src/a.ts"] });
+    await h.work(id);
+    await h.report(id, { changed_files: ["src/a.ts"] });
+    const qa = id + ".Q1";
+    expect(h.t(qa).profileId).toBe("review-oc");
+    await h.work(qa);
+    await h.pass(qa);
+    expect(h.t(id).status).toBe("done");
+    expect(h.w.opened.every(r => r.agent === "opencode")).toBe(true);
+  });
+
+  it("기본 Claude 미로그인 시 위임 목록과 실제 배정에 같은 허용 계정만 쓴다", async () => {
+    const h = world({
+      settings: { defaultProfileId: "codex", profiles: [
+        { id: "claude", agent: "claude" },
+        { id: "company-only", agent: "claude", configDir: "회사 폴더" },
+        { id: "personal-only", agent: "claude", configDir: "개인 폴더" },
+      ], projects: { "/p": { allowedAccounts: ["codex|", "claude|", "claude|개인 폴더"] } } },
+      deps: { usable: p => p.id !== "claude" },
+    });
+    const id = await h.start();
+    const prompt = h.w.prompts[id]![0]!;
+    expect(prompt).toContain("personal-only");
+    expect(prompt).not.toContain("company-only");
+    await h.work(id);
+    const bad = await h.call(id, "task_delegate", plan({ key: "a", profile: "codex" }, { key: "b", profile: "claude" }));
+    expect(bad).toHaveProperty("error");
+    expect(h.e.list()).toHaveLength(1);
+    const good = await h.call(id, "task_delegate", plan({ key: "c", agent: "claude" }));
+    expect(good).toHaveProperty("text");
+    expect(h.t(id + ".1").profileId).toBe("personal-only");
+  });
+  it("고정 역할의 로그인이 끊기면 다른 서비스로 바꾸거나 앞 업무만 등록하지 않는다", async () => {
+    const h = world({ settings: { defaultProfileId: "codex", roles: { implement: "claude" } },
+      deps: { usable: p => p.agent !== "claude" } });
+    const id = await h.start();
+    await h.work(id);
+    expect(await h.call(id, "task_delegate", plan({ key: "a", profile: "codex" }, { key: "b", role: "implement" }))).toHaveProperty("error");
+    expect(h.e.list()).toHaveLength(1);
+  });
   it("runs parts in parallel, holds dependants, wakes the lead once with everything", async () => {
     const h = world();
     const id = await h.start();
@@ -979,6 +1040,44 @@ describe("user control", () => {
 });
 
 describe("restart", () => {
+  it("전달이 불명확한 지시는 재개 전 확인 후 한 번만 전송한다", async () => {
+    const a = world();
+    const id = await a.start();
+    await a.work(id);
+    a.e.dispose();
+    a.w.saved.tasks[0]!.outbox.push({ id: "msg", text: "추가 지시", from: "user", kind: "instruction", at: 1, sentAt: 2, open: true });
+    const b = world({ state: a.w.saved });
+    expect(b.e.resume(id)).toHaveProperty("error");
+    expect(b.w.opened).toHaveLength(0);
+    expect(b.e.recoverInstructions(id, true)).toEqual({ ok: true });
+    expect(b.e.recoverInstructions(id, true)).toHaveProperty("error");
+    b.e.resume(id);
+    await b.settle();
+    expect(b.w.prompts[id]!.join().match(/추가 지시/g)).toHaveLength(1);
+  });
+  it("프로젝트 허용이 해제되면 유휴 세션으로 추가 지시를 보내지 않는다", async () => {
+    const settings = normalizeSettings({});
+    const h = world({ deps: { settings: () => settings } });
+    const id = await h.start();
+    await h.work(id);
+    await h.sig(id, "idle");
+    settings.projects = normalizeSettings({ projects: { "/p": { allowedAccounts: [] } } }).projects;
+    h.e.instruct(id, "공유 금지");
+    await h.settle();
+    expect(h.w.prompts[id]!.join()).not.toContain("공유 금지");
+    expect(h.t(id).status).toBe("failed");
+  });
+  it("같은 프로필 ID의 계정이 달라지면 재시작 때 새 계정으로 작업을 보내지 않는다", async () => {
+    const a = world();
+    const id = await a.start();
+    await a.work(id);
+    a.e.dispose();
+    const b = world({ state: a.w.saved, settings: { profiles: [{ id: "claude", agent: "claude", configDir: "다른 계정" }] } });
+    b.e.resume(id);
+    await b.settle();
+    expect(b.w.opened).toHaveLength(0);
+    expect(b.t(id).status).toBe("failed");
+  });
   it("re-checks only what had not passed when the code is the same", async () => {
     const a = world();
     const id = await a.start();
@@ -1216,6 +1315,14 @@ describe("usage limit", () => {
     expect(h.t(id)).toMatchObject({ profileId: "claude", status: "waiting", waitingFor: "limit" });
     expect(h.t(id).hold).toEqual({ text: "limit reached" });
     expect(h.e.waitForReset(id)).toEqual({ error: "no_reset_time" });
+  });
+  it("한도 인계가 켜져 있어도 인증 오류에는 계정을 바꾸지 않는다", async () => {
+    const h = world({ settings: withMode("auto") });
+    const id = await h.start();
+    await h.work(id);
+    h.e.signal(h.w.cards[id]!, { type: "error", error: { kind: "account", text: "인증 실패" } });
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ status: "waiting", waitingFor: "account", handoffs: [] });
   });
 
   it("does not open a session for an account known to be out", async () => {

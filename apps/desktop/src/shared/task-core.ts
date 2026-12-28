@@ -136,6 +136,7 @@ export type TaskPolicy = {
 export const AUTO_PROFILE = "auto";
 
 export type TaskSettings = {
+  aiAccounts?: AiAccount[];
   profiles: AgentProfile[];
   connections: Connection[];
   /** Role → profile id or `auto`. Missing = the default profile. */
@@ -155,7 +156,7 @@ export type TaskSettings = {
 };
 
 /** What a project does differently from the general settings. Missing = as everywhere. */
-export type ProjectSettings = {
+export type ProjectSettings = import("./project-access").ProjectAccess & {
   /** Shown instead of the folder's name. */
   name?: string;
   roles?: Partial<Record<TaskRole, string>>;
@@ -384,7 +385,7 @@ export type TaskMessage = {
   open?: true;
 };
 
-export type TaskEvent = { at: number; type: string; text: string };
+export type TaskEvent = { at: number; type: string; text: string; decisionId?: string };
 
 /** Who works: which profile, AI and model. */
 export type Worker = { profileId: string; agent: TaskAgent; model?: string };
@@ -404,6 +405,7 @@ export type TaskHandoff = {
   resumed?: boolean;
   /** The next AI got the note. */
   delivered?: boolean;
+  workStartedAt?: number;
 };
 
 export type TaskProposal = { id: string; title: string; reason: string; at: number; taken?: boolean };
@@ -447,6 +449,10 @@ export type OriginChange =
   | { kind: "taken"; at: number; by: string };
 
 export type Task = {
+  activitySeq?: number;
+  assignedAccount?: string;
+  triedAccounts?: string[];
+  uncertainInstructions?: string[];
   id: string;
   /** Root only: the same everywhere, unlike `id`, which counts up per computer. */
   uid?: string;
@@ -511,6 +517,8 @@ export type Task = {
   /** Sessions that never got a conversation, kept only for the copy of the folder that was made for them. */
   past?: TaskSession[];
   handoffs: TaskHandoff[];
+  /** Superseded before the new session received the note. */
+  failedTransfers?: number;
   /** What the user asked for after the start (also read by reviewers). */
   addenda: Array<{ at: number; text: string }>;
   report?: TaskReport;
@@ -1027,6 +1035,41 @@ export const accountKey = (p: Pick<AgentProfile, "agent" | "configDir" | "comman
   return `${p.agent}|${slash(p.configDir ?? "").replace(/\/+$/, "").toLowerCase()}${place ? `|${place}` : ""}`;
 };
 
+export type AiAccount = {
+  agent: "claude" | "codex";
+  configDir?: string;
+  label: string;
+  preferred: boolean;
+  allowSwitch: boolean;
+  priority: number;
+};
+
+/** Keep CLI homes even when no profile currently uses them. Never persist status or credentials. */
+export function aiAccountsOf(s: Pick<TaskSettings, "profiles" | "aiAccounts">): AiAccount[] {
+  const rows = new Map<string, AiAccount>();
+  const preferred = new Set<string>();
+  function add(a: Partial<AiAccount>) {
+    if (!a || (a.agent !== "claude" && a.agent !== "codex")) return;
+    const agent = a.agent;
+    const dir = cleanText(a.configDir, 500);
+    const home = { agent, ...(dir ? { configDir: dir } : {}) };
+    const key = accountKey(home);
+    if (rows.has(key)) return;
+    const first = a.preferred === true && !preferred.has(agent);
+    if (first) preferred.add(agent);
+    rows.set(key, { ...home, agent, label: cleanText(a.label, 60), preferred: first,
+      allowSwitch: a.allowSwitch === true, priority: clampInt(a.priority, 1, 999, 100) });
+  }
+  if (Array.isArray(s.aiAccounts)) for (const a of s.aiAccounts) add(a);
+  for (const agent of ["claude", "codex"] as const) {
+    add({ agent });
+    if (!preferred.has(agent)) rows.get(accountKey({ agent }))!.preferred = true;
+    for (const p of s.profiles) if (!p.connection && p.agent === agent && p.configDir)
+      add({ agent, configDir: p.configDir, label: p.label });
+  }
+  return [...rows.values()];
+}
+
 export function accountUse(a: AccountState | undefined, now: number): { state: "free" | "low" | "out" | "unknown"; left?: number; resetsAt?: number } {
   if (!a) return { state: "unknown" };
   if (a.broken) return { state: "out" };
@@ -1091,7 +1134,7 @@ export function normalizeSettings(raw: unknown): TaskSettings {
     const rt = (x.runtime && typeof x.runtime === "object" ? x.runtime : {}) as Record<string, unknown>;
     const hostId = cleanText(rt.hostId, 80);
     const remoteCwd = cleanText(rt.cwd, 500);
-    const model = cleanText(x.model, 80);
+    const model = cleanText(x.model, connection ? 120 : 80);
     const configDir = cleanText(x.configDir, 500);
     const image = cleanText(rt.image, 200);
     // Cut off, a command would be another one.
@@ -1101,10 +1144,10 @@ export function normalizeSettings(raw: unknown): TaskSettings {
       id,
       label: cleanText(x.label, 60) || id,
       agent: connection ? agentOf(connection.api) : agent,
-      ...(model && /^[\w.:\-\[\]/]+$/.test(model) ? { model } : {}),
+      ...(model && /^[\w.:\-\[\]/@]+$/.test(model) ? { model } : {}),
       ...(agent === "codex" && !connection && typeof x.effort === "string" && /^[a-z]{2,20}$/.test(x.effort) ? { effort: x.effort } : {}),
       ...(connection ? { connection: connection.id } : configDir ? { configDir } : {}),
-      ...(command ? { command } : {}),
+      ...(command && !connection ? { command } : {}),
       ...(STRENGTHS.some((s) => s === x.strength) ? { strength: x.strength as Strength } : {}),
       ...(typeof x.auto === "boolean" ? { auto: x.auto } : {}),
       runtime:
@@ -1124,13 +1167,20 @@ export function normalizeSettings(raw: unknown): TaskSettings {
   const roles: TaskSettings["roles"] = {};
   const rawRoles = (o.roles && typeof o.roles === "object" ? o.roles : {}) as Record<string, unknown>;
   for (const r of TASK_ROLES) if (has(rawRoles[r]) || rawRoles[r] === AUTO_PROFILE) roles[r] = rawRoles[r] as string;
+  const handoffTo = [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])];
+  const aiAccounts = aiAccountsOf({ profiles, aiAccounts: o.aiAccounts as AiAccount[] });
+  // Preserve explicit beta.10 substitutes once. Later account opt-outs always win.
+  if (!Array.isArray(o.aiAccounts)) {
+    for (const a of aiAccounts) a.allowSwitch = profiles.some(p => !p.connection && handoffTo.includes(p.id) && accountKey(p) === accountKey(a));
+  }
   return {
+    aiAccounts,
     profiles,
     connections,
     roles,
     defaultProfileId: has(o.defaultProfileId) || o.defaultProfileId === AUTO_PROFILE ? (o.defaultProfileId as string) : profiles[0]!.id,
     policy: normalizePolicy(o.policy),
-    handoffTo: [...new Set(Array.isArray(o.handoffTo) ? o.handoffTo.filter(has) : [])],
+    handoffTo,
     maxParallel: clampInt(o.maxParallel, 1, 8, 3),
     memory: o.memory !== false,
     guard: o.guard !== false,
@@ -1144,6 +1194,8 @@ function normalizeProjects(raw: unknown, has: (id: unknown) => id is string): Ta
     if (!dir.trim() || dir.length > 1000) continue;
     const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
     const p: ProjectSettings = {};
+    if (Array.isArray(x.allowedAccounts)) p.allowedAccounts = [...new Set(x.allowedAccounts.filter((k): k is string => typeof k === "string" && k.length <= 4096))];
+    if (x.transfer === "account" || x.transfer === "model" || x.transfer === "listed") p.transfer = x.transfer;
     const name = cleanText(x.name, 60);
     if (name) p.name = name;
     const roles = (x.roles && typeof x.roles === "object" ? x.roles : {}) as Record<string, unknown>;

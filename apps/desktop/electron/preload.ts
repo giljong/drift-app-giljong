@@ -1054,6 +1054,7 @@ export type DesktopApi = {
 
 /** Personal AI workspace (electron/tasks/service.ts). */
 export type TasksBridge = {
+  aiAccount: (input: import("../src/shared/ai-accounts").AccountRequest) => Promise<import("../src/shared/ai-accounts").AccountReply>;
   state: () => Promise<TasksState>;
   create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
@@ -1089,6 +1090,7 @@ export type TasksBridge = {
   remove: (id: string) => Promise<{ ok: true; cards: string[] } | { error: string }>;
   saveSettings: (settings: TaskSettings, base?: TaskSettings) => Promise<TaskSettings>;
   /** `key` goes one way: it is stored encrypted and never comes back. */
+  listProviderModels: (connection: Connection, key?: string) => Promise<{ models: string[]; error?: string }>;
   saveConnection: (connection: Connection, key?: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> } | { error: string }>;
   removeConnection: (id: string) => Promise<{ settings: TaskSettings; services: Record<string, ServiceInfo> }>;
   /** Files that differ since the task began, and the diff of one of them. */
@@ -1803,6 +1805,8 @@ const api: DesktopApi = {
     edit: (id, change) => ipcRenderer.invoke("tasks:edit", { id, change }),
     remove: (id) => ipcRenderer.invoke("tasks:remove", id),
     saveSettings: (settings, base) => ipcRenderer.invoke("tasks:settings", settings, base),
+    aiAccount: (input) => ipcRenderer.invoke("tasks:ai-account", input),
+    listProviderModels: (connection, key) => ipcRenderer.invoke("tasks:provider-models", { connection, key }),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
     removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),
     changes: (id) => ipcRenderer.invoke("tasks:changes", id),

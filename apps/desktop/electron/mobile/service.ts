@@ -18,7 +18,7 @@ import type { TaskService, TaskView } from "../tasks/service";
 import type { IssuesService } from "../issues/service";
 import { createPhoneIssues } from "./issues";
 import { createLink, type Reply, type Upload } from "./server";
-import { createView, forPhone, ONLY_HERE, titleForPhone } from "./view";
+import { createView, familyReceipt, forPhone, ONLY_HERE, titleForPhone } from "./view";
 
 /**
  * The phone's side of the task service. Every command ends in the same function as a click in the
@@ -129,8 +129,13 @@ export function createMobileService(deps: MobileDeps) {
       if (!files) return { error: "attachment_missing" };
     }
     switch (cmd) {
+      case "seen": {
+        const { rows, receipt } = familyReceipt(treeOf(id));
+        if (!receipt || receipt !== args.receipt) return { error: "changed" };
+        return deps.tasks.acknowledge(rows);
+      }
       case "decide":
-        if (args.option === ONLY_HERE) return { error: "unknown_option" };
+        if (args.option === ONLY_HERE || args.option === "session") return { error: "unknown_option" };
         return deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply;
       case "pause": return ((await deps.tasks.act("pause", id)) ?? { ok: true }) as Reply;
       case "act": {
