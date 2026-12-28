@@ -45,6 +45,7 @@ export function gitAction(tool: string, input: unknown): GitAction | undefined {
   const git = /(?:^|[\s/&|;($])git(?:\.exe)?\s/.test(text);
   const cli = /(?:^|[\s/&|;($])(?:gh|glab)(?:\.exe)?\s/.test(text);
   const api = hosted || /\b(?:api\.github\.com|github\.com\/[^ ]*\/git-receive-pack|api\/v[34]\/projects|\/repos\/|graphql)\b/.test(text) || (cli && /\bapi\b/.test(text));
+  if (cli && /\b(?:pr|mr)\b.*\s(?:--delete-branch|--remove-source-branch|-d)(?=\s|=|$)/.test(text)) return "protected";
   if ((git && /\bpush\b.*\s(?:--delete|--prune|-d|:\S+)/.test(text)) ||
       (cli && /\b(?:repo delete|release (?:create|delete|upload)|workflow run|api graphql)\b/.test(text)) ||
       (api && /\bforce\s*[:=]\s*true/.test(text))) return "protected";
@@ -52,7 +53,7 @@ export function gitAction(tool: string, input: unknown): GitAction | undefined {
   if (git && /\bpush\b.*\s-[a-z]*f\b/.test(text)) return "protected";
   if (git && /\b(?:push|send-pack|receive-pack|dcommit|gh|pr create|mr create)\b/.test(text) && /\bpush\b.*\s\+\S+/.test(text)) return "protected";
   if ((cli || api || /git[_-]/.test(name)) && /(?:\b(?:pr|mr) merge\b|merge[_-]?(?:pull|merge|branch)|\/merge\b|auto[_-]?merge|mergepullrequest|accept_merge_request)/.test(text)) return "merge";
-  if ((cli || api) && /(?:\b(?:pr|mr) (?:create|new|edit|ready|review|approve)\b|create[_-]?(?:pull|merge)|\/(?:pulls|merge_requests)\b.*\bpost\b|\bpost\b.*\/(?:pulls|merge_requests)\b)/.test(text)) return "request";
+  if ((cli || api) && /(?:\b(?:pr|mr) (?:update-branch|update|close|reopen|rebase|lock|unlock|comment|note|revoke|create|new|edit|ready|review|approve)\b|create[_-]?(?:pull|merge)|\/(?:pulls|merge_requests)\b.*\bpost\b|\bpost\b.*\/(?:pulls|merge_requests)\b)/.test(text)) return "request";
   const read = hosted ? /(?:__|^)(?:get|list|search|read|fetch|compare)_/.test(name) :
     !/(?:\b(?:post|put|patch|delete|mutation)\b|\s(?:-f|-d|--(?:field|raw-field|input|data\S*))(?:\s|=))/.test(text) &&
     (cli || /\s(?:-x|--method)[ =]+(?:get|head)\b/.test(text));

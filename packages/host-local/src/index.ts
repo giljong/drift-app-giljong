@@ -433,7 +433,10 @@ export function createLocalPty(opts?: {
       : process.env.HOME || os.homedir());
   const id = newId();
   const env = cleanEnv();
-  for (const k of opts?.stripEnvKeys ?? []) delete env[k];
+  if (opts?.stripEnvKeys?.length) {
+    const strip = new Set(opts.stripEnvKeys.map(k => k.toUpperCase()));
+    for (const k of Object.keys(env)) if (strip.has(k.toUpperCase())) delete env[k];
+  }
   if (opts?.env) Object.assign(env, opts.env);
   const base = shellBaseName(shell);
   const isPowerShell = base === "powershell" || base === "pwsh";

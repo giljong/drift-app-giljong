@@ -69,6 +69,32 @@ it("위임과 다른 AI 인계에도 업무의 더 엄격한 정책을 유지한
   h.e.dispose();
 });
 
+it("미등록 작업 트리도 원본의 계정 제한과 Git 상한을 지킨다", async () => {
+  vi.useFakeTimers();
+  const input = { goal: "업무", cwd: "/new-worktree", main: "/company", project: "/personal" };
+  const settings = normalizeSettings({ policy: { git: "push" }, projects: {
+    "/personal": { policy: { git: "push" } }, "/company": { policy: { git: "edit" }, allowedAccounts: [] }
+  } });
+  const h = world({ settings });
+  expect(h.e.create(input)).toEqual({ error: "no_auto_profile" });
+  expect(h.w.opened).toHaveLength(0);
+  h.e.dispose();
+  const ok = world({ settings: normalizeSettings({ ...settings, projects: { "/company": { policy: { git: "edit" } } } }) });
+  const id = await ok.start(input.goal, input);
+  expect(ok.t(id).policy.git).toBe("edit");
+  ok.e.dispose();
+});
+
+it("로컬 커밋 정책의 실제 래퍼가 원격 브랜치 변경 요청을 실행 전에 거절한다", () => {
+  const cwd = mkdtempSync(path.join(os.tmpdir(), "Drift 원격 "));
+  const vars = gitGuard(cwd, "commit", { PATH: process.env.PATH! }, () => process.execPath);
+  const wrapper = path.join(vars.PATH.split(path.delimiter)[0]!, "guard.cjs");
+  for (const args of [["gh","pr","update-branch","1"], ["gh","pr","close","1","--delete-branch"], ["glab","mr","close","1"]]) {
+    expect(spawnSync(process.execPath, [wrapper, ...args], {cwd, windowsHide:true}).status).toBe(77);
+  }
+  expect(gitAction("shell", ["gh","pr","view","1"])).toBeUndefined();
+});
+
 it("전송 주소 조회와 실제 전송을 구분하고 뒤따르는 명령도 검사한다", () => {
   const query = "git status --short && git remote get-url --push origin";
   expect(gitAction("Bash", {command:query})).toBeUndefined();
@@ -79,6 +105,8 @@ it("전송 주소 조회와 실제 전송을 구분하고 뒤따르는 명령도
 });
 
 it.each([
+  ["shell", "gh pr update-branch 1", "request"],
+  ["shell", "gh pr close 1 --delete-branch", "protected"],
   ["shell", "git push origin :main", "protected"],
   ["shell", "gh api repos/a/b/git/refs -f sha=HEAD", "protected"],
   ["shell", "gh api repos/a/b/pulls -X POST -f head=branch", "request"],

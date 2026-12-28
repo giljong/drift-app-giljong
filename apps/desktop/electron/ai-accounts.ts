@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { LOGIN_OVERRIDES } from "../src/shared/ai-accounts";
 import type { AccountReply, AccountRequest } from "../src/shared/ai-accounts";
 import { accountKey, type AgentProfile, type AiAccount, type TaskAgent } from "../src/shared/task-core";
 import { answerOf, loginStatus } from "./support/health";
@@ -14,6 +15,7 @@ type Deps = {
   registered: () => AiAccount[];
   run?: typeof answerOf;
   make?: typeof makeHome;
+  openLogin?: (url: string) => Promise<void>;
   exists?: (dir: string) => Promise<boolean>;
 };
 
@@ -41,7 +43,7 @@ export function accountEnv(base: NodeJS.ProcessEnv, agent: Agent, dir?: string) 
   const key = agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
   for (const k of Object.keys(env)) {
     // Windows ignores case in environment variable names.
-    if ((dir && k.toUpperCase() === key) || /^(DRIFT_|CLAUDECODE$|CLAUDE_CODE_OAUTH_TOKEN$|ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL)$|OPENAI_(API_KEY|BASE_URL)$|CODEX_API_KEY$)/i.test(k)) delete env[k];
+    if ((dir && k.toUpperCase() === key) || /^(DRIFT_|CLAUDECODE$)/i.test(k) || LOGIN_OVERRIDES.includes(k.toUpperCase())) delete env[k];
   }
   if (dir) env[key] = path.resolve(dir.replace(/^~(?=[\\/]|$)/, os.homedir()));
   return env;
@@ -80,9 +82,22 @@ export function loginChecks(probe: (agent: TaskAgent, dir?: string) => Promise<b
 
 export function createAiAccounts(deps: Deps) {
   let active: AbortController | undefined;
+  let login: { attempt: string; url?: string; submit?: (value: string) => boolean } | undefined;
   const run = deps.run ?? answerOf;
   const exists = deps.exists ?? (async (dir: string) => (await stat(dir)).isDirectory());
   async function request(input: AccountRequest): Promise<AccountReply> {
+    if (input?.action === "browser" || input?.action === "code") {
+      if (!login || login.attempt !== input.attempt || active?.signal.aborted) return { state: "failed" };
+      if (input.action === "browser" && login.url && deps.openLogin) {
+        try { await deps.openLogin(login.url); return { state: "waiting" }; } catch { return { state: "failed" }; }
+      }
+      if (input.action === "code" && login.submit && typeof input.code === "string" && /^[A-Za-z0-9._~#+=/%-]{4,2048}$/.test(input.code)) {
+        const submit = login.submit;
+        login.submit = undefined;
+        if (submit(input.code)) return { state: "waiting" };
+      }
+      return { state: "failed" };
+    }
     if (input?.action === "cancel") {
       active?.abort();
       return { state: "cancelled" };
@@ -115,13 +130,22 @@ export function createAiAccounts(deps: Deps) {
       }
       if (signal.aborted) return cancelled();
       const base = deps.env();
-      if (action === "create" && configDir && dir) {
+      if ((action === "create" || action === "logout" || action === "login") && configDir && dir) {
         const key = agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
         const inherited = Object.entries(base).find(([k]) => k === key || (process.platform === "win32" && k.toUpperCase() === key))?.[1];
         const defaultDir = inherited || path.join(os.homedir(), agent === "claude" ? ".claude" : ".codex");
-        const selected = dir;
-        const same = (other: string) => path.relative(selected, other.replace(/^~(?=[\\/]|$)/, os.homedir())) === "";
-        if (same(defaultDir) || deps.registered().some(a => a.agent === agent && a.configDir && same(a.configDir))) return failed;
+        const canonical = async (folder: string) => {
+          const full = path.resolve(folder.replace(/^~(?=[\\/]|$)/, os.homedir()));
+          try { return await realpath(full); } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return full;
+            throw error;
+          }
+        };
+        const selected = await canonical(dir);
+        const others = deps.registered().filter(a => a.agent === agent && a.configDir && (action === "create" || a.configDir !== configDir));
+        for (const folder of [defaultDir, ...others.map(a => a.configDir!)]) {
+          if (path.relative(selected, await canonical(folder)) === "") return failed;
+        }
         retryDir = dir;
       }
       const env = accountEnv(base, agent, dir);
@@ -136,14 +160,34 @@ export function createAiAccounts(deps: Deps) {
       if (signal.aborted) return cancelled();
       const verb = action === "logout" ? "logout" : "login";
       const args = agent === "claude" ? ["auth", verb] : [verb];
-      const result = await run(cli, args, env, verb === "login" ? 300000 : 20000, signal, false);
+      // Only Main sees CLI output and OAuth URLs. Never persist them or forward them to the renderer.
+      let tail = "";
+      if (verb === "login" && input.attempt) login = { attempt: input.attempt };
+      const interact = (chunk: string, write: (value: string) => boolean) => {
+        if (!login || active !== controller || signal.aborted) return;
+        tail = (tail + chunk).slice(-8192).replace(/\x1b\[[0-9;]*m/g, "");
+        for (const match of tail.matchAll(/https:\/\/[^\s<>"'\x1b]+/g)) {
+          try {
+            const url = new URL(match[0]);
+            const trusted = agent === "codex" ? ["https://auth.openai.com"] :
+              ["https://claude.ai", "https://console.anthropic.com", "https://platform.claude.com"];
+            if (trusted.includes(url.origin) && !url.username && !url.password && /^\/(oauth\/)?authorize$/.test(url.pathname) && url.searchParams.has("client_id") && url.searchParams.has("state")) login.url = url.href;
+          } catch { /* Partial output. */ }
+        }
+        if (agent === "claude" && /(?:paste|enter)[^\n]{0,80}\bcode\b/i.test(tail)) {
+          login.submit = write;
+          tail = "";
+        }
+      };
+      const result = await run(cli, args, env, verb === "login" ? 300000 : 20000, signal, false, login && verb === "login" ? interact : undefined);
+      if (active === controller) login = undefined;
       if (signal.aborted || result.code !== 0) return finish(failed);
       const verified = await status();
       return finish(verified.state === (verb === "login" ? "in" : "out") ? verified : failed);
     } catch {
       return signal.aborted ? cancelled() : { ...failed, ...(retryDir ? { configDir: retryDir } : {}) };
     } finally {
-      if (active === controller) active = undefined;
+      if (active === controller) { active = undefined; login = undefined; }
     }
   }
   return { request, stop: () => active?.abort() };

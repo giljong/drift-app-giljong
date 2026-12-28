@@ -4289,7 +4289,7 @@ app.whenReady().then(async () => {
   issuesService.start();
   powerMonitor.on("resume", () => issuesService?.refresh());
   const aiAccounts = createAiAccounts({
-    dataDir: dataDir(), find: findTool, env: localShellEnv,
+    dataDir: dataDir(), find: findTool, env: localShellEnv, openLogin: url => shell.openExternal(url),
     registered: () => taskService!.client.state().settings.aiAccounts ?? [],
   });
   app.once("will-quit", aiAccounts.stop);

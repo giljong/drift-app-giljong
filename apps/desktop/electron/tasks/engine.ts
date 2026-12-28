@@ -675,7 +675,8 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Works in a copy of the folder on another computer. */
   const away = (p: AgentProfile): boolean => p.runtime.kind === "ssh";
   /** Can go on with this task: files are only carried to another computer from a folder that is the task's alone. */
-  const allowed = (t: Task, p: AgentProfile) => permitted(deps.settings(), projectOf(rootOf(t)), p);
+  const scopes = (root: Task) => [homeOf(root), root.main || homeOf(root), projectOf(root)];
+  const allowed = (t: Task, p: AgentProfile) => scopes(rootOf(t)).every(dir => permitted(deps.settings(), dir, p));
   const usableFor = (t: Task) => (p: AgentProfile): boolean => allowed(t, p) && (deps.usable?.(p) ?? true) && placeWorks(p) && canTakeOver(p, t);
   function stillAssigned(t: Task): boolean {
     const p = profileOf(t);
@@ -696,15 +697,16 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** Who does a new piece of work: the profile that was named, the one set for the role, or the best fit by rules. */
-  function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent; own?: AgentProfile } = {}): { profile: AgentProfile; why?: RouteReason[]; none?: true } {
+  function pickProfile(role: TaskRole, need: Omit<RouteNeed, "role">, project: string, want: { profileId?: string; agent?: TaskAgent; own?: AgentProfile; dirs?: string[] } = {}): { profile: AgentProfile; why?: RouteReason[]; none?: true } {
     const all = settingsFor(deps.settings(), project);
     // Reviewers look at the folder on this computer.
-    const settings = { ...all, profiles: all.profiles.filter(p => permitted(all, project, p) &&
+    const admits = (p: AgentProfile) => [project, ...(want.dirs ?? [])].every(dir => permitted(all, dir, p));
+    const settings = { ...all, profiles: all.profiles.filter(p => admits(p) &&
       (!want.own || ((deps.usable?.(p) ?? true) && (mayUse(p) || p.id === want.own.id))) &&
       (!isQaRole(role) || (!away(p) && placeWorks(p)))) };
     const requested = want.profileId ?? (want.agent ? undefined : all.roles[role] ?? all.defaultProfileId);
     const denied = all.profiles.find(p => p.id === requested &&
-      (!permitted(all, project, p) || (want.own && !settings.profiles.some(x => x.id === p.id))));
+      (!admits(p) || (want.own && !settings.profiles.some(x => x.id === p.id))));
     if (denied) return { profile: denied, none: true };
     const own = want.own && settings.profiles.find((p) => p.id === want.own!.id);
     if (!settings.profiles.length) return { profile: want.own ?? all.profiles[0]!, none: true };
@@ -785,8 +787,8 @@ export function createTaskEngine(deps: EngineDeps) {
   function refreshGitLimit(t: Task): void {
     const root = rootOf(t);
     const settings = deps.settings();
-    const folder = projectKey(settings.projects, homeOf(root));
-    const limit = capGit(settingsFor(settings, folder).policy.git, settingsFor(settings, projectOf(root)).policy.git);
+    let limit = settings.policy.git;
+    for (const dir of scopes(root)) limit = capGit(limit, settingsFor(settings, projectKey(settings.projects, dir)).policy.git);
     const git = capGit(capGit(limit, root.policy.git), t.policy.git);
     if (git !== t.policy.git) {
       t.policy = { ...t.policy, git };
@@ -2009,7 +2011,7 @@ export function createTaskEngine(deps: EngineDeps) {
   async function startReviewer(root: Task, kind: QaKind, round: QaRound, prev: QaRound | undefined, stale: () => boolean): Promise<void> {
     const old = qaTask(root, kind);
     const role = qaRole(kind);
-    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, projectOf(root), { own: profileOf(root) });
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, projectOf(root), { own: profileOf(root), dirs: scopes(root) });
     /** The one it had may look again: it can, and the user lets Drift choose it, or chose it. */
     const again = (q: Task): boolean => {
       const p = profileOf(q);
@@ -2356,7 +2358,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const batch = parsed.items.map(it => ({ it, pick: pickProfile(it.role, {
         kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope,
         author: it.role === "review" ? profileOf(t) : undefined,
-      }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t) }) }));
+      }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t), dirs: scopes(rootOf(t)) }) }));
       if (batch.some(({ it, pick }) => pick.none || !available.some(p => p.id === pick.profile.id) ||
         (it.profileId && it.profileId !== pick.profile.id) || (!it.profileId && it.agent && it.agent !== pick.profile.agent))) {
         return { error: "No eligible profile for this delegation. Nothing was created. Check the project and signed-in accounts." };
@@ -2866,12 +2868,13 @@ export function createTaskEngine(deps: EngineDeps) {
     const mode = modeOf(input.mode);
     const policy = normalizePolicy(input.policy, modePolicy(mode, settings.policy));
     policy.git = capGit(settings.policy.git, policy.git);
-    policy.git = capGit(settingsFor(deps.settings(), projectKey(deps.settings().projects, input.cwd)).policy.git, policy.git);
+    const dirs = [input.cwd, input.main || input.cwd];
+    for (const dir of dirs) policy.git = capGit(settingsFor(deps.settings(), projectKey(deps.settings().projects, dir)).policy.git, policy.git);
     const files = input.attachments ?? [];
     const kind =
       WORK_KINDS.find((k) => k === input.kind) ??
       detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
-    const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.project ?? input.cwd, { profileId: input.profileId });
+    const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.project ?? input.cwd, { profileId: input.profileId, dirs });
     if (pick.none) return { error: "no_auto_profile" };
     const t = newTask(
       {

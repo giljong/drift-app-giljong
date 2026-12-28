@@ -1,7 +1,12 @@
 import path from "node:path";
+import os from "node:os";
+import { mkdtemp, mkdir, symlink } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { createLocalPty } from "../../../packages/host-local/src/index";
+import { spawn as ptySpawn } from "node-pty";
+vi.mock("node-pty", () => ({ spawn: vi.fn(() => ({ onData: vi.fn(), onExit: vi.fn() })) }));
 import { loginOf } from "../electron/support/health";
 import { describe, expect, it, vi } from "vitest";
 import { accountEnv, createAiAccounts, loginChecks } from "../electron/ai-accounts";
@@ -39,6 +44,45 @@ function mockCli() {
 }
 
 describe("AI 계정", () => {
+  it("정션으로 등록된 계정의 중복 연결과 별칭 로그아웃을 막는다", async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "계정 연결 "));
+    const home = path.join(dir, "회사");
+    const alias = path.join(dir, "개인");
+    await mkdir(home);
+    await symlink(home, alias, "junction");
+    const registered = [home, alias].map(configDir => ({ agent: "claude" as const, configDir, label: "시험", preferred:false, allowSwitch:false, priority:1 }));
+    const run = vi.fn();
+    const api = createAiAccounts({ dataDir: dir, env: () => ({}), find: a => a, registered: () => registered.slice(0, 1), run });
+    expect(await api.request({action:"create", agent:"claude", configDir:alias})).toEqual({state:"failed"});
+    const old = createAiAccounts({ dataDir: dir, env: () => ({}), find: a => a, registered: () => registered, run });
+    expect(await old.request({action:"logout", agent:"claude", configDir:alias})).toEqual({state:"failed"});
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each(["claude", "codex"] as const)("%s 기본 계정 로그인은 같은 시도의 공식 페이지만 열고 코드 입력을 구분한다", async agent => {
+    const openLogin = vi.fn().mockResolvedValue(undefined);
+    const write = vi.fn().mockReturnValue(true);
+    const host = agent === "claude" ? "claude.ai" : "auth.openai.com";
+    const url = "https://" + host + "/oauth/authorize?client_id=test&state=demo";
+    const api = createAiAccounts({ dataDir:"", env:()=>({}), registered:()=>[], find:a=>a, openLogin,
+      run: async (_, args, env, ms, signal, capture, interact) => {
+        expect(capture).toBe(false);
+        interact!("https://test.invalid/authorize?client_id=t&state=s\n" + url.slice(0, 16), write);
+        interact!(url.slice(16) + "\nPaste code here", write);
+        return new Promise(resolve => signal!.addEventListener("abort", () => resolve({code:null,text:""})));
+      }
+    });
+    const waiting = api.request({action:"login", agent, attempt:"A", reauthenticate:true});
+    expect(await api.request({action:"browser", attempt:"B"})).toEqual({state:"failed"});
+    expect(await api.request({action:"browser", attempt:"A"})).toEqual({state:"waiting"});
+    expect(openLogin).toHaveBeenCalledWith(url);
+    await api.request({action:"code", attempt:"A", code:"1234\nextra"});
+    await api.request({action:"code", attempt:"A", code:"1234"});
+    expect(write).toHaveBeenCalledTimes(agent === "claude" ? 1 : 0);
+    await api.request({action:"cancel"});
+    expect(await waiting).toEqual({state:"cancelled"});
+    expect(await api.request({action:"browser", attempt:"A"})).toEqual({state:"failed"});
+  });
   it("실행 실패와 시간 초과 직전의 일부 출력을 미로그인으로 판정하지 않는다", async () => {
     const child = Object.assign(new EventEmitter(), {
       stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
@@ -99,6 +143,33 @@ describe("AI 계정", () => {
     expect(run.mock.calls.map(c => c[1][1])).toEqual(["status", "login", "status", "login", "status"]);
     expect(run.mock.calls.every(c => c[2].CLAUDE_CONFIG_DIR === configDir)).toBe(true);
   });
+  it("기본 Codex 로그인 대기 중에는 폴더 안내와 Claude 코드 입력 없이 브라우저에서 계속한다", async () => {
+    let click!: (event: unknown) => void;
+    const el = { innerHTML:"", querySelector:()=>null, addEventListener:(name:string, fn:typeof click) => { if (name === "click") click = fn; } };
+    vi.stubGlobal("document", {createElement:()=>el});
+    try {
+      const run = vi.fn(async (_cli, args, _env, _ms, signal) => {
+        if (args.length === 1) return new Promise<{code:null; text:string}>(resolve =>
+          signal.addEventListener("abort", () => resolve({code:null,text:""})));
+        return {code:1,text:"Not logged in"};
+      });
+      const api = createAiAccounts({ dataDir:"", env:()=>({}), find:a=>a, registered:()=>[], run });
+      const panel = accountPanel({aiAccount:api.request} as Parameters<typeof accountPanel>[0], vi.fn(), vi.fn());
+      const settings = normalizeSettings({});
+      const rows = aiAccountsOf(settings);
+      const row = rows.findIndex(a => a.agent === "codex" && !a.configDir);
+      panel.show(settings, {});
+      await panel.refresh([rows[row]]);
+      const press = (act:string) => click({target:{closest:()=>({dataset:{act}, closest:()=>({dataset:{row:String(row)}})})}});
+      press("login");
+      await vi.waitFor(() => expect(run.mock.calls.some(c => c[1].length === 1)).toBe(true));
+      expect(el.innerHTML).toContain('data-act="browser"');
+      expect(el.innerHTML).not.toMatch(/data-auth-code|CLAUDE_CONFIG_DIR|CODEX_HOME|터미널|terminal/i);
+      press("cancel");
+      await vi.waitFor(() => expect(el.innerHTML).toContain('data-act="retry"'));
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("계정 카드에서 명시적으로 재로그인하고 취소 후 재시도하면 기존 로그인을 유지한다", async () => {
     const handlers = new Map<string, (event: unknown) => void>();
     const el = {
@@ -123,6 +194,9 @@ describe("AI 계정", () => {
         dataset: { act }, closest: () => ({ dataset: { row: String(row) } }),
       }) } });
       click("login");
+      expect(el.innerHTML).toContain('data-act="browser"');
+      expect(el.innerHTML).toContain("data-auth-code");
+      expect(el.innerHTML).not.toMatch(/CLAUDE_CONFIG_DIR|CODEX_HOME|터미널|terminal/i);
       expect(run.mock.calls[1][1]).toEqual(["auth", "login"]);
       click("cancel");
       await vi.waitFor(() => expect(el.innerHTML).toContain('data-act="retry"'));
@@ -226,6 +300,17 @@ describe("AI 계정", () => {
       const launch = buildTaskLaunch(spec, "모의");
       expect(launch.env[agent === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]).toBe(p.configDir);
       expect(spec.env).toEqual({});
+      const polluted = buildTaskLaunch({...spec, env: { OpenAI_Base_Url:"https://test.invalid", ANTHROPIC_BASE_URL:"https://test.invalid" }}, "시험");
+      expect(polluted.stripEnvKeys).toEqual(expect.arrayContaining(["ANTHROPIC_BASE_URL", "OPENAI_BASE_URL"]));
+      expect(JSON.stringify(polluted.env)).not.toContain("test.invalid");
+      vi.stubEnv("ANTHROPIC_BASE_URL", "https://test.invalid");
+      vi.stubEnv("OpenAI_Base_Url", "https://test.invalid");
+      try {
+        createLocalPty({ env: polluted.env, stripEnvKeys: polluted.stripEnvKeys });
+        const sent = vi.mocked(ptySpawn).mock.calls.at(-1)![2]!.env!;
+        expect(Object.keys(sent).some(k => /^(anthropic|openai)_base_url$/i.test(k))).toBe(false);
+        expect(sent[agent === "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"]).toBe(p.configDir);
+      } finally { vi.unstubAllEnvs(); }
     }
     const first = profiles[0].configDir;
     expect(await api.request({ action: "logout", agent, configDir: first })).toEqual({ state: "out" });

@@ -1275,7 +1275,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         // Bash cards can't start one (see createLocalPty).
         shellKind: "powershell",
         command,
-        stripEnvKeys: PARENT_SESSION_VARS,
+        stripEnvKeys: task?.stripEnvKeys ? [...PARENT_SESSION_VARS, ...task.stripEnvKeys] : PARENT_SESSION_VARS,
         env: { ...cardEnv(input.cardId), ...board, ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       return {
@@ -1370,7 +1370,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         // Bash cards can't start one (see createLocalPty).
         shellKind: "powershell",
         command,
-        stripEnvKeys: PARENT_SESSION_VARS,
+        stripEnvKeys: task?.stripEnvKeys ? [...PARENT_SESSION_VARS, ...task.stripEnvKeys] : PARENT_SESSION_VARS,
         env: { ...cardEnv(input.cardId), ...board, ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       agentByCard.set(input.cardId, input.agent);

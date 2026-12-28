@@ -10,15 +10,20 @@ import { ownCliPath } from "../cli-paths";
 type Answer = { code: number | null; text: string };
 
 /** Output of a short command of an installed tool. */
-export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000, signal?: AbortSignal, capture = true): Promise<Answer> {
+export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000, signal?: AbortSignal, capture = true,
+  interact?: (chunk: string, write: (value: string) => boolean) => void): Promise<Answer> {
   return new Promise<Answer>((resolve) => {
     let text = "";
-    const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal });
+    const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: [interact ? "pipe" : "ignore", "pipe", "pipe"], windowsHide: true, signal });
     const timer = setTimeout(() => { child.kill(); done(null); }, ms);
     const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text: code === null ? "" : text }); };
-    const collect = (d: string) => { if (capture && text.length < 65536) text += d; };
-    child.stdout.setEncoding("utf8").on("data", collect);
-    child.stderr.setEncoding("utf8").on("data", collect);
+    child.stdin?.on("error", () => done(null));
+    const collect = (d: string) => {
+      if (capture && text.length < 65536) text += d;
+      interact?.(d, value => !!child.stdin?.writable && child.stdin.write(value + "\n"));
+    };
+    child.stdout!.setEncoding("utf8").on("data", collect);
+    child.stderr!.setEncoding("utf8").on("data", collect);
     child.on("error", () => done(null));
     child.on("close", done);
   }).catch(() => ({ code: null, text: "" }));

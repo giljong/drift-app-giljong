@@ -5,6 +5,7 @@
  */
 import os from "node:os";
 import path from "node:path";
+import { LOGIN_OVERRIDES } from "../../src/shared/ai-accounts";
 import { tomlString } from "../agent-cli";
 import type { Connection } from "../../src/shared/connections";
 import type { LaunchSpec } from "./engine";
@@ -13,6 +14,7 @@ export const TASK_MCP = "drift_tasks";
 
 /** What the PTY launcher (claude-host.ts) needs, already resolved per CLI. */
 export type TaskLaunch = {
+  stripEnvKeys?: string[];
   mcpUrl: string;
   model?: string;
   args: string[];
@@ -69,6 +71,10 @@ export function buildTaskLaunch(spec: LaunchSpec, mcpUrl: string, service?: Laun
     allow: [`mcp__${TASK_MCP}`, ...spec.addDirs.flatMap((d) => [claudePathRule("Read", d), claudePathRule("Edit", d)]), ...spec.readDirs.map((d) => claudePathRule("Read", d))],
     deny: [...(spec.readOnlyDir ? [spec.readOnlyDir] : []), ...spec.readDirs].map((d) => claudePathRule("Edit", d)),
   };
+  if (configDir && !service && (spec.agent === "claude" || spec.agent === "codex")) {
+    out.stripEnvKeys = [...LOGIN_OVERRIDES, spec.agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"];
+    for (const key of Object.keys(out.env)) if (out.stripEnvKeys.includes(key.toUpperCase())) delete out.env[key];
+  }
   if (spec.agent === "claude") {
     if (configDir && !service) Object.assign(out.env, { ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
     if (configDir) out.env.CLAUDE_CONFIG_DIR = configDir;

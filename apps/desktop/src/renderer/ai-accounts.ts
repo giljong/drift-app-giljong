@@ -34,6 +34,8 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
   let draft: { agent: AiAccount["agent"] | "gemini"; label: string; dir: string } | undefined;
   let editing = "";
   let pending = "";
+  let attempt = "";
+  let loginAgent = "";
   let notice = "";
   let retry: AccountRequest | undefined;
   let generation = 0;
@@ -82,7 +84,8 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
       <details ${draft.dir ? "open" : ""}><summary>${msg("advanced")}</summary><label class="tk-field">${msg("path")}<input data-dir maxlength="500" value="${esc(draft.dir)}" spellcheck="false"></label></details>
       <div>${button("create", retry ? "retry" : "login")}${button("close", "cancel")}</div>`}</div>` : "";
     el.innerHTML = `<h3>${msg("title")}</h3>
-      <div role="status">${pending ? (pending === "logout" ? msg("checking") : msg("wait") + " " + msg("extra")) + " " + button("cancel") :
+      <div role="status">${pending ? (pending === "logout" ? msg("checking") : msg("wait") + " " + button("browser") +
+        (loginAgent === "claude" ? `<details><summary>${msg("extra")}</summary><label>${msg("codeHint")}<input type="password" autocomplete="off" spellcheck="false" maxlength="2048" data-auth-code></label>${button("code")}</details>` : "") + '<span data-login-note></span>') + " " + button("cancel") :
         notice ? msg(notice) + (retry && !draft ? " " + button("retry") : "") : ""}</div>
       <fieldset ${pending ? "disabled" : ""}>${draft ? form : button("add")}
       <small class="tk-hint">${msg("switchHint")}</small>
@@ -109,12 +112,14 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
     await Promise.all([worker(), worker()]);
   }
   async function execute(req: AccountRequest) {
-    if (pending || req.action === "cancel") return;
+    if (pending || req.action === "cancel" || req.action === "browser" || req.action === "code") return;
+    attempt = crypto.randomUUID();
+    loginAgent = req.agent;
     pending = req.action;
     generation++;
     draw();
     el.querySelector("[role=status]")?.scrollIntoView({ block: "nearest" });
-    const result = await call(req);
+    const result = await call({ ...req, attempt });
     pending = "";
     retry = undefined;
     notice = "";
@@ -164,7 +169,20 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
     const b = (e.target as HTMLElement).closest<HTMLElement>("[data-act]");
     const action = b?.dataset.act;
     if (!action) return;
-    if (pending) { if (action === "cancel") void call({ action }); return; }
+    if (pending) {
+      if (action === "cancel") void call({ action });
+      if (action === "browser" || action === "code") {
+        const current = attempt;
+        const field = el.querySelector<HTMLInputElement>("[data-auth-code]");
+        const code = field?.value.trim() || "";
+        if (action === "code" && field) field.value = "";
+        void call(action === "browser" ? { action, attempt } : { action, attempt, code }).then(reply => {
+          const note = el.querySelector("[data-login-note]");
+          if (note && current === attempt) note.textContent = t(reply.state === "waiting" ? "task.account.checking" : "task.account.notReady");
+        });
+      }
+      return;
+    }
     if (action === "retry" && retry) return void execute(retry);
     notice = "";
     retry = undefined;
