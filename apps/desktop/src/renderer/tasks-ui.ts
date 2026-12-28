@@ -127,7 +127,8 @@ export type TasksUiDeps = {
   boardStage: HTMLElement;
   onBadge: (needsUser: number) => void;
   show: () => void;
-  openSettings: () => void;
+  /** `policy`: the setting to start at. */
+  openSettings: (policy?: string) => void;
   /** Connections to other services. */
   openIssueSettings: () => void;
   pickFolder: (from?: string) => Promise<string | null>;
@@ -2113,7 +2114,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const id = el.dataset.gitKeep;
       void api.edit(id, { git: tasks.get(id)!.policy.git }).then(say);
     } else if (el.dataset.gitCap && sel) {
-      if (el.dataset.gitCap === "global") deps.openSettings();
+      if (el.dataset.gitCap === "global") deps.openSettings("git");
       else setUp(projectOf(asTask(tasks.get(sel)!)));
     } else if (el.dataset.proposal && sel) {
       void api.takeProposal(tasks.get(sel)!.rootId, el.dataset.proposal).then((r) => {
@@ -2203,6 +2204,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !drawerOpen || deps.stageHost.classList.contains("hidden")) return;
+    // It closes the window in front, not what lies behind it.
+    if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
     if (!deps.stageHost.contains(document.activeElement)) return;
     if (peek) return openPeek(null);
     close();
@@ -2582,6 +2585,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         owners = null;
         renderComposer();
         views.render();
+        // What the general limits allow this task is said there.
+        if (drawerOpen && view === "task" && sel && tasks.has(sel) && tabOf(tasks.get(sel)!) !== "chat" && !held()) renderDrawer();
       });
     },
     open,

@@ -13,7 +13,11 @@ export const agentName = (a: TaskAgent): string => AGENT_NAMES[a];
 export function gitSummary(x: Pick<Task, "events">, g: GitStanding): string {
   const name = (level: string): string => t(`task.opt.git.${level}`);
   const events = new Map<string, string>();
-  for (const e of x.events) if (e.type === "git:blocked" || e.type === "git:observed") events.set(e.type + e.text, eventText(e));
+  for (const e of x.events) {
+    // What an earlier limit refused says nothing about this one; the record of the task keeps it.
+    if (e.type === "git:set") for (const k of events.keys()) if (k.startsWith("git:blocked") && !k.endsWith("protected")) events.delete(k);
+    if (e.type === "git:blocked" || e.type === "git:observed") events.set(e.type + e.text, eventText(e));
+  }
   return [
     t("task.git.now", { level: name(g.now ?? g.level) }),
     g.now ? t("task.git.next", { level: name(g.level) }) : "",

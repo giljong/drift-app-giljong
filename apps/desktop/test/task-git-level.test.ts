@@ -147,6 +147,7 @@ it("writes down what was asked, refused, kept and changed, in the same words eve
   expect(h.t(id).events.filter((e) => e.type.startsWith("git:")).map((e) => e.type)).toEqual(["git:blocked", "git:kept", "git:refused", "git:set"]);
   for (const e of h.t(id).events.filter((x) => x.type.startsWith("git:"))) expect(eventText(e)).not.toMatch(/task\.|\|/);
   const said = gitSummary(h.t(id), gitStanding(settings, h.t(id)));
+  expect(said).not.toContain("차단");
   expect(said).toContain("현재 적용 중: 로컬 커밋까지");
   expect(said).toContain("변경 예정: Push까지");
   expect(said).toContain("전역 상한: Push까지");

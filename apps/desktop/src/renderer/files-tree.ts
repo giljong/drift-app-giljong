@@ -348,10 +348,17 @@ export function askFsConfirm(opts: {
       cancelBtn.onclick = null;
       okBtn.onclick = null;
       root.onclick = null;
+      root.onkeydown = null;
       closeFsDialog();
       resolve(value);
     };
 
+    root.onkeydown = (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    };
     cancelBtn.onclick = () => finish(false);
     okBtn.onclick = () => finish(true);
     root.onclick = (e) => {

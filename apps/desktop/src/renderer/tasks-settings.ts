@@ -340,7 +340,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   });
 
   return {
-    async show(): Promise<void> {
+    /** `policy`: the setting the user came for. */
+    async show(policy?: string): Promise<void> {
       // What the installed tools offer; the fields work without it.
       const before = modelLists();
       void Promise.all([refreshClaudeModelCatalog(), refreshCodexModels(), refreshGeminiModels()]).then(() => { if (modelLists() !== before) render(); });
@@ -355,6 +356,11 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       hosts = st.hosts;
       render();
       void panel.refresh();
+      const wanted = policy && host.querySelector<HTMLElement>(`[data-policy="${policy}"]`);
+      if (wanted) {
+        wanted.scrollIntoView({ block: "center" });
+        wanted.focus();
+      }
     },
   };
 }

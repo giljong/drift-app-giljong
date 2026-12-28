@@ -4921,7 +4921,10 @@ tasksUi = mountTasksUi({
     if (workMode !== "personal") setWorkMode("personal");
     if (activeNav !== "tasks") setNav("tasks");
   },
-  openSettings: () => openSettingsModal("tasks"),
+  openSettings: (policy) => {
+    openSettingsModal("tasks");
+    if (policy) void taskSettings?.show(policy);
+  },
   openIssueSettings: () => openSettingsModal("issues"),
   pickFolder: (from) => api.pickDirectory({ title: t("claude.pickCwd"), defaultPath: from }),
   defaultFolder: () => projectsRail?.getActiveCwd() || undefined,
