@@ -273,7 +273,10 @@ async function copyEntry(source: string, cwd: string, rel: string, check: () => 
       // The same words may lead elsewhere from here: a folder on the way can be a link in the new folder.
       const there = leadsTo(aimed, path.dirname(to));
       if (!there || !within(cwd, there) || holdsGit(cwd, there)) return false;
-      await symlink(aimed, to);
+      // A Windows junction is a directory link. Recreate it only at the
+      // already validated destination inside the copy, never back to source.
+      if (WIN && (await statOf(real))?.isDirectory()) await symlink(there, to, "junction");
+      else await symlink(aimed, to);
       made = true;
       return false;
     }

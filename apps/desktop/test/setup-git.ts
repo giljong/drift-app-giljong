@@ -18,6 +18,20 @@ writeFileSync(
 process.env.GIT_CONFIG_GLOBAL = file;
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 
+// In test workers only, avoid Git for Windows' extra cmd/git.exe process.
+// Preserve the first Git installation on PATH and any earlier command wrappers.
+if (process.platform === "win32") {
+  const dirs = (process.env.PATH ?? "").split(path.delimiter);
+  const first = dirs.findIndex(d => ["git.exe", "git.cmd", "git.bat"].some(f => existsSync(path.join(d, f))));
+  if (first >= 0 && /[\\/]Git[\\/]cmd$/i.test(dirs[first]!)) {
+    const bin = path.resolve(dirs[first]!, "../mingw64/bin");
+    if (existsSync(path.join(bin, "git.exe"))) {
+      dirs.splice(first, 0, bin);
+      process.env.PATH = dirs.join(path.delimiter);
+    }
+  }
+}
+
 // On a Mac every `git` of a test goes through a stand-in that takes longer than git itself (electron/git-bin.ts).
 const real = gitBin();
 if (real !== "git") {

@@ -21,7 +21,10 @@ let base = "";
 beforeEach(() => { base = mkdtempSync(path.join(os.tmpdir(), "drift-bounds-")); vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] }); });
 afterEach(() => { vi.useRealTimers(); rmSync(base, { recursive: true, force: true }); });
 const until = async (ok: () => unknown): Promise<void> => {
-  for (let i = 0; i < 400; i++) { await delay(10); await vi.advanceTimersByTimeAsync(0); if (ok()) return; }
+  // Several real Git commands can still be running after four seconds on Windows.
+  // Keep this wait bounded by the enclosing test's deadline.
+  const attempts = process.platform === "win32" ? 1500 : 400;
+  for (let i = 0; i < attempts; i++) { await delay(10); await vi.advanceTimersByTimeAsync(0); if (ok()) return; }
   throw new Error("timeout");
 };
 

@@ -184,7 +184,7 @@ it("runs the checks of a repository within the folder, as the review does", asyn
   vi.useRealTimers();
 });
 
-describe("the project's checks", () => {
+describe("the project's checks", process.platform === "win32" ? { timeout: 30_000 } : {}, () => {
   let dir = "";
   const git = (...a: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "pipe" }).toString();
   beforeEach(() => {

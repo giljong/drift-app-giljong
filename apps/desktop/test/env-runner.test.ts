@@ -128,32 +128,55 @@ describe("setup", () => {
     writeFileSync(path.join(source, ".env"), "NEW=1");
     writeFileSync(path.join(source, ".env.local"), "L=1");
     writeFileSync(path.join(cwd, ".env"), "MINE=1");
-    symlinkSync("deep/a.txt", path.join(source, "lib", "in"));
-    symlinkSync(path.join(source, "lib", "deep", "a.txt"), path.join(source, "lib", "abs"));
-    symlinkSync("../../outside.txt", path.join(source, "lib", "out"));
-    symlinkSync(path.join(base, "outdir"), path.join(source, "linked"));
+    const linkDir = (target: string, name: string) => symlinkSync(target, name, posix ? "dir" : "junction");
+    // Keep the file-link cases wherever creation is supported. On restricted
+    // Windows machines exercise the same copy boundaries with real junctions.
+    let junctions = false;
+    try { symlinkSync("deep/a.txt", path.join(source, "lib", "in")); }
+    catch (error) {
+      if (posix || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+      junctions = true;
+      linkDir(path.join(source, "lib", "deep"), path.join(source, "lib", "in"));
+    }
+    if (junctions) {
+      linkDir(path.join(source, "lib", "deep"), path.join(source, "lib", "abs"));
+      linkDir(path.join(base, "outdir"), path.join(source, "lib", "out"));
+    } else {
+      symlinkSync(path.join(source, "lib", "deep", "a.txt"), path.join(source, "lib", "abs"));
+      symlinkSync("../../outside.txt", path.join(source, "lib", "out"));
+    }
+    linkDir(path.join(base, "outdir"), path.join(source, "linked"));
     // A folder of the work folder that leads outside is not written into.
     mkdirSync(path.join(source, "conf"));
     writeFileSync(path.join(source, "conf", "k"), "k");
-    symlinkSync(path.join(base, "outdir"), path.join(cwd, "conf"));
+    linkDir(path.join(base, "outdir"), path.join(cwd, "conf"));
 
     // Fine at home, but from the work folder it would lead outside.
     writeFileSync(path.join(base, "outdir", "sample"), "outside");
     writeFileSync(path.join(source, "conf", "sample"), "s");
-    symlinkSync("../conf/sample", path.join(source, "lib", "viaconf"));
+    if (junctions) linkDir(path.join(source, "conf"), path.join(source, "lib", "viaconf"));
+    else symlinkSync("../conf/sample", path.join(source, "lib", "viaconf"));
 
     // ".." after a link is the parent of what the link leads to: outside here.
     mkdirSync(path.join(base, "outdir", "deep"));
-    symlinkSync(path.join(base, "outdir", "deep"), path.join(source, "lib", "far"));
-    symlinkSync("far/../x", path.join(source, "lib", "viafar"));
+    linkDir(path.join(base, "outdir", "deep"), path.join(source, "lib", "far"));
+    if (junctions) linkDir(path.join(source, "lib", "far"), path.join(source, "lib", "viafar"));
+    else symlinkSync("far/../x", path.join(source, "lib", "viafar"));
 
     const copy = [".env", ".env.local", "lib", "linked", "linked/x", "conf", "conf/k", "missing"];
     expect(await runner.prepare("T1", { cwd, source, cfg: { copy } })).toEqual({ ok: true });
     expect(store.get("T1")?.copied).toEqual([".env.local", "lib"]);
     expect(readFileSync(path.join(cwd, ".env"), "utf8")).toBe("MINE=1");
     expect(readFileSync(path.join(cwd, "lib", "deep", "a.txt"), "utf8")).toBe("a");
-    expect(readlinkSync(path.join(cwd, "lib", "in"))).toBe("deep/a.txt");
-    expect(realpathSync(path.join(cwd, "lib", "abs"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
+    if (junctions) {
+      for (const name of ["in", "abs"]) {
+        expect(lstatSync(path.join(cwd, "lib", name)).isSymbolicLink()).toBe(true);
+        expect(realpathSync(path.join(cwd, "lib", name, "a.txt"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
+      }
+    } else {
+      expect(path.normalize(readlinkSync(path.join(cwd, "lib", "in")))).toBe(path.normalize("deep/a.txt"));
+      expect(realpathSync(path.join(cwd, "lib", "abs"))).toBe(path.join(cwd, "lib", "deep", "a.txt"));
+    }
     expect(existsSync(path.join(cwd, "lib", "out"))).toBe(false);
     for (const l of ["viaconf", "far", "viafar"]) expect(() => lstatSync(path.join(cwd, "lib", l))).toThrow();
     expect(() => lstatSync(path.join(cwd, "linked"))).toThrow();
