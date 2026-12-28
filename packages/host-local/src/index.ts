@@ -458,7 +458,8 @@ export function createLocalPty(opts?: {
       args = ["-NoLogo", "-NoExit", "-Command", `${POWERSHELL_PROMPT_BOOT}${command}`];
     } else if (!isWin()) {
       // Login interactive: run agent, then replace with a fresh interactive shell.
-      const first = env.DRIFT_PATH_FIRST && base !== "zsh" ? `${PATH_FIRST}; ` : "";
+      // Fish knows no `case … esac`; this much it reads as the others do.
+      const first = env.DRIFT_PATH_FIRST && base !== "zsh" ? 'export PATH="$DRIFT_PATH_FIRST:$PATH"; ' : "";
       args = ["-ilc", `${first}${command}; exec ${shell} -il`];
     }
   } else if (isWin() && isPowerShell) {

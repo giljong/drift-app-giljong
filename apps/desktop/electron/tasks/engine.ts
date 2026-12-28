@@ -378,6 +378,8 @@ export function createTaskEngine(deps: EngineDeps) {
   const late = new Map<string, number>();
   /** Opened with a prompt that nothing was heard of yet. That its CLI is ready does not say so. */
   const unread = new Set<string>();
+  /** Task → the messages in the prompt its process was started with. */
+  const startedWith = new Map<string, TaskMessage[]>();
   /** How often the user stopped a task or told it something: a report from before that is not about it. */
   const asks = new Map<string, number>();
   const stuck = new Set<string>();
@@ -641,7 +643,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const words = takePending(t);
       if (words === null) return;
       // Also when it was reopened since, only to be looked at: nobody has told it yet.
-      const text = [start || gitNews(t, s), start ? saidSince(t, words) : "", words].filter(Boolean).join("\n\n---\n\n");
+      const text = [start ? `${start}\n\n${gitRule(t.policy.git)}` : gitNews(t, s), start ? saidSince(t, words) : "", words].filter(Boolean).join("\n\n---\n\n");
       if (s && (stuck.delete(s.cardId) || (s.git && s.git !== t.policy.git))) {
         // Same conversation, new process: this one hangs, or was started with another Git limit.
         t.session = "closed";
@@ -1001,6 +1003,7 @@ export function createTaskEngine(deps: EngineDeps) {
     } else {
       // Stopped before it got them: they wait for the next start.
       if (mayRun(token)) {
+        startedWith.set(t.id, t.outbox.filter((m) => m.open));
         heardOf(t);
         delete cur(t)!.blank;
         if (note && handoff) handoff.delivered = true;
@@ -3617,6 +3620,11 @@ export function createTaskEngine(deps: EngineDeps) {
     for (const x of family(root.id)) if (x === root || looserGit(x.policy.git, level)) setLevel(x, level);
     log(root, "git:set", `${was}|${level}`);
     const over = looserGit(level, was) ? [] : family(root.id).filter((x) => live(x) && cur(x) && looserGit(cur(x)!.git ?? was, x.policy.git));
+    // Given to a process that has not read them yet, and ends here.
+    for (const x of over) if (unread.has(x.id)) for (const m of startedWith.get(x.id) ?? []) {
+      delete m.sentAt;
+      delete m.acknowledgedAt;
+    }
     // Work that only waits a moment (for its next try, to be read) has nobody to go on with it either.
     if (over.some((x) => x.status === "running" || unread.has(x.id) || ["working", "starting", "attention"].includes(x.session) || onWay(x).length > 0)) pause(root.id, "git_lowered");
     for (const x of over) if (cur(x)) endSession(x);

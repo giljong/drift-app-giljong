@@ -144,6 +144,22 @@ describe("less", () => {
     expect(h.t(id)).toMatchObject({ status: "paused", statusReason: "git_lowered", session: "closed" });
   });
 
+  it("loses no words that were given to a process that ends before its AI has read them", async () => {
+    const { h, id } = await begun("merge", { task: "push" });
+    await h.report(id);
+    await h.endTurn(id);
+    await h.sig(id, "closed");
+    h.e.instruct(id, "색을 바꿔 줘");
+    await h.settle(3000);
+    expect(h.w.prompts[id]!.at(-1)).toContain("색을 바꿔 줘");
+    h.e.setGit(id, "commit");
+    expect(h.t(id)).toMatchObject({ status: "paused", session: "closed" });
+    const before = h.w.prompts[id]!.length;
+    h.e.resume(id);
+    await h.settle(3000);
+    expect(h.w.prompts[id]!.slice(before).join()).toContain("색을 바꿔 줘");
+  });
+
   it("tells the lead when a part may not start any more, and ends a review nobody may do", async () => {
     const { h, id } = await begun();
     await h.call(id, "task_delegate", { tasks: [part] });
