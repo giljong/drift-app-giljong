@@ -319,6 +319,9 @@ type ClaudeHostDeps = {
   /** One MCP message from a personal-workspace task session (electron/tasks). */
   /** The PermissionRequest hook of Claude and Codex: resolves with the hook's reply, or null to leave it to the terminal. */
   askPermission?: (cardId: string, raw: unknown) => Promise<object | null>;
+  boardGit?: (cardId: string, cwd: string) => Record<string, string> | null;
+  beforeGitTool?: (cardId: string, raw: unknown) => string | undefined;
+  gitResult?: (cardId: string, action: string, ok: boolean) => void;
   /** A task's session that was replaced or ended. */
   runIsOver?: (run: string) => boolean;
   /** Calls of a session that runs on a connected AI service. */
@@ -934,6 +937,17 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         /* keep string */
       }
       const event = extractHookEvent(raw);
+      if (event === "DriftGit") {
+        const data = raw as { action?: string; ok?: boolean };
+        if (run && typeof data.action === "string") deps.gitResult?.(cardId, data.action, data.ok === true);
+        return sendJson(res, 200, {});
+      }
+      if (event === "PreToolUse") {
+        const reason = deps.beforeGitTool?.(cardId, raw);
+        if (reason) return sendJson(res, 200, { hookSpecificOutput: {
+          hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason,
+        } });
+      }
       const agent = agentByCard.get(cardId);
       const status = agent ? mapAgentHookToStatus(event) : mapHookToStatus(event);
       const prev = lastStatus.get(cardId);
@@ -1245,6 +1259,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         ? input.sessionId
         : randomUUID();
     const task = input.task?.build(hookPort);
+    const board = task ? undefined : deps.boardGit?.(input.cardId, cwd);
+    if (board === null) return { ok: false, error: "Git 정책으로 AI 실행이 차단되었습니다. / AI execution blocked by Git policy." };
     const command = buildClaudeCommand(input.cardId, sessionId, cli.path, {
       initialPrompt: input.task ? input.task.prompt : input.initialPrompt,
       addDirs: input.addDirs,
@@ -1260,7 +1276,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: { ...cardEnv(input.cardId), ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
+        env: { ...cardEnv(input.cardId), ...board, ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       return {
         ok: true,
@@ -1314,6 +1330,8 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       }
     }
     const task = input.task?.build(hookPort);
+    const board = task ? undefined : deps.boardGit?.(input.cardId, cwd);
+    if (board === null) return { ok: false, error: "Git 정책으로 AI 실행이 차단되었습니다. / AI execution blocked by Git policy." };
     if (input.agent === "cursor") {
       const dir = path.join(deps.hooksDir(), "cursor", input.cardId.replace(/[^\w-]/g, "_"));
       for (const [name, text] of Object.entries(cursorPluginFiles(hookCommand, task ? { name: TASK_MCP, url: task.mcpUrl } : undefined))) {
@@ -1353,7 +1371,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
         shellKind: "powershell",
         command,
         stripEnvKeys: PARENT_SESSION_VARS,
-        env: { ...cardEnv(input.cardId), ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
+        env: { ...cardEnv(input.cardId), ...board, ...(task ? { DRIFT_RUN_ID: runOf(task) } : {}), ...task?.env },
       });
       agentByCard.set(input.cardId, input.agent);
       lastStatus.delete(input.cardId);

@@ -9,6 +9,12 @@ export const esc = (s: string): string =>
 
 export const agentName = (a: TaskAgent): string => AGENT_NAMES[a];
 
+export function gitSummary(x: Pick<Task, "policy" | "events">): string {
+  const events = new Map<string, string>();
+  for (const e of x.events) if (e.type === "git:blocked" || e.type === "git:observed") events.set(e.type + e.text, eventText(e));
+  return [t("task.opt.git." + (x.policy?.git ?? "commit")), ...events.values(), t("task.git.unknown"), t("task.git.scope")].join("\n");
+}
+
 export type Tone = "work" | "review" | "need" | "bad" | "ok" | "rest";
 
 /** `need` = the user has to act; the only colour that asks for attention. */
@@ -303,6 +309,8 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 
 /** A line of a task's history; empty for what only the engine cares about. */
 export function eventText(e: { type: string; text: string }, said?: string): string {
+  if (e.type === "git:blocked" || e.type === "git:observed")
+    return t(e.type === "git:blocked" ? "task.git.blocked" : "task.git.observed", { name: t("task.git." + e.text) });
   // Said by "answered" already.
   if (e.type === "status:done" && e.text === "answered") return "";
   if (e.type === "mode") return e.text.startsWith("ai|") ? t("task.event.mode.ai") : t("task.event.mode", { text: t(`task.mode.${e.text.split("|")[1]}`) });

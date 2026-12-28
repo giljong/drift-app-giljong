@@ -25,6 +25,7 @@ import { getLocale, t } from "../../src/renderer/i18n.js";
 import {
   agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
+  gitSummary,
   roundStateText, standingText, timeRows, versionLines,
 } from "../../src/renderer/tasks-format.js";
 import type { TasksState, TaskView } from "../tasks/service";
@@ -453,6 +454,7 @@ export function createView(raw: () => TasksState) {
       const sections: Section[] = [];
       const add = (key: string, title: string, blocks: Block[], open = true): void => { if (blocks.length) sections.push({ id: key, title, open, blocks }); };
 
+
       const stand = stands(s, x);
       const ko = getLocale() === "ko";
       const uncertain = family(s, root.id).some(v => v.uncertainInstructions?.length);
@@ -487,6 +489,7 @@ export function createView(raw: () => TasksState) {
           ...listBlock(t("task.sec.unverified"), r.unverified),
         ]);
       }
+      add("git-policy", t("task.opt.git"), [{ t: "p", text: gitSummary(x) }], x.events.some(e => e.type === "git:blocked"));
       const before = (x.earlier ?? []).slice().reverse();
       if (before.length) add("earlier", t("task.sec.earlier"), before.map((k) => ({ t: "fold", title: `${clockTime(k.at)} · ${plain(k.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 120)}`, blocks: [{ t: "md", text: k.summary }, ...listBlock(t("task.sec.checks"), k.checks), ...listBlock(t("task.sec.unverified"), k.unverified)] }) as Block), false);
       if (last) add("outputs", t("task.sec.outputs"), [{ t: "files", task: x.id, items: last.files.map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]);

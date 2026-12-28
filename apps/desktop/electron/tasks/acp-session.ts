@@ -157,6 +157,7 @@ export function pickOption(p: AcpPermission, answer: ApprovalAnswer): { optionId
 export const isOpenCode = (p: Pick<AgentProfile, "agent" | "command">): boolean => p.agent === "opencode" || /^opencode\b/.test(commandOf(p)[0]?.split(/[\\/]/).at(-1) ?? "");
 
 export type AcpDeps = {
+  checkGit?: (cardId: string, tool: string, input: unknown) => string | undefined;
   env: () => Record<string, string>;
   /** Path the user gave for a known tool. */
   ownPath: () => string | null;
@@ -246,6 +247,8 @@ export async function openAcpSession(all: AcpDeps, cardId: string, spec: LaunchS
     onText: (text) => deps.step(spec.taskId, { kind: "ai", text: maskSecrets(known.hide(text.trim())).slice(0, 6000) }),
     onPlan: (list) => deps.plan(spec.taskId, list.map((e) => ({ text: maskSecrets(e.text).slice(0, 300), state: e.status === "completed" ? "done" : e.status === "in_progress" ? "doing" : "todo" }))),
     onPermission: async (p) => {
+      if (deps.checkGit?.(cardId, p.tool.title, p.tool.input) ||
+          deps.checkGit?.(cardId, "shell", p.tool.title)) return pickOption(p, { allow: false }) ?? { cancelled: true };
       // Nothing in it can be allowed (a reviewer that wants to write): no reason to ask the user.
       if (!p.options.some((o) => /^allow/.test(o.kind))) return pickOption(p, { allow: false });
       const far = spec.profile.runtime.kind === "ssh";

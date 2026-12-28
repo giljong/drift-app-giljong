@@ -1,6 +1,9 @@
 /** Connects the task engine to Electron: files, git, PTYs, the board and IPC. */
 import { markOfSession } from "./first-words";
 import { loginChecks } from "../ai-accounts";
+import { gitGuard, gitRestrictions } from "./git-guard";
+import { gitAction, gitDenied, gitMessage, type GitLevel } from "../../src/shared/git-policy";
+import { settingsFor } from "../../src/shared/task-core";
 import type { IpcMain } from "electron";
 import { keepCommands, mergeSettings } from "../../src/shared/settings-merge";
 import { cleanPreview } from "../../src/shared/preview";
@@ -827,6 +830,7 @@ export function createTaskService(deps: Deps) {
   }
 
   const acp: AcpDeps = {
+    checkGit: engine.checkGit,
     env: deps.shellEnv,
     ownPath: () => ownCliPath("opencode"),
     host: (id) => deps.hosts().find((h) => h.id === id),
@@ -892,6 +896,11 @@ export function createTaskService(deps: Deps) {
   } | { error: string } | null {
     const spec = engine.launchFor(cardId);
     if (!spec || "error" in spec) return spec;
+    const level = spec.git ?? "commit";
+    const local = spec.profile.runtime.kind === "local";
+    const env = deps.shellEnv();
+    const guard = local ? gitGuard(dir(), level, env, name => findProgram(name, env)) : gitRestrictions(level);
+    spec.env = { ...spec.env, ...guard };
     return {
       agent: spec.agent,
       sessionId: spec.sessionId,
@@ -900,6 +909,7 @@ export function createTaskService(deps: Deps) {
       wanted: () => !spec.prompt || engine.mayRun(spec.token),
       addDirs: spec.agent === "claude" ? [] : spec.addDirs,
       ...(speaksAcp(spec.agent) ? { acp: async (port: number) => {
+        if (local) Object.assign(spec.env, { DRIFT_HOOK_PORT: String(port), DRIFT_CARD_ID: cardId, DRIFT_RUN_ID: spec.token });
         const deps = { ...acp, wanted: () => engine.mayRun(spec.token), current: () => engine.taskByToken(spec.token) !== undefined };
         if (!spec.profile.connection) return openAcpSession(deps, cardId, spec, port);
         const c = connectionOf(spec.profile);
@@ -1039,6 +1049,8 @@ export function createTaskService(deps: Deps) {
     if (!task) return null;
     const call = toolCallRef(raw);
     const { input } = call;
+    const reason = engine.checkGit(cardId, call.tool, input);
+    if (reason) return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "deny", message: reason } } };
     const mark = toolCall(raw, task.cwd);
     let question: Approval["question"];
     let asked = "";
@@ -1272,6 +1284,7 @@ export function createTaskService(deps: Deps) {
    * The project of a folder: the one it was joined to, else the one of the repository's main folder. A folder the
    * user added as a project of its own stays one.
    */
+  const boardLevels = new Map<string, GitLevel>();
   function projectFor(folder: string, main?: string): string {
     const direct = projectKey(settings.projects, folder);
     if (direct !== folder || settings.projects[folder]) return direct;
@@ -1589,12 +1602,28 @@ export function createTaskService(deps: Deps) {
     launchFor,
     aiRelay: relay.handle,
     askPermission,
+    boardGit(cardId: string, cwd: string) {
+      const level = settingsFor(settings, projectFor(cwd)).policy.git;
+      boardLevels.set(cardId, level);
+      if (level === "stop") return null;
+      const env = deps.shellEnv();
+      return gitGuard(dir(), level, env, name => findProgram(name, env));
+    },
+    beforeGitTool(cardId: string, raw: unknown) {
+      const call = toolCallRef(raw);
+      const level = boardLevels.get(cardId);
+      const action = level && gitAction(call.tool, call.input);
+      if (level && action && gitDenied(level, action)) return gitMessage(level, action);
+      return engine.checkGit(cardId, call.tool, call.input);
+    },
+    gitResult: engine.gitResult,
     typed,
     onHook,
     rpc,
     /** What the terminal shows. Codex says there, and only there, that it works. */
     signal(cardId: string, s: SessionSignal): void {
       if (s.type === "closed") lines.delete(cardId);
+      if (s.type === "closed") boardLevels.delete(cardId);
       if (s.type === "working") begun(cardId);
       if (s.type === "attention") asking(cardId);
       engine.signal(cardId, s);
