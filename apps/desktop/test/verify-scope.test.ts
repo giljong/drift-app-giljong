@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { selectVerifyCommands } from "../electron/verify-scope";
+import { requiresFullCheck, selectVerifyCommands } from "../electron/verify-scope";
 
 vi.mock("node:fs/promises", () => ({
+  readFile: async () => JSON.stringify({ name: "@drift/desktop", scripts: { test: "vitest run", "test:related": "vitest related --run" } }),
   lstat: async (file: string) => {
     if (file.endsWith("gone.ts")) throw new Error("파일 없음");
     return { isFile: () => true };
@@ -29,4 +30,21 @@ describe("자동 검사 범위", () => {
     for (const option of [{ full: true }, { fresh: true }]) expect(await plan("jest", ["src/a.ts"], option)).toEqual(commands);
     expect(await plan("jest", ["src/a.ts"], {}, { pretest: "build" })).toEqual(commands);
   });
+});
+
+it("일반 데스크톱 변경은 의존 테스트를 선택하고 공통 코드·정책·삭제는 전체 범위를 유지한다", async () => {
+  const test = "npm run test -w @drift/desktop && npm run test -w @drift/server";
+  const files = ["apps/desktop/electron/accounts.ts", "apps/desktop/test/accounts.test.ts"];
+  expect(await plan(test, files)).toEqual([commands[0],
+    "npm run test:related -w @drift/desktop -- electron/accounts.ts test/accounts.test.ts", commands[2]]);
+  for (const f of ["src/shared/task.ts", "electron/tasks/engine.ts", "electron/gone.ts", "electron/main.ts", "src/renderer/style.css", "electron/a&b.ts"])
+    expect(await plan(test, [...files, "apps/desktop/" + f])).toEqual(commands);
+  expect(await plan(test, files, { full: true })).toEqual(commands);
+  expect(await plan(test, files, {}, { posttest: "check" })).toEqual(commands);
+});
+
+it("릴리스 금지와 실제 전체 회귀 요청을 구분한다", () => {
+  expect(requiresFullCheck("공개 릴리스 및 배포는 진행하지 않는다.")).toBe(false);
+  for (const text of ["main 병합 전", "main에 병합", "배포 준비", "전체 회귀 검사", "릴리스 금지. 전체 테스트 실행", "merge into main"])
+    expect(requiresFullCheck(text)).toBe(true);
 });

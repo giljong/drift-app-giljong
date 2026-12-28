@@ -50,3 +50,23 @@ it("일시적 실패는 한 번만 재시도하고 미확인으로 남긴다", a
   expect(t.status).toBe("waiting");
   expect(t.qa.at(-1)?.verdict).toBe("unverified");
 });
+
+it.each([
+  ["계정 별칭 수정", "전체 회귀 검사 통과 필수", false],
+  ["계정 별칭 수정", "npm test 통과", false],
+  ["최종 완료 전 전체 검사", "별칭 변경", false],
+  ["계정 별칭 수정", "매번 전체 회귀 검사", true],
+] as const)("완료 검사와 구현 중 검사의 범위를 구분한다 %s · %s", async (goal, criterion, always) => {
+  const scopes: boolean[] = [];
+  const h = world({ deps: { verify: async (_, options) => {
+    scopes.push(!!options?.full);
+    return { status: "passed", summary: options?.full ? "전체" : "부분" };
+  } } });
+  const id = await h.start(goal, { doneCriteria: [criterion] });
+  await h.work(id);
+  h.w.tree.files["apps/desktop/src/renderer/ai-accounts.ts"] = "2";
+  await h.call(id, "project_checks", {});
+  expect(scopes).toEqual([always]);
+  await h.report(id);
+  expect(scopes).toEqual([always, true]);
+});

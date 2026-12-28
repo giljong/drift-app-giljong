@@ -14,7 +14,7 @@ import { buildTaskLaunch } from "../electron/tasks/launch";
 import { accountKey, aiAccountsOf, normalizeSettings, settingsFor, settingsFromDisk, type AiAccount, type AgentProfile } from "../src/shared/task-core";
 import { pickAccountSuccessor, preferredHome } from "../src/shared/ai-accounts";
 import { mergeSettings } from "../src/shared/settings-merge";
-import { accountPanel, openProvider, profileFromCard } from "../src/renderer/ai-accounts";
+import { accountProfiles, nextAlias, accountPanel, openProvider, profileFromCard } from "../src/renderer/ai-accounts";
 
 vi.mock("node:child_process", async importOriginal => ({
   ...await importOriginal<typeof import("node:child_process")>(), spawn: vi.fn(),
@@ -82,9 +82,9 @@ describe("AI 계정", () => {
     const registered = [home, alias].map(configDir => ({ agent: "claude" as const, configDir, label: "시험", preferred:false, allowSwitch:false, priority:1 }));
     const run = vi.fn();
     const api = createAiAccounts({ dataDir: dir, env: () => ({}), find: a => a, registered: () => registered.slice(0, 1), run });
-    expect(await api.request({action:"create", agent:"claude", configDir:alias})).toEqual({state:"failed"});
+    expect(await api.request({action:"create", agent:"claude", configDir:alias})).toEqual({state:"failed",reason:"duplicate"});
     const old = createAiAccounts({ dataDir: dir, env: () => ({}), find: a => a, registered: () => registered, run });
-    expect(await old.request({action:"logout", agent:"claude", configDir:alias})).toEqual({state:"failed"});
+    expect(await old.request({action:"logout", agent:"claude", configDir:alias})).toEqual({state:"failed",reason:"duplicate"});
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -101,14 +101,18 @@ describe("AI 계정", () => {
         return new Promise(resolve => signal!.addEventListener("abort", () => resolve({code:null,text:""})));
       }
     });
-    const waiting = api.request({action:"login", agent, attempt:"A", reauthenticate:true});
+    const progress = vi.fn();
+    const waiting = api.request({action:"login", agent, attempt:"A", reauthenticate:true}, progress);
+    expect(progress).toHaveBeenLastCalledWith({attempt:"A", phase:agent === "claude" ? "needCode" : "wait", browser:true});
+    expect(JSON.stringify(progress.mock.calls)).not.toContain("client_id");
+    expect(await api.request({action:"cancel",attempt:"old"})).toEqual({state:"failed"});
     expect(await api.request({action:"browser", attempt:"B"})).toEqual({state:"failed"});
     expect(await api.request({action:"browser", attempt:"A"})).toEqual({state:"waiting"});
     expect(openLogin).toHaveBeenCalledWith(url);
     await api.request({action:"code", attempt:"A", code:"1234\nextra"});
     await api.request({action:"code", attempt:"A", code:"1234"});
     expect(write).toHaveBeenCalledTimes(agent === "claude" ? 1 : 0);
-    await api.request({action:"cancel"});
+    await api.request({action:"cancel",attempt:"A"});
     expect(await waiting).toEqual({state:"cancelled"});
     expect(await api.request({action:"browser", attempt:"A"})).toEqual({state:"failed"});
   });
@@ -150,7 +154,7 @@ describe("AI 계정", () => {
     const run = vi.fn();
     const api = createAiAccounts({ dataDir: "", env: () => ({ CLAUDE_CONFIG_DIR: configDir }), find: a => a,
       registered: () => [], exists: async () => true, run });
-    expect(await api.request({ agent: "claude", action: "create", configDir: configDir + path.sep })).toEqual({ state: "failed" });
+    expect(await api.request({ agent: "claude", action: "create", configDir: configDir + path.sep })).toEqual({ state: "failed", reason: "duplicate" });
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -192,7 +196,7 @@ describe("AI 계정", () => {
       const press = (act:string) => click({target:{closest:()=>({dataset:{act}, closest:()=>({dataset:{row:String(row)}})})}});
       press("login");
       await vi.waitFor(() => expect(run.mock.calls.some(c => c[1].length === 1)).toBe(true));
-      expect(el.innerHTML).toContain('data-act="browser"');
+      expect(el.innerHTML).not.toContain('data-act="browser"');
       expect(el.innerHTML).not.toMatch(/data-auth-code|CLAUDE_CONFIG_DIR|CODEX_HOME|터미널|terminal/i);
       press("cancel");
       await vi.waitFor(() => expect(el.innerHTML).toContain('data-act="retry"'));
@@ -223,8 +227,8 @@ describe("AI 계정", () => {
         dataset: { act }, closest: () => ({ dataset: { row: String(row) } }),
       }) } });
       click("login");
-      expect(el.innerHTML).toContain('data-act="browser"');
-      expect(el.innerHTML).toContain("data-auth-code");
+      expect(el.innerHTML).not.toContain('data-act="browser"');
+      expect(el.innerHTML).not.toContain("data-auth-code");
       expect(el.innerHTML).not.toMatch(/CLAUDE_CONFIG_DIR|CODEX_HOME|터미널|terminal/i);
       expect(run.mock.calls[1][1]).toEqual(["auth", "login"]);
       click("cancel");
@@ -422,8 +426,142 @@ describe("AI 계정", () => {
     expect((await api.request(req)).state).toBe("busy");
     await api.request({ action: "cancel" });
     expect(await waiting).toEqual({ state: "cancelled" });
-    expect(await api.request(req)).toEqual({ state: "failed" });
+    expect(await api.request(req)).toEqual({ state: "failed", reason: "verifyFailed" });
     expect(await api.request(req)).toEqual({ state: "in" });
     expect(await api.request({ ...req, action: "logout", configDir: "/미등록" })).toEqual({ state: "failed" });
   });
+});
+
+it("별칭을 입력하지 않아도 로그인 후 계정과 업무 프로필을 한 번에 저장한다", async () => {
+  let click!: (e: unknown) => void;
+  const status = { innerHTML: "", scrollIntoView: vi.fn(), textContent: "" };
+  const el = {
+    innerHTML: "", querySelector: (s: string) => s === "[role=status]" ? status : null,
+    addEventListener: (name: string, fn: typeof click) => { if (name === "click") click = fn; },
+  };
+  vi.stubGlobal("document", { createElement: () => el });
+  try {
+    const settings = normalizeSettings({});
+    const save = vi.fn((rows: AiAccount[], ensure?: AiAccount) => {
+      expect(ensure?.label).toBeTruthy();
+      expect(rows.at(-1)).toEqual(ensure);
+      const saved = normalizeSettings({ ...settings, aiAccounts: rows, profiles: accountProfiles(ensure!, settings.profiles) });
+      expect(saved.profiles.filter(p => accountKey(p) === accountKey(ensure!))).toHaveLength(1);
+      expect(saved.policy).toEqual(settings.policy);
+      expect(saved.projects).toEqual(settings.projects);
+    });
+    let report!: (event: import("../src/shared/ai-accounts").LoginProgress) => void;
+    let release!: () => void;
+    const cli = createAiAccounts({ dataDir: path.resolve("모의"), env: () => ({}), find: a => a, registered: () => [],
+      make: async () => {}, run: async (_cli, args, _env, _ms, _signal, _capture, interact) => {
+        if (args[1] === "login") {
+          expect(status.innerHTML).not.toContain("data-auth-code");
+          interact!("Paste code here", () => true);
+          await new Promise<void>(resolve => { release = resolve; });
+        }
+        return { code: 0, text: '{"loggedIn":true}' };
+      } });
+    const bridge = {
+      onLoginProgress: (fn: typeof report) => { report = fn; return () => {}; },
+      aiAccount: (req: Parameters<typeof cli.request>[0]) => cli.request(req, report),
+    };
+    const panel = accountPanel(bridge as Parameters<typeof accountPanel>[0], save, vi.fn());
+    panel.show(settings, {});
+    const press = (act: string) => click({ target: { closest: () => ({ dataset: { act }, closest: () => null }) } });
+    press("add");
+    press("create");
+    press("create");
+    await vi.waitFor(() => expect(status.innerHTML).toContain("data-auth-code"));
+    expect(save).not.toHaveBeenCalled();
+    release();
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(el.innerHTML).not.toContain("data-auth-code");
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it.each(["claude","codex"] as const)("%s 연결 후 중복 없는 수동 기본 프로필과 명시적으로 허용한 전환", agent => {
+  const a = {agent, label: nextAlias(agent, []), configDir: path.resolve("전용"), allowSwitch:false, preferred:false, priority:100};
+  expect(nextAlias(agent,[a])).not.toBe(a.label);
+  const profiles = accountProfiles(a, []);
+  expect(profiles).toHaveLength(1);
+  expect(profiles[0]).toMatchObject({agent,configDir:a.configDir,auto:false,runtime:{kind:"local"}});
+  expect(profiles[0].model).toBeUndefined();
+  expect(profiles[0].effort).toBeUndefined();
+  profiles[0].model = "custom";
+  expect(accountProfiles(a,profiles)).toBe(profiles);
+  const allowed = accountProfiles(a, profiles, true);
+  expect(allowed).toEqual([{...profiles[0], auto:true}]);
+  expect(profiles[0].auto).toBe(false);
+  expect(accountProfiles(a, allowed, true)).toBe(allowed);
+});
+
+it("브라우저 중복 열기와 취소 후 도착한 인증 결과를 무시한다", async () => {
+  let finish!: () => void;
+  let opened!: () => void;
+  const api = createAiAccounts({dataDir:"",env:()=>({}),find:a=>a, registered:()=>[],
+    openLogin: () => new Promise<void>(resolve => { opened = resolve; }),
+    run:async (_cli,_args,_env,_ms,_signal,_capture,interact)=>{
+      interact!("https://claude.ai/oauth/authorize?client_id=test&state=x",()=>true);
+      await new Promise<void>(resolve=>{finish=resolve});
+      return {code:0,text:""};
+    }});
+  const login = api.request({action:"login", agent:"claude", attempt:"one", reauthenticate:true});
+  const open = api.request({action:"browser",attempt:"one"});
+  expect(await api.request({action:"browser",attempt:"one"})).toEqual({state:"busy"});
+  await api.request({action:"cancel",attempt:"one"});
+  finish();
+  opened();
+  expect(await open).toEqual({state:"failed"});
+  expect(await login).toEqual({state:"cancelled"});
+});
+
+it("계정별 연속 새로고침과 역순 응답, 실패 후 재시도를 분리한다", async () => {
+  const handlers = new Map<string, (e: unknown) => void>();
+  const labels = [{ innerHTML: "" }, { innerHTML: "" }];
+  const cards = labels.map((status, i) => ({
+    dataset: { row: String(i) }, querySelector: (s: string) => s === "[data-status]" ? status : null,
+  }));
+  const el = {
+    innerHTML: "", querySelector: (s: string) => cards[Number(s.match(/data-row="(\d+)"/)?.[1])],
+    addEventListener: (name: string, fn: (e: unknown) => void) => handlers.set(name, fn),
+  };
+  vi.stubGlobal("document", { createElement: () => el });
+  try {
+    const settings = normalizeSettings({ aiAccounts: ["A", "B"].map(configDir => ({ agent: "claude", configDir })) });
+    const rows = aiAccountsOf(settings).slice(0, 2);
+    const replies: Array<(email: string) => void> = [];
+    const aiAccount = vi.fn(() => new Promise(resolve => replies.push(email => resolve({ state: "in", email }))));
+    const state = vi.fn(async () => ({ accounts: {} }));
+    const panel = accountPanel({ aiAccount, state } as unknown as Parameters<typeof accountPanel>[0], vi.fn(), vi.fn());
+    panel.show(settings, {});
+    const click = (i: number) => handlers.get("click")!({ target: { closest: () => ({
+      dataset: { act: "refresh" }, closest: () => cards[i],
+    }) } });
+    const background = panel.refresh(rows);
+    click(0); click(0); click(1);
+    await vi.waitFor(() => expect(replies).toHaveLength(4));
+    expect(state).toHaveBeenCalledTimes(2);
+    expect(aiAccount).toHaveBeenNthCalledWith(3, { action: "status", agent: "claude", configDir: "A" });
+    expect(aiAccount).toHaveBeenNthCalledWith(4, { action: "status", agent: "claude", configDir: "B" });
+    replies[3]("b@example.org");
+    replies[2]("a@example.org");
+    await vi.waitFor(() => expect(labels[0].innerHTML).toContain("a@example.org"));
+    replies[1]("old-b"); replies[0]("old-a");
+    await background;
+    expect(labels[0].innerHTML).toContain("a@example.org");
+    expect(labels[1].innerHTML).toContain("b@example.org");
+    state.mockRejectedValueOnce(new Error("private"));
+    click(0);
+    await vi.waitFor(() => expect(labels[0].innerHTML).toContain('data-state="failed"'));
+    expect(labels[0].innerHTML).not.toContain("private");
+    aiAccount.mockRejectedValueOnce(new Error("secret"));
+    click(0);
+    await vi.waitFor(() => expect(aiAccount).toHaveBeenCalledTimes(5));
+    expect(labels[0].innerHTML).not.toContain("secret");
+    click(0);
+    await vi.waitFor(() => expect(replies).toHaveLength(5));
+    replies[4]("retry@example.org");
+    await vi.waitFor(() => expect(labels[0].innerHTML).toContain("retry@example.org"));
+    expect(labels[1].innerHTML).toContain("b@example.org");
+  } finally { vi.unstubAllGlobals(); }
 });

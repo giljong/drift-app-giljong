@@ -1,3 +1,4 @@
+import { requiresFullCheck } from "../verify-scope";
 /**
  * Task engine: turns one instruction into a lead session, optional subtasks,
  * independent QA and a result — by reacting to events (hooks, MCP calls, PTY
@@ -1865,7 +1866,7 @@ export function createTaskEngine(deps: EngineDeps) {
           !blind && !left.length && !root.worktree?.removed && checks.size === 0;
         const controller = new AbortController();
         checks.set(root.id, controller);
-        const job = verifyAll(root, snap, changes, force === "recheck", controller.signal)
+        const job = verifyAll(root, snap, changes, force ?? "completion", controller.signal)
           .catch((): LocalVerify => ({ status: "error", summary: "검사 실행 오류", cause: "unknown" }))
           .finally(() => { if (checks.get(root.id) === controller) checks.delete(root.id); });
         if (overlap) parallel = job;
@@ -2083,8 +2084,17 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** The project's own checks, in each repository that changed. */
-  async function verifyAll(root: Task, snap: TreeSnapshot, changes: FileChange[], fresh: boolean, signal?: AbortSignal): Promise<LocalVerify> {
+  async function verifyAll(root: Task, snap: TreeSnapshot, changes: FileChange[], purpose: "iteration" | "completion" | "recheck", signal?: AbortSignal): Promise<LocalVerify> {
+    const fresh = purpose === "recheck";
+    // The lead's in-progress checks can be scoped. A report can finish the
+    // task, so its gate must also enforce the user's completion criteria.
+    const requested = [root.goal, ...root.addenda.map(a => a.text)];
+    const required = fresh || requested.some(text => text.split("\n").some(line =>
+      requiresFullCheck(line) && (purpose === "completion" || !/(?:최종\s*완료|완료\s*(?:조건|전)|before completion)/i.test(line)))) ||
+      root.doneCriteria.some(line => (purpose === "completion" || /매번|매\s*회|항상|every (?:run|check)/i.test(line)) &&
+        (requiresFullCheck(line) || /전체\s*회귀|\bnpm\s+(?:run\s+)?test\b/i.test(line)));
     const places = [...new Set(changes.map((c) => repoOf(snap, c.path)))];
+    if (!places.length && required) places.push("");
     if (!places.length) return { status: "skipped", summary: "" };
     const top = places.some(Boolean) ? ((await deps.topOf?.(root.projectDir)) ?? root.projectDir) : root.projectDir;
     const all: Array<LocalVerify & { repo: string }> = [];
@@ -2093,7 +2103,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (signal?.aborted) return { status: "error", summary: "검사 중단" };
       const dir = r ? joined(top, r) : root.projectDir;
       const files = changes.filter(c => repoOf(snap, c.path) === r).map(c => r ? c.path.slice(r.length + 1) : c.path);
-      const full = fresh || !!snap.cut || /전체\s*(검사|검증)|릴리스|\b(full (?:test|check|suite)|release)\b/i.test([root.goal, ...root.addenda.map(a=>a.text)].join("\n"));
+      const full = required || !!snap.cut || !!snap.repos?.[r]?.cut;
       const progress = (steps: NonNullable<Task["checkSteps"]>) => {
         if (signal?.aborted || (!signal && checks.has(root.id))) return;
         root.checkSteps = [...completed, ...steps.map(s => ({ ...s }))];
@@ -2277,7 +2287,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const base = t.baseline ?? snap;
     const { files } = await mineOf(t, base, snap);
     const changes = files.length ? (await deps.changeDetails(t.projectDir, base, files)).map((c) => inRepo(snap, c)) : [];
-    const r = await verifyAll(t, snap, changes, false);
+    const r = await verifyAll(t, snap, changes, "iteration");
     return r.status === "skipped" ? deps.verify(t.projectDir) : r;
   }
 

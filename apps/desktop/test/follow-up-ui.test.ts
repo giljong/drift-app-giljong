@@ -88,3 +88,10 @@ it("자동 검사 대기와 독립 검수 대기를 별도로 표시한다", () 
   const x: Task = { ...root, qa: [], checkSteps: [{ command: "검사", status: "queued", queuedAt: 1 }] };
   expect(reviewOf(x)?.rows.slice(0, 2).map(row => row.text)).toEqual(["대기 중", "대기"]);
 });
+
+it("새 회차 시작 직후에는 이전 통과나 실행 중으로 표시하지 않는다", () => {
+  const x: Task = { ...root, qa: [{ ...round, verdict: "pass" }], checkSteps: [] };
+  expect(reviewOf(x)?.rows.slice(0, 2).map(row => row.text)).toEqual(["대기 중", "대기"]);
+  expect(reviewOf(x)?.next).toContain("검수 준비");
+  expect(reviewOf(x, true)?.next).toContain("결정");
+});

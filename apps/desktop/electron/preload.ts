@@ -1055,6 +1055,7 @@ export type DesktopApi = {
 /** Personal AI workspace (electron/tasks/service.ts). */
 export type TasksBridge = {
   aiAccount: (input: import("../src/shared/ai-accounts").AccountRequest) => Promise<import("../src/shared/ai-accounts").AccountReply>;
+  onLoginProgress: (cb: (p: import("../src/shared/ai-accounts").LoginProgress) => void) => () => void;
   state: () => Promise<TasksState>;
   create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
@@ -1806,6 +1807,7 @@ const api: DesktopApi = {
     remove: (id) => ipcRenderer.invoke("tasks:remove", id),
     saveSettings: (settings, base) => ipcRenderer.invoke("tasks:settings", settings, base),
     aiAccount: (input) => ipcRenderer.invoke("tasks:ai-account", input),
+    onLoginProgress: (cb) => subscribe("tasks:login-progress", cb),
     listProviderModels: (connection, key) => ipcRenderer.invoke("tasks:provider-models", { connection, key }),
     saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
     removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),

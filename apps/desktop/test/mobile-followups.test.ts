@@ -49,6 +49,12 @@ it("지시 번호와 버전 및 첨부 개수만 전달하고 가려진 본문 �
   const { detail, task } = fixture();
   const d = detail();
   expect(d.instructionModes?.map(m => m.id)).toEqual(["auto", "after", "now"]);
+  expect(d.instructionReview).toBe(true);
+  expect(d.instructionModes?.[0].label).toMatch(/검수 종료 후 실행|After this review/);
+  task.status = "running";
+  expect(detail().instructionReview).toBe(false);
+  expect(detail().instructionModes?.[0].label).toMatch(/바로 전달|Send now/);
+  task.status = "checking";
   expect(d.followUps).toEqual([{ id: "f", revision: 2, text: "추가", editable: true, attachments: 1 }]);
   expect(d.activeFollowUp?.editable).toBe(false);
   expect(JSON.stringify(d)).not.toMatch(/private|secret|internal|이전 출력/);
@@ -101,4 +107,18 @@ it("진행 조회와 AI 전달 여부를 한국어와 영어로 구별한다", (
   } finally {
     setLocale(original);
   }
+});
+
+it("협업과 검수 시작 전, 단독 수행과 기록 없는 완료를 구별한다", () => {
+  const { task, detail } = fixture();
+  task.qa = [];
+  const stage = (id: string) => JSON.stringify(detail().sections.find(s => s.id === id));
+  task.status = "queued";
+  expect(stage("team-stage")).toMatch(/판단 전|Awaiting assignment/);
+  task.status = "running";
+  expect(stage("team-stage")).toMatch(/단독 수행|independently/);
+  expect(stage("qa-stage")).toMatch(/구현 완료 대기|Waiting for implementation/);
+  task.status = "done";
+  expect(stage("team-stage")).toMatch(/없이 완료|without subtasks/);
+  expect(stage("qa-stage")).toMatch(/기록 없음|No review recorded/);
 });

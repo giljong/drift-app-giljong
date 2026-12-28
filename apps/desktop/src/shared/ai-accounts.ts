@@ -2,7 +2,8 @@ import { accountKey, accountUse, aiAccountsOf, type AccountState, type AgentProf
 
 export const LOGIN_OVERRIDES = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"];
 
-export type AccountRequest = { action: "cancel" } | { action: "browser"; attempt: string } | { action: "code"; attempt: string; code: string } | {
+export type LoginProgress = { attempt: string; phase: "prepare" | "wait" | "needCode" | "verify"; browser: boolean };
+export type AccountRequest = { action: "cancel"; attempt?: string } | { action: "browser"; attempt: string } | { action: "code"; attempt: string; code: string } | {
   action: "status" | "login" | "logout" | "create";
   /** 로그인된 카드에서 사용자가 직접 재로그인을 선택한 경우에만 설정한다. */
   reauthenticate?: boolean;
@@ -11,6 +12,7 @@ export type AccountRequest = { action: "cancel" } | { action: "browser"; attempt
   configDir?: string;
 };
 export type AccountReply = {
+  reason?: "folder" | "duplicate" | "interrupted" | "loginFailed" | "verifyFailed";
   state: "in" | "out" | "unknown" | "missing" | "failed" | "cancelled" | "busy" | "waiting";
   configDir?: string;
   email?: string;

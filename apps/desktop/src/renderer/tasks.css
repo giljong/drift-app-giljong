@@ -409,17 +409,24 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tk-events span { overflow-wrap: anywhere; }
 .tk-say { display: grid; gap: 8px; flex: none; padding: 10px 16px 12px; border-top: 1px solid var(--line); }
 .tk-say-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.tk-say [data-intent] { max-width: 100%; }
+.tk-say [data-intent] { width: auto; max-width: 100%; }
+.tk-say .tk-timing:not([hidden]) { display: flex; align-items: center; gap: 8px; flex: 0 1 auto; flex-wrap: wrap; }
+.tk-say [data-receipt]:empty, .tk-say [data-instructions]:has(.tk-timing[hidden]):has([data-receipt]:empty) { display: none; }
 .tk-say [data-receipt] { flex-basis: 140px; overflow-wrap: anywhere; max-height: 4em; overflow: auto; }
 .tk-follow, .tk-steps, .tk-follow-edit { overflow-wrap: anywhere; }
 .tk-follow { max-height: 18vh; overflow: auto; }
-.tk-follow:empty, .tk-say [data-intent].hidden { display: none; }
+.tk-follow:empty { display: none; }
 .tk-follow p { white-space: pre-wrap; margin: 4px 0; }
+.tk-follow button + button { margin-inline-start: 8px; }
 .tk-follow ol, .tk-steps { margin: 4px 0; padding-inline-start: 20px; }
 .tk-follow li, .tk-steps li { padding: 4px 0; }
 .tk-follow small, .tk-steps small { display: block; color: var(--text-2); }
 .tk-steps code { white-space: pre-wrap; }
 .tk-follow-edit { color: var(--text); background: var(--elevated); border: 1px solid var(--line); border-radius: 10px; width: min(440px, 90vw); }
+.tk-follow-edit::backdrop { background: rgb(0 0 0 / 42%); }
+.tk-follow-edit form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.tk-follow-edit label { flex-basis: 100%; min-width: 0; }
+.tk-follow-edit textarea { overscroll-behavior: contain; }
 .tk-follow-edit textarea { display: block; box-sizing: border-box; width: 100%; margin: 10px 0; color: inherit; font: inherit; background: inherit; border: 1px solid var(--line); }
 .tk-round > summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
 .tk-say-row .tk-hint { flex: 1; min-width: 0; margin: 0; }

@@ -8,6 +8,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -99,7 +100,7 @@ fun StaleNote(p: PcView) {
 }
 
 @Composable
-fun NoPc(open: (String) -> Unit) = Column(Modifier.fillMaxSize().padding(28.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
+fun NoPc(open: (String) -> Unit) = Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp), Arrangement.spacedBy(14.dp, Alignment.CenterVertically)) {
     Text(stringResource(R.string.welcome), style = MaterialTheme.typography.headlineSmall)
     Text(stringResource(R.string.welcome_sub), color = MaterialTheme.colorScheme.onSurfaceVariant)
     Button({ open("pair") }) { Text(stringResource(R.string.add_pc)) }

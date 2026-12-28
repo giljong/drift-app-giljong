@@ -3,7 +3,7 @@ import { isQaRole, qaKindOf, type CheckStep, type FollowUp, type Task } from "..
 import { checkingNow, elapsed, esc, preparing, reviewPending } from "./tasks-format.js";
 import { t } from "./i18n.js";
 
-export type Receipt = { requestId: string; previous?: string; status?: boolean };
+export type Receipt = { requestId: string; previous?: string };
 export const lastInstruction = (x: Pick<Task, "outbox">) =>
   x.outbox?.filter(m => m.kind === "instruction" && m.from === "user").at(-1);
 

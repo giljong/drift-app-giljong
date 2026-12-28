@@ -55,7 +55,9 @@ describe("what a list says", () => {
     const again = { ...bad, status: "checking" as const };
     expect(preparing(again)).toBe(true);
     expect(qaShort(again)).toEqual({ text: "검수 진행 중", tone: "review" });
-    expect(checksOf(again).map((c) => c.text)).toEqual(["진행 중"]);
+    expect(checksOf(again).map((c) => c.text)).toEqual(["대기 중"]);
+    expect(checksOf({ ...again, checkSteps: [{ command: "npm test", queuedAt: 1, status: "running" }] })
+      .map(c => c.text)).toEqual(["실행 중"]);
     expect(eventText({ type: "qa:pass", text: "failed" })).toBe("독립 검수 종합: 통과 · 자동 검사 실패");
   });
   it("names whoever works, with their own task", () => {

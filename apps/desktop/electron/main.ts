@@ -4296,7 +4296,9 @@ app.whenReady().then(async () => {
   app.once("will-quit", aiAccounts.stop);
   ipcMain.handle("tasks:ai-account", async (e, input: import("../src/shared/ai-accounts").AccountRequest) => {
     if (e.sender !== mainWindow?.webContents || e.senderFrame !== e.sender.mainFrame) return { state: "failed" };
-    const result = await aiAccounts.request(input);
+    const result = await aiAccounts.request(input, progress => {
+      if (!e.sender.isDestroyed() && e.sender === mainWindow?.webContents) e.sender.send("tasks:login-progress", progress);
+    });
     if ((input?.action === "login" || input?.action === "logout") &&
       (result.state === "in" || result.state === "out")) taskService?.toolsChanged();
     return result;

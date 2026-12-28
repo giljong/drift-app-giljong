@@ -69,7 +69,7 @@ export function reviewPending(x: Checked): boolean {
 
 function checkStatus(x: Checked): string {
   const steps = x.checkSteps;
-  if (!steps?.length) return t("task.verdict.running");
+  if (!steps?.length) return t("task.step.queued");
   const state = (["running", "queued", "timeout", "error", "failed", "passed", "skipped"] as const)
     .find(status => steps.some(step => step.status === status));
   return t("task.step." + state);
@@ -161,13 +161,14 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const checks = ((): Said => {
     if (checkingNow(x)) return { text: checkStatus(x), tone: "review" };
     const k = r?.verify?.status;
-    if (!k || k === "skipped") return { text: t("task.review.notRun"), tone: "rest" };
+    if (!k || k === "skipped") return { text: t(k === "skipped" && !stale && !old ? "task.step.skipped" : "task.review.notRun"), tone: "rest" };
     const s: Said = { text: t(`task.verdict.${k === "passed" ? "pass" : k === "failed" ? "fail" : "error"}`), tone: k === "passed" ? "ok" : "bad" };
     return stale || old ? { text: t("task.review.old", { text: s.text }), tone: "rest" } : s;
   })();
   const ai = ((): Said => {
     if (running && r?.checksPending && r.results.func) return { text: t("task.verdict.waitChecks"), tone: "review" };
     if (running) return { text: preparing(x) ? t("task.status.queued") : t("task.verdict.running"), tone: "review" };
+    if (v === "skipped" && !old && !stale && !verifyFailed(r!)) return { text: t("task.verdict.skipped"), tone: "rest" };
     if (!seen || v === "skipped") return { text: t("task.review.notDone"), tone: "rest" };
     // Stopped or given up in the middle of it: there is no result, not even an older one.
     if (verdictOf(x, r!) === "stopped") return { text: t("task.review.stopped"), tone: "rest" };
@@ -182,7 +183,8 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
   return {
     rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
-    next: next ? t(`task.review.next.${next}`) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
+    next: next === "running" && preparing(x) ? t(x.checkSteps?.length ? "task.review.next.checks" : "task.review.next.preparing")
+      : next ? t(`task.review.next.${next}`) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
     ask: x.status === "done" && x.report && stale ? (seen && v !== "skipped" ? "again" : "first") : "",
     changed: stale ? ([...x.events].reverse().find((e) => /^qa:(stale|moved|missed)$/.test(e.type))?.text ?? "") : "",
     open,
@@ -433,4 +435,31 @@ export function ago(at: number, now = Date.now()): string {
   if (min < 1) return t("task.flow.justNow");
   const f = new Intl.RelativeTimeFormat(getLocale() === "ko" ? "ko" : "en", { numeric: "auto" });
   return min < 60 ? f.format(-min, "minute") : min < 1440 ? f.format(-Math.round(min / 60), "hour") : f.format(-Math.round(min / 1440), "day");
+}
+
+/** Describe only observed work. A missing review is not a skipped review. */
+export function teamStage(x: Pick<Task, "status">, children: readonly Pick<Task, "status" | "role">[]): string {
+  const ko = getLocale() === "ko";
+  const jobs = children.filter(c => !isQaRole(c.role));
+  if (jobs.some(c => c.status === "running")) return ko ? "하위 업무 진행 중" : "Subtasks in progress";
+  if (jobs.some(c => !isFinished(c.status))) return ko ? "하위 업무 위임 · 상태 확인" : "Subtasks assigned";
+  if (jobs.length) {
+    if (jobs.some(c => c.status !== "done")) return ko ? "하위 업무 종료 · 결과 확인" : "Subtasks ended · check results";
+    return x.status === "running" || x.status === "delegated"
+      ? ko ? "하위 업무 완료 · 담당 AI가 후속 작업 중" : "Subtasks complete · lead continuing"
+      : ko ? "하위 업무 완료" : "Subtasks complete";
+  }
+  if (x.status === "queued") return ko ? "협업 필요 여부 판단 전" : "Awaiting assignment";
+  if (x.status === "running") return ko ? "담당 AI가 단독 수행 중" : "Lead working independently";
+  if (x.status === "done") return ko ? "하위 업무 없이 완료" : "Completed without subtasks";
+  return ko ? "위임한 하위 업무 없음" : "No subtasks assigned";
+}
+
+export function beforeReview(x: Pick<Task, "status" | "waitingFor" | "report">): string {
+  const ko = getLocale() === "ko";
+  if (isFinished(x.status)) return ko ? "검수 실행 기록 없음" : "No review recorded";
+  if (x.status === "waiting" && x.waitingFor !== "peer") return t("task.review.user.now");
+  if (x.status === "checking") return ko ? "검수 준비 중" : "Preparing review";
+  return x.report ? (ko ? "검수 실행 기록 없음" : "No review recorded") :
+    ko ? "구현 완료 대기 중 · 결과 보고 후 검수 범위를 판단합니다." : "Waiting for implementation. Review scope is determined after the report.";
 }

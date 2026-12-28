@@ -23,7 +23,7 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
-import { reviewPending, verifyFailed } from "../../src/renderer/tasks-format.js";
+import { beforeReview, teamStage, reviewPending, verifyFailed } from "../../src/renderer/tasks-format.js";
 import {
   agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
@@ -88,6 +88,7 @@ export type WaitInfo = { line: string; hint: string; by: Array<{ id: string; tit
 export type ActionView = { id: PhoneAction; label: string; tone: "primary" | "danger" | ""; confirm: string; /** What it does, said next to the button. */ hint: string };
 export type TaskDetail = {
   instructionModes?: Array<{ id: string; label: string }>;
+  instructionReview?: boolean;
   followUps?: ReturnType<typeof phoneInstruction>[];
   activeFollowUp?: ReturnType<typeof phoneInstruction>;
   reviewStart: number;
@@ -183,9 +184,9 @@ function phoneInstruction(item: FollowUp) {
 // Only display known command words. Arguments and arbitrary output stay on the PC.
 function phoneSteps(steps: CheckStep[]): CheckStep[] {
   return steps.map(({ command, status, queuedAt, startedAt, finishedAt, reused, reason }) => ({
-    command: command.trim().split(/\s+/).filter(word => /^(?:npm|npx|pnpm|yarn|bun|run|exec|node|tsc|vitest|jest|test|build|lint|type-?check|check|pytest|cargo|go|gradlew?)$/.test(word)).join(" ") || t("phone.onlyPc"),
+    command: command.trim().split(/\s+/).filter(word => /^(?:npm|npx|pnpm|yarn|bun|run|exec|node|tsc|vitest|jest|test|test:related|build|lint|type-?check|check|pytest|cargo|go|gradlew?)$/.test(word)).join(" ") || t("phone.onlyPc"),
     status, queuedAt, startedAt, finishedAt, reused,
-    reason: reason && /^(unchanged|no changes|cached|disabled|not configured|no scripts?|no tests?|cancelled|timeout|skipped|reused|previous failure|변경 없음|설정 없음|취소됨)$/i.test(reason) ? reason : reason ? t(`task.reason.${ON_PC}`) : undefined,
+    reason: reason && /^(unchanged|no changes|cached|disabled|not configured|no scripts?|no tests?|cancelled|timeout|skipped|reused|previous failure|변경 없음|설정 없음|취소됨|부분 검사 · 변경 관련 테스트|전체 테스트|관련 테스트를 찾지 못해 전체 테스트 실행)$/i.test(reason) ? reason : reason ? t(`task.reason.${ON_PC}`) : undefined,
   }));
 }
 
@@ -318,6 +319,7 @@ export function createView(raw: () => TasksState) {
     const kinds = only ? [only] : [...r.carried, ...r.kinds];
     const out: Block[] = [];
     if (!only) {
+      if (r.verdict === "skipped") out.push({ t: "hint", text: t(`task.qaWhy.${r.reason}`) });
       const of = versionLines(r);
       if (of.length) out.push({ t: "facts", rows: [[t("task.qa.of"), of.join("\n")]] });
       if (r.left?.length) out.push({ t: "hint", text: t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }) });
@@ -524,7 +526,7 @@ export function createView(raw: () => TasksState) {
       const instructionState = event === "progress:status"
         ? [statusText(asTask(x)), taskClock(asTask(x)), live(s, x)].filter(Boolean).join(" · ")
         : event === "follow:queued" && x.followUps?.length ? t("task.event.follow:queued") : receiptText(x);
-      if (preparing(asTask(x)) && isRoot && !x.checkSteps?.length) add("automatic", t("task.qa.verify"), [{ t: "hint", text: t("task.qa.preparing") }]);
+      if (preparing(asTask(x)) && isRoot && !x.checkSteps?.length) add("automatic", t("task.qa.verify"), [{ t: "hint", text: x.qa.length ? t("task.qa.preparing") : beforeReview(x) }]);
       if (isRoot && x.checkSteps?.length && x.status === "checking" && !current?.verify?.steps?.length)
         add("automatic", t("task.qa.verify"), [checkRows(x.checkSteps, true)]);
       if (uncertain) add("recovery", t("phone.onlyPc"), [{ t: "p", text: ko ? "전달 여부가 불명확한 지시를 PC에서 확인한 뒤 재개하세요." : "Confirm pending instructions on the PC before resuming." }]);
@@ -580,6 +582,11 @@ export function createView(raw: () => TasksState) {
             ...(ended ? (isFinished(x.status) && crew.ended.length <= 4 ? [ended] : [{ t: "fold", title: t("task.team.ended", { n: String(crew.ended.length) }), blocks: [ended] } as Block]) : []),
           ];
         })());
+      if (isRoot) {
+        add("team-stage", t("task.tab.team"), [{ t: "hint", text: teamStage(x, kids) }]);
+        if (!x.qa.length && !pending && x.status !== "checking")
+          add("qa-stage", t("task.sec.qa"), [{ t: "hint", text: beforeReview(x) }]);
+      }
       if (isRoot && kids.length) add("collab", t("task.collab.talk"), together(s, x));
       if (pending && !preparing(asTask(x))) add("recheck-pending", t("task.sec.qa"), [{ t: "hint", text: t("task.follow.pending") }]);
       if (isRoot) for (const r of [...x.qa].reverse()) {
@@ -652,6 +659,7 @@ export function createView(raw: () => TasksState) {
         reviewStart: root.qa.at(-1)?.startedAt ?? 0,
         ...(isRoot && x.role === "lead" ? {
           instructionState,
+          instructionReview: x.status === "checking",
           followUps: (x.followUps ?? []).map(phoneInstruction),
           ...(x.activeFollowUp ? { activeFollowUp: phoneInstruction(x.activeFollowUp) } : {}),
           instructionModes: x.archived ? [] : [

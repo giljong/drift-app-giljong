@@ -133,7 +133,10 @@ it.each([
 
 it("실제 임시 저장소의 로컬 커밋과 원격 전송을 분리하고 직접 실행에는 간섭하지 않는다", () => {
   const cwd = mkdtempSync(path.join(os.tmpdir(), "Drift 정책 "));
-  const bin = execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" }).split(/\r?\n/)[0]!;
+  // spawnSync needs a native executable for the fixture's direct invocation.
+  // where git may list an extensionless POSIX launcher before the Windows binary.
+  const win = process.platform === "win32";
+  const bin = execFileSync(win ? "where.exe" : "which", [win ? "git.exe" : "git"], { encoding: "utf8" }).split(/\r?\n/)[0]!;
   const base = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: path.join(cwd, "none"), GIT_TERMINAL_PROMPT: "0" };
   const run = (level: GitLevel | null, args: string[], direct = false) => {
     const vars = level ? gitGuard(cwd, level, { PATH: process.env.PATH! }, n => n === "git" ? bin : null) : undefined;

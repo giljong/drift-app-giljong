@@ -177,7 +177,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     }
     fun act(a: ActionView) = if (a.id == "pause") run("pause") else run("act", "action" to JsonPrimitive(a.id))
 
-    val team = d.sections.filter { it.inTeam() }.sortedBy { if (it.id in TEAM) 1 else 0 }
+    val team = d.sections.filter { it.id in TEAM || it.id == "team-stage" }.sortedBy { it.id != "team-stage" }
+    val reviews = d.sections.filter { it.inReview() }
     val ko = c.resources.configuration.locales[0].language == "ko"
     var change by remember(place) { mutableStateOf<Instruction?>(null) }
     val canSend = full && !sending.busy && !busy && failed == null && d.instructionModes.isNotEmpty()
@@ -197,7 +198,6 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             }
             sent = true
             change = null
-            if (action.mode == "status") say(if (ko) "진행 조회 완료" else "Status requested")
         }
     }
     change?.let { action ->
@@ -214,7 +214,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 enabled = canSend && (!editing || text.isNotBlank())) { Text(label) }
         }, dismissButton = { TextButton({ change = null }, enabled = !sending.busy) { Text(stringResource(R.string.cancel)) } })
     }
-    val tabs = listOfNotNull("chat", if (team.isNotEmpty()) "team" else null, "info")
+    val tabs = listOf("chat", "team", "qa", "info")
     var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
     val tab = chosen.takeIf { it in tabs } ?: "chat"
     var naming by remember { mutableStateOf(false) }
@@ -232,10 +232,6 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (d.instructionState.isNotEmpty()) Hint(d.instructionState)
-            if (d.instructionModes.isNotEmpty() && p.pc.level == "full")
-                TextButton({ sendAction(Instruction("status")) }, enabled = canSend) {
-                    Text(if (ko) "진행 조회" else "Check progress")
-                }
             d.activeFollowUp?.let { active ->
                 Panel { Hint(if (ko) "실행 중 · 첨부 ${active.attachments}" else "Active · Files ${active.attachments}"); Text(active.text) }
             }
@@ -343,7 +339,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                tabs.forEachIndexed { i, k -> SegmentedButton(tab == k, { chosen = k }, SegmentedButtonDefaults.itemShape(i, tabs.size), icon = {}) { Text(stringResource(when (k) { "chat" -> R.string.tab_chat; "team" -> R.string.tab_together; else -> R.string.tab_info }), maxLines = 1) } }
+                tabs.forEachIndexed { i, k -> SegmentedButton(tab == k, { chosen = k }, SegmentedButtonDefaults.itemShape(i, tabs.size), icon = {}) { Text(when (k) { "chat" -> stringResource(R.string.tab_chat); "team" -> if (ko) "협업" else "Team"; "qa" -> if (ko) "검수" else "QA"; else -> stringResource(R.string.tab_info) }, maxLines = 1) } }
             }
         }
         when (tab) {
@@ -361,7 +357,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
               val away by remember { derivedStateOf { at.firstVisibleItemIndex > 1 } }
               if (away) SmallFloatingActionButton({ scope.launch { at.animateScrollToItem(0) } }, Modifier.align(Alignment.BottomEnd).padding(12.dp)) { Icon(Icons.Default.KeyboardArrowDown, stringResource(R.string.to_latest)) }
             }
-            else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            else -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = key(tab) { rememberLazyListState() }, contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (tab == "info") item("now") { now() }
                 if (tab == "info") item("links") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -373,14 +369,27 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     }
                 }
                 // States and messages stand in the conversation; the report does, too.
-                items(if (tab == "team") team else d.sections.filter { !it.inTeam() && it.id != "activity" }, { "s-${it.id}" }) { sections(it) }
+                if (tab == "team" && team.isEmpty()) item { Hint(if (ko) "표시할 협업 기록 없음" else "No teamwork recorded") }
+                if (tab == "qa" && reviews.isEmpty()) item { Hint(if (ko) "표시할 검수 기록 없음" else "No review recorded") }
+                items(when (tab) {
+                    "team" -> team
+                    "qa" -> reviews
+                    else -> d.sections.filter { it !in team && !it.inReview() && it.id != "activity" }
+                }, { "s-${it.id}" }) { sections(it) }
             }
         }
-        val selection = d.instructionModes.find { it.id == sending.mode } ?: d.instructionModes.firstOrNull()
-        val action = Instruction(selection?.id ?: "auto")
+        val choices = d.timingChoices()
+        val selection = choices.find { it.id == sending.mode } ?: choices.firstOrNull()
+        val action = Instruction(if (sending.mode == "after" && d.instructionModes.any { it.id == "after" }) "after" else selection?.id ?: "auto")
+        LaunchedEffect(d.instructionReview) {
+            if (d.instructionReview == false && sending.mode == "now") sending.mode = "auto"
+        }
         val mode: (@Composable () -> Unit)? = if (!full) null else ({
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (selection != null) Picker(selection.label, d.instructionModes.map { it.id to it.label }, enabled = canSend) { sending.mode = it }
+                if (selection != null && choices.size > 1) {
+                    val timing = if (ko) "적용 시점" else "Apply"
+                    Picker("$timing · ${selection.label}", choices.map { it.id to it.label }, enabled = canSend) { sending.mode = it }
+                }
                 if (d.modes.isNotEmpty()) Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy && !sending.busy) { run("edit", "mode" to JsonPrimitive(it)) }
             }
         })
@@ -434,7 +443,7 @@ private val PEEK = setOf("stand", "result", "qa", "goal", "moves", "questions")
 
 /** What belongs to working together: who does what, what went between them, and the reviews. */
 private val TEAM = setOf("team", "collab", "qa")
-private fun Section.inTeam() = id in TEAM || id.startsWith("qa-") || id == "automatic" || id == "recheck-pending"
+private fun Section.inReview() = id == "checks" || id.startsWith("qa-") || id == "automatic" || id == "recheck-pending"
 
 /** One piece of the conversation. Text is selected with a long press; the button takes all of it. */
 @Composable

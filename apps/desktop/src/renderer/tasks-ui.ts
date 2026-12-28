@@ -45,7 +45,7 @@ import { conditionHtml } from "./review-evidence.js";
 import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
+import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
 import { ago, eventText, gitSummary } from "./tasks-format.js";
 import { capGit, GIT_LEVELS } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
@@ -899,7 +899,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const what = await askMenu(at, items);
     if (!what) return;
     if (what === "rename") {
-      const title = await askFsText({ title: t("task.chat.rename"), initial: x.title, okLabel: t("task.web.save"), cancelLabel: t("files.dialogCancel") });
+      const title = await askFsText({ title: t("task.chat.rename"), initial: x.title, okLabel: t("task.save"), cancelLabel: t("files.dialogCancel") });
       if (title !== null && title.trim() !== x.title) say(await api.edit(id, { title }));
     } else if (what === "grants") say(await api.edit(id, { grants: false }));
     else if (what === "delete") {
@@ -954,8 +954,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <form class="tk-say hidden" data-say>
         <div class="tk-follow" data-queue></div>
         <div class="tk-say-row" data-instructions>
-          <select class="tk-btn" data-intent></select>
-          <button type="button" class="ghost tk-btn" data-progress></button>
+          <label class="tk-hint tk-timing"><span></span><select class="tk-btn" data-intent></select></label>
           <span class="tk-hint" role="status" data-receipt></span>
         </div>
         <textarea rows="1" data-say-text spellcheck="false"></textarea>
@@ -1286,7 +1285,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   function qaHtml(root: TaskView): string {
-    if (!root.qa.length) return root.status === "checking" ? reviewHtml(root) : root.report || isSettled(root.status) ? "" : `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`;
+    if (!root.qa.length) return root.status === "checking" ? reviewHtml(root) : `<p class="tk-hint">${esc(beforeReview(root))}</p>`;
     return `${reviewHtml(root)}
       <h3 class="tk-h">${esc(t("task.review.history"))}</h3>
       ${[...root.qa].reverse().map((round, index) => roundHtml(root, round, index === 0)).join("")}`;
@@ -1335,10 +1334,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else found.delete(id);
   }
 
-  /** Only what there is something to see in. */
+  /** Keep root tabs stable across lifecycle changes. */
   const tabsOf = (x: TaskView): Tab[] => TABS.filter((k) => (
-    k === "team" ? x.id === x.rootId && children(x.id).length > 0
-    : k === "qa" ? (x.id === x.rootId ? x.qa.length > 0 || x.status === "checking" : isQaRole(x.role))
+    k === "team" ? x.id === x.rootId
+    : k === "qa" ? (x.id === x.rootId || isQaRole(x.role))
     : k !== "changes" || !isQaRole(x.role)));
   const tabOf = (x: TaskView): Tab => {
     const k = tabs.get(x.id) ?? "chat";
@@ -1354,7 +1353,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function tabHtml(x: TaskView): string {
     const root = tasks.get(x.rootId) ?? x;
     switch (tabOf(x)) {
-      case "team": return collabHtml(x, collab, movesOnly, `${standHtml(x)}${isFinished(x.status) ? "" : progress.nowHtml(x)}`);
+      case "team": {
+        const kids = children(x.id);
+        const stage = `<h3 class="tk-h">${esc(teamStage(x, kids))}</h3>`;
+        return kids.length ? collabHtml(x, collab, movesOnly, stage) : stage;
+      }
       case "changes": return progress.changesHtml(x);
       case "qa": return x.id === x.rootId
         ? qaHtml(x) || `<p class="tk-hint">${esc(t("task.qa.none"))}</p>`
@@ -1589,8 +1592,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const answering = x.waitingFor === "question";
     sayEl.placeholder = t(answering ? "task.input.answer" : "task.input.instruct");
     sayEl.setAttribute("aria-label", sayEl.placeholder);
-    renderInstructions(x);
-    showSending(x.id);
     const stop = d("[data-say-stop]");
     stop.textContent = t(x.status === "checking" ? "task.follow.pause" : "task.act.pause");
     stop.classList.toggle("hidden", isSettled(x.status) || x.status === "paused");
@@ -1606,6 +1607,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       growSay();
     }
     drawnFor = x.id;
+    renderInstructions(x);
+    showSending(x.id);
     loadImages();
     void loadUsage(x);
   }
@@ -1618,23 +1621,27 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const intents = new Map<string, Intent>();
   const intent = d<HTMLSelectElement>("[data-intent]");
   const queue = d("[data-queue]");
-  const progressButton = d<HTMLButtonElement>("[data-progress]");
+  const timing = d(".tk-timing");
   const receipts = new Map<string, Receipt>();
   let drawnQueue = "";
 
+  function showTiming(x: TaskView): void {
+    timing.hidden = x.role !== "lead" || isFinished(x.status) ||
+      !(x.status === "checking" || sayEl.value.trim() || sayFiles.get(x.id)?.length || intents.has(x.id));
+  }
   function renderInstructions(x: TaskView): void {
     const lead = x.role === "lead";
-    const canQueue = lead && !isFinished(x.status);
-    intent.classList.toggle("hidden", !canQueue);
-    intent.setAttribute("aria-label", t("task.follow.mode"));
-    const choices = (["auto", "after", "now"] as const).map(mode =>
-      `<option value="${mode}">${esc(t("task.follow." + (mode === "auto" && x.status === "checking" ? "queue" : mode)))}</option>`).join("");
+    const reviewing = x.status === "checking";
+    if (!reviewing && intents.get(x.id) === "now") intents.delete(x.id);
+    showTiming(x);
+    timing.querySelector("span")!.textContent = t("task.follow.mode");
+    const choices = (reviewing ? ["auto", "now"] : ["auto", "after"]).map(mode =>
+      `<option value="${mode}">${esc(t("task.follow." + (mode === "auto" && reviewing ? "queue" : mode)))}</option>`).join("");
     if (intent.dataset.was !== choices) {
       intent.innerHTML = choices;
       intent.dataset.was = choices;
     }
-    intent.value = intents.get(x.id) ?? "auto";
-    progressButton.textContent = t("task.follow.status");
+    intent.value = reviewing && intents.get(x.id) === "after" ? "auto" : intents.get(x.id) ?? "auto";
     const html = lead ? queueHtml(x.activeFollowUp, x.followUps) : "";
     if (queue.dataset.task !== x.id || drawnQueue !== html) {
       drawnQueue = html;
@@ -1643,16 +1650,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     const ack = receipts.get(x.id);
     const event = x.events.at(-1);
-    const status = ack?.status || (event?.type === "progress:status" && (!ack || x.instructionIds?.at(-1) === ack.requestId));
+    const status = event?.type === "progress:status" && (!ack || x.instructionIds?.at(-1) === ack.requestId);
     d("[data-receipt]").textContent = status ? [statusText(asTask(x)), taskClock(asTask(x)), liveOf(x)].filter(Boolean).join(" · ")
       : receiptText(x, ack);
   }
   intent.addEventListener("change", () => {
-    if (sel) intents.set(sel, intent.value as Intent);
+    if (!sel) return;
+    if (intent.value === "auto") intents.delete(sel);
+    else intents.set(sel, intent.value as Intent);
   });
   function showSending(id: string): void {
     const busy = sends.busy(id) || controls.busy(id);
-    progressButton.disabled = intent.disabled = busy;
+    intent.disabled = busy;
     for (const button of queue.querySelectorAll("button")) button.disabled = busy;
     const button = d<HTMLButtonElement>("[data-say-send]");
     button.disabled = busy;
@@ -1677,8 +1686,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         return false;
       }
       success = true;
-      if (options.mode === "status") receipts.set(id, { requestId, status: true });
-      else if (options.mode === "cancel" && x.followUps?.find(f => f.id === options.id)?.requestId === receipts.get(id)?.requestId)
+      if (options.mode === "cancel" && x.followUps?.find(f => f.id === options.id)?.requestId === receipts.get(id)?.requestId)
         receipts.delete(id);
       return true;
     } catch {
@@ -1689,9 +1697,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (sel === id) renderDrawer();
     }
   }
-  progressButton.addEventListener("click", e => {
-    if (sel) void control(sel, { mode: "status" }, "", e.timeStamp);
-  });
   queue.addEventListener("click", async e => {
     const button = (e.target as Element).closest<HTMLButtonElement>("[data-follow]");
     const id = sel;
@@ -1708,17 +1713,26 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     dialog.className = "tk-follow-edit";
     dialog.innerHTML = `<form><label>${esc(t("task.follow.edit"))}<textarea rows="6" required></textarea></label>
       <button type="button" class="ghost">${esc(t("files.dialogCancel"))}</button>
-      <button type="submit" class="primary">${esc(t("task.web.save"))}</button></form>`;
+      <button type="submit" class="primary">${esc(t("task.save"))}</button></form>`;
     const input = dialog.querySelector("textarea")!;
     input.value = item.text;
+    const submit = dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
+    const updateSubmit = () => { submit.disabled = input.readOnly || !input.value.trim(); };
+    input.addEventListener("input", updateSubmit);
+    updateSubmit();
+    dialog.oncancel = event => { if (input.readOnly) event.preventDefault(); };
     dialog.querySelector("button")!.onclick = () => dialog.close();
     dialog.onclose = () => dialog.remove();
     dialog.querySelector("form")!.onsubmit = async event => {
       event.preventDefault();
       if (!input.value.trim() || input.readOnly) return;
       input.readOnly = true;
+      dialog.querySelector("button")!.disabled = true;
+      updateSubmit();
       if (await control(id, { mode: "edit", ...target }, input.value.trim(), event.timeStamp)) dialog.close();
       input.readOnly = false;
+      dialog.querySelector("button")!.disabled = false;
+      updateSubmit();
     };
     document.body.append(dialog);
     dialog.showModal();
@@ -2107,7 +2121,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   };
   sayEl.addEventListener("input", () => {
     growSay();
-    if (sel) drafts.set(sel, sayEl.value);
+    if (sel) {
+      drafts.set(sel, sayEl.value);
+      const x = tasks.get(sel);
+      if (x) showTiming(x);
+    }
   });
   bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async started => {
     const text = sayEl.value.trim();

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import java.io.File
 import java.util.UUID
 import app.drift.workspace.link.FollowUp
+import app.drift.workspace.link.TaskDetail
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
@@ -22,6 +23,15 @@ data class Instruction(val mode: String = "auto", val target: FollowUp? = null) 
             put("id", JsonPrimitive(it.id))
             put("revision", JsonPrimitive(it.revision))
         }
+    }
+}
+
+/** Older PCs don't send the review flag. Keep their original choices. */
+internal fun TaskDetail.timingChoices() = instructionModes.filter { item ->
+    when (instructionReview) {
+        true -> item.id != "after"
+        false -> item.id != "now"
+        null -> true
     }
 }
 

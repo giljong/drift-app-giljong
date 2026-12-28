@@ -284,6 +284,8 @@ function observe(job: Job, options: CheckOptions, shared: boolean): Promise<Batc
   });
 }
 
+const relatedTest = (command: string) => command.startsWith("npm test -- ") || command.startsWith("npm run test:related -w @drift/desktop -- ");
+
 async function runCommands(commands: string[], dir: string, job: Job, env: NodeJS.ProcessEnv, scoped: boolean): Promise<Batch> {
   const results: VerifyCommandResult[] = [];
   const { steps, controller: { signal } } = job;
@@ -299,7 +301,7 @@ async function runCommands(commands: string[], dir: string, job: Job, env: NodeJ
     if (signal.aborted) return stopped(steps);
     step.finishedAt = Date.now();
     // A runner unable to locate related tests cannot certify a partial pass.
-    if (scoped && !r.timedOut && commands[i].startsWith("npm test -- ") && /^no test(?: files| suites|s)? found/im.test(r.output)) {
+    if (scoped && !r.timedOut && relatedTest(commands[i]) && /^no test(?: files| suites|s)? found/im.test(r.output)) {
       step.status = "skipped";
       step.reason = "관련 테스트를 찾지 못해 전체 테스트 실행";
       commands.splice(i + 1, 0, "npm test");
@@ -323,7 +325,9 @@ async function runCommands(commands: string[], dir: string, job: Job, env: NodeJ
     step.status = "passed";
     notify();
   }
-  return { status: "passed", results, steps, summary: buildVerifySummary(results) };
+  const scope = scoped && steps.some(s => relatedTest(s.command) && s.status === "passed") ? "부분 검사 · " :
+    scoped && commands.includes("npm test") ? "전체 테스트 · " : "";
+  return { status: "passed", results, steps, summary: scope + buildVerifySummary(results) };
 }
 
 /** The project's checks for one folder, for callers in the main process. */
@@ -622,7 +626,7 @@ export function registerVerifyIpc(ipc: IpcMain, deps: VerifyRunnerDeps): { runCh
       : original;
     const queued = (plan: string[]): CheckStep[] => plan.map(command => ({
       command: cleanVerifyText(command), status: "queued", queuedAt, reused: false,
-      ...(plan !== original && command.startsWith("npm test -- ") ? { reason: "변경 관련 테스트" } : {}),
+      ...(plan !== original && relatedTest(command) ? { reason: "부분 검사 · 변경 관련 테스트" } : command === "npm test" && detected ? { reason: "전체 테스트" } : {}),
     }));
     const steps = queued(commands);
     options.progress?.(snapshot(steps));

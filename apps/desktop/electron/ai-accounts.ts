@@ -3,7 +3,7 @@ import { mkdir, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { LOGIN_OVERRIDES } from "../src/shared/ai-accounts";
-import type { AccountReply, AccountRequest } from "../src/shared/ai-accounts";
+import type { AccountReply, AccountRequest, LoginProgress } from "../src/shared/ai-accounts";
 import { accountKey, type AgentProfile, type AiAccount, type TaskAgent } from "../src/shared/task-core";
 import { answerOf, loginStatus } from "./support/health";
 
@@ -82,23 +82,29 @@ export function loginChecks(probe: (agent: TaskAgent, dir?: string) => Promise<b
 
 export function createAiAccounts(deps: Deps) {
   let active: AbortController | undefined;
-  let login: { attempt: string; url?: string; submit?: (value: string) => boolean } | undefined;
+  let activeAttempt: string | undefined;
+  let login: { attempt: string; url?: string; opening?: boolean; submit?: (value: string) => boolean } | undefined;
   const run = deps.run ?? answerOf;
   const exists = deps.exists ?? (async (dir: string) => (await stat(dir)).isDirectory());
-  async function request(input: AccountRequest): Promise<AccountReply> {
+  async function request(input: AccountRequest, progress?: (p: LoginProgress) => void): Promise<AccountReply> {
     if (input?.action === "browser" || input?.action === "code") {
       if (!login || login.attempt !== input.attempt || active?.signal.aborted) return { state: "failed" };
       if (input.action === "browser" && login.url && deps.openLogin) {
-        try { await deps.openLogin(login.url); return { state: "waiting" }; } catch { return { state: "failed" }; }
+        const current = login;
+        if (current.opening) return { state: "busy" };
+        current.opening = true;
+        try { await deps.openLogin(login.url); return { state: login === current && !active?.signal.aborted ? "waiting" : "failed" }; }
+        catch { return { state: "failed" }; }
+        finally { current.opening = false; }
       }
       if (input.action === "code" && login.submit && typeof input.code === "string" && /^[A-Za-z0-9._~#+=/%-]{4,2048}$/.test(input.code)) {
         const submit = login.submit;
-        login.submit = undefined;
-        if (submit(input.code)) return { state: "waiting" };
+        if (submit(input.code)) { login.submit = undefined; return { state: "waiting" }; }
       }
       return { state: "failed" };
     }
     if (input?.action === "cancel") {
+      if (input.attempt !== activeAttempt) return { state: "failed" };
       active?.abort();
       return { state: "cancelled" };
     }
@@ -109,13 +115,19 @@ export function createAiAccounts(deps: Deps) {
     if (configDir !== undefined && (typeof configDir !== "string" || !configDir.trim() || configDir.length > 500 || /[\x00-\x1f]/.test(configDir))) return failed;
     if (active && action !== "status") return { state: "busy" };
     const controller = new AbortController();
-    if (action !== "status") active = controller;
+    if (action !== "status") { active = controller; activeAttempt = input.attempt; }
     const { signal } = controller;
+    const show = (phase: LoginProgress["phase"]) => {
+      if (input.attempt && active === controller && !signal.aborted)
+        progress?.({ attempt: input.attempt, phase, browser: !!login?.url });
+    };
+    let reason: AccountReply["reason"] = "folder";
     let retryDir: string | undefined;
     const cancelled = (): AccountReply => ({ state: "cancelled", ...(retryDir ? { configDir: retryDir } : {}) });
     try {
       const cli = deps.find(agent);
       if (!cli) return { state: "missing" };
+      show("prepare");
       let dir = configDir?.replace(/^~(?=[\\/]|$)/, os.homedir());
       if (action !== "create" && configDir && !deps.registered().some(a => a.agent === agent && a.configDir === configDir)) return failed;
       if (action === "create" && !dir) {
@@ -124,9 +136,9 @@ export function createAiAccounts(deps: Deps) {
         await (deps.make ?? makeHome)(dir);
         retryDir = dir;
       } else if (dir) {
-        if (action === "create" && !path.isAbsolute(dir)) return failed;
+        if (action === "create" && !path.isAbsolute(dir)) return { ...failed, reason: "folder" };
         if (!path.isAbsolute(dir)) dir = path.resolve(dir);
-        if (!await exists(dir)) return failed;
+        if (!await exists(dir)) return { ...failed, reason: "folder" };
       }
       if (signal.aborted) return cancelled();
       const base = deps.env();
@@ -148,17 +160,19 @@ export function createAiAccounts(deps: Deps) {
         if (folders.length) {
           const selected = await canonical(dir || defaultDir);
           for (const folder of folders) {
-            if (path.relative(selected, await canonical(folder)) === "") return failed;
+            if (path.relative(selected, await canonical(folder)) === "") return { ...failed, reason: "duplicate" };
           }
         }
         retryDir = dir;
       }
       const env = accountEnv(base, agent, dir);
+      reason = "verifyFailed";
       const status = async () => publicStatus(agent, await run(cli, agent === "claude" ? ["auth", "status"] : ["login", "status"], env, 12000, signal));
       if (action === "status") return await status();
       const finish = (reply: AccountReply): AccountReply => signal.aborted ? cancelled() :
         action === "create" ? { ...reply, configDir: dir } : reply;
       if ((action === "create" && configDir) || (action === "login" && input.reauthenticate !== true)) {
+        show("verify");
         const prior = await status();
         if (prior.state !== "out" || signal.aborted) return finish(prior);
       }
@@ -168,8 +182,11 @@ export function createAiAccounts(deps: Deps) {
       // Only Main sees CLI output and OAuth URLs. Never persist them or forward them to the renderer.
       let tail = "";
       if (verb === "login" && input.attempt) login = { attempt: input.attempt };
+      reason = "loginFailed";
+      show(verb === "login" ? "wait" : "verify");
       const interact = (chunk: string, write: (value: string) => boolean) => {
         if (!login || active !== controller || signal.aborted) return;
+        const hadUrl = !!login.url;
         tail = (tail + chunk).slice(-8192).replace(/\x1b\[[0-9;]*m/g, "");
         for (const match of tail.matchAll(/https:\/\/[^\s<>"'\x1b]+/g)) {
           try {
@@ -179,20 +196,23 @@ export function createAiAccounts(deps: Deps) {
             if (trusted.includes(url.origin) && !url.username && !url.password && /^\/(oauth\/)?authorize$/.test(url.pathname) && url.searchParams.has("client_id") && url.searchParams.has("state")) login.url = url.href;
           } catch { /* Partial output. */ }
         }
-        if (agent === "claude" && /(?:paste|enter)[^\n]{0,80}\bcode\b/i.test(tail)) {
+        if (agent === "claude" && /\b(?:paste|enter)\s+(?:(?:the|your|one-time|authorization|authentication|login|verification|auth)\s+)*code\b/i.test(tail)) {
           login.submit = write;
           tail = "";
-        }
+          show("needCode");
+        } else if (!hadUrl && login.url) show(login.submit ? "needCode" : "wait");
       };
       const result = await run(cli, args, env, verb === "login" ? 300000 : 20000, signal, false, login && verb === "login" ? interact : undefined);
       if (active === controller) login = undefined;
-      if (signal.aborted || result.code !== 0) return finish(failed);
+      if (signal.aborted || result.code !== 0) return finish({ ...failed, reason: result.code === null ? "interrupted" : "loginFailed" });
+      reason = "verifyFailed";
+      show("verify");
       const verified = await status();
-      return finish(verified.state === (verb === "login" ? "in" : "out") ? verified : failed);
+      return finish(verified.state === (verb === "login" ? "in" : "out") ? verified : { ...failed, reason });
     } catch {
-      return signal.aborted ? cancelled() : { ...failed, ...(retryDir ? { configDir: retryDir } : {}) };
+      return signal.aborted ? cancelled() : { ...failed, reason, ...(retryDir ? { configDir: retryDir } : {}) };
     } finally {
-      if (active === controller) { active = undefined; login = undefined; }
+      if (active === controller) { active = undefined; activeAttempt = undefined; login = undefined; }
     }
   }
   return { request, stop: () => active?.abort() };

@@ -26,7 +26,11 @@ const PROCESS_TESTS = [
   "test/verify-runner.test.ts",
 ];
 
-const shared = { environment: "node" as const, setupFiles: ["test/setup-git.ts"] };
+// Vitest related otherwise treats the bare Electron dependency as our
+// electron/ source directory when walking the test graph on Windows.
+const shared = { environment: "node" as const, setupFiles: ["test/setup-git.ts"],
+  ...(process.argv.includes("related") ? { alias: [{ find: /^electron$/, replacement: createRequire(import.meta.url).resolve("electron") }] } : {}),
+};
 // A nested worktree can resolve this ESM bundle from the parent install.
 // Permit only its distribution folder in addition to the test workspace.
 const workspace = fileURLToPath(new URL("../../", import.meta.url));

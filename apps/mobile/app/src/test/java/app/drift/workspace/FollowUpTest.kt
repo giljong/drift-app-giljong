@@ -3,6 +3,7 @@ package app.drift.workspace
 import app.drift.workspace.link.*
 import app.drift.workspace.ui.Instruction
 import app.drift.workspace.ui.InstructionSend
+import app.drift.workspace.ui.timingChoices
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
@@ -12,6 +13,15 @@ import java.io.File
 import java.io.IOException
 
 class FollowUpTest {
+    @Test fun 검수중에는예약과중단을구분하고일반단계와이전피시의선택을보존한다() {
+        val modes = listOf(Choice("auto"), Choice("after"), Choice("now"))
+        val task = TaskDetail(id = "T1", instructionModes = modes)
+        assertEquals(modes, task.timingChoices())
+        assertEquals(listOf("auto", "after"), task.copy(instructionReview = false).timingChoices().map { it.id })
+        assertEquals(listOf("auto", "now"), task.copy(instructionReview = true).timingChoices().map { it.id })
+        assertTrue(task.copy(instructionModes = emptyList()).timingChoices().isEmpty())
+    }
+
     @Test fun 대기지시변경은번호와버전을포함하며첨부를재전송하지않는다() {
         val task = json.decodeFromString<TaskDetail>("""{"id":"T1","followUps":[{"id":"f","revision":3,"text":"요청","attachments":2}]}""")
         val item = task.followUps.single()

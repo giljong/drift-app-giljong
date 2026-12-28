@@ -15,6 +15,7 @@
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
+    "test:related": "vitest related --run",
     "rebuild:native": "electron-rebuild -f -w node-pty -m ../..",
     "fetch:agent-desktop:mac": "node ../../scripts/fetch-agent-desktop.mjs darwin",
     "fetch:agent-desktop:win": "node ../../scripts/fetch-agent-desktop.mjs win32",

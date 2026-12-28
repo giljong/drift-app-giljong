@@ -5,7 +5,7 @@ import type { ServiceInfo } from "../../electron/tasks/service";
 import { agentOf, paysPerCall } from "../shared/connections.js";
 import { mayAutoUse, STRENGTHS } from "../shared/routing.js";
 import { mountConnections } from "./tasks-connections.js";
-import { accountPanel, accountLabel, profileFromCard } from "./ai-accounts.js";
+import { accountPanel, accountLabel, accountProfiles, profileFromCard } from "./ai-accounts.js";
 import { aiAccountsOf } from "../shared/task-core.js";
 import { preferredHome } from "../shared/ai-accounts.js";
 import { accountKey, accountUse, AUTO_PROFILE, HANDOFF_MODES, commandKnown, placeWorks, speaksAcp, TASK_AGENTS, TASK_ROLES, type AccountState, type AgentProfile, type TaskAgent, type TaskRole, type TaskSettings } from "../shared/task-core.js";
@@ -33,10 +33,18 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   const checked = new Map<string, string>();
   const checking = new Map<string, symbol>();
   let accounts: Record<string, AccountState> = {};
-  const panel = accountPanel(api, (aiAccounts) => {
-    if (!s) return;
-    s = { ...s, aiAccounts };
-    void save();
+  const panel = accountPanel(api, async (aiAccounts, ensure, enableSwitch) => {
+    if (!s) return false;
+    const profiles = ensure ? accountProfiles(ensure, s.profiles, enableSwitch) : s.profiles;
+    s = { ...s, aiAccounts, profiles };
+    try {
+      await save();
+      if (!await writing || !stored) return false;
+      if (!ensure) return true;
+      return aiAccountsOf(stored).some(a => accountKey(a) === accountKey(ensure)) &&
+        stored.profiles.some(p => !p.connection && !p.command && p.runtime.kind === "local" &&
+          accountKey(p) === accountKey(ensure) && (!enableSwitch || p.auto !== false));
+    } catch { return false; }
   }, async account => {
     if (!s) return;
     const profile = profileFromCard(account, s.profiles);
@@ -217,7 +225,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
         <p class="tk-hint">${esc(t("task.git.scope"))}</p>
       </div>`;
     host.querySelector("[data-logins]")!.append(panel.el);
-    panel.show(s, accounts);
+    panel.show(s, accounts, installed);
     host.querySelector("[data-services]")!.append(servicesEl);
     connections.show({ settings: s, services });
   }

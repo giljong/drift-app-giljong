@@ -13,8 +13,13 @@
   overflow-wrap: anywhere;
 }
 .tk-accounts [role=status] details { flex-basis: 100%; min-width: 0; }
-.tk-accounts [role=status] .tk-field { margin-bottom: 8px; }
 .tk-accounts [data-login-note]:empty { display: none; }
+.tk-accounts [role=status] > .tk-field { flex-basis: 100%; }
+.tk-account-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.tk-account [data-manage] > small { display: block; margin-top: 8px; }
+.tk-account [data-status] { line-height: 1.55; }
+.tk-account :is([data-primary], [data-session]) { display: contents; }
+.tk-accounts :is(summary,button,input,select):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tk-accounts fieldset { margin: 0; padding: 0; border: none; }
 .tk-accounts fieldset > button { justify-self: start; }
 .tk-account { padding: 12px; border: 1px solid color-mix(in srgb, currentColor 16%, transparent); border-radius: 10px; overflow-wrap: anywhere; }
