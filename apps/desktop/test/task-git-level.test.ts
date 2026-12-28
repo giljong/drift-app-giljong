@@ -54,6 +54,39 @@ describe("more", () => {
     expect(h.w.sent.at(-1)!.text).not.toContain("maximum");
   });
 
+  it("is told to a conversation that was reopened only to be looked at", async () => {
+    const { h, id } = await begun();
+    await h.report(id);
+    await h.endTurn(id);
+    await h.sig(id, "closed");
+    h.e.setGit(id, "push");
+    expect(h.e.launchFor(h.w.cards[id]!)).toMatchObject({ git: "push" });
+    await h.sig(id, "idle");
+    h.e.instruct(id, "Push해 줘");
+    await h.settle(3000);
+    expect(h.w.sent.at(-1)!.text).toMatch(/not a request[\s\S]*maximum: push[\s\S]*Push해 줘/);
+    await h.work(id);
+    await h.report(id);
+    await h.endTurn(id);
+    h.e.instruct(id, "하나 더");
+    await h.settle(3000);
+    expect(h.w.sent.at(-1)!.text).not.toContain("maximum");
+  });
+
+  it("keeps what a lowered general limit took from the parts, and keeps the level in force when asked to", async () => {
+    const { h, id, settings } = await begun("push", { task: "push" });
+    await h.call(id, "task_delegate", { tasks: [part] });
+    await h.work("T1.1");
+    settings.policy.git = "commit";
+    // What is in force is kept, not what was once allowed.
+    expect(h.e.setGit(id, "commit")).toEqual({ ok: true });
+    expect(h.t(id).events.at(-1)).toMatchObject({ type: "git:kept", text: "commit" });
+    settings.policy.git = "push";
+    h.e.setGit(id, "push");
+    expect([h.t(id).policy.git, h.t("T1.1").policy.git]).toEqual(["push", "commit"]);
+    expect(await h.e.askApproval(h.w.cards["T1.1"]!, PUSH)).toMatchObject({ allow: false });
+  });
+
   it("never goes past the general limit or the one of the project, and says which", async () => {
     for (const [o, by] of [[{}, "global"], [{ project: "push" }, "project"]] as const) {
       const { h, id } = await begun(by === "global" ? "push" : "merge", o);
@@ -100,6 +133,42 @@ describe("less", () => {
     expect(h.w.opened.at(-1)).toMatchObject({ taskId: "T1.1", sessionId: "sid-T1.1" });
     await h.work("T1.1");
     expect(await h.e.askApproval(h.w.cards["T1.1"]!, PUSH)).toMatchObject({ allow: false });
+  });
+
+  it("pauses work that only waits a moment, too: nothing is left running without a session", async () => {
+    const { h, id } = await begun("merge", { task: "push" });
+    h.w.turnError = { kind: "transient", text: "overloaded" };
+    await h.endTurn(id);
+    expect(h.t(id)).toMatchObject({ status: "running", session: "idle", statusReason: "hiccup" });
+    h.e.setGit(id, "commit");
+    expect(h.t(id)).toMatchObject({ status: "paused", statusReason: "git_lowered", session: "closed" });
+  });
+
+  it("tells the lead when a part may not start any more, and ends a review nobody may do", async () => {
+    const { h, id } = await begun();
+    await h.call(id, "task_delegate", { tasks: [part] });
+    await h.endTurn(id);
+    await h.work("T1.1");
+    h.e.setGit(id, "stop");
+    h.e.setGit(id, "commit");
+    h.e.resume(id);
+    await h.settle(3000);
+    expect(h.t("T1.1")).toMatchObject({ status: "blocked", statusReason: "git_policy" });
+    expect(h.w.opened.at(-1)!.taskId).toBe(id);
+    expect(h.w.prompts[id]!.at(-1)).toContain("T1.1");
+
+    let checked = (_: { status: "passed"; summary: string }): void => undefined;
+    const r = world({ settings: { policy: { git: "merge", qa: "always" } }, deps: { verify: () => new Promise((done) => { checked = done; }) } });
+    const root = await r.start();
+    await r.work(root);
+    r.w.tree = { git: true, head: "h", files: { "a.ts": "2" } };
+    await r.report(root);
+    await r.endTurn(root);
+    expect(r.t(root).status).toBe("checking");
+    r.e.setGit(root, "stop");
+    checked({ status: "passed", summary: "ok" });
+    await r.settle(3000);
+    expect(r.t(root).status).not.toBe("checking");
   });
 
   it("closes a session that rests without stopping the task, and a lowered general limit holds from the next message on", async () => {

@@ -332,7 +332,7 @@ function shellArgs(shell: string, kind?: LocalShellId): string[] {
  * Folders in DRIFT_PATH_FIRST stay in front of PATH. Login files put theirs before what the shell was given
  * (macOS does it for every login shell: path_helper), and what Drift put there would never be found.
  */
-const PATH_FIRST = '[ -z "$DRIFT_PATH_FIRST" ] || export PATH="$DRIFT_PATH_FIRST:$PATH"';
+const PATH_FIRST = '[ -z "$DRIFT_PATH_FIRST" ] || case "$PATH" in "$DRIFT_PATH_FIRST":*) ;; *) export PATH="$DRIFT_PATH_FIRST:$PATH";; esac';
 
 function prepareUnixShellEnv(shell: string, id: string, env: Record<string, string>): void {
   // Bash: OSC 7 via PROMPT_COMMAND. zsh: tiny ZDOTDIR wrapper that sources ~/.zshrc.
@@ -394,7 +394,7 @@ function prepareUnixShellEnv(shell: string, id: string, env: Record<string, stri
   );
   writeFileSync(
     path.join(zdot, ".zshenv"),
-    '[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"\n',
+    `[[ -f "$HOME/.zshenv" ]] && source "$HOME/.zshenv"\n${PATH_FIRST}\n`,
     "utf8"
   );
   env.ZDOTDIR = zdot;

@@ -99,14 +99,14 @@ it("로컬 커밋 정책의 실제 래퍼가 원격 브랜치 변경 요청을 �
 it.skipIf(process.platform === "win32")("로그인 셸 설정이 PATH를 다시 정렬해도 AI가 실행하는 git은 권한 검사를 거친다", async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "Drift shell "));
   // As Homebrew, nvm and path_helper do: their folders go in front.
-  for (const f of [".zshrc", ".zprofile", ".bash_profile"]) writeFileSync(path.join(home, f), 'export PATH="/usr/bin:/bin:$PATH"\n');
+  for (const f of [".zshenv", ".zshrc", ".zprofile", ".bash_profile"]) writeFileSync(path.join(home, f), 'export PATH="/usr/bin:/bin:$PATH"\n');
   const guard = gitGuard(home, "commit", { PATH: "/usr/bin:/bin" }, () => process.execPath);
   const { ELECTRON_RUN_AS_NODE: _e, ...rest } = process.env;
   const shell = vi.spyOn(process, "env", "get");
   const seen = await Promise.all(["/bin/zsh", "/bin/bash"].filter((s) => existsSync(s)).map((s) => {
     shell.mockReturnValue({ ...rest, SHELL: s });
     // Once by itself, once in the login shell some AIs start for every command.
-    const pty = createLocalPty({ cwd: home, env: { ...guard, HOME: home }, command: s === "/bin/zsh" ? `command -v git; ${s} -lc 'command -v git'; echo end` : "command -v git; echo end" });
+    const pty = createLocalPty({ cwd: home, env: { ...guard, HOME: home }, command: s === "/bin/zsh" ? `command -v git; ${s} -lc 'command -v git'; ${s} -c 'command -v git'; echo end` : "command -v git; echo end" });
     return new Promise<string>((done) => {
       let out = "";
       pty.onData((d) => { if (/end\r?\n/.test(out += d)) { pty.dispose(); done(out); } });
@@ -114,7 +114,7 @@ it.skipIf(process.platform === "win32")("로그인 셸 설정이 PATH를 다시 
   }));
   shell.mockRestore();
   const found = seen.flatMap((o) => o.split(/\r?\n/).filter((l) => l.endsWith("/git")));
-  expect(found).toHaveLength(seen.length + 1);
+  expect(found).toHaveLength(seen.length + 2);
   for (const f of found) expect(f).toContain(path.join(home, "git-guard"));
 });
 

@@ -1892,7 +1892,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const names = { from: t(`task.opt.git.${level}`), to: t(`task.opt.git.${git}`) };
     const ok = await askFsConfirm({ title: t(more ? "task.git.raise" : "task.git.lower"), body: `${t("task.git.fromTo", names)}\n${t(more ? "task.git.raiseBody" : "task.git.lowerBody")}`, okLabel: t("task.git.apply"), cancelLabel: t("files.dialogCancel"), danger: more });
     // Turned down: that is an answer, too, and is written down.
-    say(await api.edit(id, { git: ok ? git : x.policy.git }));
+    say(await api.edit(id, { git: ok ? git : level }));
     renderDrawer();
   }
   deps.stageHost.addEventListener("change", (e) => {
@@ -2112,7 +2112,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       }
     } else if (el.dataset.gitKeep) {
       const id = el.dataset.gitKeep;
-      void api.edit(id, { git: tasks.get(id)!.policy.git }).then(say);
+      if (settings) void api.edit(id, { git: gitStanding(settings, asTask(tasks.get(id)!)).level }).then(say);
     } else if (el.dataset.gitCap && sel) {
       if (el.dataset.gitCap === "global") deps.openSettings("git");
       else setUp(projectOf(asTask(tasks.get(sel)!)));

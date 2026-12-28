@@ -571,6 +571,13 @@ export function createTaskEngine(deps: EngineDeps) {
       .join("\n\n---\n\n");
   }
 
+  /** Card → the Git limit in what was last sent there: told once its AI has begun with it. */
+  const saidGit = new Map<string, GitLevel>();
+  /** The limit in words, for a conversation that was told another one. */
+  function gitNews(t: Task, s: TaskSession | undefined): string {
+    return s?.gitTold && s.gitTold !== t.policy.git ? gitRule(t.policy.git, true) : "";
+  }
+
   /** Sent, and still held on the way to its AI. */
   function onWay(t: Task): TaskMessage[] {
     const open = t.outbox.filter((m) => m.open);
@@ -580,6 +587,12 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Its AI has begun: it knows everything but what is still on the way. */
   function heardOf(t: Task): void {
     const but = onWay(t);
+    const s = cur(t);
+    const said = s && saidGit.get(s.cardId);
+    if (said) {
+      s.gitTold = said;
+      saidGit.delete(s.cardId);
+    }
     for (const m of t.outbox) if (m.open && !but.includes(m)) {
       m.acknowledgedAt = now();
       delete m.open;
@@ -627,13 +640,15 @@ export function createTaskEngine(deps: EngineDeps) {
       const ids = t.outbox.filter((m) => !m.sentAt).map((m) => m.id);
       const words = takePending(t);
       if (words === null) return;
-      const text = start ? [start, saidSince(t, words), words].filter(Boolean).join("\n\n---\n\n") : words;
+      // Also when it was reopened since, only to be looked at: nobody has told it yet.
+      const text = [start || gitNews(t, s), start ? saidSince(t, words) : "", words].filter(Boolean).join("\n\n---\n\n");
       if (s && (stuck.delete(s.cardId) || (s.git && s.git !== t.policy.git))) {
         // Same conversation, new process: this one hangs, or was started with another Git limit.
         t.session = "closed";
         deps.close(s.cardId);
       } else if (s && deps.send(s.cardId, text, ids)) {
         // Pasted, not sent yet: they count as given once its turn begins.
+        saidGit.set(s.cardId, t.policy.git);
         delete s.blank;
         t.nudges = 0;
         markWorking(t);
@@ -842,9 +857,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.policy.git === "stop") {
       begun.delete(t.id);
       putBack(t);
-      move(t, "blocked", "git_policy");
       log(t, "git:blocked", "stop");
-      return;
+      // Whoever waits for it must hear that nothing will come.
+      if (isQaRole(t.role)) return reviewerFailed(t, "git_policy");
+      move(t, "blocked", "git_policy");
+      return settled(t);
     }
     begun.delete(t.id);
     if (!stillAssigned(t)) {
@@ -869,7 +886,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const note = handoff && !handoff.delivered ? handoff.note : "";
     const anew = (): string => [startPrompt(t), gitRule(t.policy.git), note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
     // A conversation that goes on was told another limit.
-    const rule = extra && prev?.gitTold && prev.gitTold !== t.policy.git ? gitRule(t.policy.git, true) : "";
+    const rule = extra || note ? gitNews(t, prev) : "";
     const prompt = !resume || prev?.blank ? anew() : [rule, note, extra].filter(Boolean).join("\n\n---\n\n");
     const place = placeOf(profile);
     // A card that was called back stays so: its window may still come, and must not take what is meant for the new one.
@@ -958,7 +975,10 @@ export function createTaskEngine(deps: EngineDeps) {
     launches.get(cardId)!.ids = t.outbox.filter((m) => m.open).map((m) => m.id);
     if (resume && prompt) launches.get(cardId)!.freshPrompt = anew();
     const token = launches.get(cardId)!.token;
-    if (prompt) unread.add(t.id);
+    if (prompt) {
+      unread.add(t.id);
+      saidGit.set(cardId, t.policy.git);
+    }
     else unread.delete(t.id);
     if (prompt) {
       setTimer(`start:${t.id}`, START_TIMEOUT_MS, () => {
@@ -983,7 +1003,6 @@ export function createTaskEngine(deps: EngineDeps) {
       if (mayRun(token)) {
         heardOf(t);
         delete cur(t)!.blank;
-        if (prompt) cur(t)!.gitTold = t.policy.git;
         if (note && handoff) handoff.delivered = true;
       }
       touch(t);
@@ -3572,7 +3591,6 @@ export function createTaskEngine(deps: EngineDeps) {
     return { ok: true };
   }
 
-  /** The user takes back what they allowed for the rest of the task. */
   /**
    * The user says how far this task may go with Git. Only the window on this computer leads here: no tool of an AI, no report and no phone.
    * Never above what the general settings and the project allow. Parts that exist keep a stricter limit of their own.
@@ -3589,6 +3607,8 @@ export function createTaskEngine(deps: EngineDeps) {
       log(root, "git:refused", `${level}|${cap}|${by}`);
       return { error: `git_cap_${by}` };
     }
+    // What the limits took meanwhile is gone for good, also for the parts: this gives nothing back to them.
+    for (const x of family(root.id)) refreshGitLimit(x);
     const was = root.policy.git;
     if (level === was) {
       log(root, "git:kept", level);
@@ -3596,13 +3616,15 @@ export function createTaskEngine(deps: EngineDeps) {
     }
     for (const x of family(root.id)) if (x === root || looserGit(x.policy.git, level)) setLevel(x, level);
     log(root, "git:set", `${was}|${level}`);
-    const over = family(root.id).filter((x) => live(x) && cur(x) && looserGit(cur(x)!.git ?? was, x.policy.git));
-    if (over.some((x) => ["working", "starting", "attention"].includes(x.session) || onWay(x).length > 0)) pause(root.id, "git_lowered");
+    const over = looserGit(level, was) ? [] : family(root.id).filter((x) => live(x) && cur(x) && looserGit(cur(x)!.git ?? was, x.policy.git));
+    // Work that only waits a moment (for its next try, to be read) has nobody to go on with it either.
+    if (over.some((x) => x.status === "running" || unread.has(x.id) || ["working", "starting", "attention"].includes(x.session) || onWay(x).length > 0)) pause(root.id, "git_lowered");
     for (const x of over) if (cur(x)) endSession(x);
     void tick();
     return { ok: true };
   }
 
+  /** The user takes back what they allowed for the rest of the task. */
   function clearGrants(id: string): Result {
     const root = get(id);
     if (!root?.grants) return { error: "not_found" };
