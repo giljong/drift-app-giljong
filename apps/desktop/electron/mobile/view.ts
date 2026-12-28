@@ -23,7 +23,7 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
-import { reviewPending } from "../../src/renderer/tasks-format.js";
+import { reviewPending, verifyFailed } from "../../src/renderer/tasks-format.js";
 import {
   agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
@@ -205,7 +205,7 @@ function checkRows(steps: CheckStep[], current: boolean): Block {
 
 function currentRound(x: TaskView) {
   const r = reviewNow(asTask(x));
-  return r && !r.stopped && !reviewPending(asTask(x)) ? r : null;
+  return r && (!r.stopped || verifyFailed(r)) && !reviewPending(asTask(x)) ? r : null;
 }
 
 /** Keep machine-specific reasons and raw command output on the computer. */
@@ -348,7 +348,13 @@ export function createView(raw: () => TasksState) {
     }
     return out;
   }
-  const roundTitle = (x: TaskView, r: QaRound): string => [t("task.qa.round", { n: String(r.n) }), t(`task.verdict.${verdictOf(asTask(x), r)}`), roundStateText(roundState(asTask(x), r))].filter(Boolean).join(" · ");
+  const roundTitle = (x: TaskView, r: QaRound): string => [
+    t("task.qa.round", { n: String(r.n) }),
+    r.stopped && verifyFailed(r)
+      ? [t("task.qa.verify"), t(r.verify?.status === "failed" ? "task.verdict.fail" : "task.verdict.error")].join(" ")
+      : t(`task.verdict.${verdictOf(asTask(x), r)}`),
+    roundStateText(roundState(asTask(x), r)),
+  ].filter(Boolean).join(" · ");
 
   function actions(s: TasksState, x: TaskView, root: TaskView): ActionView[] {
     const isRoot = x.id === x.rootId;

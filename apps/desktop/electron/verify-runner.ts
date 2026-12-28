@@ -354,6 +354,9 @@ export async function contentId(root: string, dir = root): Promise<string | null
       const second = Math.floor(mtimeMs / 1000);
       await utimes(env.GIT_INDEX_FILE, second, second);
     }
+    // Capture the staged delta before flattening the temporary index. A clean
+    // commit of the same content still has an empty delta on both sides.
+    const staged = await git(["diff", "--cached", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z"], env);
     await git(["add", "-A", "."], env);
     if (/^160000 /m.test(await git(["ls-files", "-s"], env))) return null;
     const tree = await git(["write-tree"], env);
@@ -381,7 +384,7 @@ export async function contentId(root: string, dir = root): Promise<string | null
       });
       return hash.update(String(modules?.mtimeMs)).digest("hex");
     }));
-    return [tree, ...beside].join("\n");
+    return [tree, createHash("sha256").update(staged).digest("hex"), ...beside].join("\n");
   } catch {
     return null;
   } finally {

@@ -1,6 +1,6 @@
 import type { Live } from "../shared/activity.js";
 import { isQaRole, qaKindOf, type CheckStep, type FollowUp, type Task } from "../shared/task-core.js";
-import { elapsed, esc, preparing, reviewPending } from "./tasks-format.js";
+import { checkingNow, elapsed, esc, preparing, reviewPending } from "./tasks-format.js";
 import { t } from "./i18n.js";
 
 export type Receipt = { requestId: string; previous?: string; status?: boolean };
@@ -29,6 +29,7 @@ export function currentLive(x: Task, root: Task | undefined, live?: Live): Live 
   if (!root || root.status !== "checking" || !round || round.verdict || round.stopped ||
       reviewPending(root) || live.at < round.startedAt) return;
   const kind = qaKindOf(x.role);
+  if (round.checksPending && kind !== "func") return;
   return round.kinds.includes(kind) && !round.results[kind] ? live : undefined;
 }
 
@@ -64,5 +65,5 @@ export function stepsHtml(steps: CheckStep[] = [], ticking = false): string {
 }
 
 export function currentSteps(x: Task): string {
-  return preparing(x) ? stepsHtml(x.checkSteps, true) : "";
+  return checkingNow(x) ? stepsHtml(x.checkSteps, true) : "";
 }

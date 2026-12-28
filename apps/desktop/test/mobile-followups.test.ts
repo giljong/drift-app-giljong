@@ -4,6 +4,25 @@ import type { TasksState, TaskView } from "../electron/tasks/service";
 import { normalizeSettings } from "../src/shared/task-core";
 import { getLocale, setLocale } from "../src/renderer/i18n";
 
+it("기능 검수가 먼저 통과한 뒤 자동 검사가 실패한 최신 회차를 펼친다", () => {
+  const { task, detail } = fixture();
+  task.status = "waiting";
+  task.statusReason = "verify_failed";
+  task.waitingFor = "decision";
+  const r = task.qa.at(-1)!;
+  r.stopped = true;
+  r.verdict = "unverified";
+  r.results.func = { verdict: "pass", summary: "기능 확인", cases: [], defects: [], unverified: [], evidence: [], at: 15 };
+  const sections = detail().sections;
+  const active = sections.find(s => s.id === "qa-2");
+  expect(active?.open).toBe(true);
+  expect(active?.title).toMatch(/자동 검사 실패|Automatic checks Failed/);
+  expect(JSON.stringify(active)).toMatch(/실패|Failed/);
+  expect(JSON.stringify(active)).toContain("기능 확인");
+  expect(sections.some(s => s.id === "recheck-pending")).toBe(false);
+  expect(sections.find(s => s.id === "qa-1")?.open).toBe(false);
+});
+
 function fixture() {
   const task = {
     id: "T1", rootId: "T1", role: "lead", title: "작업", goal: "", projectDir: "/a", cwd: "/a", profileId: "claude",

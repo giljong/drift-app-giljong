@@ -1,6 +1,8 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Task, QaRound, CheckStep } from "../src/shared/task-core";
-import { currentLive, queueHtml, receiptText, stepsHtml, stepTimes } from "../src/renderer/follow-up-ui";
+import { currentLive, currentSteps, queueHtml, receiptText, stepsHtml, stepTimes } from "../src/renderer/follow-up-ui";
+import { standingText } from "../src/renderer/tasks-format";
+import { standingOf } from "../src/shared/task-standing";
 import { checksOf, eventText, qaShort, reviewOf, reviewPending } from "../src/renderer/tasks-format";
 import { setLocale } from "../src/renderer/i18n";
 
@@ -10,6 +12,29 @@ afterEach(() => setLocale("en"));
 
 const round: QaRound = { n: 2, kinds: ["func"], carried: [], startedAt: 100, results: {}, reason: "codeOnly", files: [] };
 const root = { role: "lead", status: "checking", qa: [round], events: [], addenda: [] } as unknown as Task;
+
+it("병렬 검수 중 자동 검사와 대기 중인 화면 검수, 후속 실행을 구분한다", () => {
+  const r: QaRound = { ...round, kinds: ["func", "ui"], checksPending: true, results: {} };
+  const x: Task = { ...root, statusReason: "qa", qa: [r],
+    followUps: [{ id: "a", revision: 1, text: "다음 단계", at: 1, source: "user" }],
+    checkSteps: [{ command: "npm test", status: "running", queuedAt: 1, startedAt: 5 },
+      { command: "npm run build", status: "queued", queuedAt: 1 }] };
+  expect(checksOf(x).map(s => s.text)).toEqual(["실행 중", "진행 중", "자동 검사 결과 대기"]);
+  expect(currentLive({ role: "qa-ui" } as Task, x, { at: 102 })).toBeUndefined();
+  expect(standingText(standingOf(x, []), () => "")?.then).toContain("예약한 지시 1건");
+  for (const ready of [false, true]) {
+    if (ready) r.results.func = { verdict: "pass", summary: "ok", cases: [], defects: [], unverified: [], evidence: [], at: 110 };
+    expect(reviewOf(x)?.rows[0]?.text).toBe("실행 중");
+    expect(currentSteps(x)).toContain("npm test");
+    expect(currentSteps(x)).toContain("npm run build");
+    expect(currentSteps(x)).toContain('data-step-time="0"');
+  }
+  expect(standingOf(x, []).code).toBe("verifying");
+  expect(reviewOf(x)?.rows[1]?.text).toBe("자동 검사 결과 대기");
+  delete r.checksPending;
+  expect(currentSteps(x)).toBe("");
+  expect(checksOf(x).at(-1)?.text).toBe("진행 중");
+});
 
 it("이전 지시와 전송 준비 기록만으로 AI 전달을 확정하지 않는다", () => {
   const ack = { requestId: "요청", previous: "이전" };

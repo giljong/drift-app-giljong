@@ -39,6 +39,7 @@ export type Standing = {
   total: number;
   /** How many instructions came after the first one, and whether the last of them is still open. */
   asks: number;
+  followUps?: number;
 };
 
 const parts = (root: Task, family: readonly Task[]): Task[] => family.filter((x) => x.id !== root.id && x.rootId === root.id && !isQaRole(x.role));
@@ -47,14 +48,19 @@ const reviewers = (root: Task, family: readonly Task[]): Task[] => family.filter
 export function standingOf(x: Task, family: readonly Task[]): Standing {
   const kids = x.id === x.rootId ? parts(x, family).filter((k) => k.status !== "cancelled") : [];
   const base = { done: kids.filter((k) => k.status === "done").length, total: kids.length, asks: x.addenda.length };
-  const say = (code: StandingCode, by: Task[] = []): Standing => ({ code, by, ...base });
+  const say = (code: StandingCode, by: Task[] = []): Standing => ({ code, by, ...base,
+    ...(x.followUps?.length ? { followUps: x.followUps.length } : {}) });
   if (x.status === "done" || x.status === "cancelled" || x.status === "failed" || x.status === "blocked" || x.status === "paused" || x.status === "queued") return say(x.status);
   if (x.status === "waiting") {
     if (x.hold && x.waitingFor === "limit") return say("limit");
     if (x.waitingFor === "peer") return say("parts", kids.filter((k) => !isSettled(k.status)));
     return say("user", [x]);
   }
-  if (x.status === "checking") return x.statusReason === "qa" ? say("reviewing", reviewers(x, family).filter((r) => !isSettled(r.status))) : say("verifying");
+  if (x.status === "checking") {
+    const round = x.qa.at(-1);
+    if (round?.checksPending && round.results.func) return say("verifying");
+    return x.statusReason === "qa" ? say("reviewing", reviewers(x, family).filter((r) => !isSettled(r.status))) : say("verifying");
+  }
   const open = kids.filter((k) => !isSettled(k.status));
   const ask = open.filter((k) => needsUser(k));
   const still = open.filter((k) => !ask.includes(k) && k.status !== "paused");

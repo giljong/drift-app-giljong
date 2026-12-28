@@ -45,7 +45,7 @@ import { conditionHtml } from "./review-evidence.js";
 import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, preparing, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
+import { agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
 import { ago, eventText, gitSummary } from "./tasks-format.js";
 import { capGit, GIT_LEVELS } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
@@ -1426,7 +1426,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   // Only while the details of a task are open in front of somebody.
   window.setInterval(() => {
     const x = active && drawerOpen && view === "task" && sel ? tasks.get(sel) : undefined;
-    if (x && preparing(x)) for (const el of bodyEl.querySelectorAll<HTMLElement>("[data-step-time]")) {
+    if (x && checkingNow(x)) for (const el of bodyEl.querySelectorAll<HTMLElement>("[data-step-time]")) {
       const step = x.checkSteps?.[Number(el.dataset.stepTime)];
       if (step) el.textContent = stepTimes(step, Date.now());
     }

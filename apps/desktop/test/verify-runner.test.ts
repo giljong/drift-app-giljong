@@ -21,6 +21,21 @@ function setup(dataDir: string) {
   return { call, runChecks };
 }
 
+it("작업 파일이 같아도 스테이징·해제하면 지정 검사를 다시 실행한다", async () => {
+  const { cwd, call, runChecks } = await fixture("");
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args]);
+  git("add", ".");
+  git("commit", "-qm", "기준");
+  await call("verify:set-config", { cwd, commands: ["git diff --cached --quiet"] });
+  writeFileSync(path.join(cwd, "check.js"), "변경");
+  expect((await runChecks(cwd)).status).toBe("passed");
+  git("add", "check.js");
+  expect((await runChecks(cwd)).status).toBe("failed");
+  expect((await runChecks(cwd, { fresh: true })).status).toBe("failed");
+  git("restore", "--staged", "check.js");
+  expect((await runChecks(cwd)).status).toBe("passed");
+}, 30_000);
+
 async function fixture(script = "setTimeout(() => {}, 500)") {
   const cwd = tempDir();
   execFileSync("git", ["-C", cwd, "init", "-q"]);

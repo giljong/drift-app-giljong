@@ -58,7 +58,7 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 }
 
 type Said = { text: string; tone: Tone };
-const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
+export const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
 type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReason" | "requirementRevision" | "checkSteps">;
 
 export function reviewPending(x: Checked): boolean {
@@ -80,8 +80,14 @@ const outdated = (x: Checked): boolean => Boolean(x.qa.length) && roundState(x, 
 export const preparing = (x: Pick<Task, "status" | "qa">): boolean => x.status === "checking" && (!x.qa.length || Boolean(x.qa.at(-1)!.verdict));
 /** What a review came to. One without a verdict goes on only while its task does, and no later one has begun. */
 export const verdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound): string => (r.stopped ? "stopped" : r.verdict) ?? (isFinished(x.status) || x.status === "paused" || r.n !== x.qa.at(-1)?.n ? "stopped" : "running");
-/** The same for one of its reviewers. */
-export const kindVerdictOf = (x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string => (r.carried.includes(k) ? "carried" : (r.results[k]?.verdict ?? (r.verdict && !r.stopped ? "unverified" : verdictOf(x, r))));
+/** Automatic checks may still be running while a reviewer reads the code. */
+export const checkingNow = (x: Checked): boolean => preparing(x) || (x.status === "checking" && !!x.qa.at(-1)?.checksPending);
+export function kindVerdictOf(x: Pick<Task, "status" | "qa">, r: QaRound, k: QaRound["kinds"][number]): string {
+  if (r.carried.includes(k)) return "carried";
+  if (r.results[k]) return r.results[k]!.verdict;
+  if (r.checksPending && k !== "func" && verdictOf(x, r) === "running") return "waitChecks";
+  return r.verdict && !r.stopped ? "unverified" : verdictOf(x, r);
+}
 /** Every check of the current round by itself: the project's own, and each reviewer's. */
 export function checksOf(x: Checked): Array<Said & { name: string }> {
   if (preparing(x)) return [{ name: t("task.qa.verify"), text: checkStatus(x), tone: "review" }];
@@ -89,6 +95,7 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
   if (!r || reviewPending(x) || (r.verdict === "skipped" && !verifyFailed(r))) return [];
   const v = r.verify;
   return [
+    ...(checkingNow(x) ? [{ name: t("task.qa.verify"), text: checkStatus(x), tone: "review" as Tone }] : []),
     ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
     ...[...r.carried, ...r.kinds].map((k) => {
       const s = kindVerdictOf(x, r, k);
@@ -152,13 +159,14 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const seen = Boolean(r && (r.kinds.length || r.carried.length));
   const v = r?.verdict;
   const checks = ((): Said => {
-    if (preparing(x)) return { text: checkStatus(x), tone: "review" };
+    if (checkingNow(x)) return { text: checkStatus(x), tone: "review" };
     const k = r?.verify?.status;
     if (!k || k === "skipped") return { text: t("task.review.notRun"), tone: "rest" };
     const s: Said = { text: t(`task.verdict.${k === "passed" ? "pass" : k === "failed" ? "fail" : "error"}`), tone: k === "passed" ? "ok" : "bad" };
     return stale || old ? { text: t("task.review.old", { text: s.text }), tone: "rest" } : s;
   })();
   const ai = ((): Said => {
+    if (running && r?.checksPending && r.results.func) return { text: t("task.verdict.waitChecks"), tone: "review" };
     if (running) return { text: preparing(x) ? t("task.status.queued") : t("task.verdict.running"), tone: "review" };
     if (!seen || v === "skipped") return { text: t("task.review.notDone"), tone: "rest" };
     // Stopped or given up in the middle of it: there is no result, not even an older one.
@@ -191,13 +199,15 @@ export const versionLines = (r: Pick<QaRound, "target">): string[] =>
 export function standingText(s: Standing, nameOf: (x: Task) => string): { line: string; then: string } | null {
   const key = `task.stand.${s.code}`;
   const line = t(key, { who: s.by.length ? `${nameOf(s.by[0]!)}${s.by.length > 1 ? ` ${t("task.stand.more", { n: String(s.by.length - 1) })}` : ""}` : "" });
-  return line === key ? null : { line: line.replace(/: $/, ""), then: t(`${key}.then`) };
+  const then = s.followUps && ["reviewing", "verifying", "working"].includes(s.code)
+    ? t("task.follow.then", { n: String(s.followUps) }) : t(`${key}.then`);
+  return line === key ? null : { line: line.replace(/: $/, ""), then };
 }
 
 export function verdictTone(v: string): Tone {
   if (v === "pass" || v === "carried") return "ok";
   if (v === "fail") return "bad";
-  if (v === "running") return "review";
+  if (v === "running" || v === "waitChecks") return "review";
   return v === "skipped" || v === "stopped" ? "rest" : "need";
 }
 
