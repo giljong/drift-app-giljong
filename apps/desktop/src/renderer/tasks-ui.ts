@@ -35,6 +35,7 @@ import { AUTO_PROFILE,
   settingsFor,
   canRunProfile,
   canTakeOver,
+  gitStanding,
 } from "../shared/task-core.js";
 import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../shared/task-standing.js";
 import type { TaskBoardFamily } from "./board-pane.js";
@@ -46,8 +47,8 @@ import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
-import { ago, eventText, gitSummary } from "./tasks-format.js";
-import { capGit, GIT_LEVELS } from "../shared/git-policy.js";
+import { ago, eventText, gitOpen, gitSummary } from "./tasks-format.js";
+import { capGit, GIT_LEVELS, looserGit, type GitLevel } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
 import { mountMemoryView } from "./tasks-memory.js";
 import { outputsHtml, wireOutputs } from "./tasks-outputs.js";
@@ -1043,7 +1044,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** A redraw would close a list under the user's hand or drop the text they are marking. */
   const held = (): boolean => {
     const marked = window.getSelection();
-    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
+    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
   };
 
   const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])]);
@@ -1368,6 +1369,19 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
   }
 
+  function gitHtml(x: TaskView): string {
+    if (!settings) return "";
+    const root = tasks.get(x.rootId) ?? x;
+    const g = gitStanding(settings, asTask(root), asTask(x));
+    const words = `<p>${esc(gitSummary(asTask(x), g)).replaceAll("\n", "<br>")}</p>`;
+    if (x.id !== x.rootId) return `${words}<p class="tk-hint">${esc(t("task.git.onRoot"))}</p>`;
+    const over = GIT_LEVELS.some((v) => looserGit(v, g.cap));
+    return `${words}
+      <label class="tk-field"><span>${esc(t("task.git.change"))}</span><select data-set-git="${esc(x.id)}">${GIT_LEVELS.map((v) => `<option value="${v}"${v === g.level ? " selected" : ""}${looserGit(v, g.cap) ? " disabled" : ""}>${esc(t(`task.opt.git.${v}`))}</option>`).join("")}</select></label>
+      ${over ? `<p class="tk-hint">${esc(t(`task.git.over.${g.by}`))} <button type="button" class="tk-link" data-git-cap="${g.by}">${esc(t(g.by === "global" ? "task.git.openGlobal" : "project.settings"))}</button></p>` : ""}
+      ${gitOpen(asTask(x)) ? `<button type="button" class="ghost tk-btn" data-git-keep="${esc(x.id)}">${esc(t("task.git.keep"))}</button>` : ""}`;
+  }
+
   function detailHtml(x: TaskView): string {
     const isRoot = x.id === x.rootId;
     const usd = x.sessions.reduce((n, s) => n + (s.costUsd ?? 0), 0);
@@ -1377,7 +1391,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${isRoot && (x.qa.length || x.status === "checking") ? section(t("task.sec.qa"), reviewHtml(x, true)) : ""}
       ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
-      ${section(t("task.opt.git"), `<p>${esc(gitSummary(x)).replaceAll("\n", "<br>")}</p>`, `git-policy:${x.id}`, x.events.some(e => e.type === "git:blocked"))}
+      ${section(t("task.opt.git"), gitHtml(x), `git-policy:${x.id}`, x.events.some(e => e.type === "git:blocked"))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
       ${section(t("task.sec.workers"), workersHtml(x))}
@@ -1434,7 +1448,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (step) el.textContent = stepTimes(step, Date.now());
     }
     if (!x || tabOf(x) !== "info") return;
-    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
+    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
   }, 5000);
 
   const when = dayTime;
@@ -1869,8 +1883,23 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (r && "error" in r) showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
     renderDrawer();
   }
+  async function setGit(id: string, git: string): Promise<void> {
+    const x = tasks.get(id);
+    if (!x || !settings) return;
+    const { level } = gitStanding(settings, asTask(x));
+    const more = looserGit(git as GitLevel, level);
+    const names = { from: t(`task.opt.git.${level}`), to: t(`task.opt.git.${git}`) };
+    const ok = await askFsConfirm({ title: t(more ? "task.git.raise" : "task.git.lower"), body: `${t("task.git.fromTo", names)}\n${t(more ? "task.git.raiseBody" : "task.git.lowerBody")}`, okLabel: t("task.git.apply"), cancelLabel: t("files.dialogCancel"), danger: more });
+    // Turned down: that is an answer, too, and is written down.
+    say(await api.edit(id, { git: ok ? git : x.policy.git }));
+    renderDrawer();
+  }
   deps.stageHost.addEventListener("change", (e) => {
     const el = e.target as HTMLSelectElement;
+    if (el.dataset.setGit) {
+      el.blur();
+      return void setGit(el.dataset.setGit, el.value);
+    }
     if (el.matches("[data-say-mode]")) {
       const id = sel;
       if (id && el.value) void api.edit(id, { mode: el.value }).then((r) => {
@@ -2080,6 +2109,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         aside();
         deps.openFile(/^([A-Za-z]:|[\\/])/.test(f) ? f : `${from.cwd}/${f}`);
       }
+    } else if (el.dataset.gitKeep) {
+      const id = el.dataset.gitKeep;
+      void api.edit(id, { git: tasks.get(id)!.policy.git }).then(say);
+    } else if (el.dataset.gitCap && sel) {
+      if (el.dataset.gitCap === "global") deps.openSettings();
+      else setUp(projectOf(asTask(tasks.get(sel)!)));
     } else if (el.dataset.proposal && sel) {
       void api.takeProposal(tasks.get(sel)!.rootId, el.dataset.proposal).then((r) => {
         if ("error" in r) showToast(t("task.act.failed"), "error", { detail: r.error });
@@ -2373,7 +2408,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       return deps.onChange();
     }
     // A redraw would close the list of AIs under the user's hand.
-    if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-set-project], [data-out-compare]")) return deps.onChange();
+    if (view === "usage" || view === "memory" || view === "project" || document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare]")) return deps.onChange();
     issues.tasksChanged();
     if (view === "new" || view === "issue") return deps.onChange();
     if (view === "task" && sel && tasks.has(sel) && tabOf(tasks.get(sel)!) !== "chat" && held()) {

@@ -1437,10 +1437,11 @@ export function createTaskService(deps: Deps) {
   }
 
   /** What the user calls a task and how it is done. */
-  function edit(id: string, c: { title?: unknown; mode?: unknown; grants?: unknown }): { ok: true } | { error: string } {
+  function edit(id: string, c: { title?: unknown; mode?: unknown; grants?: unknown; git?: unknown }): { ok: true } | { error: string } {
     if (typeof c?.title === "string") return engine.rename(id, c.title);
     if (typeof c?.mode === "string") return engine.setMode(id, c.mode);
     if (c?.grants === false) return engine.clearGrants(id);
+    if (typeof c?.git === "string") return engine.setGit(id, c.git);
     return { error: "unknown_action" };
   }
   /** Forgets a chat. What Drift kept for it goes to the trash; the project's files, commits and the AI tools' own logs stay. */
@@ -1549,7 +1550,7 @@ export function createTaskService(deps: Deps) {
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
     ipc.handle("tasks:set-project", (_e, p: { id: string; project: string }) => engine.setProject(String(p?.id ?? ""), String(p?.project ?? "")));
-    ipc.handle("tasks:edit", (_e, p: { id: string; change: { title?: string; mode?: string; grants?: false } }) => edit(String(p?.id ?? ""), p?.change));
+    ipc.handle("tasks:edit", (_e, p: { id: string; change: { title?: string; mode?: string; grants?: false; git?: string } }) => edit(String(p?.id ?? ""), p?.change));
     ipc.handle("tasks:remove", (_e, id: string) => remove(String(id)));
     ipc.handle("tasks:settings", (_e, raw, base?: unknown): TaskSettings => saveSettings(raw, base));
     ipc.handle("tasks:provider-models", async (_e, p: { connection: unknown; key?: string }) => {

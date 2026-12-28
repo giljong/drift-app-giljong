@@ -5,7 +5,7 @@ import path from "node:path";
 import os from "node:os";
 import { gitAction, gitDenied, type GitLevel } from "../src/shared/git-policy";
 import { gitGuard } from "../electron/tasks/git-guard";
-import { normalizeSettings, settingsFor } from "../src/shared/task-core";
+import { gitStanding, normalizeSettings, settingsFor } from "../src/shared/task-core";
 import { world } from "./helpers/engine-world";
 import { createView } from "../electron/mobile/view";
 import type { TasksState } from "../electron/tasks/service";
@@ -27,7 +27,7 @@ it("기존 기본값과 프로젝트·업무 상한을 재시작 후에도 유�
   expect(h.t(id).events.at(-1)).toMatchObject({ type: "git:blocked", text: "commit" });
   const state = { tasks: [h.t(id)], settings: s, decisions: [], live: {}, agents: {}, signedOut: [], missing: [], hosts: [], accounts: {}, services: {} } as unknown as TasksState;
   const mobile = createView(() => state).detail(id, () => "")!.sections.find(k => k.id === "git-policy");
-  expect(mobile).toMatchObject({open:true, blocks:[{t:"p",text:gitSummary(h.t(id))}]});
+  expect(mobile).toMatchObject({open:true, blocks:[{t:"p",text:gitSummary(h.t(id), gitStanding(s, h.t(id)))},{t:"hint"}]});
   h.e.dispose();
   const restored = world({ state: h.w.saved, settings: s });
   expect(restored.t(id).policy.git).toBe("edit");

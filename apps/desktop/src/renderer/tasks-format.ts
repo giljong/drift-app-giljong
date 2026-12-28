@@ -1,6 +1,6 @@
 /** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
 import { askOf, isPermission, type Decision, type DecisionOption } from "../shared/decisions.js";
-import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
+import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type GitStanding, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
 import { roundState, timesOf, type RoundState, type Standing } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 
@@ -9,11 +9,23 @@ export const esc = (s: string): string =>
 
 export const agentName = (a: TaskAgent): string => AGENT_NAMES[a];
 
-export function gitSummary(x: Pick<Task, "policy" | "events">): string {
+/** What counts now, whose limit that is, what was refused and what to do about it. The same words on the phone. */
+export function gitSummary(x: Pick<Task, "events">, g: GitStanding): string {
+  const name = (level: string): string => t(`task.opt.git.${level}`);
   const events = new Map<string, string>();
   for (const e of x.events) if (e.type === "git:blocked" || e.type === "git:observed") events.set(e.type + e.text, eventText(e));
-  return [t("task.opt.git." + (x.policy?.git ?? "commit")), ...events.values(), t("task.git.unknown"), t("task.git.scope")].join("\n");
+  return [
+    t("task.git.now", { level: name(g.now ?? g.level) }),
+    g.now ? t("task.git.next", { level: name(g.level) }) : "",
+    t(`task.git.cap.${g.by}`, { level: name(g.cap) }),
+    ...events.values(),
+    t("task.git.unknown"),
+    t("task.git.partly"),
+  ].filter(Boolean).join("\n");
 }
+/** A refusal the user has not answered yet, by another limit or by keeping this one. */
+export const gitOpen = (x: Pick<Task, "events">): boolean =>
+  [...x.events].reverse().find((e) => ["git:set", "git:kept"].includes(e.type) || (e.type === "git:blocked" && e.text !== "protected"))?.type === "git:blocked";
 
 export type Tone = "work" | "review" | "need" | "bad" | "ok" | "rest";
 
@@ -340,7 +352,14 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
 /** A line of a task's history; empty for what only the engine cares about. */
 export function eventText(e: { type: string; text: string }, said?: string): string {
   if (e.type === "git:blocked" || e.type === "git:observed")
-    return t(e.type === "git:blocked" ? "task.git.blocked" : "task.git.observed", { name: t("task.git." + e.text) });
+    return t(e.type === "git:observed" ? "task.git.observed" : e.text === "protected" ? "task.git.never" : "task.git.blocked", { name: t("task.git." + e.text) });
+  if (e.type.startsWith("git:")) {
+    const [a = "", b = "", by = ""] = e.text.split("|");
+    const level = (v: string): string => t(`task.opt.git.${v}`);
+    if (e.type === "git:set") return t("task.event.git:set", { from: level(a), to: level(b) });
+    if (e.type === "git:kept") return t("task.event.git:kept", { level: level(a) });
+    if (e.type === "git:refused") return t("task.event.git:refused", { level: level(a), why: t(`task.git.cap.${by}`, { level: level(b) }) });
+  }
   // Said by "answered" already.
   if (e.type === "status:done" && e.text === "answered") return "";
   if (e.type === "mode") return e.text.startsWith("ai|") ? t("task.event.mode.ai") : t("task.event.mode", { text: t(`task.mode.${e.text.split("|")[1]}`) });

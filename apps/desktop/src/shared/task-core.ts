@@ -272,6 +272,10 @@ export type TaskSession = {
   endedAt?: number;
   /** API-price equivalent the CLI reported so far (Claude statusline). */
   costUsd?: number;
+  /** The Git limit its process was started with: it holds until there is a new process. */
+  git?: GitLevel;
+  /** The Git limit its AI was last told. */
+  gitTold?: GitLevel;
 };
 
 export type TaskReport = {
@@ -1285,6 +1289,22 @@ export function settingsFor(s: TaskSettings, dir: string): TaskSettings {
   const p = s.projects[dir];
   if (!p) return s;
   return { ...s, roles: { ...s.roles, ...p.roles }, policy: { ...s.policy, ...p.policy, git: capGit(s.policy.git, p.policy?.git) }, memory: p.memory ?? s.memory };
+}
+
+/** The folders whose settings count for a task. */
+export const scopesOf = (root: Pick<Task, "projectDir" | "home" | "project" | "main">): string[] => [homeOf(root), root.main || homeOf(root), projectOf(root)];
+
+/**
+ * How far a task may go with Git. `cap`: what the general settings and the project allow at most, `by` whose limit that is.
+ * `level`: what counts for the next process. `now`: what the open one was started with, when that is something else.
+ */
+export type GitStanding = { level: GitLevel; cap: GitLevel; by: "global" | "project"; now?: GitLevel };
+export function gitStanding(s: TaskSettings, root: Task, t: Task = root): GitStanding {
+  let cap = s.policy.git;
+  for (const dir of scopesOf(root)) cap = capGit(cap, settingsFor(s, projectKey(s.projects, dir)).policy.git);
+  const level = capGit(capGit(cap, root.policy?.git), t.policy?.git);
+  const open = t.session !== "none" && t.session !== "closed" ? t.sessions.at(-1) : undefined;
+  return { level, cap, by: cap === s.policy.git ? "global" : "project", ...(open?.git && open.git !== level ? { now: open.git } : {}) };
 }
 
 export function normalizePolicy(raw: unknown, base: TaskPolicy = DEFAULT_POLICY): TaskPolicy {

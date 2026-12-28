@@ -6,6 +6,10 @@ export const gitLevel = (v: unknown, fallback: GitLevel = "commit"): GitLevel =>
 export function capGit(parent: GitLevel, wanted?: GitLevel): GitLevel {
   return GIT_LEVELS[Math.min(GIT_LEVELS.indexOf(parent), GIT_LEVELS.indexOf(gitLevel(wanted, parent)))]!;
 }
+export const looserGit = (a: GitLevel, b: GitLevel): boolean => GIT_LEVELS.indexOf(a) > GIT_LEVELS.indexOf(b);
+/** Said to the AI. */
+export const gitRule = (level: GitLevel, changed = false): string =>
+  `${changed ? "The user changed how far you may go with Git in this task. This is a limit, not a request. " : ""}Drift Git maximum: ${level} (edit < commit < push < request < merge). Never force push or change protection. If blocked, do not retry; complete the allowed scope and report remaining manual steps.`;
 export function gitDenied(level: GitLevel, action: GitAction): boolean {
   return action === "protected" || GIT_LEVELS.indexOf(action) > GIT_LEVELS.indexOf(level);
 }

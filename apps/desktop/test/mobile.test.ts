@@ -435,7 +435,7 @@ describe("what a phone sees", () => {
 
 describe("new work and project notes from a phone", () => {
   it("takes known options only, and never how much an AI may do", () => {
-    expect(optionsOf({ kind: "document", qa: "always", confirmResult: "true", worktree: "true", permission: "auto", decisions: "auto" })).toEqual({ kind: "document", worktree: true, policy: { qa: "always", confirmResult: true } });
+    expect(optionsOf({ kind: "document", qa: "always", confirmResult: "true", worktree: "true", permission: "auto", decisions: "auto", git: "merge" })).toEqual({ kind: "document", worktree: true, policy: { qa: "always", confirmResult: true } });
     expect(optionsOf({ kind: "x", qa: "none", worktree: true })).toEqual({ policy: {} });
     expect(optionsOf(null)).toEqual({ policy: {} });
   });

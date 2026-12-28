@@ -1086,7 +1086,7 @@ export type TasksBridge = {
   /** Counts a task to another project; where it works stays. */
   setProject: (id: string, project: string) => Promise<{ ok: true } | { error: string }>;
   /** Its name, how it is done (src/shared/task-mode.ts), or taking back what was allowed for all of it. */
-  edit: (id: string, change: { title?: string; mode?: string; grants?: false }) => Promise<{ ok: true } | { error: string }>;
+  edit: (id: string, change: { title?: string; mode?: string; grants?: false; git?: string }) => Promise<{ ok: true } | { error: string }>;
   /** Forgets a finished task and its parts; the project's files stay. */
   remove: (id: string) => Promise<{ ok: true; cards: string[] } | { error: string }>;
   saveSettings: (settings: TaskSettings, base?: TaskSettings) => Promise<TaskSettings>;

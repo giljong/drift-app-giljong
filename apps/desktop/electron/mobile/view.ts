@@ -15,6 +15,7 @@ import {
   ownProjects,
   canRunProfile,
   canTakeOver,
+  gitStanding,
 } from "../../src/shared/task-core";
 import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../../src/shared/task-standing";
 import { maskSecrets } from "../../src/shared/task-handoff";
@@ -560,7 +561,7 @@ export function createView(raw: () => TasksState) {
           ...listBlock(t("task.sec.unverified"), r.unverified),
         ]);
       }
-      add("git-policy", t("task.opt.git"), [{ t: "p", text: gitSummary(x) }], x.events.some(e => e.type === "git:blocked"));
+      add("git-policy", t("task.opt.git"), [{ t: "p", text: gitSummary(asTask(x), gitStanding(s.settings, asTask(root), asTask(x))) }, { t: "hint", text: t("task.git.onPc") }], x.events.some(e => e.type === "git:blocked"));
       const before = (x.earlier ?? []).slice().reverse();
       if (before.length) add("earlier", t("task.sec.earlier"), before.map((k) => ({ t: "fold", title: `${clockTime(k.at)} · ${plain(k.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 120)}`, blocks: [{ t: "md", text: k.summary }, ...listBlock(t("task.sec.checks"), k.checks), ...listBlock(t("task.sec.unverified"), k.unverified)] }) as Block), false);
       if (last) add("outputs", t("task.sec.outputs"), [{ t: "files", task: x.id, items: last.files.map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]);

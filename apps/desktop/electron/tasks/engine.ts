@@ -97,6 +97,8 @@ import {
   normGoal,
   placeOf,
   settingsFor,
+  scopesOf,
+  gitStanding,
   placeWorks,
   canTakeOver,
 } from "../../src/shared/task-core";
@@ -105,7 +107,7 @@ import { detectKind, isDocumentFile, WORK_KINDS, type WorkKind } from "../../src
 import { spentOn } from "../../src/shared/task-standing";
 import { conditionBrief, linkCases, missingEvidence } from "./review-evidence";
 import { reviewEvidence, type ReviewRound } from "../../src/shared/review-evidence";
-import { capGit, gitAction, gitDenied, gitMessage } from "../../src/shared/git-policy";
+import { capGit, GIT_LEVELS, gitAction, gitDenied, gitMessage, gitRule, looserGit, type GitLevel } from "../../src/shared/git-policy";
 import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { quoted } from "../../src/shared/issues";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
@@ -611,6 +613,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.session === "idle" && openings.has(t.id)) t.session = "closed";
     if (t.session === "idle") {
       if (!stillAssigned(t)) return fail(t, "not_usable");
+      refreshGitLimit(t);
       const s = cur(t);
       if (s && !stuck.has(s.cardId) && deps.halfTyped?.(s.cardId)) {
         // Theirs first: it goes on by itself once they have sent or emptied the line (lineFree).
@@ -625,8 +628,8 @@ export function createTaskEngine(deps: EngineDeps) {
       const words = takePending(t);
       if (words === null) return;
       const text = start ? [start, saidSince(t, words), words].filter(Boolean).join("\n\n---\n\n") : words;
-      if (s && stuck.delete(s.cardId)) {
-        // Same conversation, new process.
+      if (s && (stuck.delete(s.cardId) || (s.git && s.git !== t.policy.git))) {
+        // Same conversation, new process: this one hangs, or was started with another Git limit.
         t.session = "closed";
         deps.close(s.cardId);
       } else if (s && deps.send(s.cardId, text, ids)) {
@@ -710,8 +713,7 @@ export function createTaskEngine(deps: EngineDeps) {
   /** Works in a copy of the folder on another computer. */
   const away = (p: AgentProfile): boolean => p.runtime.kind === "ssh";
   /** Can go on with this task: files are only carried to another computer from a folder that is the task's alone. */
-  const scopes = (root: Task) => [homeOf(root), root.main || homeOf(root), projectOf(root)];
-  const allowed = (t: Task, p: AgentProfile) => scopes(rootOf(t)).every(dir => permitted(deps.settings(), dir, p));
+  const allowed = (t: Task, p: AgentProfile) => scopesOf(rootOf(t)).every(dir => permitted(deps.settings(), dir, p));
   const usableFor = (t: Task) => (p: AgentProfile): boolean => allowed(t, p) && (deps.usable?.(p) ?? true) && placeWorks(p) && canTakeOver(p, t);
   function stillAssigned(t: Task): boolean {
     const p = profileOf(t);
@@ -820,15 +822,18 @@ export function createTaskEngine(deps: EngineDeps) {
 
   // Restores and handoffs can only tighten a saved task, including tasks from older versions.
   function refreshGitLimit(t: Task): void {
-    const root = rootOf(t);
-    const settings = deps.settings();
-    let limit = settings.policy.git;
-    for (const dir of scopes(root)) limit = capGit(limit, settingsFor(settings, projectKey(settings.projects, dir)).policy.git);
-    const git = capGit(capGit(limit, root.policy.git), t.policy.git);
+    const git = gitStanding(deps.settings(), rootOf(t), t).level;
     if (git !== t.policy.git) {
-      t.policy = { ...t.policy, git };
+      setLevel(t, git);
       touch(t);
     }
+  }
+  /** What its conversations were started with and told is written down first: sessions from before that was kept do not say it. */
+  function setLevel(t: Task, git: GitLevel): void {
+    for (const s of t.sessions) s.gitTold ??= t.policy.git;
+    const s = cur(t);
+    if (s && live(t)) s.git ??= t.policy.git;
+    t.policy = { ...t.policy, git };
   }
 
   async function openSession(t: Task, words: string | null = ""): Promise<void> {
@@ -862,8 +867,10 @@ export function createTaskEngine(deps: EngineDeps) {
     const resume = prev?.sessionId ?? "";
     const handoff = t.handoffs.at(-1);
     const note = handoff && !handoff.delivered ? handoff.note : "";
-    const anew = (): string => [startPrompt(t), "Drift Git maximum: " + t.policy.git + " (edit < commit < push < request < merge). Never force push or change protection. If blocked, do not retry; complete the allowed scope and report remaining manual steps.", note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
-    const prompt = !resume || prev?.blank ? anew() : [note, extra].filter(Boolean).join("\n\n---\n\n");
+    const anew = (): string => [startPrompt(t), gitRule(t.policy.git), note, note ? "" : saidSince(t, extra), extra].filter(Boolean).join("\n\n---\n\n");
+    // A conversation that goes on was told another limit.
+    const rule = extra && prev?.gitTold && prev.gitTold !== t.policy.git ? gitRule(t.policy.git, true) : "";
+    const prompt = !resume || prev?.blank ? anew() : [rule, note, extra].filter(Boolean).join("\n\n---\n\n");
     const place = placeOf(profile);
     // A card that was called back stays so: its window may still come, and must not take what is meant for the new one.
     const had = prev?.cardId || cur(t)?.cardId;
@@ -976,6 +983,7 @@ export function createTaskEngine(deps: EngineDeps) {
       if (mayRun(token)) {
         heardOf(t);
         delete cur(t)!.blank;
+        if (prompt) cur(t)!.gitTold = t.policy.git;
         if (note && handoff) handoff.delivered = true;
       }
       touch(t);
@@ -1097,6 +1105,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const ready = launches.get(cardId);
     if (ready) {
       launches.delete(cardId);
+      cur(t)!.git = t.policy.git;
       return { ...ready, git: t.policy.git };
     }
     // Board restore: reopen the conversation, send nothing.
@@ -1108,6 +1117,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const spec = prepareLaunch(t, { ...profile, configDir: s.configDir }, s.sessionId, "", cardId);
     launches.delete(cardId);
     if (!s.sessionId) s.blank = true;
+    s.git = t.policy.git;
     t.session = "starting";
     touch(t);
     return spec;
@@ -2178,7 +2188,7 @@ export function createTaskEngine(deps: EngineDeps) {
   async function startReviewer(root: Task, kind: QaKind, round: QaRound, prev: QaRound | undefined, stale: () => boolean): Promise<void> {
     const old = qaTask(root, kind);
     const role = qaRole(kind);
-    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, projectOf(root), { own: profileOf(root), dirs: scopes(root) });
+    const pick = pickProfile(role, { kind: root.kind ?? "dev", text: root.goal, files: round.files, attachments: root.report?.artifacts, author: profileOf(root) }, projectOf(root), { own: profileOf(root), dirs: scopesOf(root) });
     /** The one it had may look again: it can, and the user lets Drift choose it, or chose it. */
     const again = (q: Task): boolean => {
       const p = profileOf(q);
@@ -2529,7 +2539,7 @@ export function createTaskEngine(deps: EngineDeps) {
       const batch = parsed.items.map(it => ({ it, pick: pickProfile(it.role, {
         kind: t.kind ?? "dev", text: `${it.title}\n${it.goal}`, files: it.scope,
         author: it.role === "review" ? profileOf(t) : undefined,
-      }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t), dirs: scopes(rootOf(t)) }) }));
+      }, projectOf(t), { profileId: it.profileId, agent: it.agent, own: profileOf(t), dirs: scopesOf(rootOf(t)) }) }));
       if (batch.some(({ it, pick }) => pick.none || !available.some(p => p.id === pick.profile.id) ||
         (it.profileId && it.profileId !== pick.profile.id) || (!it.profileId && it.agent && it.agent !== pick.profile.agent))) {
         return { error: "No eligible profile for this delegation. Nothing was created. Check the project and signed-in accounts." };
@@ -2776,7 +2786,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!task || cur(task)?.cardId !== cardId) return;
     const action = gitAction(tool, input);
     if (!action) return;
-    const level = task.policy.git;
+    // Also when the limit was raised: this process was started with the old one, and what it runs holds to that.
+    const level = capGit(gitStanding(deps.settings(), rootOf(task), task).level, cur(task)!.git);
     if (gitDenied(level, action)) {
       if (!succeeded) log(task, "git:blocked", action);
       return gitMessage(level, action);
@@ -3274,7 +3285,7 @@ export function createTaskEngine(deps: EngineDeps) {
     deps.close(s.cardId);
   }
 
-  function pause(id: string): Result {
+  function pause(id: string, why = "user"): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
     const targets = t.role === "lead" ? family(t.id) : [t];
@@ -3312,7 +3323,7 @@ export function createTaskEngine(deps: EngineDeps) {
       }
       stoppedAt.set(x.id, now());
       const was = x.status;
-      if (move(x, "paused", "user")) x.events.push({ at: now(), type: "paused:from", text: was });
+      if (move(x, "paused", why)) x.events.push({ at: now(), type: "paused:from", text: was });
     }
     if (t.role === "lead") invalidateChecks(t.id);
     return { ok: true };
@@ -3562,6 +3573,36 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** The user takes back what they allowed for the rest of the task. */
+  /**
+   * The user says how far this task may go with Git. Only the window on this computer leads here: no tool of an AI, no report and no phone.
+   * Never above what the general settings and the project allow. Parts that exist keep a stricter limit of their own.
+   * A process holds to the limit it was started with. More is therefore given with the next message, in a new process of
+   * the same conversation; less counts at once, so what still runs with more is ended.
+   */
+  function setGit(id: string, raw: unknown): Result {
+    const root = get(id);
+    const level = GIT_LEVELS.find((x) => x === raw);
+    if (!root || root.id !== root.rootId || !level) return { error: "not_found" };
+    if (tidying.has(id)) return { error: "tidying" };
+    const { cap, by } = gitStanding(deps.settings(), root);
+    if (looserGit(level, cap)) {
+      log(root, "git:refused", `${level}|${cap}|${by}`);
+      return { error: `git_cap_${by}` };
+    }
+    const was = root.policy.git;
+    if (level === was) {
+      log(root, "git:kept", level);
+      return { ok: true };
+    }
+    for (const x of family(root.id)) if (x === root || looserGit(x.policy.git, level)) setLevel(x, level);
+    log(root, "git:set", `${was}|${level}`);
+    const over = family(root.id).filter((x) => live(x) && cur(x) && looserGit(cur(x)!.git ?? was, x.policy.git));
+    if (over.some((x) => ["working", "starting", "attention"].includes(x.session) || onWay(x).length > 0)) pause(root.id, "git_lowered");
+    for (const x of over) if (cur(x)) endSession(x);
+    void tick();
+    return { ok: true };
+  }
+
   function clearGrants(id: string): Result {
     const root = get(id);
     if (!root?.grants) return { error: "not_found" };
@@ -3802,7 +3843,7 @@ export function createTaskEngine(deps: EngineDeps) {
     family,
     create,
     instruct,
-    pause,
+    pause: (id: string): Result => pause(id),
     resume,
     cancel,
     recoverInstructions(id: string, resend: boolean): Result {
@@ -3830,6 +3871,7 @@ export function createTaskEngine(deps: EngineDeps) {
     rename,
     remove,
     clearGrants,
+    setGit,
     setProject,
     setMain,
     tidy,
