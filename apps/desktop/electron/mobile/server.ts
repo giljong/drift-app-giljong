@@ -72,6 +72,12 @@ export function plainReply(r: Reply): Reply {
   return { error: "failed" };
 }
 
+/** A manual retry may have a fresh command envelope and fresh upload handles. */
+export function instructionRequestId(device: string, commandId: string, requestId: unknown): string | undefined {
+  const logical = requestId ?? commandId;
+  return typeof logical === "string" && /^[\w-]{16,64}$/.test(logical) ? `${device}:${logical}` : undefined;
+}
+
 export function createLink(deps: LinkDeps) {
   const now = deps.now ?? Date.now;
   const pingMs = deps.pingMs ?? PING_MS;
@@ -323,6 +329,10 @@ export function createLink(deps: LinkDeps) {
       return send(res, 403, { error: "level" });
     }
     const key = `${d.id}:${b.id}`;
+    if (cmd === "instruct") {
+      args.requestId = instructionRequestId(d.id, b.id, args.requestId);
+      if (!args.requestId) return send(res, 400, { error: "bad_request" });
+    }
     const past = saved.done[key];
     // Started before a restart and never finished: whether it ran is not known, so it is not run again.
     if (past) {

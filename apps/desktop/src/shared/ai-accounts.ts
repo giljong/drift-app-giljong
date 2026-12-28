@@ -2,6 +2,8 @@ import { accountKey, accountUse, aiAccountsOf, type AccountState, type AgentProf
 
 export type AccountRequest = { action: "cancel" } | {
   action: "status" | "login" | "logout" | "create";
+  /** 로그인된 카드에서 사용자가 직접 재로그인을 선택한 경우에만 설정한다. */
+  reauthenticate?: boolean;
   agent: AiAccount["agent"];
   configDir?: string;
 };

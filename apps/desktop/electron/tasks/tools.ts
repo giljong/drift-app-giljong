@@ -33,6 +33,16 @@ const TASK_REPORT: ToolDef = {
     ["outcome", "summary"]
   ),
 };
+const TASK_CHILDREN: ToolDef = {
+  name: "task_children",
+  description: "Inspect your direct subtasks and their reports. Pause or resume your own pauses, or cancel optional duplicate work. Changes stay on disk.",
+  inputSchema: obj({
+    action: { type: "string", enum: ["list", "pause", "resume", "cancel"] },
+    id: str("Direct subtask id for changes"),
+    reason: str("Required for cancellation"),
+  }, ["action"]),
+};
+
 const TASK_DELEGATE: ToolDef = {
   name: "task_delegate",
   description: "Give parts of the task to other AI sessions. Send all parts in one call, then end your turn.",
@@ -43,6 +53,7 @@ const TASK_DELEGATE: ToolDef = {
         items: obj(
           {
             key: str("Short name for depends_on"),
+            required: { type: "boolean", description: "The parent cannot finish successfully unless this task succeeds." },
             title: str(),
             goal: str("Self-contained; the AI sees nothing else"),
             done_criteria: strs(),
@@ -175,7 +186,7 @@ const EXTERNAL_TOOLS: ToolDef[] = [
 ];
 
 /** Every tool a session can be given. */
-export const TOOL_NAMES: ReadonlySet<string> = new Set([TASK_DELEGATE, TASK_REPORT, TASK_ASK, TASK_MESSAGE, TASK_PROPOSE, TASK_GET, MEMORY_SAVE, PROJECT_CHECKS, QA_REPORT, DEV_SERVER, DOC_READ, DOC_MAKE, DOC_VIEW, ...EXTERNAL_TOOLS, ...WEB_TOOLS].map((x) => x.name));
+export const TOOL_NAMES: ReadonlySet<string> = new Set([TASK_CHILDREN, TASK_DELEGATE, TASK_REPORT, TASK_ASK, TASK_MESSAGE, TASK_PROPOSE, TASK_GET, MEMORY_SAVE, PROJECT_CHECKS, QA_REPORT, DEV_SERVER, DOC_READ, DOC_MAKE, DOC_VIEW, ...EXTERNAL_TOOLS, ...WEB_TOOLS].map((x) => x.name));
 
 /** Those of the roles that only look. */
 export const REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set([QA_REPORT, TASK_ASK, TASK_GET, DEV_SERVER, DOC_READ, DOC_VIEW, ...WEB_TOOLS].map((x) => x.name));
@@ -189,7 +200,7 @@ export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolea
   const base = [TASK_REPORT, TASK_ASK, TASK_PROPOSE, TASK_GET, ...(o.memory ? [MEMORY_SAVE] : []), ...(o.docs ? [DOC_READ, DOC_MAKE, DOC_VIEW] : []), ...server, ...(o.external ? EXTERNAL_TOOLS : [])];
   if (role !== "lead") return [...base, TASK_MESSAGE];
   const lead = [...base, ...(o.checks ? [PROJECT_CHECKS] : [])];
-  return delegation ? [TASK_DELEGATE, ...lead, TASK_MESSAGE] : lead;
+  return delegation ? [TASK_DELEGATE, TASK_CHILDREN, ...lead, TASK_MESSAGE] : lead;
 }
 
 export type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };

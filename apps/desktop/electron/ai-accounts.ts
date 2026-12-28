@@ -3,9 +3,8 @@ import { mkdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { AccountReply, AccountRequest } from "../src/shared/ai-accounts";
-import { readLogin } from "../src/shared/support";
 import { accountKey, type AgentProfile, type AiAccount, type TaskAgent } from "../src/shared/task-core";
-import { answerOf } from "./support/health";
+import { answerOf, loginStatus } from "./support/health";
 
 type Agent = AiAccount["agent"];
 type Deps = {
@@ -24,7 +23,8 @@ async function makeHome(dir: string) {
 }
 
 function publicStatus(agent: Agent, result: Awaited<ReturnType<typeof answerOf>>): AccountReply {
-  const state = readLogin(agent, result.code, result.text);
+  const state = loginStatus(agent, result);
+  if (state === "unknown" && result.code !== 0) return { state: "failed" };
   const reply: AccountReply = { state };
   if (agent !== "claude" || state !== "in") return reply;
   try {
@@ -96,8 +96,8 @@ export function createAiAccounts(deps: Deps) {
     const controller = new AbortController();
     if (action !== "status") active = controller;
     const { signal } = controller;
-    let created: string | undefined;
-    const cancelled = (): AccountReply => ({ state: "cancelled", ...(created ? { configDir: created } : {}) });
+    let retryDir: string | undefined;
+    const cancelled = (): AccountReply => ({ state: "cancelled", ...(retryDir ? { configDir: retryDir } : {}) });
     try {
       const cli = deps.find(agent);
       if (!cli) return { state: "missing" };
@@ -107,20 +107,31 @@ export function createAiAccounts(deps: Deps) {
         dir = path.join(deps.dataDir, "ai-accounts", agent, randomUUID());
         if (dir.length > 500) return failed;
         await (deps.make ?? makeHome)(dir);
-        created = dir;
+        retryDir = dir;
       } else if (dir) {
         if (action === "create" && !path.isAbsolute(dir)) return failed;
         if (!path.isAbsolute(dir)) dir = path.resolve(dir);
         if (!await exists(dir)) return failed;
       }
-      const env = accountEnv(deps.env(), agent, dir);
+      if (signal.aborted) return cancelled();
+      const base = deps.env();
+      if (action === "create" && configDir && dir) {
+        const key = agent === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+        const inherited = Object.entries(base).find(([k]) => k === key || (process.platform === "win32" && k.toUpperCase() === key))?.[1];
+        const defaultDir = inherited || path.join(os.homedir(), agent === "claude" ? ".claude" : ".codex");
+        const selected = dir;
+        const same = (other: string) => path.relative(selected, other.replace(/^~(?=[\\/]|$)/, os.homedir())) === "";
+        if (same(defaultDir) || deps.registered().some(a => a.agent === agent && a.configDir && same(a.configDir))) return failed;
+        retryDir = dir;
+      }
+      const env = accountEnv(base, agent, dir);
       const status = async () => publicStatus(agent, await run(cli, agent === "claude" ? ["auth", "status"] : ["login", "status"], env, 12000, signal));
       if (action === "status") return await status();
       const finish = (reply: AccountReply): AccountReply => signal.aborted ? cancelled() :
         action === "create" ? { ...reply, configDir: dir } : reply;
-      if (action === "create" && configDir) {
+      if ((action === "create" && configDir) || (action === "login" && input.reauthenticate !== true)) {
         const prior = await status();
-        if (prior.state === "in" || signal.aborted) return finish(prior);
+        if (prior.state !== "out" || signal.aborted) return finish(prior);
       }
       if (signal.aborted) return cancelled();
       const verb = action === "logout" ? "logout" : "login";
@@ -130,7 +141,7 @@ export function createAiAccounts(deps: Deps) {
       const verified = await status();
       return finish(verified.state === (verb === "login" ? "in" : "out") ? verified : failed);
     } catch {
-      return signal.aborted ? cancelled() : { ...failed, ...(created ? { configDir: created } : {}) };
+      return signal.aborted ? cancelled() : { ...failed, ...(retryDir ? { configDir: retryDir } : {}) };
     } finally {
       if (active === controller) active = undefined;
     }

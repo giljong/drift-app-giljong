@@ -45,7 +45,8 @@ class LinkTest {
     private val pin = base64Url(sha256(cert.certificate.encoded))
     private val server = MockWebServer()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val seen: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
+    // The event stream and commands run on different dispatcher threads. Counts must iterate a snapshot.
+    private val seen = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
     @Volatile private var events: () -> MockResponse = { sse(HELLO, STATE) }
     @Volatile private var cmd: (Int) -> MockResponse = { MockResponse(body = """{"ok":true}""") }
 

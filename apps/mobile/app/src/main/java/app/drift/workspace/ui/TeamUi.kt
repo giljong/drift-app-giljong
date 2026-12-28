@@ -192,7 +192,7 @@ fun TeamTaskScreen(app: DriftApp, spaceId: String, id: String, open: (String) ->
             }
             items(s.messages.filter { it.taskId == id }, { "m-${it.id}" }) { m -> Column { Hint("${who(m.actor, s)} · ${clock(m.at)}"); Markdown(m.text) } }
         }
-        SayBar("team-$id", stringResource(R.string.comment), online, attach = false) { text, _ -> app.team.say(s.id, id, text) }
+        SayBar("team-$id", stringResource(R.string.comment), online, attach = false) { text, _, _ -> app.team.say(s.id, id, text) }
     }
 }
 

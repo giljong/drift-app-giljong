@@ -89,6 +89,7 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
       <fieldset ${draft ? "disabled" : ""}>${rows.map(card).join("")}</fieldset></fieldset>`;
   }
   async function refresh(list = rows) {
+    if (pending) return;
     const mine = ++generation;
     const queue = [...list];
     async function worker() {
@@ -119,7 +120,9 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
     notice = "";
     if (result.state !== (req.action === "logout" ? "out" : "in")) {
       notice = result.state;
-      if (result.state !== "cancelled") retry = req;
+      // 취소나 확인 실패 직전 인증이 완료됐을 수 있으므로 재시도는 상태부터 확인한다.
+      if (req.action === "login") retry = { ...req, reauthenticate: false };
+      else if (req.action === "create" || result.state !== "cancelled") retry = req;
       if (draft && req.action === "create" && result.configDir) draft.dir = result.configDir;
     } else if (req.action === "create" && draft && result.configDir) {
       const added = { agent: req.agent, configDir: result.configDir, label: draft.label.trim(), preferred: false, allowSwitch: false, priority: 100 };
@@ -200,7 +203,8 @@ export function accountPanel(api: TasksBridge, save: (rows: AiAccount[]) => void
       }
       if (action === "login" || action === "logout") {
         if (action === "logout" && !window.confirm(t("task.account.confirm"))) return;
-        return void execute({ action, agent: a.agent, configDir: a.configDir });
+        return void execute({ action, agent: a.agent, configDir: a.configDir,
+          ...(action === "login" && states.get(key)?.state === "in" ? { reauthenticate: true } : {}) });
       }
     }
     draw();

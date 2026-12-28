@@ -1058,7 +1058,7 @@ export type TasksBridge = {
   state: () => Promise<TasksState>;
   create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string }>;
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
-  instruct: (id: string, text: string, files?: string[]) => Promise<{ ok: true } | { error: string }>;
+  instruct: (id: string, text: string, files?: string[], requestId?: string) => Promise<{ ok: true } | { error: string }>;
   /** Answer a decision card. Fails with "gone" when it was already settled. */
   decide: (id: string, input: DecisionInputs) => Promise<{ ok: true } | { error: string }>;
   pickFiles: () => Promise<Array<{ name: string; path: string; size: number }>>;
@@ -1786,7 +1786,7 @@ const api: DesktopApi = {
     state: () => ipcRenderer.invoke("tasks:state"),
     create: (input) => ipcRenderer.invoke("tasks:create", input),
     act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
-    instruct: (id, text, files) => ipcRenderer.invoke("tasks:instruct", { id, text, files }),
+    instruct: (id, text, files, requestId) => ipcRenderer.invoke("tasks:instruct", { id, text, files, requestId }),
     decide: (id, input) => ipcRenderer.invoke("tasks:decide", { id, ...input }),
     pickFiles: () => ipcRenderer.invoke("tasks:pick-files"),
     openOutput: (id, file) => ipcRenderer.invoke("tasks:open-output", { id, file }),

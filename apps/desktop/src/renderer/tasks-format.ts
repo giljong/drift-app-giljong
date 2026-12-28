@@ -236,6 +236,7 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
   const r = x.statusReason;
   if (!r) return "";
   if (r === "user" && x.status === "cancelled") return t("task.reason.user_cancelled");
+  if (x.status === "cancelled" && r.startsWith("lead: ")) return t("task.reason.lead_cancelled", { text: r.slice(6) });
   // Somebody's own words, whatever they look like.
   if ((x.status === "waiting" && (x.waitingFor === "question" || x.waitingFor === "peer")) || r === x.report?.summary) return r;
   if (/^(env|place):\S|^worktree: /.test(r)) {

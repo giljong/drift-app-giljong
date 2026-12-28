@@ -417,6 +417,8 @@ export function createTaskEngine(deps: EngineDeps) {
   const family = (rootId: string): Task[] => [...tasks.values()].filter((t) => t.rootId === rootId);
   const workChildren = (root: Task): Task[] =>
     family(root.id).filter((t) => t.id !== root.id && !isQaRole(t.role));
+  const requiredPart = (child: Task, parts: Task[]) => child.required === true || child.role === "review" ||
+    parts.some(other => other.status !== "cancelled" && other.dependsOn.includes(child.id));
   const qaTask = (root: Task, kind: QaKind): Task | undefined =>
     family(root.id).find((t) => t.role === qaRole(kind));
   /** The session that works on the task; none after it was given up or handed over. */
@@ -450,6 +452,7 @@ export function createTaskEngine(deps: EngineDeps) {
       t.statusAt = now();
     }
     t.status = to;
+    if (to !== "paused") delete t.leadPaused;
     t.statusReason = reason;
     t.waitingFor = to === "waiting" ? waitingFor : undefined;
     if (to !== "waiting" || (waitingFor !== "limit" && waitingFor !== "account")) {
@@ -1736,7 +1739,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (children.some((c) => !isSettled(c.status))) return false;
     const news = children.filter((c) => !c.events.some((e) => e.type === "result:sent" && e.at >= (c.finishedAt ?? c.updatedAt)));
     if (!news.length) return false;
-    const complete = lead.autoFinish && !hasPending(lead) && children.every((c) => (c.status === "done" && c.report && !c.worktree) || c.status === "cancelled");
+    const complete = lead.autoFinish && !hasPending(lead) && children.every((c) =>
+      (c.status === "done" && c.report && !c.worktree) || (c.status === "cancelled" && !requiredPart(c, children)));
     if (complete && children.some((c) => c.status === "done")) {
       // Its turn is about to end; turnEnded() comes back here.
       if (lead.status === "running" && lead.session === "working") return false;
@@ -1749,7 +1753,9 @@ export function createTaskEngine(deps: EngineDeps) {
       }
     }
     for (const c of news) c.events.push({ at: now(), type: "result:sent", text: "" });
-    if (news.every((c) => c.status === "cancelled")) {
+    // The calling lead gets this result synchronously. A second queued wake-up would reject its report.
+    if (lead.status === "running" && news.every(c => c.status === "cancelled" && c.cancellation?.by === lead.id)) return true;
+    if (news.every((c) => c.status === "cancelled" && !c.cancellation && !requiredPart(c, children))) {
       post(lead, "drift", "result", "[Drift] The user cancelled the subtasks. Continue without them and finish with task_report.");
       return true;
     }
@@ -1845,7 +1851,9 @@ export function createTaskEngine(deps: EngineDeps) {
             JSON.stringify(prev!.submission?.criteria) !== JSON.stringify(root.doneCriteria) || lostFiles(root, prev!).length)) ||
           // Keep file-only passes on an identical tree after a fresh report. Requirement
           // verdicts and mandatory independent reviews also cover the instructions.
-          ((root.doneCriteria.length || root.policy.qa === "always") &&
+          // A fresh file-only review can stay scoped to the delta. Never reuse a verdict
+          // for a changed instruction if the delta would otherwise carry an earlier pass.
+          ((root.doneCriteria.length || (root.policy.qa === "always" && (!roundFiles.length || carried.length))) &&
             (root.addenda.some(a => a.at > prev!.startedAt) ||
               (prev!.submission && prev!.submission.instructions !== root.addenda.length)))) {
         kinds = [...new Set([...kinds, ...carried])];
@@ -2292,6 +2300,37 @@ export function createTaskEngine(deps: EngineDeps) {
     const waiting = onWay(t).some((m) => m.kind !== "nudge");
     if (!waiting) signal(card, { type: "working" });
 
+    if (name === "task_children") {
+      if (t.role !== "lead" || t.id !== t.rootId || t.policy.delegation === "off" ||
+          !["running", "delegated"].includes(t.status)) return { error: "Only an active delegating lead can manage its own tasks." };
+      const parts = workChildren(t).filter(c => c.parentId === t.id);
+      const child = parts.find(c => c.id === a.id);
+      if (a.id !== undefined && !child) return { error: "Unknown direct task." };
+      if (a.action === "list") return { text: JSON.stringify((child ? [child] : parts).map(c => ({
+        id: c.id, title: c.title, status: c.status, reason: c.statusReason, required: requiredPart(c, parts),
+        cancellation: c.cancellation, result: child ? c.report : c.report?.summary.slice(0, 500),
+      }))) };
+      if (!child || isFinished(child.status)) return { error: "Select an unfinished direct task." };
+      const reason = cleanText(a.reason, 400);
+      if (a.action === "cancel") {
+        if (!reason || requiredPart(child, parts)) return { error: "Cancellation needs a reason and an optional task without dependants." };
+        child.cancellation = { by: t.id, reason, at: now() };
+        delete t.autoFinish;
+        cancel(child.id);
+      } else if (a.action === "pause") {
+        if (!["queued", "running"].includes(child.status) || child.hold) return { error: "Task cannot be paused now." };
+        pause(child.id);
+        if (child.status !== "paused") return { error: "Pause failed." };
+        child.leadPaused = true;
+      } else if (a.action === "resume") {
+        if (!child.leadPaused || child.status !== "paused" || child.hold) return { error: "Only a pause by this lead may be resumed." };
+        const result = resume(child.id);
+        if ("error" in result) return result;
+      } else return { error: "Unknown action." };
+      log(t, "child:" + a.action, [child.id, reason].filter(Boolean).join(" · "));
+      return { text: JSON.stringify({ id: child.id, status: child.status }) };
+    }
+
     if (name === "task_delegate") {
       if (t.role !== "lead") return { error: "Only the lead can delegate." };
       if (t.policy.delegation === "off") return { error: "Delegation is off for this task. Do it yourself." };
@@ -2339,6 +2378,7 @@ export function createTaskEngine(deps: EngineDeps) {
             materials: it.materials,
             workspace: it.workspace,
             dependsOn: it.dependsOn.map((d) => ids.get(d) ?? d),
+            required: it.required,
             cwd: t.projectDir,
             policy: t.policy,
           },
@@ -2749,7 +2789,10 @@ export function createTaskEngine(deps: EngineDeps) {
   async function acceptReport(t: Task, r: TaskReport): Promise<{ text: string } | { error: string }> {
     delete t.autoFinish;
     if (t.role === "lead" && r.outcome === "done") {
-      const open = workChildren(t).filter((c) => !isSettled(c.status));
+      const parts = workChildren(t);
+      const missing = parts.filter(c => requiredPart(c, parts) && (c.status !== "done" || c.report?.outcome !== "done"));
+      if (missing.length) return { error: "Required tasks must succeed before completion: " + missing.map(c => c.id).join(", ") };
+      const open = parts.filter((c) => !isSettled(c.status));
       if (open.length) {
         return { error: `Subtasks are still open: ${open.map((c) => c.id).join(", ")}. End your turn; their results will arrive.` };
       }
@@ -2890,9 +2933,10 @@ export function createTaskEngine(deps: EngineDeps) {
   }
 
   /** Extra instruction, or an answer to an open question. */
-  function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = []): Result {
+  function instruct(id: string, raw: string, fromTeam = false, files: TaskAttachment[] = [], requestId?: string): Result {
     const t = get(id);
     if (!t) return { error: "not_found" };
+    if (requestId && t.instructionIds?.includes(requestId)) return { ok: true };
     if (tidying.has(t.rootId)) return { error: "tidying" };
     const max = fromTeam ? MAX_TEAM_ASK : MAX_ASK;
     // Said, not cut: the end of an instruction is as good as its beginning.
@@ -2929,6 +2973,8 @@ export function createTaskEngine(deps: EngineDeps) {
     if (t.status === "paused") move(t, "running");
     if (isFinished(t.status) || t.status === "blocked") reopen(t);
     const words = fromTeam ? `${rootOf(t).origin?.kind === "ext" ? "The issue this work came from has changed" : "The team changed the request"}. It now reads:\n\n${text}` : text;
+    // Persist the receipt together with the queued message in post().
+    if (requestId) t.instructionIds = [...(t.instructionIds ?? []), requestId].slice(-MAX_ADDENDA);
     post(t, "user", "instruction", told ? `${words}\n\n---\n\n${told}` : words);
     return { ok: true };
   }
@@ -3105,7 +3151,7 @@ export function createTaskEngine(deps: EngineDeps) {
         reviewerFailed(x, "cancelled");
         continue;
       }
-      move(x, "cancelled", "user");
+      move(x, "cancelled", x.cancellation ? "lead: " + x.cancellation.reason : "user");
     }
     if (t.role === "lead") gates.set(t.id, (gates.get(t.id) ?? 0) + 1);
     settled(t);
@@ -3141,6 +3187,7 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!["failed", "blocked", "cancelled"].includes(t.status)) return { error: "not_failed" };
     const parent = t.parentId ? get(t.parentId) : undefined;
     if (parent && isFinished(parent.status)) return { error: "parent_finished" };
+    delete t.cancellation;
     // It was told that the copy over there is gone, and wants to go on from what is here.
     if (t.status === "failed") giveUp(t, t.statusReason ?? "");
     shelve(t);

@@ -1040,6 +1040,31 @@ describe("user control", () => {
 });
 
 describe("restart", () => {
+  it("지시와 첨부를 재시작 후에도 한 번만 적용하며 새 번호와 구버전 지시는 허용한다", async () => {
+    const a = world();
+    const id = await a.start();
+    const files = [{ name: "첨부", path: "/p/a", size: 1 }];
+    expect(a.e.instruct(id, "", false, [], "첫째")).toHaveProperty("error");
+    for (let i = 0; i < 2; i++) expect(a.e.instruct(id, "원문", false, files, "첫째")).toEqual({ ok: true });
+    await a.settle();
+    a.e.dispose();
+    const b = world({ state: a.w.saved });
+    const t = b.t(id);
+    const before = structuredClone(t);
+    expect(b.e.instruct(id, "원문", false, files, "첫째")).toEqual({ ok: true });
+    expect(t).toEqual(before);
+    expect(t.attachments).toEqual(files);
+    expect(t.addenda).toHaveLength(1);
+    b.e.instruct(id, "원문", false, files, "둘째");
+    b.e.instruct(id, "원문");
+    expect(t.addenda).toHaveLength(3);
+    expect(t.instructionIds).toEqual(["첫째", "둘째"]);
+    for (let i = 0; i < 200; i++) b.e.instruct(id, "다음", false, [], String(i));
+    expect(t.instructionIds).toHaveLength(200);
+    expect(t.instructionIds?.[0]).toBe("0");
+    expect(t.instructionIds?.at(-1)).toBe("199");
+    b.e.dispose();
+  });
   it("전달이 불명확한 지시는 재개 전 확인 후 한 번만 전송한다", async () => {
     const a = world();
     const id = await a.start();

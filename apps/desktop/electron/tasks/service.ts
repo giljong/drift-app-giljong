@@ -1393,14 +1393,16 @@ export function createTaskService(deps: Deps) {
   }
 
   /** More instructions, with files when there are some. */
-  function instruct(id: string, text: string, incoming: IncomingFile[] = []): { ok: true } | { error: string } {
+  function instruct(id: string, text: string, incoming: IncomingFile[] = [], requestId?: string): { ok: true } | { error: string } {
     const t = engine.get(id);
     if (!t) return { error: "not_found" };
+    if (requestId !== undefined && (typeof requestId !== "string" || !/^[\w:-]{1,160}$/.test(requestId))) return { error: "bad_request" };
+    if (requestId && t.instructionIds?.includes(requestId)) return { ok: true };
     if (tooLong(text)) return { error: "too_long" };
     const first = rootOf(t).attachments?.[0];
     const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
     if ("error" in added) return added;
-    const r = engine.instruct(id, text, false, added);
+    const r = engine.instruct(id, text, false, added, requestId);
     if ("error" in r) files.detach(added);
     return r;
   }
@@ -1515,7 +1517,7 @@ export function createTaskService(deps: Deps) {
       return notes.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[] }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files)));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {
       const t = engine.get(String(id));

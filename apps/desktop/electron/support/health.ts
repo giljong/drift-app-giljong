@@ -11,26 +11,39 @@ type Answer = { code: number | null; text: string };
 
 /** Output of a short command of an installed tool. */
 export function answerOf(cli: string, args: string[], env: NodeJS.ProcessEnv, ms = 12_000, signal?: AbortSignal, capture = true): Promise<Answer> {
-  return new Promise((resolve) => {
+  return new Promise<Answer>((resolve) => {
     let text = "";
     const child = spawn(...cliSpawnArgs(cli, args), { cwd: os.homedir(), env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, signal });
     const timer = setTimeout(() => { child.kill(); done(null); }, ms);
-    const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text }); };
+    const done = (code: number | null): void => { clearTimeout(timer); resolve({ code, text: code === null ? "" : text }); };
     const collect = (d: string) => { if (capture && text.length < 65536) text += d; };
     child.stdout.setEncoding("utf8").on("data", collect);
     child.stderr.setEncoding("utf8").on("data", collect);
     child.on("error", () => done(null));
     child.on("close", done);
-  });
+  }).catch(() => ({ code: null, text: "" }));
 }
 
 const STATUS: Partial<Record<TaskAgent, string[]>> = { claude: ["auth", "status"], codex: ["login", "status"], cursor: ["status"] };
+
+/** 종료 전 일부 출력이나 오류 메시지를 로그인 상태로 사용하지 않는다. */
+export function loginStatus(agent: TaskAgent, { code, text }: Answer): LoginState {
+  if (code !== 0 && code !== 1) return "unknown";
+  if (agent !== "claude") return readLogin(agent, code, text);
+  // 이전 버전은 JSON 앞뒤에 진단 문구를 함께 출력한다.
+  try {
+    const data = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
+    if (data.loggedIn === false) return "out";
+    if (data.loggedIn === true && code === 0) return "in";
+  } catch { /* 불완전한 응답 */ }
+  return "unknown";
+}
 
 export async function loginOf(agent: TaskAgent, cli: string, env: NodeJS.ProcessEnv): Promise<LoginState> {
   const args = STATUS[agent];
   if (args) {
     const r = await answerOf(cli, args, env);
-    return readLogin(agent, r.code, r.text);
+    return loginStatus(agent, r);
   }
   // Works without a sign-in too, with keys or free models: it says itself when one is missing.
   if (agent !== "gemini") return "unknown";

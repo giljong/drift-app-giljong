@@ -4235,7 +4235,9 @@ app.whenReady().then(async () => {
       const cli = findTool(agent);
       const env = localShellEnv();
       const scoped = configDir && (agent === "claude" || agent === "codex") ? accountEnv(env, agent, configDir) : env;
-      return cli !== null && (await loginOf(agent, cli, scoped)) === "out";
+      const status = cli ? await loginOf(agent, cli, scoped) : "unknown";
+      if (agent === "claude" && status === "unknown") throw new Error("Claude login status unavailable");
+      return status === "out";
     },
     notify: (task, kind) => {
       notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: task.id, title: task.title, kind: kind === "done" && task.statusReason === "answered" ? "answered" : kind });

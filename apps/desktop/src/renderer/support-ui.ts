@@ -87,7 +87,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     return `<li class="sp-row">
       <b>${esc(agentName(x.agent))}</b><small title="${esc(x.path ?? "")}">${esc([x.version, at].filter(Boolean).join(" · "))}</small>
       ${pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
-      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" data-login="${x.agent}">${esc(t("ai.login"))}</button>`}
+      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" ${x.agent === "claude" && x.login === "unknown" ? "data-tool-refresh" : `data-login="${x.agent}"`}>${esc(t(x.agent === "claude" && x.login === "unknown" ? "task.account.refresh" : "ai.login"))}</button>`}
       ${x.own ? `<button type="button" class="ghost tk-btn" data-tool-auto="${x.agent}" title="${esc(t("ai.path.auto.hint"))}">${esc(t("ai.path.auto"))}</button>` : ""}
     </li>`;
   };
@@ -96,8 +96,9 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
 
   /** Buttons of the tool rows, wherever they are shown. */
   function toolClick(e: Event, close: () => void, back: () => void): boolean {
-    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-install],[data-login],[data-tool-path],[data-tool-auto]");
+    const b = (e.target as HTMLElement).closest<HTMLElement>("[data-install],[data-tool-refresh],[data-login],[data-tool-path],[data-tool-auto]");
     if (!b) return false;
+    if (b.hasAttribute("data-tool-refresh")) { void loadTools(); return true; }
     const own = b.dataset.toolPath ?? b.dataset.toolAuto;
     if (own) void deps.api.setTool(own as TaskAgent, Boolean(b.dataset.toolAuto)).then((r) => {
       if (r.error) showToast(t("ai.path.bad"), "error", { detail: t("ai.path.bad.detail") });
@@ -137,7 +138,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     el.remove();
     waiting = null;
     if (result.state === "in") showToast(t("ai.login.done", { name: agentName(agent) }), "ok");
-    else if (result.state !== "cancelled") showToast(t("task.account." + (result.state === "busy" ? "busy" : "failed")), "error");
+    else if (result.state !== "cancelled") showToast(t("task.account." + (result.state === "busy" || result.state === "unknown" ? result.state : "failed")), "error");
     back();
     if (!guideEl) void loadTools();
   }

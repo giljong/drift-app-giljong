@@ -4,6 +4,7 @@
  * process (electron/tasks); this file only draws it and passes on user actions.
  */
 import { localServer } from "../shared/preview.js";
+import { bindSend, SendRequests } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
@@ -1554,7 +1555,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const answering = x.waitingFor === "question";
     sayEl.placeholder = t(answering ? "task.input.answer" : "task.input.instruct");
     sayEl.setAttribute("aria-label", sayEl.placeholder);
-    d("[data-say-send]").textContent = t("task.input.send");
+    showSending(x.id);
     const stop = d("[data-say-stop]");
     stop.textContent = t("task.act.pause");
     stop.classList.toggle("hidden", isSettled(x.status) || x.status === "paused");
@@ -1576,10 +1577,20 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   /** Files to go with the next message, per task. */
   const sayFiles = new Map<string, string[]>();
+  const sends = new SendRequests();
+  function showSending(id: string): void {
+    const busy = sends.busy(id);
+    const button = d<HTMLButtonElement>("[data-say-send]");
+    button.disabled = busy;
+    button.textContent = t(busy ? "task.input.sending" : "task.input.send");
+    sayEl.readOnly = busy;
+    d<HTMLButtonElement>("[data-say-attach]").disabled = busy;
+  }
   d("[data-say-attach]").addEventListener("click", () => {
     const id = sel;
-    if (!id) return;
+    if (!id || sends.busy(id)) return;
     void api.pickFiles().then((list) => {
+      if (sends.busy(id)) return;
       sayFiles.set(id, list.map((f) => f.path));
       if (list.length) showToast(t("task.new.attached", { n: String(list.length) }), "ok", { detail: list.map((f) => f.name).join(", ") });
       renderDrawer();
@@ -1899,7 +1910,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
-    else if (el.dataset.retryConditions && el.dataset.retryConditions === sel) {
+    else if (el.dataset.retryConditions && el.dataset.retryConditions === sel && !sends.busy(sel)) {
       const root = tasks.get(sel);
       const request = root && retryConditions(asTask(root), getLocale() === "ko");
       if (request) {
@@ -1959,23 +1970,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     growSay();
     if (sel) drafts.set(sel, sayEl.value);
   });
-  sayEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-      e.preventDefault();
-      d<HTMLFormElement>("[data-say]").requestSubmit();
-    }
-  });
-  d<HTMLFormElement>("[data-say]").addEventListener("submit", (e) => {
-    e.preventDefault();
+  bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async () => {
     const text = sayEl.value.trim();
     const id = sel;
-    const extra = (id && sayFiles.get(id)) || [];
-    if ((!text && !extra.length) || !id) return;
-    void api.instruct(id, text, extra).then((r) => {
+    if (!id) return;
+    const extra = sayFiles.get(id) ?? [];
+    const requestId = sends.begin(id, text, extra);
+    if (!requestId) return;
+    showSending(id);
+    let success = false;
+    try {
+      const r = await api.instruct(id, text, extra, requestId);
       if ("error" in r) {
         showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
         return;
       }
+      success = true;
       drafts.delete(id);
       sayFiles.delete(id);
       if (sel === id) {
@@ -1984,7 +1994,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         bodyEl.scrollTop = bodyEl.scrollHeight;
         renderDrawer();
       }
-    });
+    } catch {
+      showToast(t("task.act.failed"), "error");
+    } finally {
+      sends.finish(id, success);
+      if (sel === id) showSending(id);
+    }
   });
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !drawerOpen || deps.stageHost.classList.contains("hidden")) return;

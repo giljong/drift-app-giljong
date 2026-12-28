@@ -456,6 +456,7 @@ export type Task = {
   assignedAccount?: string;
   triedAccounts?: string[];
   uncertainInstructions?: string[];
+  instructionIds?: string[];
   id: string;
   /** Root only: the same everywhere, unlike `id`, which counts up per computer. */
   uid?: string;
@@ -506,6 +507,10 @@ export type Task = {
   /** Port, preparation and server of this task's own folder (envOwner). */
   env?: TaskEnv;
   dependsOn: string[];
+  /** Only explicit prerequisites block a lead's success after cancellation. */
+  required?: boolean;
+  leadPaused?: boolean;
+  cancellation?: { by: string; reason: string; at: number };
   relatedIds: string[];
   profileId: string;
   agent: TaskAgent;
@@ -680,6 +685,7 @@ export type DelegateItem = {
   agent?: TaskAgent;
   profileId?: string;
   dependsOn: string[];
+  required?: boolean;
   workspace: "shared" | "worktree";
 };
 
@@ -733,6 +739,7 @@ export function parseDelegation(
       agent: TASK_AGENTS.find((a) => a === o.agent),
       profileId: cleanText(o.profile, 60) || undefined,
       dependsOn: cleanList(o.depends_on, MAX_CHILDREN, 60),
+      ...(o.required === true ? { required: true } : {}),
       workspace: o.workspace === "worktree" ? "worktree" : "shared",
     });
   }
@@ -1433,6 +1440,7 @@ function leadRules(t: Task, ctx: BriefContext): string {
           "Default to doing it yourself. Delegate with task_delegate only when parts are truly independent, or another role clearly helps; every subtask costs a whole AI session. If the user asked for parts to go to other AIs, delegate those parts as asked.",
           `Give each subtask, in the user's language, a self-contained goal, scope (files it may change), materials (paths to read) and done_criteria: it does not see this conversation. Independent subtasks go in one call and run in parallel.${team ? ` Profiles: ${team}.` : ""}`,
           "After delegating, END YOUR TURN. Drift wakes you once with all results. Never poll or wait in a loop.",
+          "Mark mandatory work required: true. Use task_children to inspect direct tasks, pause or resume your own pauses, or cancel redundant optional work with a reason. Never cancel required work or independent review.",
           "Nothing left for you once the subtasks are done (no integration, no merge)? Pass finish: true with task_delegate: Drift then closes the task from their reports without waking you.",
         ];
   const work = t.kind ?? "dev";

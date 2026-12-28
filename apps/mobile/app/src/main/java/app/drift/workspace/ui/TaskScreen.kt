@@ -7,7 +7,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.ModalBottomSheet
@@ -64,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +72,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -106,11 +110,13 @@ private fun minutes(ms: Long): String = (ms / 60_000).toInt().let { if (it >= 60
 /** A computer that has given this phone up, or is gone from it, leaves nothing here. */
 fun forgetExcept(pcs: Set<String>) {
     fun mine(place: String) = place.split("/").getOrNull(1) in pcs
+    instructionSends.keys.removeAll { !mine(it) }
     unsent.keys.removeAll { !mine(it) }; seen.keys.removeAll { !mine(it) }; seenFlow.keys.removeAll { !mine(it) }; seenIssues.keys.removeAll { !mine(it) }; titles.keys.toList().filterNot(::mine).forEach(titles::remove)
 }
 
 /** Written and not sent yet, by place: looking something up elsewhere does not cost it. */
 val unsent = HashMap<String, Pair<String, List<File>>>()
+private val instructionSends = HashMap<String, InstructionSend>()
 
 @Composable
 fun KeepUnsent(key: String, now: () -> Pair<String, List<File>>) = LaunchedEffect(key) {
@@ -131,6 +137,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     val place = "task/${p.pc.id}/$id"
+    val sending = remember(place) { instructionSends.getOrPut(place) { InstructionSend() } }
     var x by remember(p.pc.id, id) { mutableStateOf(seen[place].takeIf { p.state.conn != Conn.Removed }) }
     var failed by remember(p.pc.id, id) { mutableStateOf<Throwable?>(null) }
     var tries by remember { mutableIntStateOf(0) }
@@ -195,8 +202,16 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 }
             }
             if (d.retryConditions.isNotEmpty() && full) {
-                FilledTonalButton({ run("instruct", "text" to JsonPrimitive(d.retryConditions)) }, enabled = !busy && failed == null) {
-                    Text(stringResource(R.string.retry_unverified))
+                FilledTonalButton({
+                    val request = sending.begin(d.retryConditions, emptyList()) ?: return@FilledTonalButton
+                    var sent = false
+                    scope.attempt(c, { sending.finish(sent) }) {
+                        p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(d.retryConditions), "requestId" to JsonPrimitive(request)))
+                        sent = true
+                        tries++
+                    }
+                }, enabled = !busy && !sending.busy && failed == null) {
+                    Text(stringResource(if (sending.busy) R.string.sending else R.string.retry_unverified))
                 }
             }
             // Each AI at work by itself, and its own record behind it.
@@ -305,7 +320,13 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         val mode: (@Composable () -> Unit)? = if (d.modes.isEmpty() || !full) null else ({
             Picker(d.modes.find { it.id == d.mode }?.label.orEmpty(), d.modes.filter { it.id.isNotEmpty() }.map { it.id to it.label }, enabled = !busy) { run("edit", "mode" to JsonPrimitive(it)) }
         })
-        if (d.say.isNotEmpty() && p.pc.level == "full") SayBar("say/${p.pc.id}/$id", d.say, online, above = mode) { text, files -> p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text), "files" to p.link.uploadAll(files))); tries++ }
+        if (d.say.isNotEmpty() && p.pc.level == "full") {
+            SayBar("say/${p.pc.id}/$id", d.say, online, above = mode, gate = sending) { text, files, request ->
+                p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text),
+                    "files" to p.link.uploadAll(files), "requestId" to JsonPrimitive(request)))
+                tries++
+            }
+        }
     }
     if (naming) {
         var title by rememberSaveable { mutableStateOf(d.title) }
@@ -402,23 +423,69 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
 
 /** The text stays until it has arrived. */
 @Composable
-fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, send: suspend (String, List<File>) -> Unit) {
+fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, gate: InstructionSend? = null, send: suspend (String, List<File>, String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(key) { mutableStateOf(unsent[key]?.first.orEmpty()) }
     var files by remember(key) { mutableStateOf(unsent[key]?.second.orEmpty()) }
     if (key.startsWith("say/")) KeepUnsent(key) { text to files }
-    var busy by remember { mutableStateOf(false) }
+    val sending = gate ?: remember(key) { InstructionSend() }
     var used by remember(key) { mutableStateOf(false) }
+    // A send may finish after the user left and reopened this screen.
+    var observed by remember(sending) { mutableIntStateOf(sending.delivered) }
+    LaunchedEffect(sending.delivered) {
+        if (observed != sending.delivered) {
+            observed = sending.delivered
+            text = ""
+            files = emptyList()
+            used = false
+        }
+    }
+    fun submit() {
+        if (!online) return
+        val words = text.trim()
+        val extra = files
+        val request = sending.begin(words, extra) ?: return
+        var sent = false
+        scope.attempt(c, {
+            sending.finish(sent, clearComposer = true)
+            observed = sending.delivered
+        }) {
+            withContext(NonCancellable) {
+                send(words, extra, request)
+                sent = true
+                unsent.remove(key)
+                text = ""
+                files = emptyList()
+                used = false
+            }
+        }
+    }
     Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(8.dp)) {
             // Matters once something is being written; until then the conversation has the room.
             if (above != null && (used || text.isNotEmpty() || files.isNotEmpty())) Box(Modifier.padding(horizontal = 4.dp)) { above() }
-            FileChips(files) { files = files - it }
+            FileChips(files) { if (!sending.busy) files = files - it }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (attach) AttachButton { uris: List<Uri> -> scope.attempt(c) { files = files + takeIn(c, uris) } }
-                OutlinedTextField(text, { text = it }, Modifier.weight(1f).onFocusChanged { if (it.isFocused) used = true }, placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) }, trailingIcon = { MicButton { text = joinText(text, it) } }, maxLines = 5)
-                IconButton({ busy = true; scope.attempt(c, { busy = false }) { withContext(NonCancellable) { send(text.trim(), files); unsent.remove(key) }; text = ""; files = emptyList(); used = false } }, enabled = online && !busy && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+                if (attach && !sending.busy) AttachButton { uris: List<Uri> -> scope.attempt(c) {
+                    val added = takeIn(c, uris)
+                    if (!sending.busy) files = files + added
+                } }
+                OutlinedTextField(text, { if (!sending.busy) text = it },
+                    Modifier.weight(1f).onFocusChanged { if (it.isFocused) used = true }.onPreviewKeyEvent {
+                        if (gate == null || it.isShiftPressed || (it.key != Key.Enter && it.key != Key.NumPadEnter)) false
+                        else {
+                            if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) submit()
+                            true
+                        }
+                    },
+                    readOnly = sending.busy,
+                    keyboardOptions = KeyboardOptions(imeAction = if (gate != null) ImeAction.Send else ImeAction.Default),
+                    keyboardActions = KeyboardActions(onSend = { submit() }),
+                    placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = { if (!sending.busy) MicButton { if (!sending.busy) text = joinText(text, it) } }, maxLines = 5)
+                if (sending.busy) Text(stringResource(R.string.sending))
+                else IconButton(::submit, enabled = online && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
             }
         }
     }

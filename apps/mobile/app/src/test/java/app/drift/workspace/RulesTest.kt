@@ -5,6 +5,9 @@ import app.drift.workspace.link.Incoming
 import app.drift.workspace.link.Pc
 import app.drift.workspace.link.LinkError
 import app.drift.workspace.link.deliverCommand
+import app.drift.workspace.ui.InstructionSend
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import app.drift.workspace.link.Snapshot
@@ -21,6 +24,41 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RulesTest {
+    @Test fun 버튼과엔터를막고응답유실후재연결해도지시번호를유지한다() = runTest {
+        val send = InstructionSend()
+        val files = listOf(java.io.File("첨부"))
+        val id = send.begin("원문", files)
+        assertNotNull(id)
+        assertEquals(true, send.busy)
+        assertNull(send.begin("원문", files))
+        assertNull(send.begin("다른 입력", emptyList()))
+        val bodies = mutableListOf<String>()
+        val args = mapOf("requestId" to JsonPrimitive(id), "text" to JsonPrimitive("원문"))
+        val error = runCatching {
+            deliverCommand("instruct", args, {}) {
+                bodies += it
+                throw java.io.IOException()
+            }
+        }.exceptionOrNull()
+        assertEquals("no_answer", (error as LinkError).code)
+        assertEquals(3, bodies.size)
+        assertEquals(1, bodies.distinct().size)
+        send.finish(false)
+        val retry = send.begin("원문", files)
+        assertEquals(id, retry)
+        deliverCommand("instruct", args + ("requestId" to JsonPrimitive(retry)), {}) {
+            assertEquals(JsonPrimitive(id), change(it)["args"]!!.jsonObject["requestId"])
+            change("""{"ok":true}""")
+        }
+        assertEquals(0, send.delivered)
+        send.finish(true, clearComposer = true)
+        assertEquals(1, send.delivered)
+        val next = send.begin("원문", files)
+        assertNotEquals(id, next)
+        send.finish(false)
+        assertNotEquals(next, send.begin("원문", emptyList()))
+    }
+
     private fun change(s: String) = json.parseToJsonElement(s).jsonObject
 
     @Test fun 재연결시이전승인을지우고새알림만받는다() {

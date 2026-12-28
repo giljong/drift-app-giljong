@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fingerprint, makeCertificate } from "../electron/mobile/cert";
-import { createLink, plainReply, type Link, type LinkDeps } from "../electron/mobile/server";
+import { createLink, instructionRequestId, plainReply, type Link, type LinkDeps } from "../electron/mobile/server";
+import { world } from "./helpers/engine-world";
 import { createMobileService, optionsOf, shownFiles, type MobileDeps } from "../electron/mobile/service";
 import { createView, titleForPhone, decisionView, forPhone } from "../electron/mobile/view";
 import { normalizeSettings } from "../src/shared/task-core";
@@ -438,6 +439,44 @@ describe("new work and project notes from a phone", () => {
     expect(optionsOf({ kind: "document", qa: "always", confirmResult: "true", worktree: "true", permission: "auto", decisions: "auto" })).toEqual({ kind: "document", worktree: true, policy: { qa: "always", confirmResult: true } });
     expect(optionsOf({ kind: "x", qa: "none", worktree: true })).toEqual({ policy: {} });
     expect(optionsOf(null)).toEqual({ policy: {} });
+  });
+
+  it("재연결 후 명령 번호가 달라져도 재시작한 엔진은 지시를 한 번만 적용한다", async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const first = world();
+    const id = await first.start();
+    const key = instructionRequestId("phone", ID(1), ID(40));
+    expect(key).toBeTruthy();
+    first.e.instruct(id, "원문", false, [], key);
+    await first.settle();
+    first.e.dispose();
+    const next = world({ state: first.w.saved });
+    const retry = instructionRequestId("phone", ID(2), ID(40));
+    expect(retry).toBe(key);
+    expect(next.e.instruct(id, "원문", false, [], retry)).toEqual({ ok: true });
+    expect(next.t(id).addenda).toHaveLength(1);
+    expect(instructionRequestId("other", ID(2), ID(40))).not.toBe(key);
+    expect(instructionRequestId("phone", ID(3), undefined)).toBe("phone:" + ID(3));
+    expect(instructionRequestId("phone", ID(4), "x".repeat(65))).toBeUndefined();
+    next.e.dispose();
+  });
+
+  it("재연결 시 같은 지시 번호를 전달하고 기존 기기의 명령 번호도 지원한다", async () => {
+    const token = await pair();
+    const send = (n: number, requestId?: string) => call("POST", "/cmd", { token,
+      body: { id: ID(n), cmd: "instruct", args: { id: "T-1", text: "원문", requestId } } });
+    expect((await send(1, ID(40))).body).toMatchObject({ ok: true });
+    link.dispose();
+    link = make();
+    await link.start();
+    expect((await send(1, ID(40))).body).toMatchObject({ ok: true });
+    expect(ran).toHaveLength(1);
+    await send(2, ID(40));
+    await send(3);
+    expect(ran[0]!.args.requestId).toContain(ID(40));
+    expect(ran[1]!.args.requestId).toBe(ran[0]!.args.requestId);
+    expect(ran[2]!.args.requestId).toContain(ID(3));
   });
 
   it("stays in folders the user opened or a task has run in", async () => {

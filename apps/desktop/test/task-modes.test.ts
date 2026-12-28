@@ -253,8 +253,12 @@ describe("what an allowance does not reach", () => {
     mkdirSync(path.join(dir, "p/.claude"), { recursive: true });
     writeFileSync(path.join(dir, "secret.txt"), "x");
     writeFileSync(path.join(dir, "p/a.txt"), "x");
-    symlinkSync("../secret.txt", path.join(dir, "p/linked.txt"));
-    symlinkSync(".claude", path.join(dir, "p/settings"));
+    // A junction exercises the same real-path boundary without Windows developer privileges.
+    const windows = process.platform === "win32";
+    const linked = windows ? "outside/secret.txt" : "linked.txt";
+    if (windows) symlinkSync(dir, path.join(dir, "p/outside"), "junction");
+    else symlinkSync("../secret.txt", path.join(dir, "p/linked.txt"));
+    symlinkSync(path.join(dir, "p/.claude"), path.join(dir, "p/settings"), windows ? "junction" : "dir");
     const h = world();
     const id = await h.start("일", { cwd: path.join(dir, "p") });
     await h.work(id);
@@ -266,10 +270,10 @@ describe("what an allowance does not reach", () => {
     };
     expect(await ask("Edit", { file_path: "a.txt" })).toBe(true);
     expect(await ask("Edit", { file_path: "new/b.txt" })).toBe(true);
-    expect(await ask("Write", { file_path: "linked.txt" })).toBe(false);
+    expect(await ask("Write", { file_path: linked })).toBe(false);
     expect(await ask("Write", { file_path: "settings/settings.json" })).toBe(false);
     expect(await ask("Bash", { command: "cat a.txt" })).toBe(true);
-    expect(await ask("Bash", { command: "cat linked.txt" })).toBe(false);
+    expect(await ask("Bash", { command: "cat " + linked })).toBe(false);
     rmSync(dir, { recursive: true });
   });
 });
