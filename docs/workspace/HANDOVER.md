@@ -10,7 +10,34 @@ T2(`65bcf6c`) 다음 작업이다. 브랜치 `work/stabilize-tests`에서 진행
 - **독립 검수.** 자동 검사가 확인한 정상 흐름을 검수자가 반복하지 않도록 지시문을 고쳤다.
 - **기존 업무의 Git 권한 변경.** 아래 [Git 작업 권한](#beta10-이후-git-작업-권한-안정화-2-10)에 동작과 한계를 적었다.
 - **함께 고친 결함.** 로그인 셸이 `PATH`를 다시 정렬하면 AI의 `git`·`gh`가 권한 검사를 거치지 않던 문제(macOS), 설정 창에서 Esc를 누르면 뒤의 업무까지 닫히던 문제, 계정 새로고침 중 버튼이 밀려 다른 것을 누르게 되던 문제.
-- **설치 파일.** beta.13. [INSTALL 기록](#beta13-설치-파일)을 본다. 설치된 앱은 바꾸지 않았고 공개 릴리스도 하지 않았다.
+- **설치 파일.** beta.13. [아래 기록](#beta13-설치-파일)을 본다. 설치된 앱은 바꾸지 않았고 공개 릴리스도 하지 않았다.
+
+### beta.13 설치 파일
+
+개발 Mac의 `~/Dev/drift-releases/stabilize-beta.13/`에 있다. 커밋 `d79ce7d`에서 만들었고 그 뒤의 변경은 문서뿐이다. `SHA256SUMS`와 서명(`SHA256SUMS.sig`)은 앱에 들어 있는 공개 키로 확인했다. 이전 폴더는 그대로 두었다.
+
+| 파일 | SHA256 |
+| --- | --- |
+| `Drift-Workspace-0.40.2-beta.13-mac-arm64.dmg` | `faf0dc884222fd1f970fa50d81faaf3d248de01d986ecf05ecc7dd29d00bdbb7` |
+| `Drift-Workspace-0.40.2-beta.13-mac-arm64.zip` | `d9b0795a0b79b18bdf22811006f871bd7a88b600e59d052a526a5547c32eccd7` |
+| `Drift-Mobile-1.0.0-beta.13.apk` (versionCode 13) | `cca2db5264e0620d77f4d5e901cdefaee4e23d10f9289adb0c9ea95e9482a380` |
+
+- macOS는 임시 서명이고 Apple 공증이 없다. dmg에서 꺼낸 앱을 시험용 프로필로 실행해 버전, Git 권한 변경, 계정 새로고침을 확인했다. 설치된 beta.6은 바꾸지 않았다.
+- APK는 이전 베타와 같은 인증서다. 휴대폰에 설치해 보지는 않았다.
+- **Windows 설치 파일은 만들지 않았다.** Windows PC의 저장소에서 새 작업 폴더를 만들어 빌드한다. 그러면 이전 산출물과 실행 중인 패키지를 덮어쓰지 않는다. 아래 명령은 게시하지 않는다. 이 순서는 Windows에서 실행해 보지 않았다.
+
+```powershell
+git fetch origin; git worktree add ..\drift-beta13 origin/main; cd ..\drift-beta13
+npm.cmd ci --ignore-scripts; npx.cmd install-electron
+npm.cmd run typecheck; npm.cmd test
+npm.cmd run dist:beta:win
+Get-FileHash apps\desktop\release-beta\*.exe -Algorithm SHA256
+git checkout -- apps/desktop/dist-electron
+```
+
+`typecheck`나 `test`가 실패하거나 시간을 넘기면 설치 파일을 만들지 않고 기록한다.
+
+앱 제어 정책이 서명 없는 파일을 막으면 끄지 말고 그대로 기록한다. 설치 확인은 별도 사용자 폴더(`--user-data-dir`)로 하고, 기존 프로필을 동시에 열지 않는다.
 
 ### 보드 카드가 18개에서 17개로 줄어든 것
 

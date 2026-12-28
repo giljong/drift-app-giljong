@@ -261,7 +261,7 @@ Apple M3(8코어) 16GB, macOS 26.5.2, Node 22.23.2, Vitest 3.2.7. 같은 컴퓨�
 git fetch origin; git worktree add ..\drift-before 65bcf6c; git worktree add ..\drift-after origin/main
 ```
 
-두 폴더에서 각각 `npm.cmd install`을 마친 뒤 같은 명령을 두 번씩 실행한다. 처음 한 번은 파일 캐시 때문에 느리므로 두 번째 값을 쓴다.
+두 폴더에서 각각 `npm.cmd ci --ignore-scripts`와 `npx.cmd install-electron`을 마친 뒤 같은 명령을 두 번씩 실행한다. 처음 한 번은 파일 캐시 때문에 느리므로 두 번째 값을 쓴다.
 
 ```powershell
 Measure-Command { npm.cmd run typecheck | Out-Host }
