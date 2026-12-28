@@ -60,5 +60,5 @@ if (deny) {
       quoted(process.execPath.replace(/\\/g, "/")) + ' "$(dirname "$0")/guard.cjs" ' + name + ' "$@"\n', { mode: 0o700 });
   }
   const search = [root, base.PATH || base.Path || process.env.PATH].join(path.delimiter);
-  return { ...gitRestrictions(level), DRIFT_GIT_NODE: process.execPath, PATH: search };
+  return { ...gitRestrictions(level), DRIFT_GIT_NODE: process.execPath, DRIFT_PATH_FIRST: root, PATH: search };
 }

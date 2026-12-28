@@ -1,10 +1,11 @@
 import { it, expect, vi, afterEach } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { spawnSync, execFileSync } from "node:child_process";
 import path from "node:path";
 import os from "node:os";
 import { gitAction, gitDenied, type GitLevel } from "../src/shared/git-policy";
 import { gitGuard } from "../electron/tasks/git-guard";
+import { createLocalPty } from "@drift/host-local";
 import { gitStanding, normalizeSettings, settingsFor } from "../src/shared/task-core";
 import { world } from "./helpers/engine-world";
 import { createView } from "../electron/mobile/view";
@@ -93,6 +94,28 @@ it("로컬 커밋 정책의 실제 래퍼가 원격 브랜치 변경 요청을 �
     expect(spawnSync(process.execPath, [wrapper, ...args], {cwd, windowsHide:true}).status).toBe(77);
   }
   expect(gitAction("shell", ["gh","pr","view","1"])).toBeUndefined();
+});
+
+it.skipIf(process.platform === "win32")("로그인 셸 설정이 PATH를 다시 정렬해도 AI가 실행하는 git은 권한 검사를 거친다", async () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "Drift shell "));
+  // As Homebrew, nvm and path_helper do: their folders go in front.
+  for (const f of [".zshrc", ".zprofile", ".bash_profile"]) writeFileSync(path.join(home, f), 'export PATH="/usr/bin:/bin:$PATH"\n');
+  const guard = gitGuard(home, "commit", { PATH: "/usr/bin:/bin" }, () => process.execPath);
+  const { ELECTRON_RUN_AS_NODE: _e, ...rest } = process.env;
+  const shell = vi.spyOn(process, "env", "get");
+  const seen = await Promise.all(["/bin/zsh", "/bin/bash"].filter((s) => existsSync(s)).map((s) => {
+    shell.mockReturnValue({ ...rest, SHELL: s });
+    // Once by itself, once in the login shell some AIs start for every command.
+    const pty = createLocalPty({ cwd: home, env: { ...guard, HOME: home }, command: s === "/bin/zsh" ? `command -v git; ${s} -lc 'command -v git'; echo end` : "command -v git; echo end" });
+    return new Promise<string>((done) => {
+      let out = "";
+      pty.onData((d) => { if (/end\r?\n/.test(out += d)) { pty.dispose(); done(out); } });
+    });
+  }));
+  shell.mockRestore();
+  const found = seen.flatMap((o) => o.split(/\r?\n/).filter((l) => l.endsWith("/git")));
+  expect(found).toHaveLength(seen.length + 1);
+  for (const f of found) expect(f).toContain(path.join(home, "git-guard"));
 });
 
 it("전송 주소 조회와 실제 전송을 구분하고 뒤따르는 명령도 검사한다", () => {

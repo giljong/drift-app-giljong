@@ -328,6 +328,12 @@ function shellArgs(shell: string, kind?: LocalShellId): string[] {
   return [];
 }
 
+/**
+ * Folders in DRIFT_PATH_FIRST stay in front of PATH. Login files put theirs before what the shell was given
+ * (macOS does it for every login shell: path_helper), and what Drift put there would never be found.
+ */
+const PATH_FIRST = '[ -z "$DRIFT_PATH_FIRST" ] || export PATH="$DRIFT_PATH_FIRST:$PATH"';
+
 function prepareUnixShellEnv(shell: string, id: string, env: Record<string, string>): void {
   // Bash: OSC 7 via PROMPT_COMMAND. zsh: tiny ZDOTDIR wrapper that sources ~/.zshrc.
   const osc =
@@ -375,13 +381,15 @@ function prepareUnixShellEnv(shell: string, id: string, env: Record<string, stri
       "typeset -ga precmd_functions",
       'precmd_functions=("${(@)precmd_functions:#pwd_report}")',
       "precmd_functions+=(pwd_report)",
+      PATH_FIRST,
       "",
     ].join("\n"),
     "utf8"
   );
   writeFileSync(
     path.join(zdot, ".zprofile"),
-    '[[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"\n',
+    // A login shell that is not interactive (an AI running one command) reads only this one.
+    `[[ -f "$HOME/.zprofile" ]] && source "$HOME/.zprofile"\n${PATH_FIRST}\n`,
     "utf8"
   );
   writeFileSync(
@@ -450,7 +458,8 @@ export function createLocalPty(opts?: {
       args = ["-NoLogo", "-NoExit", "-Command", `${POWERSHELL_PROMPT_BOOT}${command}`];
     } else if (!isWin()) {
       // Login interactive: run agent, then replace with a fresh interactive shell.
-      args = ["-ilc", `${command}; exec ${shell} -il`];
+      const first = env.DRIFT_PATH_FIRST && base !== "zsh" ? `${PATH_FIRST}; ` : "";
+      args = ["-ilc", `${first}${command}; exec ${shell} -il`];
     }
   } else if (isWin() && isPowerShell) {
     args = ["-NoLogo", "-NoExit", "-Command", POWERSHELL_PROMPT_BOOT];
