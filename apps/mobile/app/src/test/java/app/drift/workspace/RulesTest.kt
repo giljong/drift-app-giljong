@@ -82,29 +82,6 @@ class RulesTest {
         for (cursor in listOf(-1L, 99L)) assertEquals(5L, feed.hello(pc.copy(alertN = cursor), hello).alertN)
     }
 
-    @Test fun 응답유실시같은승인번호를보내고거절은반복하지않는다() = runTest {
-        val bodies = mutableListOf<String>()
-        var kicks = 0
-        val args = mapOf("id" to JsonPrimitive("T1:approval:1"), "option" to JsonPrimitive("allow"))
-        deliverCommand("decide", args, { kicks++ }) {
-            bodies += it
-            if (bodies.size == 1) throw java.io.IOException()
-            change("""{"ok":true}""")
-        }
-        assertEquals(2, bodies.size)
-        assertEquals(1, bodies.distinct().size)
-        assertEquals(1, kicks)
-        val error = runCatching {
-            deliverCommand("decide", args, { kicks++ }) {
-                bodies += it
-                change("""{"error":"gone"}""")
-            }
-        }.exceptionOrNull()
-        assertEquals("gone", (error as LinkError).code)
-        assertEquals(3, bodies.size)
-        assertEquals(1, kicks)
-    }
-
     @Test fun 이전PC와복귀요약을주고받아도확인위치가남지않는다() {
         val old = Snapshot().with(change("""{"rows":[{"id":"a","finished":true}]}"""), 1)
         assertEquals("", old.rows.single().receipt)

@@ -251,7 +251,7 @@ Apple M3(8코어) 16GB, macOS 26.5.2, Node 22.23.2, Vitest 3.2.7. 같은 컴퓨�
 
 **불안정했던 것.** `task-review`의 `오후 9:00`은 Node의 언어 데이터 판에 따라 달라졌고(제품은 정상), `env-runner`는 시계를 먼저 옮기는 경쟁이 있었다. 둘 다 고쳤다. `acp`의 `실행 파일이 없으면…`은 전 버전에서 부하가 걸렸을 때 한 번 실패했고, 후 버전에서는 다시 나오지 않았다. 원인은 확인하지 못했다.
 
-**남은 후보.** 고정 대기가 남은 곳은 `mobile`(80~400ms 5곳), `task-git-tree`(1,100ms), `task-activity`(400ms), `issues-mcp`(700ms, 20ms), Android `LinkTest`(2,500ms, 300ms)다. 합쳐도 몇 초라 이번에 고치지 않았다. 서버 테스트는 PostgreSQL이 없어 분석하지 못했다.
+**남은 후보.** 고정 대기가 남은 곳은 `mobile`(80~400ms 5곳), `task-git-tree`(1,100ms), `task-activity`(400ms), `issues-mcp`(700ms, 20ms), Android `LinkTest`(2,500ms, 300ms)다. 합쳐도 몇 초라 이번에 고치지 않았다. 서버 테스트는 PostgreSQL이 없어 분석하지 못했다. (2026-12-29: `task-activity`의 대기는 없앴다. 서버 테스트는 임시 PostgreSQL 16에서 27개가 약 10초 걸린다. 테스트 구성의 변화는 [TEST-REVIEW.md](TEST-REVIEW.md)에 있다)
 
 ### Windows에서 잴 것
 

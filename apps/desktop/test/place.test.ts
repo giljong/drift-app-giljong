@@ -3,9 +3,8 @@ import { cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, syml
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { SavedSession } from "@drift/core";
-import { removeWorktree } from "../electron/claude-projects";
 import { commandOf, createSshPlace, dockerArgs, dockerHost, remoteDir, seenFromBox, splitCommand, sshProgram } from "../electron/tasks/place";
-import { again, asOld, dir, far, git, local, place, put, read, session, shim, ssh, there, twoComputers } from "./place-world";
+import { git, local, place, put, read, session, shim, ssh, there, twoComputers } from "./place-world";
 
 describe("commands", () => {
   it("splits as a shell would, quotes included", () => {
@@ -132,19 +131,6 @@ describe.skipIf(process.platform === "win32")("files between two computers", { t
     await place().push({ made: (id, sure) => { made.push([id, sure]); } });
     expect(new Set(made.map(([id]) => id)).size).toBe(1);
     expect(made.slice(0, 2).map(([, sure]) => sure)).toEqual([false, true]);
-  });
-
-  it("removes a worktree, but neither the main folder nor unsaved work", async () => {
-    const wt = path.join(dir, "wt");
-    git("worktree", "add", "-q", "-b", "side", wt);
-    expect(await removeWorktree(local)).toHaveProperty("error");
-    put(wt, "new.txt", "x");
-    expect(await removeWorktree(wt)).toHaveProperty("error");
-    rmSync(path.join(wt, "new.txt"));
-    put(wt, "secret", "ignored by git");
-    expect(await removeWorktree(wt)).toEqual({ ok: true });
-    expect(existsSync(wt)).toBe(false);
-    expect(git("branch", "--list", "side")).toContain("side");
   });
 
   it("says when the other computer does not answer", async () => {

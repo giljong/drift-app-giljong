@@ -603,7 +603,8 @@ describe("simple task", () => {
 });
 
 describe("delegation", () => {
-  it.each(["deepseek-chat", "qwen/qwen3", "llama3:latest"])("OpenCode 단독으로 위임·모바일 승인·독립 검수를 처리한다 (%s)", async model => {
+  it("OpenCode 단독으로 위임·모바일 승인·독립 검수를 처리한다", async () => {
+    const model = "deepseek-chat";
     const settings = {
       defaultProfileId: "lead-oc", roles: { implement: "dev-oc", "qa-func": "review-oc" },
       connections: [{ id: "api", label: "모의 제공사", api: "chat", baseUrl: "https://provider.invalid/v1", auth: "bearer", model }],
@@ -846,7 +847,7 @@ describe("independent QA", () => {
     expect(h.t(id)).toMatchObject({ status: "waiting", statusReason: "qa_moved", qaStale: true });
   });
 
-  it("marks a finished result stale when the user keeps changing it in the session", async () => {
+  it("a finished result goes stale when it is changed afterwards, and a new review that is stopped at once does not make the old one count again", async () => {
     const h = world();
     const id = await changed(h, { "src/a.py": "1" });
     await h.work("T1.Q1");
@@ -856,18 +857,6 @@ describe("independent QA", () => {
     h.w.tree.files = { "src/a.py": "3" };
     await h.endTurn(id);
     expect(h.t(id)).toMatchObject({ status: "done", qaStale: true });
-  });
-
-  it("a new review that is stopped before it looked at anything does not make the old one count again", async () => {
-    const h = world();
-    const id = await changed(h, { "src/a.py": "1" });
-    await h.work("T1.Q1");
-    await h.pass("T1.Q1");
-    await h.sig(id, "idle");
-    await h.sig(id, "working");
-    h.w.tree.files = { "src/a.py": "3" };
-    await h.endTurn(id);
-    expect(h.t(id).qaStale).toBe(true);
     h.e.recheck(id);
     h.e.pause(id);
     await h.settle();

@@ -10,7 +10,7 @@
     "start": "node dist/main.js",
     "cli": "node dist/cli.js",
     "db:generate": "drizzle-kit generate",
-    "test": "vitest run"
+    "test": "node scripts/test.mjs"
   },
   "devDependencies": {
     "@types/express": "^5.0.6",

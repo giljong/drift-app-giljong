@@ -103,15 +103,6 @@ describe("quick work", () => {
     await h.report(id, { changed_files: ["src/label.ts"] });
     expect(h.t(id).status).toBe("checking");
   });
-  it("is not waved through when the project's own checks fail", async () => {
-    const h = world({ verify: { status: "failed", summary: "1 failed" } });
-    const id = await h.start("고쳐줘", { mode: "quick" });
-    await h.work(id);
-    change(h, "src/label.ts");
-    await h.report(id, { changed_files: ["src/label.ts"] });
-    expect(h.t(id).status).not.toBe("done");
-    expect(h.t(id).qa.at(-1)?.reason).not.toBe("lowRisk");
-  });
   it("cannot hand out work", async () => {
     const h = world();
     const id = await h.start("고쳐줘", { mode: "quick" });

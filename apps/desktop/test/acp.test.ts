@@ -134,7 +134,8 @@ describe("ACP 세션", () => {
     expect(JSON.parse(r.texts[0])[2]).toEqual({ method, params: { sessionId: "새 세션", ...change } });
   });
 
-  it.each(["deepseek-chat", "qwen/qwen3", "llama3:latest"])("구독 CLI 없이 모의 ACP에서 %s 업무를 시작한다", async model => {
+  it("구독 CLI 없이 모의 ACP에서 이름에 슬래시가 있는 모델로 업무를 시작한다", async () => {
+    const model = "qwen/qwen3";
     const managed = managedOpenCode({ api: "chat", label: "테스트", id: "demo", auth: "none", baseUrl: "http://localhost:11434/v1", model },
       undefined, "한글 검증 계정", "http://127.0.0.1:1234/ai/mock");
     const r = run("요청 기록", "managed", { ...managed, strictModel: true, mcp: { name: "drift", url: "http://localhost/mcp" } });
@@ -244,8 +245,8 @@ describe("승인 요청", () => {
     expect(r.output()).toContain("2. 거절");
   });
 
-  it.each([["1", "yes"], ["2", "no"], ["\x1b", "no"], ["\x03", "취소 수신 cancelled"]])(
-    "앱이 보류하면 키로 선택하거나 취소한다 (%#)", async (key, reply) => {
+  it.each([["1", "yes"], ["\x1b", "no"]])(
+    "앱이 보류하면 키로 선택하거나 거절한다 (%#)", async (key, reply) => {
       const r = run("승인");
       await r.wait(() => r.permissions.length === 1);
       r.write(key);

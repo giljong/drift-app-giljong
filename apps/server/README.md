@@ -132,9 +132,14 @@ docker compose up -d --build --wait
 ## 개발과 테스트
 
 ```bash
-docker run -d --rm --name drift-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:5499:5432 postgres:17-alpine
-TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:5499/postgres npm run test -w @drift/server
+npm run test -w @drift/server                           # 임시 PostgreSQL을 띄워 검사하고 지운다
 npm run db:generate -w @drift/server -- --name <이름>   # src/schema.ts를 바꾼 뒤
 ```
 
-`TEST_DATABASE_URL`이 없으면 테스트는 "건너뜀"으로 표시됩니다.
+테스트가 쓸 PostgreSQL은 다음 순서로 찾습니다. 운영 DB의 설정(`DATABASE_URL`, `deploy/.env`)은 읽지 않습니다.
+
+1. `TEST_DATABASE_URL`에 적은 서버. 테스트 묶음마다 이름이 임의인 DB를 만들고 지웁니다. DB를 만들 권한이 필요하니 시험용 서버만 적으세요.
+2. `deploy/compose.yml`이 쓰는 이미지. 이미 받아 둔 경우에만 쓰며 내려받지 않습니다. 준비: `docker pull postgres:17-alpine`
+3. `PATH`에 있는 `initdb`와 `postgres`. 임시 폴더에 새로 만들고 끝나면 지웁니다. 배포 버전(17)과 다를 수 있어 쓴 버전을 출력합니다.
+
+셋 다 없으면 DB가 필요 없는 테스트만 실행하고 `NOT VERIFIED`라고 알립니다. 통과한 것이 아닙니다. 건너뛰지 않고 실패하게 하려면 `-- --require-db`를 붙입니다. GitHub에서는 서버나 팀 기능을 바꾸면 `Server tests`가 PostgreSQL 17로 실행합니다.

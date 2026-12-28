@@ -3,7 +3,6 @@ import type { FlowDef } from "@drift/core";
 import {
   classifyFlow,
   emptyStats,
-  endsWithVerify,
   onlyDocs,
   statKey,
   suggestNext,
@@ -52,10 +51,6 @@ describe("classifyFlow", () => {
     expect(classifyFlow(verify)).toBe("verify");
     expect(classifyFlow({ ...base, id: "x", name: "Misc", steps: [{ id: "1", kind: "ssh", label: "Run" }] })).toBe("deploy");
     expect(classifyFlow({ ...base, id: "y", name: "Misc", steps: [] })).toBe("other");
-  });
-  it("spots a flow that already verifies itself", () => {
-    expect(endsWithVerify(deploy)).toBe(false);
-    expect(endsWithVerify({ ...deploy, steps: [...deploy.steps, { id: "3", kind: "local", label: "검증" }] })).toBe(true);
   });
 });
 

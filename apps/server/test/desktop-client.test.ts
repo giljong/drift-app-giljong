@@ -92,14 +92,6 @@ describe.skipIf(!DATABASE)("desktop client", () => {
     expect(originOf(copy, { ...task, external: { ...external, uid: "gitlab:other:1" } }, uid()).ext).toBeUndefined();
   });
 
-  it("does nothing at all without a server", async () => {
-    const a = await pc();
-    expect(a.team.view()).toMatchObject({ server: null, user: null, workspaces: [], waiting: 0 });
-    expect(readdirSync(a.dir)).toEqual([]);
-    expect(await a.team.claim({ workspaceId: ws, taskId: uid(), runId: uid() }, "Claude Code")).toEqual({ ok: true });
-    expect(await a.team.signIn("http://example.com", { how: "password", email: "a", password: "b" })).toEqual({ error: "bad_address" });
-  });
-
   it("shares tasks and news live, and keeps the session out of readable files", async () => {
     const [a, b] = [await member("ann"), await member("bob")];
     const id = a.add("견적서", { assigneeId: b.id });

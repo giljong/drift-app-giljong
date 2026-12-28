@@ -5,11 +5,12 @@ import os from "node:os";
 import path from "node:path";
 import { strFromU8, unzipSync } from "fflate";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { feedbackText, logLine, readExternalOff, readLogin } from "../src/shared/support";
+import { feedbackText, logLine, readExternalOff } from "../src/shared/support";
 
 vi.mock("electron", () => ({ app: { getAppPath: () => "/nowhere", getPath: () => "/appdata" } }));
 const { readEdition } = await import("../electron/edition");
 const { createSupport } = await import("../electron/support/service");
+const { loginStatus } = await import("../electron/support/health");
 const { createLog } = await import("../electron/support/log");
 
 const ORIGINAL = readEdition({});
@@ -71,11 +72,11 @@ describe("identity of the build", () => {
 
 describe("sign-in of the AI tools", () => {
   it("reads the tools' own answers", () => {
-    expect(readLogin("claude", 0, '{ "loggedIn": true, "email": "a@b.c" }')).toBe("in");
-    expect(readLogin("claude", 1, '{ "loggedIn": false }')).toBe("out");
-    expect(readLogin("codex", 0, "Logged in using ChatGPT")).toBe("in");
-    expect(readLogin("codex", 1, "Not logged in")).toBe("out");
-    expect(readLogin("cursor", null, "")).toBe("unknown");
+    expect(loginStatus("claude", { code: 0, text: '{ "loggedIn": true, "email": "a@b.c" }' })).toBe("in");
+    expect(loginStatus("claude", { code: 1, text: '{ "loggedIn": false }' })).toBe("out");
+    expect(loginStatus("codex", { code: 0, text: "Logged in using ChatGPT" })).toBe("in");
+    expect(loginStatus("codex", { code: 1, text: "Not logged in" })).toBe("out");
+    expect(loginStatus("cursor", { code: null, text: "" })).toBe("unknown");
   });
 });
 
@@ -162,21 +163,14 @@ describe("support service", () => {
     expect(ownCliPath("codex")).toBeNull();
   });
 
-  it("OpenCode 미설치에서 재탐지 후 실행 도구 버전과 구독 로그인 상태를 구분한다", async () => {
+  it("다시 확인할 때만, 빠진 도구가 있으면 PATH를 새로 읽고 OpenCode의 설치와 로그인 상태를 구분한다", async () => {
     const a = start();
     const row = async (again: boolean) => (await a.ask("tools", again)).find((x: { agent: string }) => x.agent === "opencode");
     expect(await row(false)).toMatchObject({ installed: false, version: "", login: "unknown" });
+    expect(calls).not.toContain("path");
     // A local executable stands in only for the CLI's --version response.
     tool = agent => agent === "opencode" ? process.execPath : null;
     expect(await row(true)).toMatchObject({ installed: true, version: process.versions.node, login: "unknown" });
-    expect(calls).toEqual(["path", "changed"]);
-  });
-
-  it("looks at the PATH anew when the user checks again and something is missing", async () => {
-    const a = start();
-    await a.ask("tools");
-    expect(calls).not.toContain("path");
-    await a.ask("tools", true);
     expect(calls).toEqual(["path", "changed"]);
   });
 

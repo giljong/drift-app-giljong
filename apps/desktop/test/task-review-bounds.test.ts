@@ -75,13 +75,6 @@ async function scene(inner = "cache/a/b/lib", o: { own?: boolean; verify?: (dir:
 }
 
 const A = "cache/a/b/lib/src/a.py";
-it("reviews a commit that was only taken over", async () => {
-  const s = await scene(undefined, { prepare: (r) => { git(r, "switch", "-qc", "ready"); put(path.join(r, "src/a.py"), "print(2)\n"); commit(r); git(r, "switch", "-q", "main"); } });
-  git(s.repo, "merge", "-q", "--ff-only", "ready");
-  await s.report(A);
-  expect(s.t()).toMatchObject({ status: "checking" });
-  expect(s.t().qa[0]!.files.join()).toContain("src/a.py");
-});
 it("reviews a copy that kept its old time", async () => {
   put(path.join(base, "old.py"), "print(3)\n");
   utimesSync(path.join(base, "old.py"), new Date(2020, 0, 1), new Date(2020, 0, 1));
@@ -159,10 +152,12 @@ it("finds it also from the top of the repository when the task works below it", 
   await s.report(A);
   expect(s.t()).toMatchObject({ status: "checking", qa: [{ files: [A] }] });
 });
-it("does not pass it when it is gone, and notices when it changes later", async () => {
+it("reviews a commit that was only taken over, does not pass it when it is gone, and notices when it changes later", async () => {
   const s = await scene(undefined, { prepare: waits });
   forward(s.repo);
   await s.report(A);
+  expect(s.t()).toMatchObject({ status: "checking" });
+  expect(s.t().qa[0]!.files.join()).toContain("src/a.py");
   await s.pass();
   expect(s.t().status).toBe("done");
   put(path.join(s.repo, "src/a.py"), "print(7)\n");

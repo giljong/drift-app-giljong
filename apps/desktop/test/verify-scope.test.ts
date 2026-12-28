@@ -37,7 +37,7 @@ it("일반 데스크톱 변경은 의존 테스트를 선택하고 공통 코드
   const files = ["apps/desktop/electron/accounts.ts", "apps/desktop/test/accounts.test.ts"];
   expect(await plan(test, files)).toEqual([commands[0],
     "npm run test:related -w @drift/desktop -- electron/accounts.ts test/accounts.test.ts", commands[2]]);
-  for (const f of ["src/shared/task.ts", "electron/tasks/engine.ts", "electron/gone.ts", "electron/main.ts", "src/renderer/style.css", "electron/a&b.ts"])
+  for (const f of ["src/shared/task.ts", "electron/tasks/engine.ts", "electron/team/service.ts", "electron/gone.ts", "electron/main.ts", "src/renderer/style.css", "electron/a&b.ts"])
     expect(await plan(test, [...files, "apps/desktop/" + f])).toEqual(commands);
   // Notes about the work go along with nearly every change of this repository; nothing reads them.
   expect(await plan(test, [...files, "docs/workspace/HANDOVER.md", "CLAUDE.md"])).toEqual(await plan(test, files));

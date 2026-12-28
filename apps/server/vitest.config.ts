@@ -1,6 +1,6 @@
 import { defineConfig } from "vitest/config";
 
-// These tests talk to a real PostgreSQL. Without TEST_DATABASE_URL they are reported as skipped.
-if (!process.env.TEST_DATABASE_URL) console.warn("server tests skipped: set TEST_DATABASE_URL (see apps/server/README.md)");
+// All but rules.test.ts talk to a real PostgreSQL and are skipped without TEST_DATABASE_URL.
+// `npm test` (scripts/test.mjs) starts one for the run when it can, and says so when it cannot.
 
 export default defineConfig({ test: { include: ["test/**/*.test.ts"], hookTimeout: 30_000, testTimeout: 15_000 } });

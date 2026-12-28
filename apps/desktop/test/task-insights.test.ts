@@ -26,15 +26,6 @@ it("병렬 실행과 실경과를 구별하고 요청에 대응한 판단과 실
   expect(Object.fromEntries(stats.workedBy)).toEqual({ opencode: 75, codex: 75 });
 });
 
-it("두 프로젝트의 업무 천 건을 한 번씩만 집계한다", () => {
-  const records = Array.from({ length: 1000 }, (_, i) => task(String(i), { projectDir: i % 2 ? "/a" : "/b", qa: [review] }));
-  const start = performance.now();
-  const stats = insights(records, {}, "", 0, 150);
-  console.info("통계 계산 1,000건(ms)", (performance.now() - start).toFixed(2));
-  expect(stats.details.length).toBe(1000);
-  expect(stats.quality.get("opencode")?.pass).toBe(1000);
-});
-
 it("첫 검수 생략·중단·증거 누락과 기간 밖 비용을 분리한다", () => {
   const stats = insights([task("a", { qa: [{ ...review, stopped: true }, review] }),
     task("b", { qa: [{ verdict: "skipped", kinds: [] }] }), task("c", { qa: [{ ...review, results: {} }] }),

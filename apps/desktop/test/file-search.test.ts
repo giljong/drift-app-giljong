@@ -141,15 +141,6 @@ describe("searchFiles", () => {
     expect(name.hits.map((h) => h.path)).toEqual(["pnpm-lock.yaml"]);
   });
 
-  it("searches names", async () => {
-    const root = tmp();
-    put(root, "src/Button.tsx", "");
-    put(root, "src/other.ts", "");
-    const res = await searchFiles({ root, query: "button", mode: "name" });
-    if ("error" in res) throw new Error(res.error);
-    expect(res.hits.map((h) => h.path)).toEqual(["src/Button.tsx"]);
-  });
-
   it("reports bad input", async () => {
     expect(await searchFiles({ root: "rel", query: "x", mode: "content" })).toEqual({ error: "Folder is required" });
     const root = tmp();

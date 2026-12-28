@@ -1,4 +1,8 @@
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { createTeamService } from "../electron/team/service";
 import { originNews } from "../src/shared/task-origin";
 import {
   applyPage, asRequests, cleanServerUrl, emptyCopy, enqueue, rebase, runStateOf, teamEntryId, untouched, withPending,
@@ -23,6 +27,27 @@ describe("server address", () => {
     expect(cleanServerUrl("https://a:b@example.com")).toBeNull();
     expect(cleanServerUrl("file:///etc")).toBeNull();
     expect(cleanServerUrl("")).toBeNull();
+  });
+});
+
+describe("a computer without a team", () => {
+  it("does nothing at all: no file, no call", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "drift-team-"));
+    let calls = 0;
+    const team = createTeamService({
+      dir: () => dir, device: () => "PC", openExternal: () => undefined, changed: () => undefined, notify: () => undefined, onRequests: () => undefined,
+      secrets: { available: async () => true, ready: async () => undefined, has: () => false, get: () => "", set: async () => true },
+      fetch: async () => { calls++; throw new Error("offline"); },
+    });
+    try {
+      expect(team.view()).toMatchObject({ server: null, user: null, workspaces: [], waiting: 0 });
+      expect(await team.claim({ workspaceId: "w", taskId: "t", runId: "r" }, "Claude Code")).toEqual({ ok: true });
+      expect(await team.signIn("http://example.com", { how: "password", email: "a", password: "b" })).toEqual({ error: "bad_address" });
+      expect([readdirSync(dir), calls]).toEqual([[], 0]);
+    } finally {
+      team.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

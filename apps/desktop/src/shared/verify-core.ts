@@ -114,17 +114,6 @@ export function normalizeVerifyCommands(input: unknown): string[] | null {
   return out;
 }
 
-export function resolveVerifyCommands(
-  configured: string[] | null | undefined,
-  pkg: unknown
-): { commands: string[]; source: VerifyConfigSource } {
-  const detected = detectVerifyCommands(pkg);
-  if (Array.isArray(configured)) {
-    return { commands: configured, source: configured.length ? "config" : "none" };
-  }
-  return { commands: detected, source: detected.length ? "auto" : "none" };
-}
-
 const CODE_EXTS = new Set([
   "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
   "json", "css", "scss", "sass", "less", "html", "htm",
@@ -182,10 +171,6 @@ export function changedSinceSnapshot(
     if (!(file in after)) out.add(file);
   }
   return [...out].sort();
-}
-
-export function hasCodeChanges(files: string[]): boolean {
-  return files.some(isCodeFile);
 }
 
 const STRONG_ERROR_RE = new RegExp(

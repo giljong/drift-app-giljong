@@ -29,7 +29,9 @@ describe("renderMarkdown", () => {
   });
 
   it("renders GFM strikethrough, rules and code blocks with escaping", () => {
-    expect(renderMarkdown("~~old~~")).toContain("<del>old</del>");
+    expect(renderMarkdown("~~old~~ new")).toContain("<del>old</del>");
+    // A single tilde is a range.
+    expect(renderMarkdown("6~7초에서 11~14초")).not.toContain("<del>");
     expect(renderMarkdown("a\n\n---\n\nb")).toContain("<hr");
     const code = renderMarkdown("```ts\nconst a = '<b>';\n```");
     expect(code).toContain('class="md-code-lang">ts<');

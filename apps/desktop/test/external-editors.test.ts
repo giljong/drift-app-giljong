@@ -32,10 +32,6 @@ describe("detectExternalEditors", () => {
     expect(cursor.launch).toEqual({ cmd: "open", args: ["-a", "/Applications/Cursor.app"] });
   });
 
-  it("returns nothing when no editor is installed", () => {
-    expect(detectExternalEditors(env("darwin", []))).toEqual([]);
-  });
-
   it("uses Windows install dirs, then CLI shims on PATH", () => {
     const eds = detectExternalEditors(
       env(

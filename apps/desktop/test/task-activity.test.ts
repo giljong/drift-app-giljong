@@ -109,14 +109,21 @@ describe("following sessions", () => {
     a.dispose();
   });
   it("tells news once per change, and watches a Codex log only while it works", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
     const { file, heard, t, a } = setup("codex");
+    const says = (text: string) => appendFileSync(file, `${JSON.stringify({ type: "response_item", timestamp: at(0), payload: { type: "message", role: "assistant", content: [{ text }] } })}\n`);
+    // Every look that began before is over once the log was asked for.
+    const later = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); return (await a.log("T1")).steps.length; };
     a.noteTask("T1");
-    appendFileSync(file, `${JSON.stringify({ type: "response_item", timestamp: at(0), payload: { type: "message", role: "assistant", content: [{ text: "시작합니다" }] } })}\n`);
-    await vi.waitFor(() => expect(heard).toEqual(["시작합니다"]), { timeout: 4000 });
+    says("시작합니다");
+    expect(await later(2000)).toBe(1);
+    expect(heard).toEqual(["시작합니다"]);
     expect(a.live().T1).toMatchObject({ said: "시작합니다" });
     t.working = false;
     a.noteTask("T1");
-    await new Promise((r) => setTimeout(r, 400));
+    expect(await later(300)).toBe(1);
+    says("다른 창에서 이어서 합니다");
+    expect(await later(10_000)).toBe(2);
     expect(heard).toHaveLength(1);
     a.dispose();
   });

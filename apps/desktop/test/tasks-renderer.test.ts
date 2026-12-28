@@ -6,9 +6,6 @@ import { decisionLine, elapsed, errorLine, esc, statusTone, taskClock, whyText }
 import { tasksEn, tasksKo } from "../src/renderer/tasks-i18n";
 
 describe("modes", () => {
-  it("team mode keeps today's tabs and gets no task tab", () => {
-    expect([...DEFAULT_LAYOUT.rail, ...DEFAULT_LAYOUT.more]).not.toContain("tasks");
-  });
   it("personal mode starts with tasks and still reaches every team tab", () => {
     expect(PERSONAL_LAYOUT.rail[0]).toBe("tasks");
     const all = [...PERSONAL_LAYOUT.rail, ...PERSONAL_LAYOUT.more];

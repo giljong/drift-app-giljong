@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -18,6 +18,7 @@ import {
   stagePaths,
   unstagePaths,
 } from "../electron/git-changes";
+import { removeWorktree } from "../electron/claude-projects";
 
 describe("parsePorcelain", () => {
   it("reads staged, unstaged, untracked and renames", () => {
@@ -193,31 +194,30 @@ describe("working tree flow (real git repo)", () => {
     expect(ch.files.map((f) => f.path)).toEqual(["newdir/y.txt"]);
   });
 
+  it("removes a worktree, but neither the main folder nor unsaved work", async () => {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "drift-gc-")));
+    dirs.push(root);
+    const [main, wt] = [path.join(root, "main"), path.join(root, "wt")];
+    mkdirSync(main);
+    sh(main, "init", "-q");
+    writeFileSync(path.join(main, ".gitignore"), "secret\n");
+    sh(main, "add", "-A");
+    sh(main, "commit", "-qm", "init");
+    sh(main, "worktree", "add", "-q", "-b", "side", wt);
+    expect(await removeWorktree(main)).toHaveProperty("error");
+    writeFileSync(path.join(wt, "new.txt"), "x");
+    expect(await removeWorktree(wt)).toHaveProperty("error");
+    rmSync(path.join(wt, "new.txt"));
+    writeFileSync(path.join(wt, "secret"), "ignored by git");
+    expect(await removeWorktree(wt)).toEqual({ ok: true });
+    expect([existsSync(main), existsSync(wt)]).toEqual([true, false]);
+    expect(execFileSync("git", ["-C", main, "branch", "--list", "side"], { encoding: "utf8" })).toContain("side");
+  });
+
   it("reports a non-repo folder", async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "drift-gc-"));
     dirs.push(dir);
     expect(await readChanges(dir)).toEqual({ repo: false });
-  });
-});
-
-describe("splitRows (side-by-side diff)", () => {
-  it("numbers lines and pairs removed with added", async () => {
-    const { splitRows } = await import("../src/renderer/git-detail");
-    const rows = splitRows([
-      { kind: "hunk", text: "@@ -10,3 +10,4 @@" },
-      { kind: "ctx", text: " keep" },
-      { kind: "del", text: "-old" },
-      { kind: "add", text: "+new" },
-      { kind: "add", text: "+extra" },
-      { kind: "ctx", text: " tail" },
-    ]);
-    expect(rows).toEqual([
-      { hunk: "@@ -10,3 +10,4 @@" },
-      { left: { no: 10, text: "keep", kind: "ctx" }, right: { no: 10, text: "keep", kind: "ctx" } },
-      { left: { no: 11, text: "old", kind: "del" }, right: { no: 11, text: "new", kind: "add" } },
-      { left: null, right: { no: 12, text: "extra", kind: "add" } },
-      { left: { no: 12, text: "tail", kind: "ctx" }, right: { no: 13, text: "tail", kind: "ctx" } },
-    ]);
   });
 });
 

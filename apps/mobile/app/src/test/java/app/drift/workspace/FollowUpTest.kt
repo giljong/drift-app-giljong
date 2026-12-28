@@ -58,7 +58,7 @@ class FollowUpTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun 응답을잃으면같은내용을간격을늘려다시보내고세번째에성공한다() = runTest {
+    @Test fun 응답을잃으면같은내용을간격을늘려다시보내고거절은반복하지않는다() = runTest {
         val times = mutableListOf<Long>()
         val bodies = mutableSetOf<String>()
         var reconnects = 0
@@ -75,5 +75,12 @@ class FollowUpTest {
         assertEquals(5740L, testScheduler.currentTime)
         assertEquals(2, reconnects)
         assertEquals(JsonObject(args), json.parseToJsonElement(bodies.single()).jsonObject["args"])
+        var asked = 0
+        val error = runCatching {
+            deliverCommand("decide", args, { reconnects++ }) { asked++; json.parseToJsonElement("""{"error":"gone"}""").jsonObject }
+        }.exceptionOrNull()
+        assertEquals("gone", (error as LinkError).code)
+        assertEquals(1, asked)
+        assertEquals(2, reconnects)
     }
 }

@@ -21,7 +21,8 @@ describe("small changes that can break something are checked", () => {
     expect(plan([c]).kinds).toEqual(kinds);
   });
 
-  it("a changed value with a risk is checked even when tests passed over it", () => {
+  it("names the risk of a change, and a changed value with one is checked even when tests passed over it", () => {
+    expect(plan([ch("src/auth.ts", ["  if (!user.admin) return;"], ["  if (!user) return;"])]).risks).toContain("access");
     const c = ch("src/session.ts", ["const TOKEN_TTL = 60;"], ["const TOKEN_TTL = 6000;"]);
     expect(plan([c], { tested: ["src/session.ts"] })).toMatchObject({ kinds: ["func"] });
     expect(plan([c], { tested: ["src/session.ts"] }).risks).toContain("secrets");
@@ -69,7 +70,10 @@ describe("which reviewer", () => {
     }
     expect(plan([{ path: "src/View.tsx" }]).kinds).toEqual(["func", "ui"]);
   });
-  it("failing checks bring a functional reviewer whatever changed", () => {
+  it("failing checks bring a functional reviewer whatever changed, also where only risks are looked at", () => {
+    const label = [ch("src/label.ts", ['const LABEL = "a";'], ['const LABEL = "b";'])];
+    expect(plan(label, { policy: "risk" })).toMatchObject({ kinds: [], reason: "lowRisk" });
+    for (const verify of ["failed", "error"] as const) expect(plan(label, { policy: "risk", verify }).kinds).toEqual(["func"]);
     expect(plan([ch("README.md", [], ["x"])], { verify: "failed" })).toMatchObject({ kinds: ["func"], reason: "checksFailed" });
   });
   it("the user's own wish counts, and the policy wins", () => {

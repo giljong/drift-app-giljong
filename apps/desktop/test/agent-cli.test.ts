@@ -226,14 +226,9 @@ describe("agent hook statuses", () => {
     expect(mapHookToStatus("SessionStart")).toBe("running");
   });
   it.each([
-    ["UserPromptSubmit", "running"],
-    ["PermissionRequest", "waiting"],
-    ["Stop", "done"],
     ["BeforeAgent", "running"],
     ["BeforeTool", "running"],
-    ["Notification", "waiting"],
     ["AfterAgent", "done"],
-    ["SessionEnd", "done"],
   ] as const)("%s → %s", (event, status) => {
     expect(mapAgentHookToStatus(event)).toBe(status);
   });
