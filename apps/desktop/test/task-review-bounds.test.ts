@@ -9,6 +9,9 @@ import { changeDetails, changedFiles, gitRootOf, takeSnapshot, trackedOf } from 
 import type { LocalVerify } from "../src/shared/task-core";
 import { world } from "./helpers/engine-world";
 
+// A case starts several real Git processes in multiple repositories, like task-git-tree.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 30_000 });
+
 const git = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdio: "pipe", env: { ...process.env, ...(old ? { GIT_COMMITTER_DATE: "2020-01-01T12:00:00Z" } : {}) } }).toString().trim();
 let old = false;
 const put = (file: string, text = "print(1)\n"): void => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, text); };
