@@ -1,6 +1,6 @@
 # 성능 측정과 판단
 
-터미널(이슈 #4, 2026-12-24), [업무가 끝나기까지 걸리는 시간](#업무가-끝나기까지-걸리는-시간-2026-12-26), [협업 비용](#협업에-드는-비용-2026-12-27)이다.
+터미널(이슈 #4, 2026-12-24), [업무가 끝나기까지 걸리는 시간](#업무가-끝나기까지-걸리는-시간-2026-12-26), [협업 비용](#협업에-드는-비용-2026-12-27), [테스트에 드는 시간](#테스트에-드는-시간-2026-12-28)이다.
 
 ## 결론
 
@@ -212,3 +212,63 @@ beta.4와 화면 정리 뒤(`b9a7db2`)를 같은 데이터 사본으로 동시�
 - 검수자가 둘일 때 한쪽이 먼저 막는 결함을 찾으면 총괄이 원인과 고칠 방법을 미리 정리한다(beta.6). 파일은 모두 끝난 뒤에 고친다. T8에서는 이 사이가 약 9분 30초였는데, 실제로 얼마나 줄지는 재지 않았다. 검수용 사본을 따로 두면 고치기까지 동시에 할 수 있지만, Git이 아닌 폴더, 설치된 의존성, 개발 서버까지 복사해야 해서 하지 않았다.
 - 총괄이 셸에서 다른 AI를 직접 부르는 것은 지시로만 말린다. 막지는 않는다.
 - 프로젝트 검사 재사용은 총괄이 `project_checks`를 썼을 때만 시간을 줄인다. 셸에서 돌린 검사는 결과를 믿을 수 없어 쓰지 않는다.
+
+## 테스트에 드는 시간 (2026-12-28)
+
+Apple M3(8코어) 16GB, macOS 26.5.2, Node 22.23.2, Vitest 3.2.7. 같은 컴퓨터에서 `65bcf6c`(전)와 `work/stabilize-tests`(후)를 이어서 쟀다. 다른 앱이 켜져 있어 몇 초씩 흔들린다. 부하가 높을 때(1분 평균 25 이상)도 전 121.7초, 후 58~59초로 차이가 유지됐다.
+
+| 항목 | 전 | 후 |
+| --- | --- | --- |
+| 데스크톱 전체 `vitest run` | 117.6초 | 39.4초 |
+| 파일 / 테스트 | 111 / 1,445 | 113 / 1,452 |
+| 결과 | 실패 1~2, 건너뜀 3 | 실패 0, 건너뜀 3 |
+| `unit` 묶음 | 97개 파일, 1,184개, 약 7초 | 98개 파일, 1,196개, 약 9초 |
+| `process` 묶음 | 14개 파일, 261개, 약 109초 | 15개 파일, 256개, 약 30초 |
+| 전체가 띄운 프로세스 | 4,801개(그중 `process` 묶음의 git 3,958개) | 4,464개(3,641개) |
+| `test:related` `electron/tasks/place.ts` | 108.6초(96개) | 34.1초(96개) |
+| `test:related` `electron/tasks/env-runner.ts` | 28.6초(84개) | 13.4초(84개) |
+| `test:related` `electron/ai-accounts.ts` | 5.3초(73개) | 4.8초(73개) |
+
+테스트 수는 이번에 추가한 Git 권한 테스트(14개)를 포함한다. `test:related`는 `src/shared`를 고치면 대부분의 테스트가 이어져 전체와 비슷하게 걸린다(`git-policy.ts` 1,057개, 56.8초). 결함 하나를 고친 뒤에는 그 테스트 파일부터 돌린다(`task-git-level.test.ts` 약 2초).
+
+**병목과 고친 방법**
+
+- 실제 git을 쓰는 파일을 Windows 때문에 모든 OS에서 하나씩 돌렸다. macOS와 Linux에서는 네 파일까지 동시에 돌린다. 2개는 92.7초, 3개는 56.2초, 4개는 57.2초, 7개는 62초였다(부하가 높을 때). **Windows는 그대로 하나씩이다.**
+- 사례마다 새로 만들던 저장소를 파일마다 한 번 만들고 복사한다(`place-world.ts`).
+- 실제로 몇 초씩 기다리던 곳을 짧은 주입 값이나 사건 신호로 바꿨다(`env-runner`, `verify-runner`, `task-review-bounds`).
+
+**옮기거나 합치거나 없앤 테스트**
+
+| 테스트 | 처리 | 이유와 남은 검증 |
+| --- | --- | --- |
+| `place-edges` 21개 중 정리 8개 | `place-removal`로 이동 | 한 파일이 전체 시간을 정하던 것을 나눴다. 내용은 같다 |
+| `task-review-bounds` 5개 | `qa-plan`, `task-scope`의 단위 테스트로 이동 | 순수한 규칙이라 git이 필요 없다 |
+| `task-economy` 3개 | `task-core` 단위 테스트로 옮기거나 `verify-runner`의 같은 검증에 맡김 | 같은 실패를 두 곳에서 보던 것 |
+| `task-engine` 4개 → 2개 | 합침 | 준비가 같고 서로 다른 단언은 모두 남겼다 |
+| `mobile`의 재시작 | 번호 규칙만 남김 | 엔진의 복원은 `task-engine`이 확인한다 |
+
+안전 검사, 데이터 보존, 오류 처리, 플랫폼별 사례는 없애지 않았다. 코드 16곳을 일부러 망가뜨려(변이 검사) 해당 테스트가 모두 실패하는 것을 확인했다. Git 권한은 19곳을 더 확인했다. 제외하거나 제한 시간을 늘린 테스트는 없다.
+
+**불안정했던 것.** `task-review`의 `오후 9:00`은 Node의 언어 데이터 판에 따라 달라졌고(제품은 정상), `env-runner`는 시계를 먼저 옮기는 경쟁이 있었다. 둘 다 고쳤다. `acp`의 `실행 파일이 없으면…`은 전 버전에서 부하가 걸렸을 때 한 번 실패했고, 후 버전에서는 다시 나오지 않았다. 원인은 확인하지 못했다.
+
+**남은 후보.** 고정 대기가 남은 곳은 `mobile`(80~400ms 5곳), `task-git-tree`(1,100ms), `task-activity`(400ms), `issues-mcp`(700ms, 20ms), Android `LinkTest`(2,500ms, 300ms)다. 합쳐도 몇 초라 이번에 고치지 않았다. 서버 테스트는 PostgreSQL이 없어 분석하지 못했다.
+
+### Windows에서 잴 것
+
+위 결과로 Windows도 빨라졌다고 보지 않는다. Windows의 기준은 T2의 전체 `npm test` 222.3초(서버 포함), 타입 검사 12.2초이고, 그 전에는 240초를 넘긴 적이 있다. 빨라질 수 있는 부분은 저장소 복사, 짧아진 대기, 줄어든 git 호출뿐이다. 다른 AI와 Drift의 업무를 멈춘 상태에서 PowerShell로 하나씩 실행한다.
+
+```powershell
+git fetch origin; git worktree add ..\drift-before 65bcf6c; git worktree add ..\drift-after origin/main
+```
+
+두 폴더에서 각각 `npm.cmd install`을 마친 뒤 같은 명령을 두 번씩 실행한다. 처음 한 번은 파일 캐시 때문에 느리므로 두 번째 값을 쓴다.
+
+```powershell
+Measure-Command { npm.cmd run typecheck | Out-Host }
+Measure-Command { npm.cmd run test:unit -w @drift/desktop | Out-Host }
+Measure-Command { npm.cmd run test:process -w @drift/desktop | Out-Host }
+Measure-Command { npm.cmd test | Out-Host }
+Measure-Command { npm.cmd run test:related -w @drift/desktop -- electron/tasks/place.ts | Out-Host }
+```
+
+`65bcf6c`에는 `test:unit`과 `test:process`가 없다. 그 폴더의 `apps\desktop`에서 `npx.cmd vitest run --project unit`과 `--project process`를 쓴다. 적을 것은 시간, 테스트 수, 실패와 시간 초과가 난 테스트 이름, 바이러스 검사 같은 동시 부하다. 시간 초과가 나면 제한 시간을 늘리지 말고 그 파일만 따로 돌려 비교한다.
