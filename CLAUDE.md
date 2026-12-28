@@ -11,7 +11,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 | `apps/desktop/test/` | Vitest 단위 테스트 (`test/**/*.test.ts`) |
 | `apps/server/` | 자체 구축 협업 서버 (NestJS, PostgreSQL, Docker Compose). `README.md`에 설치·운영 |
 | `apps/mobile/` | Android 앱 (Kotlin, Gradle). npm 워크스페이스가 아니다 |
-| `docs/workspace/` | 인수인계(`HANDOVER.md`), 설계·검증 기록(`PROGRESS.md`), 베타 배포(`BETA.md`). 직접 고친다 |
+| `docs/workspace/` | 인수인계(`HANDOVER.md`), 테스트 기준(`TESTING.md`), 설계·검증 기록(`PROGRESS.md`), 베타 배포(`BETA.md`). 직접 고친다 |
 | `packages/core`, `packages/host-local`, `packages/host-ssh` | `@drift/*` npm 워크스페이스 패키지 (TS 소스를 직접 import) |
 | `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
 | `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
@@ -40,6 +40,7 @@ npm run build        # vite build → apps/desktop/dist(무시), dist-electron(�
 
 - `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다 (`verify.sh`는 실행 전 깨끗했던 경우 원복한다).
 - `npm run release`, `release:*`, `dist:*`는 검증 명령이 아니다.
+- 테스트를 쓰거나 고치거나 리뷰하기 전에 [docs/workspace/TESTING.md](docs/workspace/TESTING.md)를 읽는다. 고치는 중에는 `npm run test:related -w @drift/desktop -- <파일>`로 관련 테스트만, main 병합 전에는 전체를 돌린다. 부분 통과를 전체 통과라고 쓰지 않는다.
 
 ## 검증·재시도 루프
 
