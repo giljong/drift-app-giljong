@@ -18,24 +18,30 @@ export function gitAction(tool: string, input: unknown): GitAction | undefined {
   const raw = typeof input === "string" || Array.isArray(input) ? input : obj.command ?? obj.cmd ?? obj.script ?? obj.argv ?? obj.input;
   // For the process wrapper the OS has already separated arguments. Never interpret a commit message as a command.
   if (Array.isArray(input) && input[0] === "git") {
-    let i = 1;
+    let i = 1, hooksOverride = false;
     for (; i < input.length && input[i].startsWith("-"); i++) {
       if (input[i] === "-c" || /^--config-env|^-c.+/.test(input[i])) {
         const value = input[i] === "-c" ? input[++i] : input[i];
-        if (/alias\.|hooksPath|receivepack/i.test(value)) return "protected";
+        if (/alias\.|receivepack/i.test(value)) return "protected";
+        if (/hooksPath/i.test(value)) hooksOverride = true;
       } else if (["-C", "--git-dir", "--work-tree", "--namespace"].includes(input[i])) i++;
     }
     const sub = input[i];
     const args = input.slice(i + 1);
+    if (sub === "remote" && ["get-url", "-v", "--verbose"].includes(args[0])) return;
+    if (["status", "log", "diff", "show", "rev-parse", "ls-files", "grep", "blame"].includes(sub)) return;
+    if (hooksOverride) return "protected";
     if (["push", "send-pack", "receive-pack", "dcommit"].includes(sub))
       return args.some((v: string) => /^(?:\+|:|-[a-z]*d|--(?:delete|prune|force|mirror|no-verify|receive-pack)|-[a-z]*f)/.test(v)) ? "protected" : "push";
     if (["commit", "commit-tree", "merge", "rebase", "revert", "am", "cherry-pick", "update-ref", "fast-import"].includes(sub))
       return args.includes("--no-verify") ? "protected" : "commit";
-    if (["status", "log", "diff", "show", "rev-parse", "add", "ls-files", "grep", "blame"].includes(sub)) return;
+    if (sub === "add") return;
   }
   if (!hosted && raw === undefined && !/git|push|merge|shell|bash|command|execute/.test(name)) return;
   const text = (name + " " + (Array.isArray(raw) ? raw.join(" ") : typeof raw === "string" ? raw : JSON.stringify(input)))
-    .toLowerCase().replace(/\\\r?\n|[\x22\x27\x60^]/g, "").replace(/\\+/g, "/").replace(/\s+/g, " ");
+    .toLowerCase().replace(/\\\r?\n|[\x22\x27\x60^]/g, "").replace(/\\+/g, "/").replace(/\s+/g, " ")
+    // A URL query can precede a separate push. Remove only the query flag.
+    .replace(/\bremote get-url (?:--all )?--push\b/g, "remote get-url");
   const git = /(?:^|[\s/&|;($])git(?:\.exe)?\s/.test(text);
   const cli = /(?:^|[\s/&|;($])(?:gh|glab)(?:\.exe)?\s/.test(text);
   const api = hosted || /\b(?:api\.github\.com|github\.com\/[^ ]*\/git-receive-pack|api\/v[34]\/projects|\/repos\/|graphql)\b/.test(text) || (cli && /\bapi\b/.test(text));

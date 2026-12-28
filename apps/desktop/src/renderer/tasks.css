@@ -193,16 +193,32 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tk-chip-select { padding-right: 0; }
+.tk-chip-select { padding-right: 6px; color: var(--text); background-color: var(--elevated); }
+.tk-chip-select:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tk-chip-select select {
   flex: 1;
   min-width: 0;
   height: 100%;
   padding: 0;
   border: 0;
-  background: transparent;
-  color: inherit;
+  background-color: var(--elevated);
+  color: var(--text);
+  cursor: pointer;
+  text-overflow: ellipsis;
   font: inherit;
+}
+/* Windows native popups can inherit a transparent chip or a button's foreground.
+   Give the menu an opaque pair, keeping system highlighting and keyboard navigation. */
+:is(.tk-chip-select select, .tk-handoff, .tk-field select, .tk-say-row select, .tk-profile select) option {
+  color: var(--text);
+  background-color: var(--panel);
+  font-size: 14px;
+}
+:is(.tk-chip-select select, .tk-handoff, .tk-field select, .tk-say-row select, .tk-profile select) option:disabled {
+  color: var(--text-2);
+}
+@media (forced-colors: active) {
+  .tk-chip-select:focus-within { outline-color: Highlight; }
 }
 .tk-new-origin {
   display: flex;
@@ -435,7 +451,6 @@ div.tk-need .tk-actions { margin-top: 8px; }
 /* Change AI: a native list, so it works with the keyboard */
 .tk-handoff { width: auto; max-width: 130px; padding-right: 8px; border: 1px solid transparent; border-radius: 6px; background: rgba(255, 255, 255, 0.05); color: inherit; font: inherit; font-size: 12px; cursor: pointer; }
 .tk-handoff:hover { background: rgba(255, 255, 255, 0.09); }
-.tk-handoff option { color: #e8e8ea; background: #232326; }
 .tk-workers { margin: 0; padding: 0; list-style: none; }
 .tk-workers li { padding: 6px 0; }
 .tk-workers li + li { border-top: 1px solid var(--line); }
@@ -1163,7 +1178,7 @@ button.cb-who:hover { background: var(--hover); }
 .cb-past { margin-top: 12px; }
 @media (prefers-reduced-motion: reduce) { .tk-dot.is-on { animation: none; } }
 .nw .tk-chip-icon { flex: none; justify-content: center; width: 32px; padding: 0; }
-.nw .tk-chip-select { max-width: 320px; }
+.nw .tk-chip-select { min-width: min(132px, 42%); max-width: 320px; font-size: 13px; }
 .cb-moves + .cb-past, .tk-sec > .ib-seg + .cb-past { margin-top: 14px; }
 .tk-sec > .ib-seg { width: fit-content; }
 .tk-sec > .ib-seg button { padding: 0 14px; }

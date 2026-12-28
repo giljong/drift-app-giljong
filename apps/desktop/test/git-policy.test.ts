@@ -69,6 +69,15 @@ it("위임과 다른 AI 인계에도 업무의 더 엄격한 정책을 유지한
   h.e.dispose();
 });
 
+it("전송 주소 조회와 실제 전송을 구분하고 뒤따르는 명령도 검사한다", () => {
+  const query = "git status --short && git remote get-url --push origin";
+  expect(gitAction("Bash", {command:query})).toBeUndefined();
+  expect(gitAction("shell", ["git","remote","get-url","--push","origin"])).toBeUndefined();
+  expect(gitAction("Bash", {command:query + " && git push --dry-run origin HEAD"})).toBe("push");
+  expect(gitAction("shell", ["git","-c","core.hooksPath=/dev/null","status","--short"])).toBeUndefined();
+  expect(gitAction("shell", ["git","-c","core.hooksPath=/dev/null","push","origin"])).toBe("protected");
+});
+
 it.each([
   ["shell", "git push origin :main", "protected"],
   ["shell", "gh api repos/a/b/git/refs -f sha=HEAD", "protected"],
@@ -125,6 +134,11 @@ it("실제 임시 저장소의 로컬 커밋과 원격 전송을 분리하고 �
   const done = run("commit", commit);
   expect(done.status, done.stderr).toBe(0);
   const push = [...local, "push", "origin", "HEAD:refs/heads/check"];
+  expect(run("commit", [...local, "status", "--short"]).status).toBe(0);
+  const url = run("commit", [...local, "remote", "get-url", "--push", "origin"]);
+  expect(url.status, url.stderr).toBe(0);
+  expect(url.stdout.trim()).toBe(path.join(cwd, "remote.git"));
+  expect(run("commit", [...push, "--dry-run"]).status).toBe(77);
   expect(run("commit", push).status).toBe(77);
   if (process.platform === "win32") {
     const env = { ...base, ...gitGuard(cwd, "commit", { PATH: process.env.PATH! }, n => n === "git" ? bin : null) };
