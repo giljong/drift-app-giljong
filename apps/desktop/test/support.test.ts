@@ -12,6 +12,7 @@ const { readEdition } = await import("../electron/edition");
 const { createSupport } = await import("../electron/support/service");
 const { loginStatus } = await import("../electron/support/health");
 const { createLog } = await import("../electron/support/log");
+const { createTaskService } = await import("../electron/tasks/service");
 
 const ORIGINAL = readEdition({});
 const CUSTOM = readEdition({ drift: { appId: "app.x", name: "X" } });
@@ -134,16 +135,21 @@ describe("support service", () => {
   });
 
   it("opens the guide once, and only on a new installation", () => {
+    // As main.ts does it: the task service is already up, and has written files of its own.
+    const tasks = createTaskService({ dataDir: () => path.join(dir, "drift"), agentInstalled: () => false, hosts: () => [], shellEnv: () => ({}), send: () => true, team: { noteTasks: () => {} } } as never);
     const a = start();
     expect(a.ask("state").guide).toBe(true);
+    tasks.dispose();
     expect(start().ask("state").guide).toBe(true); // closed half-way
     a.ask("guide-done");
     expect(start().ask("state").guide).toBe(false);
 
-    dir = mkdtempSync(path.join(os.tmpdir(), "drift-support-"));
-    mkdirSync(path.join(dir, "drift"));
-    writeFileSync(path.join(dir, "drift", "settings.json"), "{}");
-    expect(start().ask("state").guide).toBe(false);
+    for (const kept of ["settings.json", "board.json", "tasks/state.json"]) {
+      dir = mkdtempSync(path.join(os.tmpdir(), "drift-support-"));
+      mkdirSync(path.join(dir, "drift", "tasks"), { recursive: true });
+      writeFileSync(path.join(dir, "drift", kept), "{}");
+      expect(start().ask("state").guide, kept).toBe(false);
+    }
   });
 
   it.skipIf(process.platform === "win32")("takes a tool's program from the user, but only one that answers", async () => {

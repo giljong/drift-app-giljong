@@ -64,8 +64,8 @@ export type SupportDeps = {
 export function createSupport(deps: SupportDeps) {
   const file = (): string => path.join(deps.dataDir(), "support.json");
   const has = (name: string): boolean => existsSync(path.join(deps.dataDir(), name));
-  // Asked once, before anything of this run is written.
-  const fresh = !has("settings.json") && !has("board.json") && !has("tasks");
+  // Asked once. Not the folder "tasks": the task service of this run is already up and made it. It writes its state later, so that one is from an earlier run.
+  const fresh = !has("settings.json") && !has("board.json") && !has("tasks/state.json");
   let saved: Saved = {};
   try {
     saved = JSON.parse(readFileSync(file(), "utf8")) as Saved;
