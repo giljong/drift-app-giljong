@@ -16,28 +16,32 @@
 
 :root {
   color-scheme: dark;
-  --chrome: #0b0d11;
-  --panel: #11141a;
-  --panel-2: #151922;
-  --elevated: #1a1f28;
-  --hover: #222833;
-  --line: rgba(255, 255, 255, 0.05);
-  --line-strong: rgba(255, 255, 255, 0.09);
-  --text: #f2f4f6;
-  --text-2: #a0aab6;
-  --text-3: #808b99;
-  --accent: #4f8fca;
+  /* Palette of docs/workspace/design/visual-design: page, sidebar, surface, text, accent. */
+  --chrome: #101215;
+  --panel: #171a20;
+  --panel-2: #1a1e25;
+  --elevated: #1d222a;
+  --hover: #272d38;
+  --line: rgba(255, 255, 255, 0.06);
+  --line-strong: rgba(255, 255, 255, 0.11);
+  --text: #e8edf4;
+  --text-2: #9ca6b5;
+  --text-3: #8791a0;
+  --accent: #739bff;
+  /* The accent as small text. */
+  --accent-text: #9db8ff;
   /* Under white text: the accent itself is too light for it. */
-  --accent-fill: #3775b0;
+  --accent-fill: #456cd9;
   /* Type scale, docs/workspace/DESIGN.md. No other sizes. */
-  --fs-page: 20px;
+  --fs-hero: 26px;
+  --fs-page: 22px;
   --fs-title: 18px;
   --fs-head: 15px;
   --fs-body: 14px;
   --fs-ui: 13px;
   --fs-cap: 12px;
   --fs-tag: 11px;
-  --accent-soft: rgba(79, 143, 202, 0.16);
+  --accent-soft: rgba(115, 155, 255, 0.16);
   /* Claude brand — used for the Claude tab and Claude-specific actions. */
   --claude: #d97757;
   --claude-soft: rgba(217, 119, 87, 0.16);
@@ -3542,7 +3546,7 @@ body.is-resizing-col {
   display: flex;
   flex-direction: column;
   background:
-    radial-gradient(1200px 600px at 10% -10%, rgba(79, 143, 202, 0.07), transparent 55%),
+    radial-gradient(1200px 600px at 10% -10%, rgba(115, 155, 255, 0.06), transparent 55%),
     var(--chrome);
 }
 

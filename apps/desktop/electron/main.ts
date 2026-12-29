@@ -1155,7 +1155,7 @@ function stepWebZoom(current: number, dir: 1 | -1): number {
 function createWindow(): void {
   const icon = loadAppIcon();
   // Match renderer --chrome so the caption overlay blends with the titlebar.
-  const chromeBg = "#0b0d11";
+  const chromeBg = "#101215";
   const chromeFg = "#8b95a1";
   // Guard <webview> guests used by board web cards: no preload, no Node, http(s) only.
   app.on("web-contents-created", (_event, contents) => {

@@ -7,7 +7,7 @@ import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
 import { markHtml } from "./task-mark.js";
-import { bindSend, sendTiming, SendRequests, submitStart } from "./send-request.js";
+import { bindSend, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
@@ -47,7 +47,7 @@ import { conditionHtml } from "./review-evidence.js";
 import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
+import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, reviewTiles, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
 import { ago, eventText, gitOpen, gitSummary } from "./tasks-format.js";
 import { capGit, GIT_LEVELS, looserGit, type GitLevel } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
@@ -313,7 +313,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-files-in hidden" data-files></div>
       <div class="tk-new-row">
         <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
-        <label class="tk-chip tk-chip-select"><span data-lead-name aria-hidden="true"></span>${icons.chevronDown(12)}<select data-lead></select></label><span class="ai-pick" data-lead-more></span>
+        <label class="tk-chip tk-chip-select">${icons.bot(14)}<span data-lead-name aria-hidden="true"></span>${icons.chevronDown(12)}<select data-lead></select></label><span class="ai-pick" data-lead-more></span>
         <button type="button" class="tk-chip" data-how aria-haspopup="menu"></button>
         <button type="submit" class="primary tk-start" data-start aria-live="polite"></button>
       </div>
@@ -345,9 +345,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   function renderComposer(): void {
     const how = modeNow();
-    q("[data-nw-title]").textContent = project ? t("task.chat.newIn", { name: projectName(project) }) : t("task.chat.new");
+    q("[data-nw-title]").textContent = t("task.chat.ask");
     const work = q("[data-how]");
-    work.innerHTML = `<span>${esc(t(`task.mode.${how}`))}</span>${icons.chevronDown(12)}`;
+    work.innerHTML = `${icons.users(14)}<span>${esc(t(`task.mode.${how}`))}</span>${icons.chevronDown(12)}`;
     work.setAttribute("aria-label", `${t("task.mode")}: ${t(`task.mode.${how}`)}`);
     goalEl.placeholder = t("task.new.placeholder");
     q("[data-criteria-label]").textContent = t("task.sec.done");
@@ -356,7 +356,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     goalEl.setAttribute("aria-label", t("task.new.placeholder"));
     const cwd = cwdNow();
     const f = q<HTMLButtonElement>("[data-folder]");
-    f.innerHTML = `${icons.folder(14)}<small>${esc(t("task.new.project"))}</small><span>${esc(cwd ? (allProjects().some((p) => p.dir === cwd) ? projectName(cwd) : shortPath(cwd)) : t("task.new.autoFolder"))}</span>${icons.chevronDown(12)}${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
+    f.innerHTML = `${icons.folder(16)}<small>${esc(t("task.new.project"))}</small><span>${esc(cwd ? (allProjects().some((p) => p.dir === cwd) ? projectName(cwd) : shortPath(cwd)) : t("task.new.autoFolder"))}</span>${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(12)}</i>` : ""}${icons.chevronRight(14)}`;
     f.title = cwd || t("task.new.autoFolderHint");
     const clip = q<HTMLButtonElement>("[data-attach]");
     clip.title = t("task.new.attach");
@@ -367,8 +367,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     l("[data-memory]").textContent = t("task.mem.title");
     l("[data-usage]").textContent = t("task.usage");
     l("[data-team]").textContent = t("task.settings");
-    l("[data-new-chat]").innerHTML = `${icons.plus(14)}<span>${esc(t("task.chat.new"))}</span>`;
-    l("[data-overview]").innerHTML = `${icons.layers(13)}<span>${esc(t("task.chat.overview"))}</span>`;
+    l("[data-new-chat]").innerHTML = `${icons.plus(15)}<span>${esc(t("task.chat.new"))}</span>`;
+    l("[data-overview]").innerHTML = `${icons.list(15)}<span>${esc(t("task.chat.overview"))}</span>`;
     l("[data-project-add]").innerHTML = `${icons.folderPlus(13)}<span>${esc(t("project.add"))}</span>`;
     l<HTMLInputElement>("[data-find]").placeholder = t("task.chat.find");
     l<HTMLInputElement>("[data-find]").setAttribute("aria-label", t("task.chat.find"));
@@ -400,7 +400,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     q("[data-plan]").textContent = strategy !== "auto" && !next ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
     const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     const chosen: ChatSettings = { mode: how, base: p, own: policy, kind, worktree: wt, worktreeBase: settings.projects[cwd]?.worktree ?? false, criteria: criteriaEl.value.split("\n").filter((x) => x.trim()).length };
-    q("[data-settings]").innerHTML = `${icons.settings(14)}<small>${esc(t("task.new.options"))}</small><span>${esc(settingsSummary(chosen))}</span>${icons.chevronDown(12)}`;
+    q("[data-settings]").innerHTML = `${icons.sliders(16)}<small>${esc(t("task.new.options"))}</small><span>${esc(settingsSummary(chosen))}</span>${icons.chevronRight(14)}`;
     q("[data-options-body]").innerHTML = settingsHtml(chosen);
     q("[data-set-scope]").textContent = t("task.new.scope");
     q("[data-set-reset]").textContent = t("task.new.reset");
@@ -409,15 +409,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   const growGoal = (): void => {
-    goalEl.style.height = "auto";
-    if (goalEl.value) goalEl.style.height = `${Math.min(goalEl.scrollHeight + 2, 360)}px`;
+    growField(goalEl, Math.max(160, Math.min(420, Math.round(window.innerHeight * 0.45))));
   };
   goalEl.addEventListener("input", () => {
     growGoal();
     startEl.disabled = starting || !goalEl.value.trim();
   });
   goalEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sendsKey(e)) {
       e.preventDefault();
       if (!e.repeat) void start(false, e.timeStamp);
     }
@@ -715,7 +714,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const open = l("[data-decisions]");
     open.classList.toggle("hidden", !decisions.length);
     const away = project ? decisions.filter((d) => !here(d)).length : 0;
-    open.innerHTML = `<b>${esc(t("task.dec.title"))}</b>${away ? `<small>${esc(t("project.away", { n: String(away) }))}</small>` : ""}<em>${decisions.length}</em>`;
+    open.innerHTML = `${icons.alert(15)}<b>${esc(t("task.dec.title"))}</b>${away ? `<small>${esc(t("project.away", { n: String(away) }))}</small>` : ""}<em>${decisions.length}</em>${icons.chevronRight(13)}`;
     deps.onBadge(roots().filter((r) => !r.archived && familyNeedsUser(r)).length);
     views.render();
   }
@@ -969,6 +968,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           <label class="tk-hint tk-timing"><span></span><select class="tk-btn" data-intent></select></label>
           <span class="tk-hint" role="status" data-receipt></span>
         </div>
+        <div class="tk-say-box" data-say-box>
         <textarea rows="1" data-say-text spellcheck="false"></textarea>
         <div class="tk-say-row">
           <button type="button" class="icon ghost" data-say-attach>${icons.attach(15)}</button>
@@ -976,6 +976,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           <span class="tk-hint" data-say-note></span>
           <button type="button" class="ghost" data-act="pause" data-say-stop></button>
           <button type="submit" class="primary" data-say-send aria-live="polite"></button>
+        </div>
         </div>
       </form>
       </div><aside class="tk-peek hidden" data-peek-pane tabindex="-1"></aside></div>
@@ -1236,9 +1237,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const said = roundStateText(state);
     const next = root.qa.find((k) => k.n === r.n + 1);
     const lines = versionLines(r);
+    const found = Object.values(r.results).flatMap((k) => (k?.defects ?? []).map((d) => d.title));
     return `
       <details class="tk-round is-${state}" data-key="${esc(key)}" data-default="${latest}"${(toggled.get(key) ?? latest) ? " open" : ""}>
-        <summary>${esc(t("task.qa.round", { n: String(r.n) }))}${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</summary>
+        <summary>${esc(t("task.qa.round", { n: String(r.n) }))}${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}${latest ? "" : `<time>${esc(clockTime(r.finishedAt ?? r.startedAt))}</time>${found.length ? `<p>${esc(found.slice(0, 2).join(", "))}</p>` : ""}`}</summary>
         ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
         ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
         ${next?.verdict && !next.stopped && next.verdict !== "skipped" && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
@@ -1267,8 +1269,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         ${r.next ? `<p>${esc(r.next)}</p>` : ""}
         ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: some(files) }))}</p>` : ""}
         ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>
-      <dl>${r.rows.map((k) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}">${esc(k.text)}</dd></div>`).join("")}</dl>
-      ${r.open.length ? `<ul class="tk-checkup-open">${r.open.map((k) => `<li>${esc(plain(k))}</li>`).join("")}</ul>` : ""}
+      <dl>${reviewTiles(asTask(x), r).map((k, i, all) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}">${markHtml(k.mark, k.tone)}<span>${esc(k.text)}</span></dd>${i === all.length - 1 && r.open.length ? `<dd class="tk-checkup-open">${r.open.map((o) => `<p>${esc(plain(o))}</p>`).join("")}</dd>` : ""}</div>`).join("")}</dl>
       ${currentSteps(asTask(x))}
       ${reviewPending(x) ? "" : conditionHtml(asTask(x), kind => children(x.id).find(c => c.role === `qa-${kind}`)?.id ?? x.id)}</div>`;
   }
@@ -1621,7 +1622,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (drawnFor !== x.id) {
       sayEl.value = drafts.get(x.id) ?? "";
       growSay();
-    }
+    } else if (sayBox.classList.contains("is-open") !== sayOpen()) growSay();
     drawnFor = x.id;
     renderInstructions(x);
     showSending(x.id);
@@ -2171,10 +2172,33 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     },
     true
   );
+  /** One line until it is used. What is read above it stays where it is, and the end of a chat stays in view. */
+  const sayBox = d("[data-say-box]");
+  let saying = false;
+  const sayOpen = (): boolean => saying || Boolean(sayEl.value) || Boolean(sel && sayFiles.get(sel)?.length);
   const growSay = (): void => {
-    sayEl.style.height = "auto";
-    if (sayEl.value) sayEl.style.height = `${Math.min(sayEl.scrollHeight + 2, 240)}px`;
+    const top = bodyEl.scrollTop;
+    const end = bodyEl.classList.contains("is-chat") && bodyEl.scrollHeight - top - bodyEl.clientHeight < 8;
+    sayBox.classList.toggle("is-open", sayOpen());
+    sayBox.classList.toggle("is-used", saying);
+    growField(sayEl, saying ? Math.max(120, Math.min(360, Math.round(deps.stageHost.clientHeight * 0.4))) : 92);
+    bodyEl.scrollTop = end ? bodyEl.scrollHeight : top;
   };
+  sayEl.addEventListener("focus", () => { saying = true; growSay(); });
+  let pressed = false;
+  window.addEventListener("pointerdown", () => { pressed = true; }, true);
+  for (const k of ["pointerup", "pointercancel"]) window.addEventListener(k, () => { pressed = false; }, true);
+  sayBox.addEventListener("focusout", () => {
+    const rest = (): void => {
+      // A menu of its own, a file dialog and another window do not end the writing.
+      if (sayBox.contains(document.activeElement) || !document.hasFocus() || document.querySelector(".ch-menu")) return;
+      saying = false;
+      growSay();
+    };
+    // Nothing moves away under a pressed button: what was clicked gets its click first.
+    if (pressed) window.addEventListener("pointerup", () => setTimeout(rest, 0), { once: true, capture: true });
+    else setTimeout(rest, 0);
+  });
   sayEl.addEventListener("input", () => {
     growSay();
     if (sel) {

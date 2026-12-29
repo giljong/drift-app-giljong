@@ -85,7 +85,7 @@ export function aiPicker(lead: HTMLSelectElement, more: HTMLElement, changed: ()
   });
   const option = (value: string, name: string, on: boolean, off = false): string => `<option value="${esc(value)}"${on ? " selected" : ""}${off ? " disabled" : ""}>${esc(off ? `${name} · ${t("ai.state.out")}` : name)}</option>`;
   /** The box says the choice in short; the list behind it says all there is to know about each. */
-  const chip = (attr: string, label: string, now: string, options: string): string => `<label class="tk-chip tk-chip-select" title="${esc(`${label}: ${now}`)}"><span aria-hidden="true">${esc(now.replace(/@[^\s@]+/, ""))}</span>${icons.chevronDown(12)}<select ${attr} aria-label="${esc(label)}">${options}</select></label>`;
+  const chip = (attr: string, icon: string, label: string, now: string, options: string): string => `<label class="tk-chip tk-chip-select" title="${esc(`${label}: ${now}`)}">${icon}<span aria-hidden="true">${esc(now.replace(/@[^\s@]+/, ""))}</span>${icons.chevronDown(12)}<select ${attr} aria-label="${esc(label)}">${options}</select></label>`;
 
   return {
     /** Another place, or the work was started: the next one begins with the settings again. */
@@ -110,8 +110,8 @@ export function aiPicker(lead: HTMLSelectElement, more: HTMLElement, changed: ()
       const profile = o.settings.profiles.find((p) => p.id === now);
       const models = profile && isPlain(profile) ? o.models(profile.agent) : [];
       if (!models.some((m) => m.id === model)) model = "";
-      more.innerHTML = (models.length ? chip("data-pick-model", t("pick.models"), models.find((m) => m.id === model)?.label ?? t("pick.models.default"), option("", t("pick.models.default"), !model) + models.map((m) => option(m.id, m.label, m.id === model)).join("")) : "") +
-        (mine && mine.accounts.length > 1 ? chip("data-pick-account", t("pick.accounts"), mine.accounts.find((a) => a.profileId === now)?.name ?? "", mine.accounts.map((a) => {
+      more.innerHTML = (models.length ? chip("data-pick-model", icons.layers(14), t("pick.models"), models.find((m) => m.id === model)?.label ?? t("pick.models.default"), option("", t("pick.models.default"), !model) + models.map((m) => option(m.id, m.label, m.id === model)).join("")) : "") +
+        (mine && mine.accounts.length > 1 ? chip("data-pick-account", icons.user(14), t("pick.accounts"), mine.accounts.find((a) => a.profileId === now)?.name ?? "", mine.accounts.map((a) => {
           const p = o.settings.profiles.find((x) => x.id === a.profileId)!;
           return option(a.profileId, [a.name, a.isDefault ? t("pick.accounts.default") : "", o.use(p)].filter(Boolean).join(" · "), a.profileId === now, a.out);
         }).join("")) : "");

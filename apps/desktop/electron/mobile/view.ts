@@ -26,7 +26,7 @@ import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
 import { beforeReview, teamStage, reviewPending, shownState, verifyFailed, type Mark } from "../../src/renderer/tasks-format.js";
 import {
-  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
+  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reviewTiles, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
   gitSummary,
   roundStateText, standingText, timeRows, versionLines,
@@ -50,7 +50,7 @@ export type Block =
   | { t: "md" | "p" | "h" | "hint" | "code"; text: string }
   | { t: "list"; items: string[] }
   | { t: "facts"; rows: Array<[string, string]> }
-  | { t: "rows"; items: Array<{ title: string; sub?: string; pill?: Pill; side?: string; open?: string }> }
+  | { t: "rows"; items: Array<{ title: string; sub?: string; pill?: Pill; mark?: Mark; side?: string; open?: string }> }
   | { t: "files"; task: string; items: Array<{ name: string; ref: string; size?: number; image: boolean }> }
   | { t: "propose"; id: string; title: string; text: string; taken: boolean }
   | { t: "share"; text: string; files: string[]; channel: string; again: boolean }
@@ -280,7 +280,7 @@ export function createView(raw: () => TasksState) {
     return apart.get(s)!.get(dir) ?? plainName(dir);
   };
   const live = (s: TasksState, x: TaskView): string => liveLine(asTask(x), s.live[x.id]).slice(0, 200);
-  const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = statusOf(asTask(x), root); return { text, tone }; };
+  const pillOf = (x: TaskView, root?: TaskView): Pill => { const { text, tone } = x.id === x.rootId ? shownState(asTask(x)) : statusOf(asTask(x), root); return { text, tone }; };
 
   const placeOf = (s: TasksState, x: TaskView): string => placeLabel(x, s.settings.profiles, s.hosts);
   const envOf = (s: TasksState, x: TaskView): EnvFacts => {
@@ -556,7 +556,7 @@ export function createView(raw: () => TasksState) {
         const notes = qaNotes(asTask(x));
         const review = isRoot ? reviewOf(asTask(x), s.decisions.some((d) => d.rootId === x.id)) : null;
         // What was checked stands before what the AI says about its own work.
-        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: review.rows.map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i === 2 ? "" : checks.filter((c) => (c.name === review.rows[0]!.name) === !i && (i || !k.text.startsWith(c.text))).map((c) => (i ? `${c.name}: ${c.text}` : c.text)).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
+        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: reviewTiles(asTask(x), review).map((k, i) => ({ title: k.name, mark: k.mark, pill: { text: k.text, tone: k.tone }, sub: i ? "" : checks.filter((c) => c.name === t("task.qa.verify") && !k.text.startsWith(c.text)).map((c) => c.text).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),

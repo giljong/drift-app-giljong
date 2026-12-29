@@ -1,6 +1,8 @@
 import type { IconNode } from "lucide";
 import {
   History,
+  SlidersHorizontal,
+  User,
   Users,
   Bot,
   Gamepad2,
@@ -176,6 +178,8 @@ export const icons = {
   highlighter: (size = 14) => lucideSvg(Highlighter, { size }),
   eraser: (size = 14) => lucideSvg(Eraser, { size }),
   undo: (size = 14) => lucideSvg(Undo2, { size }),
+  sliders: (size = 14) => lucideSvg(SlidersHorizontal, { size }),
+  user: (size = 14) => lucideSvg(User, { size }),
   list: (size = 14) => lucideSvg(List, { size }),
   folderTree: (size = 14) => lucideSvg(FolderTree, { size }),
   save: (size = 14) => lucideSvg(Save, { size }),

@@ -36,7 +36,7 @@
 .acc-row > :empty { display: none; }
 .acc-face { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--elevated); font-size: var(--fs-body); font-weight: 600; }
 .acc-role { flex: none; color: var(--text-2); font-size: var(--fs-ui); white-space: nowrap; }
-.acc-role.is-default { color: #9cc6ee; font-weight: 600; }
+.acc-role.is-default { color: var(--accent-text); font-weight: 600; }
 .acc-use { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; font-size: var(--fs-ui); }
 .acc-use b { font-variant-numeric: tabular-nums; }
 .acc-bar { height: 6px; margin-bottom: 6px; border-radius: 999px; background: var(--elevated); overflow: hidden; }
@@ -55,7 +55,7 @@
 .acc-way b { overflow: hidden; max-width: 180px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .acc-way .is-now { background: var(--accent-soft); }
 .acc-way .is-now b { font-weight: 600; }
-.acc-way .is-now small { color: #9cc6ee; }
+.acc-way .is-now small { color: var(--accent-text); }
 .acc-way .is-end { background: none; padding-inline: 4px; color: var(--text-2); }
 .acc-order { display: grid; gap: 4px; padding: 0; list-style: none; }
 .acc-order li { display: flex; align-items: center; gap: 4px; min-height: 32px; min-width: 0; }

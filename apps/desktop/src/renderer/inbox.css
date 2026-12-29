@@ -5,7 +5,7 @@
   --ib-ios: #b39ddb;
   --ib-ios-soft: rgba(179, 157, 219, 0.16);
   --ib-web: #4f8fca;
-  --ib-web-soft: rgba(79, 143, 202, 0.18);
+  --ib-web-soft: rgba(115, 155, 255, 0.18);
   --ib-back: #d4a35a;
   --ib-back-soft: rgba(212, 163, 90, 0.16);
 }
@@ -186,7 +186,7 @@
 .ib-tag {
   font-size: var(--fs-tag);
   color: #7fb2e0;
-  border: 1px solid rgba(79, 143, 202, 0.4);
+  border: 1px solid rgba(115, 155, 255, 0.4);
   border-radius: 6px;
   padding: 0 6px;
 }
@@ -235,7 +235,7 @@
 }
 .ib-row.sel {
   background: var(--elevated);
-  border-color: rgba(79, 143, 202, 0.45);
+  border-color: rgba(115, 155, 255, 0.45);
 }
 .ib-row-top,
 .ib-row-meta {

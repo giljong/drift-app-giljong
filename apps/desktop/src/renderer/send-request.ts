@@ -25,11 +25,25 @@ export function submitStart(form: HTMLFormElement): (event: SubmitEvent) => numb
   return event => clicked ?? event.timeStamp;
 }
 
+/** Enter sends, Shift+Enter is a new line, and Enter that ends a syllable being composed is neither. */
+export const sends = (e: Pick<KeyboardEvent, "key" | "shiftKey" | "isComposing" | "keyCode">): boolean => e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229;
+
+/** As high as its text, up to `max`; from there on it scrolls inside, and stays where it was scrolled to. */
+export function growField(el: HTMLTextAreaElement, max: number): void {
+  const at = el.scrollTop;
+  el.style.height = "auto";
+  const full = el.scrollHeight + 2;
+  if (el.value) el.style.height = `${Math.min(full, max)}px`;
+  el.style.overflowY = el.value && full > max ? "auto" : "hidden";
+  // Written or pasted at the end: that is where the reading goes on.
+  el.scrollTop = document.activeElement === el && el.selectionEnd === el.value.length ? el.scrollHeight : at;
+}
+
 export function bindSend(form: HTMLFormElement, input: HTMLTextAreaElement, submit: (start: number) => void): void {
   const start = submitStart(form);
   let entered: number | undefined;
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (sends(e)) {
       e.preventDefault();
       if (!e.repeat && !input.readOnly) {
         entered = e.timeStamp;
