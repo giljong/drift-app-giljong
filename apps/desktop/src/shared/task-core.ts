@@ -139,6 +139,8 @@ export const AUTO_PROFILE = "auto";
 
 export type TaskSettings = {
   aiAccounts?: AiAccount[];
+  /** By service. Missing = never set: then `policy.handoff` and each account's `allowSwitch` count, as before. */
+  accountSwitch?: Partial<Record<AiAccount["agent"], AccountSwitch>>;
   profiles: AgentProfile[];
   connections: Connection[];
   /** Role → profile id or `auto`. Missing = the default profile. */
@@ -1095,6 +1097,8 @@ export const accountKey = (p: Pick<AgentProfile, "agent" | "configDir" | "comman
   return `${p.agent}|${slash(p.configDir ?? "").replace(/\/+$/, "").toLowerCase()}${place ? `|${place}` : ""}`;
 };
 
+export const EMAIL_RE = /^[^\s@<>]{1,64}@[a-z0-9.-]{1,190}$/i;
+
 export type AiAccount = {
   agent: "claude" | "codex";
   configDir?: string;
@@ -1102,7 +1106,17 @@ export type AiAccount = {
   preferred: boolean;
   allowSwitch: boolean;
   priority: number;
+  /** Who was signed in at the last check, to tell accounts apart. Never a token, never the state of the sign-in. */
+  email?: string;
+  plan?: string;
+  /** Billed for what is used instead of a plan: work never moves here by itself. */
+  metered?: true;
+  /** Was signed in at some time. */
+  seen?: true;
 };
+
+/** Going on with another account of the same service at a usage limit. `order`: account keys, first one first. */
+export type AccountSwitch = { on: boolean; order: string[] };
 
 /** Keep CLI homes even when no profile currently uses them. Never persist status or credentials. */
 export function aiAccountsOf(s: Pick<TaskSettings, "profiles" | "aiAccounts">): AiAccount[] {
@@ -1117,8 +1131,12 @@ export function aiAccountsOf(s: Pick<TaskSettings, "profiles" | "aiAccounts">): 
     if (rows.has(key)) return;
     const first = a.preferred === true && !preferred.has(agent);
     if (first) preferred.add(agent);
+    const email = cleanText(a.email, 254);
+    const plan = cleanText(a.plan, 40);
     rows.set(key, { ...home, agent, label: cleanText(a.label, 60), preferred: first,
-      allowSwitch: a.allowSwitch === true, priority: clampInt(a.priority, 1, 999, 100) });
+      allowSwitch: a.allowSwitch === true, priority: clampInt(a.priority, 1, 999, 100),
+      ...(EMAIL_RE.test(email) ? { email } : {}), ...(/^[\w ]+$/.test(plan) ? { plan } : {}),
+      ...(a.metered === true ? { metered: true as const } : {}), ...(a.seen === true ? { seen: true as const } : {}) });
   }
   if (Array.isArray(s.aiAccounts)) for (const a of s.aiAccounts) add(a);
   for (const agent of ["claude", "codex"] as const) {
@@ -1233,8 +1251,17 @@ export function normalizeSettings(raw: unknown): TaskSettings {
   if (!Array.isArray(o.aiAccounts)) {
     for (const a of aiAccounts) a.allowSwitch = profiles.some(p => !p.connection && handoffTo.includes(p.id) && accountKey(p) === accountKey(a));
   }
+  const accountSwitch: NonNullable<TaskSettings["accountSwitch"]> = {};
+  const rawSwitch = (o.accountSwitch && typeof o.accountSwitch === "object" ? o.accountSwitch : {}) as Record<string, unknown>;
+  for (const agent of ["claude", "codex"] as const) {
+    const x = rawSwitch[agent] as Partial<AccountSwitch> | undefined;
+    if (!x || typeof x !== "object" || typeof x.on !== "boolean") continue;
+    const order = Array.isArray(x.order) ? x.order.filter((k) => aiAccounts.some((a) => a.agent === agent && accountKey(a) === k)) : [];
+    accountSwitch[agent] = { on: x.on, order: [...new Set(order)] };
+  }
   return {
     aiAccounts,
+    ...(Object.keys(accountSwitch).length ? { accountSwitch } : {}),
     profiles,
     connections,
     roles,

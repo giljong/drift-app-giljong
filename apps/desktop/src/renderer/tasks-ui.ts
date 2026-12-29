@@ -69,6 +69,8 @@ import type { Live } from "../shared/activity.js";
 import { movesOf, type MoveGroup } from "../shared/collab.js";
 import { modePolicy, TASK_MODES, type TaskMode } from "../shared/task-mode.js";
 import { nextAllowed, permitted } from "../shared/project-access.js";
+import { aiPicker, profileName } from "./ai-choice.js";
+import { loadModels, modelsOf } from "./ai-models.js";
 import { mountChat } from "./tasks-chat-view.js";
 import { collabHtml, drawLinks, movesHtml, type CollabDeps } from "./tasks-collab.js";
 import { askMode, keepForMode, settingsHtml, settingsSummary, type ChatSettings } from "./tasks-composer.js";
@@ -201,7 +203,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const goals = new Map<string, { text: string; criteria?: string; files: Array<{ name: string; path: string }>; origin?: TaskOrigin }>();
   /** Folder chosen by hand while a project is selected. */
   let other: string | null = null;
-  let leadPicked = false;
   let setupOf = "";
   /** What the open project form was filled with, or last saved: only a difference to this is a change. */
   let form: { was: ProjectSettings | undefined } = { was: undefined };
@@ -283,7 +284,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (closed || !others.length) return "";
     return `<select class="tk-btn tk-handoff${primary ? " primary" : ""}" data-handoff="${esc(x.id)}" aria-label="${esc(t("task.act.handoff"))}">
       <option value="">${esc(t("task.act.handoff"))}</option>
-      ${others.map((p) => `<option value="${esc(p.id)}">${esc([p.label, p.model, useText(p)].filter(Boolean).join(" · "))}</option>`).join("")}</select>`;
+      ${others.map((p) => `<option value="${esc(p.id)}">${esc([profileName(settings!, p), p.model, useText(p)].filter(Boolean).join(" · "))}</option>`).join("")}</select>`;
   }
 
   // ── list + composer ───────────────────────────────────────────────────
@@ -311,7 +312,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-files-in hidden" data-files></div>
       <div class="tk-new-row">
         <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
-        <label class="tk-chip tk-chip-select">${icons.bot(12)}<select data-lead></select></label>
+        <label class="tk-chip tk-chip-select">${icons.bot(12)}<select data-lead></select></label><span class="ai-pick" data-lead-more></span>
         <button type="button" class="tk-chip" data-how aria-haspopup="menu"></button>
         <button type="submit" class="primary tk-start" data-start aria-live="polite"></button>
       </div>
@@ -333,6 +334,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     criteriaEl.value = value;
   }
   const leadEl = q<HTMLSelectElement>("[data-lead]");
+  const picker = aiPicker(leadEl, q("[data-lead-more]"), () => renderComposer());
   const startEl = q<HTMLButtonElement>("[data-start]");
 
   const modeNow = (): TaskMode => mode ?? modes.get(project) ?? "chat";
@@ -380,29 +382,21 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       o.innerHTML = `${icons.inbox(12)}<span>${esc(origin.kind === "ext" ? `${t("ext.title")}: ${origin.title}` : t("task.new.fromTeam", { title: origin.title }))}</span><button type="button" class="icon ghost" data-drop-origin title="${esc(t("task.new.dropTeam"))}" aria-label="${esc(t("task.new.dropTeam"))}">${icons.close(11)}</button>`;
     }
     if (!settings) return;
-    const keep = leadEl.value;
     const effective = settingsFor(settings, cwd);
     const base = effective.roles.lead ?? effective.defaultProfileId;
-    leadEl.innerHTML =
-      `<option value="${AUTO_PROFILE}">${esc(t("task.set.autoPick"))}</option>` +
-      settings.profiles
-        .filter(p => canRun(p) && permitted(effective, cwd, p))
-        .map((p) => `<option value="${esc(p.id)}"${signedOut.includes(p.id) ? " disabled" : ""}>${esc([p.label, p.model, signedOut.includes(p.id) ? t("ai.state.out") : ""].filter(Boolean).join(" · "))}</option>`)
-        .join("");
-    const open = (id: string): boolean => [...leadEl.options].some((x) => x.value === id && !x.disabled);
-    leadEl.value = leadPicked && open(keep) ? keep : open(base) ? base : AUTO_PROFILE;
-    if (!leadEl.value && leadEl.options.length) leadEl.selectedIndex = 0;
+    picker.render({ settings: effective, base, auto: { value: AUTO_PROFILE, name: t("task.set.autoPick") }, use: useText, models: modelsOf,
+      can: (p) => canRun(p) && permitted(effective, cwd, p), out: (p) => signedOut.includes(p.id) });
     const p = modePolicy(how, effective!.policy);
     const ko = getLocale() === "ko";
     const selected = effective.profiles.find(x => x.id === leadEl.value);
     const strategy = policy.handoff ?? p.handoff;
-    const next = strategy === "auto" && selected && nextAllowed(effective, cwd, selected, accounts, Date.now(),
-      x => canRun(x) && !signedOut.includes(x.id) && (!x.connection || (services[x.connection]?.state === "ready" && !services[x.connection]?.overLimit)), new Set(), true);
+    // Another account of the same service may take over also where work is not handed to another AI.
+    const next = policy.handoff !== "ask" && selected && nextAllowed(effective, cwd, selected, accounts, Date.now(),
+      x => canRun(x) && !signedOut.includes(x.id) && (!x.connection || (services[x.connection]?.state === "ready" && !services[x.connection]?.overLimit)), new Set(), true, strategy);
     const fallback = strategy === "auto" && !selected ? (ko ? "배정 후 허용 목록 확인" : "Check allowed alternatives after assignment")
-      : (ko ? "초기화 시각까지 대기, 시각 미확인 시 직접 재시도" : "Wait for reset, or retry manually if unknown");
-    const hint = next ? [next.profile.label, ko ? "허용 순서·가용량 기준" : "By priority and availability",
-      useText(next.profile) || (ko ? "잔여량 미확인" : "Usage unknown")].join(" · ") : fallback;
-    q("[data-plan]").textContent = strategy !== "auto" ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
+      : (ko ? "넘겨받을 수 있는 AI가 없어 초기화까지 기다립니다" : "no other AI may take over, so it waits for the reset");
+    const hint = next ? [`${ko ? "이어서 작업할 계정이나 AI: " : "goes on with "}${profileName(effective, next.profile)}`, useText(next.profile)].filter(Boolean).join(" · ") : fallback;
+    q("[data-plan]").textContent = strategy !== "auto" && !next ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
     const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     const chosen: ChatSettings = { mode: how, base: p, own: policy, kind, worktree: wt, worktreeBase: settings.projects[cwd]?.worktree ?? false, criteria: criteriaEl.value.split("\n").filter((x) => x.trim()).length };
     q("[data-settings]").innerHTML = `${icons.settings(12)}<span>${esc([t("task.new.options"), settingsSummary(chosen)].join(" · "))}</span>`;
@@ -430,7 +424,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   composerEl.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
-    if (el === leadEl) { leadPicked = true; renderComposer(); return; }
+    if (el === leadEl) { renderComposer(); return; }
     if (name) {
       policy = { ...policy, [name]: el.value };
       // "Careful" means that every change is reviewed, "quick" that one AI does it: otherwise it is ordinary teamwork.
@@ -578,7 +572,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     mark("ipc");
     let r: Awaited<ReturnType<typeof api.create>>;
     try {
-      r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
+      r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, ...(picker.model ? { model: picker.model } : {}), policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
     } catch {
       showToast(t("task.new.failed"), "error");
       return;
@@ -619,7 +613,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (cwd && !project) setFolder(cwd);
     goals.delete(project);
     other = null;
-    leadPicked = false;
+    picker.reset();
     files = [];
     kind = "";
     goalEl.value = "";
@@ -765,7 +759,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     } else if (el.matches("[data-set-defaults]")) {
       const at = ownDefaults();
       if (at) setUp(at);
-      else deps.openSettings();
+      else deps.openSettings("decisions");
     } else if (el.matches("[data-drop-origin]")) {
       origin = undefined;
       renderComposer();
@@ -778,6 +772,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     wide = true;
     renderComposer();
     showView("new");
+    if (!modelsOf("codex").length) void loadModels().then(() => { if (view === "new") renderComposer(); });
     growGoal();
     goalEl.focus();
   }
@@ -2003,7 +1998,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     growGoal();
     project = dir;
     other = null;
-    leadPicked = false;
+    picker.reset();
     worktree = null;
     kind = "";
     policy = {};
@@ -2083,7 +2078,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       tabs.set(sel, el.dataset.tab as Tab);
       renderDrawer(true);
       d<HTMLElement>(`[data-head] [data-tab="${el.dataset.tab}"]`)?.focus();
-    } else if (el.matches("[data-parallel]")) deps.openSettings();
+    } else if (el.matches("[data-parallel]")) deps.openSettings("parallel");
     else if (el.matches("[data-pj-also-add]")) void deps.pickFolder(setupOf || undefined).then((dir) => { if (dir && view === "project") joinFolder(dir); });
     else if (el.matches("[data-pj-drop]")) {
       const list = el.closest("[data-pj-also]")!;

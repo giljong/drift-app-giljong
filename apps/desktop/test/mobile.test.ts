@@ -318,8 +318,7 @@ describe("commands", () => {
     expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, pending: true });
     // The phone asks again meanwhile, and Drift is closed meanwhile: neither calls it done.
     expect((await call("POST", "/cmd", { token, body })).body).toEqual({ ok: true, pending: true });
-    await new Promise((r) => setTimeout(r, 300));
-    expect(Object.values((JSON.parse(readFileSync(path.join(dir, "link.json"), "utf8")) as { done: Record<string, { result: unknown }> }).done)).toMatchObject([{ result: null }]);
+    await vi.waitFor(() => expect(Object.values((JSON.parse(readFileSync(path.join(dir, "link.json"), "utf8")) as { done: Record<string, { result: unknown }> }).done)).toMatchObject([{ result: null }]), { timeout: 3000 });
     end({ error: "port_timeout" });
     await vi.waitFor(async () => expect((await call("POST", "/cmd", { token, body })).body).toEqual({ error: "port_timeout" }));
     expect(link.view().log.filter((l) => l.what === "server-start").map((l) => l.ok)).toEqual([false]);

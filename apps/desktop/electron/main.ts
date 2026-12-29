@@ -138,6 +138,7 @@ import {
 import { AGENT_LABEL, detectAgentCli, findProgram, isAgentKind } from "./agent-cli";
 import { ownCliPath } from "./cli-paths";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
+import { readCodexAccount } from "./codex-account";
 import { readCodexUsage } from "./codex-usage";
 import { checkMcpHealth, listMcpConfig } from "./claude-mcp";
 import { notifyClaudeStatus, notifyTask, notifyTeam } from "./claude-notify";
@@ -4292,6 +4293,7 @@ app.whenReady().then(async () => {
   const aiAccounts = createAiAccounts({
     dataDir: dataDir(), find: findTool, env: localShellEnv, openLogin: url => shell.openExternal(url),
     registered: () => taskService!.client.state().settings.aiAccounts ?? [],
+    codex: readCodexAccount,
   });
   app.once("will-quit", aiAccounts.stop);
   ipcMain.handle("tasks:ai-account", async (e, input: import("../src/shared/ai-accounts").AccountRequest) => {
@@ -4301,6 +4303,7 @@ app.whenReady().then(async () => {
     });
     if ((input?.action === "login" || input?.action === "logout") &&
       (result.state === "in" || result.state === "out")) taskService?.toolsChanged();
+    if (result.windows && "agent" in input) taskService?.noteAccount({ agent: input.agent, configDir: result.configDir ?? input.configDir }, result.windows);
     return result;
   });
   ipcMain.handle("tasks:check-agent", async (_e, id: string) => taskService!.checkAgent(String(id), await ensureClaudeHost().startServer()));
