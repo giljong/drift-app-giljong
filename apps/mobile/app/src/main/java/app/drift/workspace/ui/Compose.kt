@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,8 +124,11 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     }
 
     // What starts it stays in reach of the thumb, however long the page above is.
+    // The box is the first thing left when the keyboard takes the room: the page goes back to its start with it, or the line being written is cut.
+    val page = rememberScrollState()
+    LaunchedEffect(tight) { if (tight) snapshotFlow { page.maxValue to page.value }.collect { if (!page.isScrollInProgress) page.scrollTo(0) } }
     Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp, if (tight) 4.dp else 16.dp), Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.weight(1f).verticalScroll(page, enabled = !tight).padding(16.dp, if (tight) 4.dp else 16.dp), Arrangement.spacedBy(12.dp)) {
         if (team != null && !tight) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
         if (uid.isNotEmpty() && !tight) Panel {
             if (issue == null) Loading() else {

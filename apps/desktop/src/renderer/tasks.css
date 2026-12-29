@@ -336,7 +336,7 @@
   .tk-say { padding-block: 6px 8px !important; }
 }
 .tk-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.tk-head { display: grid; gap: 6px; flex: none; padding: 12px 16px 0; border-bottom: 1px solid var(--line); }
+.tk-head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; flex: none; padding: 12px 16px 0; border-bottom: 1px solid var(--line); }
 .tk-head h2 { margin: 0; font-size: var(--fs-title); font-weight: 700; line-height: 26px; overflow-wrap: anywhere; }
 .tk-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .tk-crumb { display: flex; gap: 6px; min-width: 0; color: var(--text-2); font-size: var(--fs-cap); }

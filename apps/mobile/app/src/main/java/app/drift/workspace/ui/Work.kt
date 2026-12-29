@@ -183,13 +183,13 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
         // How each project stands comes after the tasks themselves: the chips above lead there, too.
         val here = every.filter { (p, _) -> p in shown }.sortedByDescending { (_, x) -> (if (x.need > 0) 4 else 0) + (if (x.working > 0) 2 else 0) + (if (x.waiting > 0) 1 else 0) }
         if (project == null && words.isEmpty() && here.size > 1) {
-            item("projects") { Row(Modifier.padding(top = 20.dp, bottom = 4.dp).semantics { heading() }, Arrangement.spacedBy(8.dp)) { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleSmall); Hint(here.size.toString()) } }
+            item("projects") { Row(Modifier.padding(start = 4.dp, top = 20.dp, bottom = 4.dp).semantics { heading() }, Arrangement.spacedBy(8.dp)) { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleSmall); Hint(here.size.toString()) } }
             items(if (allProjects) here else here.take(4), { "p-${it.first.pc.id}/${it.second.dir}" }) { x -> ProjectCard(x.first, x.second, pcs.size > 1) { pick(x) } }
             if (here.size > 4) item("projects-more") { TextButton({ allProjects = !allProjects }) { Text(if (allProjects) stringResource(R.string.collapse) else stringResource(R.string.more_n, here.size - 4)) } }
         }
         if (rest.any { it.second.finished }) item("done") {
             Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                Text(stringResource(if (archived) R.string.group_archived else R.string.group_done), Modifier.weight(1f).padding(start = 4.dp).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 TextButton({ archived = !archived }) { Text(stringResource(if (archived) R.string.group_done else R.string.group_archived)) }
             }
         }
@@ -304,15 +304,14 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, withProject: Boolea
             if (qa != null) { append(" · "); withStyle(SpanStyle(color = qaColor)) { append(qa.text) } }
             if (more.isNotEmpty() && more != x.status.text) append(" · $more")
         }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val fresh = when (x.brief) { "done" -> stringResource(R.string.new_result); else -> "" }
         val count = if (x.total > 0) stringResource(R.string.subtasks, x.done, x.total) else ""
         val files = if (x.files > 0) stringResource(R.string.files_n, x.files) else ""
         val wait = if (x.waiting > 1) stringResource(R.string.waiting_n, x.waiting) else ""
         // What tells tasks apart comes first; the end of the line may be cut.
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            // Not looked at yet; that it stopped is said above.
-            if (x.brief == "stopped") stringResource(R.string.new_stop).let { s -> androidx.compose.foundation.layout.Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = s }) }
-            Text(listOf(fresh, if (withProject) x.project else "", clock(x.updatedAt), wait, count, files, x.team, if (withPc) p.pc.name else "", x.who).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            // Not looked at yet, the same dot as in the window; what happened is said above.
+            if (x.brief == "stopped" || x.brief == "done") stringResource(if (x.brief == "done") R.string.new_result else R.string.new_stop).let { s -> androidx.compose.foundation.layout.Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = s }) }
+            Text(listOf(if (withProject) x.project else "", clock(x.updatedAt), wait, count, files, x.team, if (withPc) p.pc.name else "", x.who).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
     }

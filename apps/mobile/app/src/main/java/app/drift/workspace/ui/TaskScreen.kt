@@ -517,7 +517,9 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
     var used by remember(key) { mutableStateOf(false) }
     val most = (LocalConfiguration.current.screenHeightDp * 0.3f).coerceIn(110f, 300f).dp
     val tight = cramped()
-    val open = !tight && (used || text.isNotEmpty() || files.isNotEmpty())
+    // On its side the screen has room for the talk or for a tall field. While nothing is written, the talk gets it.
+    val low = LocalConfiguration.current.screenHeightDp < 480 && !used && files.isEmpty()
+    val open = !tight && !low && (used || text.isNotEmpty() || files.isNotEmpty())
     // A send may finish after the user left and reopened this screen.
     var observed by remember(sending) { mutableIntStateOf(sending.delivered) }
     LaunchedEffect(sending.delivered) {
@@ -565,15 +567,16 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
                     if (!open) clip()
                     // Enter is a new line here: sending has its own button. A keyboard that is plugged in also sends with Ctrl+Enter.
                     TextField(text, { if (!sending.busy) text = it },
-                        Modifier.weight(1f).heightIn(max = if (used && !tight) most else 96.dp).onFocusChanged { used = it.isFocused }.onPreviewKeyEvent {
+                        Modifier.weight(1f).heightIn(max = if (low) 56.dp else if (used && !tight) most else 96.dp).onFocusChanged { used = it.isFocused }.onPreviewKeyEvent {
                             if (!it.isCtrlPressed || (it.key != Key.Enter && it.key != Key.NumPadEnter)) false
                             else {
                                 if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) submit()
                                 true
                             }
                         },
-                        readOnly = sending.busy, minLines = if (used && !tight) 3 else 1, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge,
+                        readOnly = sending.busy, singleLine = low, minLines = if (used && !tight) 3 else 1, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge,
                         placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    if (low && '\n' in text) Hint(stringResource(R.string.lines_n, text.count { it == '\n' } + 1), Modifier.padding(end = 8.dp))
                     if (!open) Box(Modifier.padding(end = 6.dp)) { go() }
                 }
                 if (open) Column(Modifier.padding(4.dp, 0.dp, 6.dp, 6.dp)) {
