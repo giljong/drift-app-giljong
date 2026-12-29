@@ -1121,6 +1121,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (wait) return wait;
     const mine = needsUser(x) || x.hold || x.status === "paused";
     if (!mine || (x.id !== x.rootId && isFinished(tasks.get(x.rootId)?.status ?? "done"))) return "";
+    // Stopped with defects is about the defects, here as on the review page.
+    const failed = x.status === "paused" && !x.hold && x.id === x.rootId ? [reviewOf(asTask(x))].find((r) => r?.defects.length) : undefined;
     const ask = x.waitingFor === "question" ? x.questions.filter((k) => k.to === "user" && !k.answer) : [];
     const actions =
       x.hold
@@ -1139,9 +1141,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
                 ? btn("retry", "primary") + (x.status === "blocked" ? btn("accept") : "")
                 : "";
     return `
-      <div class="tk-need tk-need-${statusTone(asTask(x))}" role="status">
-        <b>${esc(statusText(asTask(x)))}</b>
-        ${ask.length ? ask.map((k) => `<div class="msg-body md">${renderMarkdown(k.text)}</div>`).join("") : `<p>${esc([reasonText(asTask(x)), x.status === "paused" ? t("task.stand.paused.then") : ""].filter(Boolean).join(" · "))}</p>`}
+      <div class="tk-need tk-need-${failed ? "bad" : statusTone(asTask(x))}" role="status">
+        <b>${esc(failed?.title ?? statusText(asTask(x)))}</b>
+        ${failed ? failed.defects.slice(0, 3).map((k) => `<p>${esc(k)}</p>`).join("") + `<p>${esc(failed.next)}</p>` : ask.length ? ask.map((k) => `<div class="msg-body md">${renderMarkdown(k.text)}</div>`).join("") : `<p>${esc([reasonText(asTask(x)), x.status === "paused" ? t("task.stand.paused.then") : ""].filter(Boolean).join(" · "))}</p>`}
         ${actions ? `<div class="tk-actions">${actions}</div>` : ""}
       </div>`;
   }
@@ -1474,7 +1476,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** The first thing under the title: what state it is in. */
   function stateHtml(x: TaskView): string {
     const s = x.id === x.rootId ? shownState(asTask(x)) : { text: statusText(asTask(x)), tone: statusTone(asTask(x)), check: false };
-    return `<span class="tk-state tk-tone-${s.tone}"><b>${esc(s.text)}</b></span>${s.check && x.status === "paused" ? `<span>${esc(statusText(asTask(x)))}</span>` : ""}`;
+    return `<span class="tk-state tk-tone-${s.tone}"><b>${esc(s.text)}</b></span>`;
   }
 
   /** One AI of the task beside the page: what goes on, what it was asked, gave and got. */
@@ -2184,7 +2186,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const end = bodyEl.classList.contains("is-chat") && bodyEl.scrollHeight - top - bodyEl.clientHeight < 8;
     sayBox.classList.toggle("is-open", sayOpen());
     sayBox.classList.toggle("is-used", saying);
-    growField(sayEl, saying ? fieldRoom(deps.stageHost, 0.4, 96, 360) : 92);
+    // Never more than the head, its own row of buttons and two lines to read leave: the send button stays in the window.
+    const say = sayBox.closest<HTMLElement>(".tk-say")!;
+    const left = deps.stageHost.clientHeight - d(".tk-head").offsetHeight - (say.offsetHeight - sayEl.offsetHeight) - 48;
+    const room = Math.max(40, Math.min(left, saying ? fieldRoom(deps.stageHost, 0.4, 96, 360) : 92));
+    sayEl.style.setProperty("--room", `${room}px`);
+    growField(sayEl, room);
+    sayBox.classList.toggle("is-empty", !sayEl.value.trim() && !(sel && sayFiles.get(sel)?.length));
     bodyEl.scrollTop = end ? bodyEl.scrollHeight : top;
   };
   sayEl.addEventListener("focus", () => { saying = true; growSay(); });
@@ -2203,12 +2211,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else setTimeout(rest, 0);
   });
   sayEl.addEventListener("input", () => {
-    growSay();
     if (sel) {
       drafts.set(sel, sayEl.value);
       const x = tasks.get(sel);
       if (x) showTiming(x);
     }
+    growSay();
   });
   bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async started => {
     const text = sayEl.value.trim();

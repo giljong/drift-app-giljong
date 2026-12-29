@@ -25,7 +25,7 @@ const copyButtons = (what: "text" | "report"): string =>
 
 export { moveText };
 export const moveIcon = (m: Move): string =>
-  ({ request: icons.message, delegate: icons.arrowRight, input: icons.arrowRight, question: icons.help, answer: icons.message, message: icons.message, result: icons.checkCircle, review: icons.search, verdict: icons.checkCircle, defects: icons.alert, takeover: icons.users, final: icons.checkCircle })[m.kind](13);
+  ({ request: icons.message, delegate: icons.arrowRight, input: icons.arrowRight, question: icons.help, answer: icons.message, message: icons.message, result: icons.checkCircle, review: icons.search, verdict: m.state === "pass" ? icons.checkCircle : icons.alert, defects: icons.alert, takeover: icons.users, final: icons.checkCircle })[m.kind](13);
 
 export type ChatDeps = {
   api: TasksBridge;

@@ -96,17 +96,22 @@ export function createMobileService(deps: MobileDeps) {
     const root = all.find((x) => x.id === id)?.rootId;
     return all.filter((x) => x.rootId === root);
   };
+  const sameFolder = (dir: string): string => (process.platform === "win32" ? path.normalize(dir).toLowerCase() : path.normalize(dir));
   /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
   const folders = (tasks: TaskView[]): Array<{ path: string; name: string; qa: string }> => {
     const own = deps.tasks.state().settings.projects;
-    const all = [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(own).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])])].slice(0, 60).map((dir) => ({ dir, name: own[dir]?.name || path.basename(dir) }));
+    // One folder is written with either slash; the way its settings are kept under stands for it.
+    const same = new Map<string, string>();
+    const once = (dir: string): void => { const k = sameFolder(dir); if (!same.has(k) || (own[dir] && !own[same.get(k)!])) same.set(k, dir); };
+    [...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(own).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])].filter(Boolean).forEach(once);
+    const all = [...same.values()].slice(0, 60).map((dir) => ({ dir, name: own[dir]?.name || path.basename(dir) }));
     const apart = tellApart(all);
     const s = deps.tasks.state().settings;
     // What "as set for the project" comes to there.
     return all.map((p) => ({ path: p.dir, name: apart.get(p.dir) ?? p.name, qa: t(`task.opt.qa.${settingsFor(s, p.dir).policy.qa}`) }));
   };
 
-  const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
+  const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => sameFolder(f.path) === sameFolder(folder));
   const issues = createPhoneIssues({ service: () => deps.issues?.() ?? null, tasks: () => deps.tasks.state().tasks, known });
   const memoryOf = (folder: string): Reply => ({
     kinds: MEMORY_KINDS.map((k) => ({ id: k, label: t(`task.mem.${k}`) })),

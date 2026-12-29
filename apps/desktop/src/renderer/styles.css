@@ -290,6 +290,7 @@ select:focus {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
+::placeholder { color: var(--text-3); opacity: 1; }
 /* Chromium search inputs add inset decoration that offsets the caret vs placeholder. */
 input[type="search"] {
   appearance: none;
@@ -399,7 +400,7 @@ html.is-win .titlebar {
   padding: 0.2rem 0.35rem;
   border-radius: 999px;
   color: var(--text-2);
-  font-size: 10px;
+  font-size: var(--fs-cap);
   flex: 0 0 auto;
 }
 

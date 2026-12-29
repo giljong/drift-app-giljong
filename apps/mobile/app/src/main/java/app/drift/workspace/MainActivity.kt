@@ -6,6 +6,7 @@ import app.drift.workspace.ui.forgetExcept
 import app.drift.workspace.link.Conn
 import app.drift.workspace.ui.StaleNote
 import app.drift.workspace.ui.titles
+import app.drift.workspace.ui.cramped
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.SaveableStateHolder
@@ -243,7 +244,7 @@ class MainActivity : FragmentActivity() {
         Row(Modifier.fillMaxSize()) {
             if (wide) NavigationRail(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) { for (t in TABS) NavigationRailItem(tab == t, { go(t) }, { icon(t) }, label = { navLabel(t) }) }
             Scaffold(
-                topBar = { TopAppBar({ val name = titles[place].takeIf { !split }; Text(name ?: title(if (split) tab else place), style = if (name != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
+                topBar = { if (!cramped()) TopAppBar({ val name = titles[place].takeIf { !split }; Text(name ?: title(if (split) tab else place), style = if (name != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
                 bottomBar = { if (!wide && stack.size == 1) NavigationBar { for (t in TABS) NavigationBarItem(tab == t, { go(t) }, { icon(t) }, label = { navLabel(t) }) } },
                 snackbarHost = { SnackbarHost(bar) },
                 floatingActionButton = { if (place == "tasks" && pcs.isNotEmpty()) ExtendedFloatingActionButton({ Text(stringResource(R.string.new_task), style = MaterialTheme.typography.titleSmall) }, { Icon(Icons.Default.Add, stringResource(R.string.new_task)) }, { go("new") }, shape = MaterialTheme.shapes.large, containerColor = AccentFill, contentColor = Color.White) },
@@ -252,7 +253,10 @@ class MainActivity : FragmentActivity() {
                     if (split) {
                         Box(Modifier.width(360.dp)) { Place(tab, pcs, place) { p -> while (stack.size > 1) stack.removeAt(stack.lastIndex); go(p) } }
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        Box(Modifier.weight(1f)) { if (stack.size > 1) Place(place, pcs, place, ::go) else Hint(stringResource(R.string.pick_task), Modifier.align(Alignment.Center)) }
+                        Box(Modifier.weight(1f)) { if (stack.size > 1) Column {
+                            if (!cramped()) Text(titles[place] ?: title(place), Modifier.padding(16.dp, 8.dp), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Box(Modifier.weight(1f)) { Place(place, pcs, place, ::go) }
+                        } else Hint(stringResource(R.string.pick_task), Modifier.align(Alignment.Center)) }
                     } else {
                         // Deeper comes in from the right and goes back there; another tab only takes the place of the last.
                         val depth = stack.size

@@ -397,10 +397,12 @@ export function shownState(x: Checked & Pick<Task, "waitingFor" | "hold">): Show
 }
 
 /** A reviewer that is done says what it found, not that it is done. */
-export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: string; tone: Tone; note: string } {
+export function statusOf(x: StatusFields, root?: Pick<Task, "qa"> & Partial<Pick<Task, "qaStale">>): { text: string; tone: Tone; note: string } {
   if (isQaRole(x.role) && x.status === "done") {
     const kind = qaKindOf(x.role);
     const r = [...(root?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
+    // About files that have changed since: said with it, and no longer in the colour of a result.
+    if (r && root?.qaStale) return { text: t("task.review.old", { text: t(`task.verdict.${r.verdict}`) }), tone: "rest", note: foundText(r) };
     if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: foundText(r) };
   }
   return { text: statusText(x), tone: statusTone(x), note: reasonText(x) || reportLine(x.report?.summary ?? "") };
@@ -527,14 +529,14 @@ export function teamStage(x: Pick<Task, "status">, children: readonly Pick<Task,
   }
   if (x.status === "queued") return ko ? "협업 필요 여부 판단 전" : "Awaiting assignment";
   if (x.status === "running") return ko ? "담당 AI가 단독 수행 중" : "Lead working independently";
-  if (x.status === "done") return ko ? "하위 업무 없이 완료" : "Completed without subtasks";
+  if (x.status === "done") return ko ? "하위 업무 없음" : "No subtasks";
   return ko ? "나누어 맡긴 일이 없습니다" : "No subtasks assigned";
 }
 
 export function beforeReview(x: Pick<Task, "status" | "waitingFor" | "report">): string {
   const ko = getLocale() === "ko";
   if (isFinished(x.status)) return ko ? "검수 실행 기록 없음" : "No review recorded";
-  if (x.status === "waiting" && x.waitingFor !== "peer") return t("task.review.user.now");
+  if (x.report && x.status === "waiting" && x.waitingFor !== "peer") return t("task.review.user.now");
   if (x.status === "checking") return ko ? "검수 준비 중" : "Preparing review";
   return x.report ? (ko ? "검수 실행 기록 없음" : "No review recorded") :
     ko ? "구현 완료 대기 중 · 결과 보고 후 검수 범위를 판단합니다." : "Waiting for implementation. Review scope is determined after the report.";

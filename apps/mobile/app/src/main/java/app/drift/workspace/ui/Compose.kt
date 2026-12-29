@@ -93,6 +93,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     var busy by remember { mutableStateOf(false) }
     var takeOver by remember { mutableStateOf(false) }
     val online = p.state.conn == Conn.Online
+    val tight = cramped()
 
     fun start(over: Boolean) {
         busy = true
@@ -122,9 +123,9 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
 
     // What starts it stays in reach of the thumb, however long the page above is.
     Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
-    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
-        if (team != null) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
-        if (uid.isNotEmpty()) Panel {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp, if (tight) 4.dp else 16.dp), Arrangement.spacedBy(12.dp)) {
+        if (team != null && !tight) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
+        if (uid.isNotEmpty() && !tight) Panel {
             if (issue == null) Loading() else {
                 Text("${issue.key} ${issue.title}", style = MaterialTheme.typography.titleMedium)
                 Hint(stringResource(R.string.issue_goes))
@@ -133,14 +134,14 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             }
         }
         // Where, what, by whom, then what rarely changes: names and choices are those of the computer.
-        Group {
+        if (!tight) Group {
             val none = stringResource(R.string.new_folder_none)
             PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, folderNow?.path.orEmpty(), R.drawable.ic_folder, paths = true) { folder = it }
             // With one computer there is nothing to choose.
             if (pcs.size > 1) { Line(); PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { Choice(it.pc.id, it.pc.name) }, p.pc.id, R.drawable.ic_pc) { pcId = it } }
         }
         val hint = stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)
-        InputBox(text, ::type, hint, if (given) 3 else 5, 380.dp) {
+        InputBox(text, ::type, hint, if (tight) 1 else if (given) 3 else 5, if (tight) 88.dp else 380.dp) {
             FileChips(draft.files) { draft.files -= it }
             Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; MicButton { type(joinText(text, it)) } }
         }
@@ -173,8 +174,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             }
         }
     }
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
-        if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))
+    if (!tight) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
+        if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level)) else if (!given && text.isBlank()) Hint(stringResource(R.string.new_first))
         MainButton({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { if (!busy) Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Text(stringResource(if (busy) R.string.sending else R.string.start), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleSmall) }
     }
     }

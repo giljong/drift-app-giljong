@@ -8,6 +8,8 @@
 .acc-warn { color: var(--warn); font-size: var(--fs-cap); line-height: 18px; overflow-wrap: anywhere; }
 .acc-warn:empty { display: none; }
 .acc :is(button, input, summary):focus-visible, .acc-back:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.acc-card :is(button, summary):focus-visible { outline-offset: -2px; border-radius: 8px; }
+@container dialogs (max-width: 640px) { .acc-top { padding-right: 0 !important; } }
 
 .acc-line { display: flex; align-items: center; gap: 12px; min-width: 0; }
 /* Clear of the round close button of the settings. */
@@ -30,7 +32,6 @@
 .acc-icon[data-agent="claude"] { background: var(--claude-soft); color: var(--claude); }
 .acc-row { display: grid; gap: 8px; padding: 14px 0; min-width: 0; }
 /* What belongs to an account stands under its name, not under its picture. */
-.acc-row > :not(.acc-line) { margin-left: 48px; }
 .acc-row > [data-usage] { margin-right: 40px; }
 .acc-row > :empty { display: none; }
 .acc-role { flex: none; color: var(--text-2); font-size: var(--fs-ui); white-space: nowrap; }

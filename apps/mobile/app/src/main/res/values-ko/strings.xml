@@ -60,6 +60,8 @@
     <string name="share_again">%1$s에 다시 공유</string>
     <string name="share_title">%1$s에 공유</string>
     <string name="share_sub">워크스페이스의 모든 사람이 아래 글과 고른 파일을 봅니다.</string>
+    <string name="new_first">할 일을 적으면 시작할 수 있습니다</string>
+    <string name="lines_n">모두 %d줄</string>
     <string name="new_goal">할 일이나 질문을 적어 주세요</string>
     <string name="new_more">AI에게 덧붙일 말 (팀에는 보이지 않음)</string>
     <string name="new_pc">PC</string>
@@ -251,6 +253,7 @@
     <string name="switch_project">프로젝트 전환</string>
     <string name="more_n">%1$d개 더 보기</string>
     <string name="working_n">진행 %1$d</string>
+    <string name="checks_n">검수 %d</string>
     <string name="queued_n">대기 %1$d</string>
     <string name="now">지금 하는 일</string>
     <string name="plan_n">AI가 세운 계획 %1$d/%2$d</string>

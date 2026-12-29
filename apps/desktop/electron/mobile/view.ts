@@ -77,7 +77,7 @@ export type TaskRow = {
   /** Moves with everything any AI of it does, so that a phone knows when to look again. */
   pulse: number;
 };
-export type ProjectRow = { dir: string; name: string; path: string; need: number; working: number; waiting: number; live: string; ask: string; last: string };
+export type ProjectRow = { dir: string; name: string; path: string; need: number; /** Reviews that left something to do, as the window counts them; not in `waiting`. */ check: number; working: number; waiting: number; live: string; ask: string; last: string };
 export type FlowView = {
   /** Newest first. */
   items: Array<{ key: string; at: number; kind: FlowKind; who: string; title: string; body: string; md: boolean; diff: boolean; state: string; ms: number }>;
@@ -105,7 +105,8 @@ export type TaskDetail = {
   crew: WaitInfo["by"];
   handoff: Array<{ id: string; label: string }>; git: boolean; log: boolean; /** The computer can show the task's web page on the phone. */ preview: boolean; sections: Section[];
   /** Who has checked the result, when an AI should look (again): said where the report is read, with the button for it. */
-  review: { line: string; act: string } | null;
+  /** `action`: the button is not "recheck"; `defects`: what is wrong, said first. */
+  review: { line: string; act: string; title?: string; action?: string; defects?: string[] } | null;
   /** How it is worked on, and what can be chosen instead; none for a part. */
   mode: string; modes: Array<{ id: string; label: string }>;
 };
@@ -416,7 +417,9 @@ export function createView(raw: () => TasksState) {
   function talk(s: TasksState, x: TaskView, log: ActivityLog): ChatView[] {
     const root = s.tasks.find((k) => k.id === x.rootId) ?? x;
     const name = nameIn(s);
-    return chatOf(asTask(x), family(s, x.rootId).map(asTask), log, (dir) => nameOfProject(s, dir)).slice(-MAX_ITEMS).map((i): ChatView => {
+    // A question that waits stands once, as the card that answers it.
+    return chatOf(asTask(x), family(s, x.rootId).map(asTask), log, (dir) => nameOfProject(s, dir))
+      .filter((i) => isFinished(x.status) || i.k !== "move" || i.move.kind !== "question" || i.move.to !== "user" || i.move.state !== "open").slice(-MAX_ITEMS).map((i): ChatView => {
       const v: ChatView = { key: `${i.k}${mark(i.key).toString(36)}`, at: i.at, k: i.k, title: "", text: "", tone: "", copy: "", rows: [] };
       switch (i.k) {
         case "user": return { ...v, text: cut(i.text) };
@@ -449,20 +452,20 @@ export function createView(raw: () => TasksState) {
     projects: (s: TasksState): ProjectRow[] =>
       projectsOf(s.tasks.filter((x) => x.id === x.rootId).map(asTask), ownProjects(s.settings.projects)).slice(0, 100).map((p) => {
         const rs = p.roots as TaskView[];
-        const at = rs.map((r) => stageOf(asTask(r), family(s, r.id).map(asTask)));
+        const at = rs.map((r) => { const v = stageOf(asTask(r), family(s, r.id).map(asTask)); return v !== "need" && !r.archived && shownState(asTask(r)).check ? "check" : v; });
         const doing = rs.flatMap((r) => family(s, r.id)).filter((x) => x.session === "working" && !isFinished(x.status));
         const done = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, b) => b.finishedAt! - a.finishedAt!)[0];
         const said = (k: string): string => {
           const r = rs[at.findIndex((v) => v === k)];
-          return r ? `${statusText(asTask(r))}: ${r.title}` : "";
+          return r ? `${k === "check" ? shownState(asTask(r)).text : statusText(asTask(r))}: ${r.title}` : "";
         };
         return {
           dir: p.dir, name: nameOfProject(s, p.dir), path: shortPath(p.dir, 3),
-          need: at.filter((k) => k === "need").length, working: at.filter((k) => k === "working" || k === "checking").length, waiting: at.filter((k) => k === "waiting").length,
+          need: at.filter((k) => k === "need").length, check: at.filter((k) => k === "check").length, working: at.filter((k) => k === "working" || k === "checking").length, waiting: at.filter((k) => k === "waiting").length,
           live: busyLine(doing, (x) => profile(s, x)),
           // Older apps show `last` only: there it says what waits, when nothing else would.
           ask: said("need"),
-          last: said("need") || (doing.length ? "" : said("waiting")) || (done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : ""),
+          last: said("need") || (doing.length ? "" : said("check") || said("waiting")) || (done ? t("phone.lastDone", { title: done.title, time: clockTime(done.finishedAt!) }) : ""),
         };
       }),
     /** The same story as in the window, ready to draw. The first four fields of `steps` are for older apps. */
@@ -556,7 +559,7 @@ export function createView(raw: () => TasksState) {
         const notes = qaNotes(asTask(x));
         const review = isRoot ? reviewOf(asTask(x), s.decisions.some((d) => d.rootId === x.id)) : null;
         // What was checked stands before what the AI says about its own work.
-        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: reviewTiles(asTask(x), review).map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i ? "" : checks.filter((c) => c.name === t("task.qa.verify") && !k.text.startsWith(c.text)).map((c) => c.text).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
+        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.defects.length ? [{ t: "list", items: review.defects.slice(0, 5) } as Block] : []), ...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: reviewTiles(asTask(x), review).map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i ? "" : checks.filter((c) => c.name === t("task.qa.verify") && !k.text.startsWith(c.text)).map((c) => c.text).join(" · ") })) } as Block] : []), ...(notes && !review?.defects.length ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),
@@ -677,13 +680,14 @@ export function createView(raw: () => TasksState) {
         say: qa || x.archived ? "" : t(x.waitingFor === "question" ? "task.input.answer" : "task.input.instruct"),
         ...(checks && x.report && !x.archived ? { retryConditions: retryConditions(asTask(x), ko) } : {}),
         actions: actions(s, x, root).filter(a => !uncertain || a.id !== "resume"), decisions: mine,
-        need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : reasonText(asTask(x)) || statusText(asTask(x)),
+        need: mine.length || !(needsUser(asTask(x)) || x.hold || x.status === "paused") ? "" : x.status === "paused" && !x.hold ? t("task.stand.paused.then") : reasonText(asTask(x)) || statusText(asTask(x)),
         handoff: closed || uncertain ? [] : profiles(s).filter((p) => {
           const target = s.settings.profiles.find(k => k.id === p.id);
           return p.ready && target && permitted(s.settings, projectOf(root), target) && p.id !== x.profileId && (!x.sessions.length || canTakeOver(target, x));
         }).map(({ id: pid, label }) => ({ id: pid, label })),
         git: (root.kind ?? "dev") === "dev", log: x.sessions.length > 0, preview: Boolean(localServer(pageOf(root))), sections,
-        review: ((r) => (r?.ask ? { line: r.next, act: r.ask === "again" ? t("task.act.recheck") : t("task.act.firstcheck") } : null))(isRoot && x.status === "done" ? reviewOf(asTask(x)) : null),
+        review: ((r) => (r?.ask ? { line: r.next, act: r.ask === "again" ? t("task.act.recheck") : t("task.act.firstcheck") }
+          : x.status === "paused" && !x.hold && r?.defects.length ? { title: r.title, defects: r.defects.slice(0, 5), line: r.next, act: t("task.act.resume"), action: "resume" } : null))(isRoot && (x.status === "done" || x.status === "paused") ? reviewOf(asTask(x)) : null),
         mode: isRoot ? x.mode ?? "" : "", modes: isRoot && !x.archived ? [...(x.mode ? [] : [""]), ...TASK_MODES].map((m) => ({ id: m, label: t(`task.mode.${m || "project"}`) })) : [],
       });
     },

@@ -325,14 +325,23 @@
 .tk-bar i { display: block; height: 100%; background: var(--ok); }
 
 /* ── drawer ── */
-.inbox-stage.task-stage { width: min(560px, 52%); }
+.inbox-stage.task-stage { width: min(560px, 52%); container: stage / size; }
+/* A low window: the path goes, its tools stand beside the title, and what is read and written gets the lines. */
+@container stage (max-height: 440px) {
+  .tk-head { position: relative; padding-top: 8px !important; gap: 4px; }
+  .tk-head > .tk-head-row { position: absolute; top: 6px; right: 12px; z-index: 1; }
+  .tk-head > .tk-head-row .tk-crumb { display: none; }
+  .tk-head > .tk-title { padding-right: 72px; }
+  .tk-head > .tk-title h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+  .tk-say { padding-block: 6px 8px !important; }
+}
 .tk-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .tk-head { display: grid; gap: 6px; flex: none; padding: 12px 16px 0; border-bottom: 1px solid var(--line); }
 .tk-head h2 { margin: 0; font-size: var(--fs-title); font-weight: 700; line-height: 26px; overflow-wrap: anywhere; }
 .tk-head-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .tk-crumb { display: flex; gap: 6px; min-width: 0; color: var(--text-2); font-size: var(--fs-cap); }
 .tk-crumb .tk-link { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tk-crumb span { flex: none; }
+.tk-crumb span { flex: 0 1 auto; min-width: 0; }
 .tk-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--text-2); font-size: var(--fs-ui); line-height: 20px; }
 .tk-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .tk-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 16px 24px; font-size: var(--fs-body); line-height: 22px; outline: none; }
@@ -441,7 +450,8 @@ div.tk-need .tk-actions { margin-top: 8px; }
 .tk-say-box { display: grid; gap: 4px; padding: 6px 8px 8px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--elevated); }
 .tk-say-box:focus-within { border-color: var(--accent); }
 .tk-say .tk-say-box textarea { min-height: 38px; max-height: none; padding: 9px 8px; border: 0; background: none; box-shadow: none; outline: none; font-size: var(--fs-body); line-height: 20px; }
-.tk-say .tk-say-box.is-used textarea { min-height: 78px; }
+.tk-say .tk-say-box.is-used textarea { min-height: min(78px, var(--room, 78px)); }
+.tk-say-box.is-empty [data-say-send]:not(:hover) { background: var(--elevated); color: var(--text-2); }
 /* Not in use: one line, with only what is needed at once beside it. */
 .tk-say-box:not(.is-open) { display: flex; align-items: center; padding: 4px 6px; }
 .tk-say-box:not(.is-open) textarea { flex: 1; }
@@ -843,7 +853,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .pj-row:hover > .icon, .pj-row > .icon:focus-visible { opacity: 1; }
 .pj-add { display: flex; flex: none; align-items: center; justify-content: flex-start; gap: 8px; height: 34px; padding: 0 10px; font-size: var(--fs-ui); }
 .pj-head { margin: 0 0 18px; }
-.pj-head h1 { margin: 0; font-size: var(--fs-page); font-weight: 700; line-height: 28px; }
+.pj-head h1 { overflow-wrap: anywhere; margin: 0; font-size: var(--fs-page); font-weight: 700; line-height: 28px; }
 .pj-others { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; height: auto; margin: 0 0 18px; padding: 10px 12px; border: 0; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: var(--fs-ui); text-align: left; }
 /* The list on the left says the same, as long as it is there. */
 .layout:not(.nav-collapsed) .pj-others { display: none; }
@@ -1041,6 +1051,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .is-now > .ch-head .ch-name { color: var(--text); }
 .ch-name em { flex: none; color: var(--text-3); font-size: var(--fs-cap); font-style: normal; font-weight: 500; }
 .ch-name em.is-need { color: var(--warn); font-weight: 600; }
+.ch-name em.is-check { color: var(--review); font-weight: 600; }
 .ch-list { padding-left: 8px; }
 .ch-list h4 { margin: 8px 8px 2px; color: var(--text-3); font-size: var(--fs-cap); font-weight: 600; }
 .ch-row { position: relative; display: flex; align-items: center; border-radius: 9px; }

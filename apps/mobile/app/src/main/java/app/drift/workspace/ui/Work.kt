@@ -268,6 +268,7 @@ private fun ProjectCard(p: PcView, x: ProjectRow, withPc: Boolean, selected: Boo
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(x.name, Modifier.weight(1f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (x.need > 0) PillView(Pill(stringResource(R.string.waiting_n, x.need), "need"))
+            if (x.check > 0) Text(stringResource(R.string.checks_n, x.check), style = MaterialTheme.typography.labelMedium, color = toneColor("review"))
             if (x.working > 0) PillView(Pill(stringResource(R.string.working_n, x.working), "work"))
             if (x.waiting > 0) PillView(Pill(stringResource(R.string.queued_n, x.waiting), "rest"))
         }
@@ -303,12 +304,14 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, withProject: Boolea
             if (qa != null) { append(" · "); withStyle(SpanStyle(color = qaColor)) { append(qa.text) } }
             if (more.isNotEmpty() && more != x.status.text) append(" · $more")
         }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        val fresh = when (x.brief) { "done" -> stringResource(R.string.new_result); "stopped" -> stringResource(R.string.new_stop); else -> "" }
+        val fresh = when (x.brief) { "done" -> stringResource(R.string.new_result); else -> "" }
         val count = if (x.total > 0) stringResource(R.string.subtasks, x.done, x.total) else ""
         val files = if (x.files > 0) stringResource(R.string.files_n, x.files) else ""
-        val wait = if (x.waiting > 0) stringResource(R.string.waiting_n, x.waiting) else ""
+        val wait = if (x.waiting > 1) stringResource(R.string.waiting_n, x.waiting) else ""
         // What tells tasks apart comes first; the end of the line may be cut.
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Not looked at yet; that it stopped is said above.
+            if (x.brief == "stopped") stringResource(R.string.new_stop).let { s -> androidx.compose.foundation.layout.Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape).semantics { contentDescription = s }) }
             Text(listOf(fresh, if (withProject) x.project else "", clock(x.updatedAt), wait, count, files, x.team, if (withPc) p.pc.name else "", x.who).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
@@ -336,7 +339,7 @@ fun DecisionList(pcs: List<PcView>, open: (String) -> Unit) {
 /** One thing the user decides. Only a connected computer takes an answer, and it takes one. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Unit)?) {
+fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it are written in the bar below. */ below: Boolean = false, openTask: (() -> Unit)?) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember(d.id) { mutableStateOf(false) }
@@ -376,7 +379,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", openTask: (() -> Un
                 if (o.detail.isNotEmpty()) Hint(o.detail)
             }
         }
-        if (d.write.isNotEmpty()) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth(), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
+        if (d.write.isNotEmpty() && !below) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth(), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val main = d.options.find { it.tone == "primary" } ?: d.options.find { it.recommended }
             if (!told) for (o in d.options) {

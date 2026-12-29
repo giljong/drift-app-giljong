@@ -119,6 +119,6 @@ it("협업과 검수 시작 전, 단독 수행과 기록 없는 완료를 구별
   expect(stage("team-stage")).toMatch(/단독 수행|independently/);
   expect(stage("qa-stage")).toMatch(/구현 완료 대기|Waiting for implementation/);
   task.status = "done";
-  expect(stage("team-stage")).toMatch(/없이 완료|without subtasks/);
+  expect(stage("team-stage")).toMatch(/하위 업무 없음|No subtasks/);
   expect(stage("qa-stage")).toMatch(/기록 없음|No review recorded/);
 });

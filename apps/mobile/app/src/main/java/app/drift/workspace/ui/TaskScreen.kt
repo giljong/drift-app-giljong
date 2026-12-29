@@ -228,7 +228,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         if (flow != null) delay(600)
         try { flow = p.link.log(id).also { seenFlow[place] = it } } catch (_: java.io.IOException) { }
     }
-    val again = d.actions.find { it.id == "recheck" }.takeIf { d.review != null }
+    val again = d.actions.find { it.id == d.review?.action }
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (d.instructionState.isNotEmpty()) Hint(d.instructionState)
@@ -302,7 +302,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     if (w.hint.isNotEmpty()) Hint(w.hint)
                 }
             }
-            if (d.need.isNotEmpty() && d.need != d.status.text) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
+            // The card above says it better, together with what is wrong.
+            if (d.need.isNotEmpty() && d.need != d.status.text && !(again != null && d.review?.action == "resume")) Text(d.need, color = if (d.status.tone == "need") toneColor("need") else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             // What goes on with it takes the whole width; the rest stands below.
             val acts = d.actions.filter { (d.wait == null || it.id !in STARTS) && (it != again) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }
             for (a in acts.filter { it.tone == "primary" }) MainButton({ if (a.confirm.isEmpty()) act(a) else ask = a }, Modifier.fillMaxWidth(), enabled = !busy && full) { Text(a.label) }
@@ -318,6 +319,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     }
     val reviewCard: @Composable () -> Unit = {
         if (d.review != null && again != null) Panel {
+            if (d.review.title.isNotEmpty()) Text(d.review.title, style = MaterialTheme.typography.titleSmall)
+            for (k in d.review.defects) Text(k, color = toneColor("bad"), style = MaterialTheme.typography.bodyMedium)
             Text(d.review.line, style = MaterialTheme.typography.bodyMedium)
             MainButton({ act(again) }, Modifier.fillMaxWidth(), enabled = full && !busy) { Text(d.review.act) }
         }
@@ -331,8 +334,11 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         }
     }
 
+    val tight = cramped()
+    // The one question of the chat is answered in the bar: one place to write, not two.
+    val asked = d.decisions.singleOrNull()?.takeIf { it.kind == "question" && d.say.isNotEmpty() && p.pc.level == "full" }
     Column(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(4.dp)) {
+        if (!tight) Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(4.dp)) {
             StaleNote(p)
             d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -342,7 +348,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
-        TextTabs(tabs.map { k -> k to when (k) { "chat" -> stringResource(R.string.tab_chat); "team" -> stringResource(R.string.tab_together); "qa" -> stringResource(R.string.tab_review); else -> stringResource(R.string.tab_info) } }, tab) { chosen = it }
+        if (!tight) TextTabs(tabs.map { k -> k to when (k) { "chat" -> stringResource(R.string.tab_chat); "team" -> stringResource(R.string.tab_together); "qa" -> stringResource(R.string.tab_review); else -> stringResource(R.string.tab_info) } }, tab) { chosen = it }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         when (tab) {
             // The latest stands at the bottom, where the answer is written.
@@ -350,7 +356,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
               val at = rememberLazyListState()
               LazyColumn(Modifier.fillMaxSize(), at, reverseLayout = true, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item("now") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { reviewCard(); now() } }
-                items(d.decisions.reversed(), { "d-${it.id}" }) { DecisionCard(p, it, openTask = null) }
+                items(d.decisions.reversed(), { "d-${it.id}" }) { DecisionCard(p, it, below = it === asked, openTask = null) }
                 val chat = flow?.chat
                 if (flow == null) item("loading") { if (online) Loading() }
                 else if (chat == null) items(flow!!.lines) { FlowLine(id, it) }
@@ -510,7 +516,8 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
     // One line until it is written in; then as high as the text, up to a part of the screen, so that what it is about stays in view.
     var used by remember(key) { mutableStateOf(false) }
     val most = (LocalConfiguration.current.screenHeightDp * 0.3f).coerceIn(110f, 300f).dp
-    val open = used || text.isNotEmpty() || files.isNotEmpty()
+    val tight = cramped()
+    val open = !tight && (used || text.isNotEmpty() || files.isNotEmpty())
     // A send may finish after the user left and reopened this screen.
     var observed by remember(sending) { mutableIntStateOf(sending.delivered) }
     LaunchedEffect(sending.delivered) {
@@ -558,18 +565,21 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
                     if (!open) clip()
                     // Enter is a new line here: sending has its own button. A keyboard that is plugged in also sends with Ctrl+Enter.
                     TextField(text, { if (!sending.busy) text = it },
-                        Modifier.weight(1f).heightIn(max = if (used) most else 96.dp).onFocusChanged { used = it.isFocused }.onPreviewKeyEvent {
+                        Modifier.weight(1f).heightIn(max = if (used && !tight) most else 96.dp).onFocusChanged { used = it.isFocused }.onPreviewKeyEvent {
                             if (!it.isCtrlPressed || (it.key != Key.Enter && it.key != Key.NumPadEnter)) false
                             else {
                                 if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) submit()
                                 true
                             }
                         },
-                        readOnly = sending.busy, minLines = if (used) 3 else 1, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge,
+                        readOnly = sending.busy, minLines = if (used && !tight) 3 else 1, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge,
                         placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) })
                     if (!open) Box(Modifier.padding(end = 6.dp)) { go() }
                 }
                 if (open) Column(Modifier.padding(4.dp, 0.dp, 6.dp, 6.dp)) {
+                    // Cut between two lines nothing shows that there is more.
+                    val lines = text.count { it == '\n' } + 1
+                    if (!used && lines > 3) Hint(stringResource(R.string.lines_n, lines), Modifier.padding(horizontal = 12.dp))
                     FileChips(files) { if (!sending.busy) files = files - it }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         clip()

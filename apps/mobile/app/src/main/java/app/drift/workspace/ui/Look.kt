@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -65,7 +67,12 @@ import app.drift.workspace.link.Choice
 /** The one main action of a page, in the colour the desktop uses for it. */
 @Composable
 fun MainButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
-    Button(onClick, modifier.heightIn(min = 48.dp), enabled, MaterialTheme.shapes.medium, ButtonDefaults.buttonColors(containerColor = AccentFill, contentColor = Color.White), content = content)
+    Button(onClick, modifier.heightIn(min = 48.dp), enabled, MaterialTheme.shapes.medium, ButtonDefaults.buttonColors(containerColor = AccentFill, contentColor = Color.White, disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh, disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant), content = content)
+
+/** The keyboard leaves a strip of a phone that lies on its side: only what is written, and its button, has room then. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+fun cramped(): Boolean = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 480 && WindowInsets.isImeVisible
 
 /** The pages of one thing. All of it stays reachable with one tap, and none of it looks like a button. */
 @OptIn(ExperimentalMaterial3Api::class)

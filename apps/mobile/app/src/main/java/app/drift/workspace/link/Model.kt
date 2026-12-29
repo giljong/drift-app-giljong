@@ -34,7 +34,7 @@ data class TaskRow(
 
 /** `last`: the task that ended last, when nothing runs. */
 @Serializable
-data class ProjectRow(val dir: String, val name: String = "", val path: String = "", val need: Int = 0, val working: Int = 0, val waiting: Int = 0, val live: String = "", val ask: String = "", val last: String = "")
+data class ProjectRow(val dir: String, val name: String = "", val path: String = "", val need: Int = 0, val check: Int = 0, val working: Int = 0, val waiting: Int = 0, val live: String = "", val ask: String = "", val last: String = "")
 
 /** In this order on the first screen: what needs the user, then what runs, then what waits. */
 val STAGES = listOf("need", "working", "checking", "waiting")
@@ -77,7 +77,7 @@ data class Block(
 
 @Serializable data class Section(val id: String, val title: String = "", val open: Boolean = true, val blocks: List<Block> = emptyList())
 
-@Serializable data class Review(val line: String = "", val act: String = "")
+@Serializable data class Review(val line: String = "", val act: String = "", val title: String = "", val action: String = "recheck", val defects: List<String> = emptyList())
 
 /** What a task waits for, when that is not the user, and the tasks in its way. */
 @Serializable data class Wait(val line: String = "", val hint: String = "", val by: List<Blocker> = emptyList())

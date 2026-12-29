@@ -61,6 +61,8 @@
     <string name="share_again">Share with %1$s again</string>
     <string name="share_title">Share with %1$s</string>
     <string name="share_sub">Everyone in the workspace sees exactly this text and the files you choose.</string>
+    <string name="new_first">Write what should be done to start</string>
+    <string name="lines_n">%d lines in all</string>
     <string name="new_goal">What should be done?</string>
     <string name="new_more">Anything to add for your AI (stays private)</string>
     <string name="new_pc">Computer</string>
@@ -252,6 +254,7 @@
     <string name="switch_project">Switch project</string>
     <string name="more_n">%1$d more</string>
     <string name="working_n">%1$d working</string>
+    <string name="checks_n">%d to review</string>
     <string name="queued_n">%1$d waiting</string>
     <string name="now">Now</string>
     <string name="plan_n">Plan %1$d/%2$d</string>
