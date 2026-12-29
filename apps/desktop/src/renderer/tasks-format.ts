@@ -370,6 +370,19 @@ export function shortPath(p: string, parts = 2): string {
 }
 
 type StatusFields = Pick<Task, "status" | "waitingFor" | "statusReason" | "hold" | "role" | "report">;
+export type Mark = "need" | "fail" | "again" | "live" | "paused" | "wait" | "done" | "off";
+/** `check`: its review left something to do. */
+export type Shown = Said & { mark: Mark; check: boolean };
+/** A task's state as every list, board and phone shows it. Ended with its review out of date is not simply done, and stopped with defects is not simply paused. */
+export function shownState(x: Checked & Pick<Task, "waitingFor" | "hold">): Shown {
+  const review = qaShort(x);
+  if (x.status === "done" && review?.tone === "review") return { ...review, mark: "again", check: true };
+  if (x.status === "paused" && review?.tone === "bad") return { text: t("task.state.qaFailed"), tone: "bad", mark: "fail", check: true };
+  const tone = statusTone(x);
+  const mark: Mark = tone === "need" ? "need" : tone === "bad" ? "fail" : tone === "work" || tone === "review" ? "live" : x.status === "done" ? "done" : x.status === "paused" ? "paused" : x.status === "cancelled" ? "off" : "wait";
+  return { text: statusText(x), tone, mark, check: false };
+}
+
 /** A reviewer that is done says what it found, not that it is done. */
 export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: string; tone: Tone; note: string } {
   if (isQaRole(x.role) && x.status === "done") {

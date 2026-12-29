@@ -11,6 +11,8 @@ import { roundState, reviewNow } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import type { SessionRow } from "./tasks-home.js";
+import { markHtml } from "./task-mark.js";
+import { shownState, type Mark } from "./tasks-format.js";
 import { clockTime, esc, eventText, plain, reportLine, roundStateText, shortPath, taskClock, verdictOf, verdictTone, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 
@@ -36,8 +38,8 @@ export function mountSpace(deps: SpaceDeps) {
   const none = (s: string): string => `<p class="tv-none">${esc(s)}</p>`;
   const sec = (title: string, n: number, html: string, side = ""): string => `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}${side}</h2>${html}</section>`;
   const where = (r: TaskView, dir: string): string => (dir ? "" : deps.projectName(projectOf(r)));
-  const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; now?: string; side?: string; tip?: string }): string =>
-    `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? `<i class="tk-dot tk-${o.tone}"></i>` : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
+  const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; mark?: Mark; now?: string; side?: string; tip?: string }): string =>
+    `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? (o.mark ? markHtml(o.mark, o.tone) : `<i class="tk-dot tk-${o.tone}"></i>`) : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
   const ul = (rows: string[]): string => `<ul class="tv-lines">${rows.join("")}</ul>`;
   const roleName = (x: TaskView): string => (x.id === x.rootId ? t("task.team.lead") : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title);
 
@@ -112,14 +114,14 @@ export function mountSpace(deps: SpaceDeps) {
       // It no longer says anything about the files as they are; the user has nothing to do about that.
       const tone = state ? (r.qaStale && !r.qaLater ? "review" : "rest") : verdictTone(verdict);
       return line({
-        data: `data-open="${esc(r.id)}"`, title: r.title, tone,
+        data: `data-open="${esc(r.id)}"`, title: r.title, tone, mark: tone === "review" ? "again" : tone === "bad" ? "fail" : tone === "ok" ? "done" : tone === "need" ? "need" : "off",
         subs: [esc(where(r, dir)), `<span class="tk-tone-${tone}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${verdict}`)}`)}</span>`, state ? `<span class="tk-tone-${tone}">${esc(state)}</span>` : ""],
         side: `<time title="${esc(clockTime(last.startedAt))}">${esc(ago(last.startedAt))}</time>`,
       });
     };
     return `<div class="tv-page"><div>
       ${sec(t("space.results.reports"), done.length, done.length
-        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: deps.status(r).tone, subs: [esc(where(r, dir)), esc(reportLine(r.report!.summary))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
+        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: shownState(deps.asTask(r)).tone, mark: shownState(deps.asTask(r)).mark, subs: [esc(where(r, dir)), esc(reportLine(r.report!.summary))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
         : none(t("space.results.none")))}
       </div><div>
       ${sec(t("space.results.reviews"), reviewed.length, reviewed.length ? ul(reviewed.slice(0, MAX_ROWS).map(review)) : none(t("space.results.noReview")))}

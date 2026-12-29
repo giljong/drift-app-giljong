@@ -68,10 +68,10 @@ export function mapHtml(root: TaskView, deps: CollabDeps, since = 0): string {
       ${rounds.length ? `<span class="cb-rounds">${rounds.slice(-4).map((r) => `<em class="tk-pill tk-${r.tone}">${esc(r.text)}</em>`).join("")}</span>` : ""}
       ${line ? `<small class="cb-line${live ? " is-live" : ""}">${esc(line)}</small>` : ""}</button>`;
   };
-  const row = (title: string, hint: string, xs: TaskView[], cls = ""): string => `<section class="cb-step${cls}"><h4>${esc(title)}${xs.length > 1 ? `<em>${xs.length}</em>` : ""}${hint ? `<small>${esc(hint)}</small>` : ""}</h4><div class="cb-row">${xs.map(card).join("")}</div></section>`;
+  const row = (title: string, hint: string, xs: TaskView[], cls = ""): string => `<section class="cb-step${cls}"><h4${title ? "" : " hidden"}>${esc(title)}${xs.length > 1 ? `<em>${xs.length}</em>` : ""}${hint ? `<small>${esc(hint)}</small>` : ""}</h4><div class="cb-row">${xs.map(card).join("")}</div></section>`;
   const key = `cb-old:${root.id}`;
   return `<div class="cb-map" data-links="${esc(map.links.map((l) => `${l.from}>${l.to}>${l.kind}`).join(" "))}"><svg aria-hidden="true"></svg>
-    ${row(t("task.collab.step.lead"), "", [root], " is-lead")}
+    ${row("", "", [root], " is-lead")}
     ${steps.map((c, i) => row(steps.length > 1 ? t("task.collab.step.n", { n: String(i + 1) }) : t("task.collab.step.parts"), c.some((x) => x.dependsOn.length) ? t("task.collab.step.after") : "", c)).join("")}
     ${checks.length ? row(t("task.collab.step.check"), "", checks) : ""}
     ${old.length ? `<details class="tk-more cb-old" data-key="${esc(key)}"${deps.toggled.get(key) ? " open" : ""}><summary>${esc(t("task.collab.old", { n: String(old.length) }))}</summary><div class="cb-row">${old.map(card).join("")}</div></details>` : ""}</div>`;

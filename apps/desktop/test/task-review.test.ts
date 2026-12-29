@@ -4,7 +4,7 @@ vi.hoisted(() => { (globalThis as { document?: unknown }).document = { addEventL
 import { setLocale } from "../src/renderer/i18n";
 import { chatOf, movesText } from "../src/renderer/tasks-chat";
 import { mapHtml, movesHtml, type CollabDeps } from "../src/renderer/tasks-collab";
-import { checksOf, dayTime, elapsed, qaShort, reviewOf, verdictOf } from "../src/renderer/tasks-format";
+import { checksOf, dayTime, elapsed, qaShort, reviewOf, shownState, verdictOf } from "../src/renderer/tasks-format";
 import { tellApart } from "../src/renderer/tasks-projects";
 import { tipPlace } from "../src/renderer/tips";
 import { movesOf } from "../src/shared/collab";
@@ -18,6 +18,17 @@ const task = (o: Partial<Task>): Task => ({ id: "T1", rootId: "T1", role: "lead"
 const report = (unverified: string[] = []): Task["report"] => ({ at: 5, outcome: "done", summary: "s", changedFiles: [], artifacts: [], checks: [], unverified }) as unknown as Task["report"];
 const round = (o: object): Task["qa"][number] => ({ n: 1, kinds: ["func"], carried: [], reason: "codeOnly", files: [], startedAt: 10, finishedAt: 20, verdict: "pass", verify: { status: "passed", summary: "npm test" }, results: { func: { verdict: "pass", summary: "", defects: [], cases: [], unverified: [], evidence: [] } }, ...o }) as unknown as Task["qa"][number];
 const texts = (x: Task): string[] => reviewOf(x)!.rows.map((r) => r.text);
+
+describe("a task's state in lists", () => {
+  it("ended with its review out of date is not done, and stopped with defects is not only paused", () => {
+    expect(shownState(task({ qa: [round({})] }))).toMatchObject({ text: "완료", mark: "done", check: false });
+    expect(shownState(task({ qa: [round({})], qaStale: true }))).toMatchObject({ text: "AI 재검수 필요", tone: "review", mark: "again", check: true });
+    // A later task had the change reviewed: nothing is left to do.
+    expect(shownState(task({ qa: [round({})], qaStale: true, qaLater: ["T4"] }))).toMatchObject({ mark: "done", check: false });
+    expect(shownState(task({ status: "paused", qa: [round({ verdict: "fail", results: { func: { verdict: "fail", defects: [{ title: "d", severity: "high" }], unverified: [], cases: [] } } })] }))).toMatchObject({ text: "검수 실패", tone: "bad", check: true });
+    expect(shownState(task({ status: "paused", qa: [] }))).toMatchObject({ text: "일시 중지됨", mark: "paused", check: false });
+  });
+});
 
 describe("who has checked a task", () => {
   it("tells automatic checks, the AI review and the user apart", () => {

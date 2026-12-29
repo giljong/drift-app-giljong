@@ -10,7 +10,8 @@ import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { clockTime, decisionLine, elapsed, esc, plain, reportLine, shortPath, qaShort, taskClock, type Tone } from "./tasks-format.js";
+import { markHtml } from "./task-mark.js";
+import { clockTime, decisionLine, elapsed, esc, plain, reportLine, reviewOf, shortPath, shownState, qaShort, taskClock, type Mark, type Tone } from "./tasks-format.js";
 import { familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
@@ -123,7 +124,22 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
 
   const kidsOf = (r: TaskView): TaskView[] => deps.family(r.id).filter((k) => k.id !== r.id && !isQaRole(k.role) && k.status !== "cancelled");
   const famTasks = (r: TaskView): Task[] => deps.family(r.id).map(deps.asTask);
-  const stage = (r: TaskView): Stage => stageOf(deps.asTask(r), famTasks(r));
+  const state = (r: TaskView) => shownState(deps.asTask(r));
+  /** Whose review asks for something stands with the reviews, also when the task itself has ended or stopped. */
+  const stage = (r: TaskView): Stage => (state(r).check ? "checking" : stageOf(deps.asTask(r), famTasks(r)));
+  /** What a row says about its state: whoever waits for the user speaks for the whole. */
+  const said = (r: TaskView): { text: string; tone: Tone; note: string; mark: Mark } => {
+    const x = speaker(r);
+    const s = deps.status(x);
+    const own = shownState(deps.asTask(x));
+    return x.id === r.id && own.check ? { ...own, note: checkNote(r) } : { ...s, mark: own.mark };
+  };
+  /** What is wrong with the review, in one line. */
+  function checkNote(r: TaskView): string {
+    const v = reviewOf(deps.asTask(r));
+    const files = (v?.changed ?? "").split(", ").filter(Boolean);
+    return v?.defects[0] ?? (files.length ? t("task.review.changed", { list: files.slice(0, 2).join(", ") }) : v?.next ?? "");
+  }
   const activeMs = (r: TaskView): string => {
     const now = Date.now();
     const ms = deps.family(r.id).reduce((n, x) => n + x.activeMs + (x.workingSince ? now - x.workingSince : 0), 0);
@@ -136,15 +152,15 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   const speaker = (r: TaskView): TaskView => (isFinished(r.status) && r.status !== "failed" ? r : (deps.family(r.id).find((x) => needsUser(x)) ?? r));
   const workers = (r: TaskView): string => [...new Set(deps.family(r.id).filter((x) => x.sessions.length || x.id === r.id).map(deps.who))].join(", ");
   const qa = (r: TaskView): string => {
-    const s = qaShort(r);
+    const s = state(r).check ? null : qaShort(r);
     return s ? `<span class="tk-mini tk-${s.tone}" title="${esc(s.text)}">${esc(s.text)}</span>` : "";
   };
   /** The one thing that makes sense to do without looking closer. */
   function quick(r: TaskView): string {
     const x = speaker(r);
     const [act, always]: [TaskAction | "", boolean] =
-      x.status === "paused" ? ["resume", true] : x.status === "failed" ? ["retry", true] : x.status === "queued" && deps.startBy(x) ? [deps.startBy(x), true] : x.status === "running" || x.status === "delegated" ? ["pause", false] : ["", false];
-    return act ? `<button type="button" class="tk-btn ghost tv-quick${always ? "" : " is-quiet"}" data-act="${act}" data-for="${esc(x.id)}">${esc(t(`task.act.${act}`))}</button>` : "";
+      x.status === "done" && state(r).check ? ["recheck", true] : x.status === "paused" ? ["resume", true] : x.status === "failed" ? ["retry", true] : x.status === "queued" && deps.startBy(x) ? [deps.startBy(x), true] : x.status === "running" || x.status === "delegated" ? ["pause", false] : ["", false];
+    return act ? `<button type="button" class="tk-btn ghost tv-quick${always ? "" : " is-quiet"}" data-act="${act}" data-for="${esc(x.id)}">${esc(t(act === "recheck" ? "task.act.recheck.short" : `task.act.${act}`))}</button>` : "";
   }
   const empty = (text: string): string => `<p class="tv-none">${esc(text)}</p>`;
   /** Nothing to show because what has ended is hidden: said, with the way to see it. */
@@ -168,40 +184,43 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const rest = list.filter((r) => !asked.has(r.id));
     const of = (...s: Stage[]): TaskView[] => rest.filter((r) => s.includes(stage(r)));
     const needs = of("need");
-    const live = of("working", "checking");
+    const checks = of("checking").filter((r) => state(r).check).sort((p, q) => Number(state(q).mark === "fail") - Number(state(p).mark === "fail") || q.updatedAt - p.updatedAt);
+    const live = of("working", "checking").filter((r) => !state(r).check);
     const paused = of("waiting").filter((r) => r.status === "paused");
     const queued = of("waiting").filter((r) => r.status !== "paused");
     // Ended or stopped since the user last looked; only what is drawn can be marked as read.
     const news = new Map(rest.map((r) => [r.id, returnGroup(deps.family(r.id), false)] as const));
     const done = of("finished").filter((r) => r.finishedAt && r.status !== "cancelled").sort((p, q) => q.finishedAt! - p.finishedAt!);
     const ended = [...done.filter((r) => news.get(r.id)), ...done.filter((r) => !news.get(r.id)).slice(0, 6)];
-    const line = (r: TaskView, sub: string, side: string, tone: Tone, id = r.id, now = ""): string => {
+    const line = (r: TaskView, sub: string, side: string, mark: { mark: Mark; tone: Tone }, id = r.id, now = ""): string => {
       const fresh = news.get(r.id);
       if (fresh) shown.set(r.id, deps.family(r.id));
       return `
-      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(r.title)}${fresh ? `<em>${esc(t(fresh === "done" ? "space.newResult" : "space.newStop"))}</em>` : ""}</b><small>${[esc(place(r)), sub].filter(Boolean).join(" · ")}</small>${now ? `<small class="tv-live">${esc(now)}</small>` : ""}</span></button>${side}</li>`;
+      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}">${markHtml(mark.mark, mark.tone)}<span><b>${esc(r.title)}${fresh ? (fresh === "done" && !state(r).check ? `<em>${esc(t("space.newResult"))}</em>` : `<i class="tv-new" role="img" aria-label="${esc(t("space.newStop"))}" title="${esc(t("space.newStop"))}"></i>`) : ""}</b><small>${[esc(place(r)), sub].filter(Boolean).join(" · ")}</small>${now ? `<small class="tv-live">${esc(now)}</small>` : ""}</span></button>${side}</li>`;
     };
     const halted = (r: TaskView): string => {
       const x = speaker(r);
-      const s = deps.status(x);
+      const s = said(r);
       const why = plain(s.note.split("\n")[0]!);
       // Under "stopped" the reason is enough; what needs the user says first what that is.
-      return line(r, x.status === "paused" && why ? esc(why) : `<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(why)}`, `${qaShort(r)?.tone === "bad" ? qa(r) : ""}${quick(r)}`, s.tone, x.id);
+      return line(r, s.mark === "paused" && why ? esc(why) : [`<span class="tk-tone-${s.tone}">${esc(s.text)}</span>`, esc(why)].filter(Boolean).join(" · "), quick(r), s, x.id);
     };
     const working = (r: TaskView): string => {
       const busy = deps.family(r.id).filter((x) => !isFinished(x.status) && (x.session === "working" || x.status === "running"));
       const x = busy.find((k) => k.id !== r.id) ?? busy[0] ?? r;
       const who = [x.id === r.id ? "" : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title, deps.who(x), busy.length > 1 ? t("task.stand.more", { n: String(busy.length - 1) }) : ""];
-      return line(r, who.filter(Boolean).map(esc).join(" · ") || esc(deps.status(r).text), `<time>${esc(taskClock(deps.asTask(r)))}</time>`, deps.status(r).tone, r.id, deps.live(x));
+      return line(r, who.filter(Boolean).map(esc).join(" · ") || esc(deps.status(r).text), `<time>${esc(taskClock(deps.asTask(r)))}</time>`, state(r), r.id, deps.live(x));
     };
     const sec = (title: string, n: number, html: string, side = ""): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}${side}</h2>${html}</section>` : "");
     const ul = (rows: string[]): string => (rows.length ? `<ul class="tv-lines">${rows.join("")}</ul>` : "");
     /** Every project with what goes on there; choosing one goes into it. */
     const projects = (): string => {
       const rows = deps.projects().map((p) => {
-        const n = (...s: Stage[]): number => (p.roots as TaskView[]).filter((r) => s.includes(stage(r))).length;
+        const n = (...s: Stage[]): number => (p.roots as TaskView[]).filter((r) => !r.archived && !state(r).check && s.includes(stage(r))).length;
+        const nCheck = (p.roots as TaskView[]).filter((r) => !r.archived && state(r).check).length;
         const counts = [
           n("need") ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(n("need")) }))}</span>` : "",
+          nCheck ? `<span class="tk-tone-review">${esc(t("task.view.nCheck", { n: String(nCheck) }))}</span>` : "",
           n("working", "checking") ? `<span class="tk-tone-work">${esc(t("task.view.nLive", { n: String(n("working", "checking")) }))}</span>` : "",
           n("waiting") ? esc(t("task.view.nWait", { n: String(n("waiting")) })) : "",
         ].filter(Boolean);
@@ -216,11 +235,12 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
           ${asks.slice(0, dir ? 5 : 2).map((d) => deps.decision(d)).join("")}
           ${asks.length > (dir ? 5 : 2) ? `<button type="button" class="ghost tk-btn" data-pj-do="decisions" data-arg="">${esc(t("space.asksAll", { n: String(asks.length) }))}</button>` : ""}
           ${ul(needs.map(halted))}</section>` : "",
+      sec(t("task.view.checks"), checks.length, `${ul(checks.slice(0, 5).map(halted))}${checks.length > 5 ? `<details class="tv-more"><summary>${esc(t("task.view.moreChecks", { n: String(checks.length - 5) }))}</summary>${ul(checks.slice(5).map(halted))}</details>` : ""}`),
       sec(t("space.running"), live.length, ul(live.map(working))),
       sec(t("task.view.paused"), paused.length, ul(paused.map(halted))),
-      sec(t("task.view.next"), queued.length, ul(queued.map((r) => line(r, esc(deps.status(r).note || deps.status(r).text), quick(r), "rest")))),
+      sec(t("task.view.next"), queued.length, ul(queued.map((r) => line(r, esc(deps.status(r).note || deps.status(r).text), quick(r), state(r))))),
     ].join("");
-    const results = ul(ended.map((r) => line(r, esc(reportLine(r.report?.summary ?? "") || (r.versions?.at(-1)?.files[0]?.name ?? r.report?.artifacts[0]?.split(/[\\/]/).pop() ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok")));
+    const results = ul(ended.map((r) => line(r, esc(reportLine(r.report?.summary ?? "") || (r.versions?.at(-1)?.files[0]?.name ?? r.report?.artifacts[0]?.split(/[\\/]/).pop() ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, state(r))));
     const read = shown.size ? `<button type="button" class="tk-link" data-seen>${esc(t("space.readAll"))}</button>` : "";
     return `<div class="tv-home"><div class="tv-main">
         ${dir ? deps.space.head(dir) : ""}
@@ -238,15 +258,15 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
 
   function card(r: TaskView): string {
     const x = speaker(r);
-    const s = deps.status(x);
+    const s = said(r);
     const ask = deps.decisions().find((d) => d.rootId === r.id);
     const kids = kidsOf(r);
-    const why = (!ask && !needsUser(x) && familyLive(r, deps.family(r.id), deps.live, deps.who)) || plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
+    const why = (!ask && !needsUser(x) && !state(r).check && familyLive(r, deps.family(r.id), deps.live, deps.who)) || plain((ask ? decisionLine(ask) : s.note).split("\n")[0]!);
     return `
       <li class="tv-card${on(r)}">
         <button type="button" class="tv-card-open" data-open="${esc(r.id)}">
-          <b>${esc(r.title)}</b>
-          <span class="tk-tone-${s.tone}">${esc(s.text)}</span>
+          <span class="tk-state tk-tone-${s.tone}">${markHtml(s.mark, s.tone)}<b>${esc(s.text)}</b></span>
+          <strong>${esc(r.title)}</strong>
           ${why ? `<span class="tv-why">${esc(why)}</span>` : ""}
           <small>${esc([deps.who(x), place(r), activeMs(r)].filter(Boolean).join(" · "))}</small>
         </button>
@@ -267,13 +287,12 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const order = [...list].sort((p, q) => STAGES.indexOf(stage(p)) - STAGES.indexOf(stage(q)) || q.updatedAt - p.updatedAt);
     const cols = ["task", "state", "who", "subs", "qa", "out", "time", "tokens", "moved"];
     const row = (x: TaskView, r: TaskView, sub: boolean): string => {
-      const said = sub ? x : speaker(x);
-      const s = deps.status(said);
+      const s = sub ? { ...deps.status(x), mark: undefined } : said(x);
       const kids = sub ? [] : deps.family(x.id).filter((k) => k.id !== x.id);
       const parts = sub ? [] : kidsOf(x);
       return `<tr class="${sub ? "is-sub" : ""}${on(x)}">
         <th scope="row">${kids.length ? `<button type="button" class="icon ghost tv-fold" data-fold="${esc(x.id)}" aria-expanded="${openRows.has(x.id)}" aria-label="${esc(t("task.view.parts"))}">${icons.chevronRight(12)}</button>` : `<i class="tv-fold"></i>`}<button type="button" class="tv-name" data-open="${esc(x.id)}"><b>${esc(sub && isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title)}</b>${sub ? "" : `<small>${esc([place(r), r.worktree?.branch, r.origin?.from ? t("task.view.from", { name: r.origin.from }) : ""].filter(Boolean).join(" · "))}</small>`}</button></th>
-        <td><span class="tk-tone-${s.tone}">${esc(s.text)}</span></td>
+        <td><span class="tk-state tk-tone-${s.tone}">${s.mark ? markHtml(s.mark, s.tone) : ""}<b>${esc(s.text)}</b></span></td>
         <td>${esc(sub ? deps.who(x) : workers(x))}</td>
         <td class="n">${parts.length ? `${parts.filter((k) => k.status === "done").length}/${parts.length}` : ""}</td>
         <td>${sub ? "" : qa(x)}</td>
@@ -421,7 +440,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     const top = deps.stage.scrollTop;
     const left = deps.stage.firstElementChild?.scrollLeft ?? 0;
     const flows = new Map([...deps.stage.querySelectorAll<HTMLElement>(".tv-chain")].map((s) => [s.dataset.root, s.querySelector(".tv-flow")!.scrollLeft]));
-    const list = deps.roots().filter((r) => matches(deps.asTask(r), famTasks(r), view === "home" ? { ...filter, ended: true } : filter));
+    const list = deps.roots().filter((r) => matches(deps.asTask(r), famTasks(r), view === "home" || state(r).check ? { ...filter, ended: true } : filter));
     // An empty project still has its folder, git and notes to show.
     const none = !deps.project() && !deps.projects().length;
     deps.stage.innerHTML = none

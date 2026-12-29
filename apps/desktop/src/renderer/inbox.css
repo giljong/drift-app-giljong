@@ -66,10 +66,10 @@
   border: 0;
   background: transparent;
   box-shadow: none !important;
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-search > span:last-child:not(.ib-sr) {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   white-space: nowrap;
 }
 
@@ -95,13 +95,13 @@
   border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 500;
   white-space: nowrap;
 }
 .ib-seg button span {
   margin-left: 4px;
-  font-size: 10px;
+  font-size: var(--fs-tag);
   opacity: 0.75;
 }
 .ib-seg button.on {
@@ -127,7 +127,7 @@
   display: none;
 }
 .ib-chfilter-label {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-chbtn {
@@ -140,7 +140,7 @@
   border: 1px solid var(--line-strong);
   background: transparent;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 560;
 }
 .ib-chbtn.on {
@@ -173,7 +173,7 @@
   display: inline-block;
   padding: 1px 6px;
   border-radius: 5px;
-  font-size: 10px;
+  font-size: var(--fs-tag);
   font-weight: 650;
   letter-spacing: 0.02em;
   line-height: 1.5;
@@ -184,7 +184,7 @@
 .ib-ch-back { color: var(--ib-back); background: var(--ib-back-soft); }
 
 .ib-tag {
-  font-size: 10px;
+  font-size: var(--fs-tag);
   color: #7fb2e0;
   border: 1px solid rgba(79, 143, 202, 0.4);
   border-radius: 6px;
@@ -201,7 +201,7 @@
 }
 .ib-setup p {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: #e6c48f;
 }
 .ib-setup.hidden {
@@ -273,11 +273,11 @@
 }
 .ib-row-ago {
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-3);
 }
 .ib-row-from {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-row-done {
@@ -285,14 +285,14 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--ok);
 }
 .ib-empty {
   padding: 32px 12px;
   text-align: center;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   line-height: 1.6;
 }
 
@@ -303,7 +303,7 @@
   min-height: 34px;
   padding: 0 14px;
   border-top: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-foot-text {
@@ -404,7 +404,7 @@
   flex: 0 0 var(--pane-head-height);
   padding: 0 20px;
   border-bottom: 1px solid var(--line);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-stage-bar code {
@@ -414,7 +414,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-stage-scroll {
   flex: 1;
@@ -439,7 +439,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-doc-meta b {
@@ -454,7 +454,7 @@
   display: grid;
   place-items: center;
   color: var(--text);
-  font-size: 10px;
+  font-size: var(--fs-tag);
   font-weight: 650;
 }
 .ib-handled {
@@ -465,7 +465,7 @@
   border-radius: 10px;
   background: var(--ok-soft);
   color: #9fe3bd;
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-doc .msg-body.md {
   font-size: 14px;
@@ -489,7 +489,7 @@
 .ib-part-head code {
   margin-left: auto;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 400;
   color: var(--text-3);
 }
@@ -503,7 +503,7 @@
   background: var(--panel);
 }
 .ib-deliver-label {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-sessions {
@@ -537,7 +537,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 650;
   color: var(--text);
   overflow: hidden;
@@ -546,7 +546,7 @@
 }
 .ib-sess-text em {
   font-style: normal;
-  font-size: 10px;
+  font-size: var(--fs-tag);
   font-weight: 650;
   color: var(--claude);
   background: var(--claude-soft);
@@ -555,7 +555,7 @@
 }
 .ib-sess-text small {
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: var(--fs-tag);
   color: var(--text-2);
   overflow: hidden;
   white-space: nowrap;
@@ -590,7 +590,7 @@
   border-color: rgba(255, 255, 255, 0.12);
 }
 .ib-actions-hint {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 
@@ -634,7 +634,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-dialog-body {
@@ -654,7 +654,7 @@
 .ib-field > legend {
   padding: 0;
   margin-bottom: 0;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-field small,
@@ -690,7 +690,7 @@
   font-size: 14px;
 }
 .ib-send-ch small {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-send-ch-aos.on { border-color: var(--ib-aos); background: var(--ib-aos-soft); }
@@ -755,7 +755,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-peek {
@@ -765,7 +765,7 @@
 }
 .ib-peek summary {
   padding: 10px 12px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
   cursor: pointer;
 }
@@ -773,7 +773,7 @@
   max-height: 240px;
   overflow-y: auto;
   padding: 0 14px 12px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-dialog-foot {
   display: flex;
@@ -785,7 +785,7 @@
 }
 .ib-dialog-foot [data-summary] {
   flex: 1;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   line-height: 1.5;
   color: var(--text-2);
 }
@@ -802,7 +802,7 @@
 .ib-set textarea {
   border: 1px solid var(--line-strong);
   resize: vertical;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   line-height: 1.55;
 }
 .ib-set .ib-send-ch {
@@ -825,7 +825,7 @@
   font-size: 14px;
 }
 .ib-set-conn small {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-set-conn-ok { background: var(--ok-soft); border-color: rgba(61, 191, 122, 0.28); }
@@ -841,7 +841,7 @@
   display: flex !important;
   align-items: center;
   gap: 8px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-check input {
   width: auto !important;
@@ -872,7 +872,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-set-sub {
   font-size: 14px;
@@ -896,7 +896,7 @@ button.ib-foot-count {
   border-radius: 6px;
   background: transparent;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 500;
 }
 button.ib-foot-count:hover,
@@ -920,7 +920,7 @@ button.ib-foot-count[aria-expanded="true"] {
   align-items: center;
   justify-content: space-between;
   padding: 6px 8px 4px 14px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 650;
   color: var(--text-2);
 }
@@ -940,7 +940,7 @@ button.ib-foot-count[aria-expanded="true"] {
   gap: 8px;
   padding: 6px;
   border-radius: 8px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-pres li:hover {
   background: var(--hover);
@@ -965,7 +965,7 @@ button.ib-foot-count[aria-expanded="true"] {
 .ib-pres-state {
   margin-left: auto;
   flex: 0 0 auto;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 
@@ -981,7 +981,7 @@ button.ib-foot-count[aria-expanded="true"] {
 }
 .ib-set-note {
   margin: 0 0 0 24px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   line-height: 1.55;
   color: var(--text-3);
 }
@@ -998,7 +998,7 @@ button.ib-foot-count[aria-expanded="true"] {
   border-radius: 8px;
   background: transparent;
   color: var(--text-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1010,7 +1010,7 @@ button.ib-foot-count[aria-expanded="true"] {
   font-weight: 650;
 }
 .ib-tab-n {
-  font-size: 10px;
+  font-size: var(--fs-tag);
   color: var(--warn);
 }
 .ib-head .hidden,
@@ -1018,7 +1018,7 @@ button.ib-foot-count[aria-expanded="true"] {
   display: none;
 }
 .ib-qa-arrow {
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-3);
 }
 .ib-qa-state {
@@ -1026,7 +1026,7 @@ button.ib-foot-count[aria-expanded="true"] {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 10px;
+  font-size: var(--fs-tag);
   color: var(--text-2);
 }
 .ib-qa-state.ok { color: var(--ok); }
@@ -1049,7 +1049,7 @@ button.ib-foot-count[aria-expanded="true"] {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   font-weight: 700;
 }
 .ib-bubble-body {
@@ -1063,7 +1063,7 @@ button.ib-foot-count[aria-expanded="true"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-bubble-meta b {
@@ -1088,7 +1088,7 @@ button.ib-foot-count[aria-expanded="true"] {
   max-width: 320px;
   height: 32px;
   padding: 0 8px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   border: 1px solid var(--line-strong);
 }
 .ib-bubble-actions .ib-put {
@@ -1099,7 +1099,7 @@ button.ib-foot-count[aria-expanded="true"] {
   padding: 10px 14px;
   border-radius: 10px;
   background: var(--panel-2);
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 
@@ -1117,7 +1117,7 @@ button.ib-foot-count[aria-expanded="true"] {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-ask-top label {
@@ -1129,7 +1129,7 @@ button.ib-foot-count[aria-expanded="true"] {
   width: auto;
   height: 26px;
   padding: 0 6px;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   border: 1px solid var(--line-strong);
 }
 .ib-ask-hint {
@@ -1186,7 +1186,7 @@ button.ib-foot-count[aria-expanded="true"] {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: var(--fs-cap);
 }
 .ib-set .ib-set-folders select {
   width: 84px;
@@ -1195,7 +1195,7 @@ button.ib-foot-count[aria-expanded="true"] {
 }
 .ib-set-folders li.ib-set-empty {
   display: block;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-2);
 }
 .ib-set-row .ib-set-note {
@@ -1235,7 +1235,7 @@ button.ib-foot-count[aria-expanded="true"] {
 }
 .ib-find-n {
   flex: none;
-  font-size: 12px;
+  font-size: var(--fs-cap);
   color: var(--text-3);
   font-variant-numeric: tabular-nums;
 }

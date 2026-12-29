@@ -24,7 +24,7 @@ import { stageOf, type Stage } from "../../src/shared/task-views";
 import type { PhoneAction } from "../../src/shared/mobile";
 import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
-import { beforeReview, teamStage, reviewPending, verifyFailed } from "../../src/renderer/tasks-format.js";
+import { beforeReview, teamStage, reviewPending, shownState, verifyFailed, type Mark } from "../../src/renderer/tasks-format.js";
 import {
   agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
@@ -70,6 +70,8 @@ export type TaskRow = {
   updatedAt: number; workedMs: number; workingSince: number; finished: boolean; archived: boolean; team: string;
   /** Where it stands for the user (src/shared/task-views.ts). */
   stage: Stage; qa?: Pill; files: number;
+  /** The shape beside its state, and whether its review left something to do (shownState in src/renderer/tasks-format.ts). */
+  mark: Mark; check?: boolean;
   /** What an AI of it does right now; "" when nothing is known. */
   live: string;
   /** Moves with everything any AI of it does, so that a phone knows when to look again. */
@@ -302,11 +304,13 @@ export function createView(raw: () => TasksState) {
     const says = isFinished(x.status) && x.status !== "failed" ? x : (all.find((k) => needsUser(asTask(k))) ?? x);
     const st = statusOf(asTask(says), x);
     const held = waitView(asTask(says), s.tasks.map(asTask));
-    const qa = qaShort(asTask(x));
+    const own = shownState(asTask(says));
+    const check = says === x && own.check;
+    const qa = check ? null : qaShort(asTask(x));
     const brief = returnGroup(all, s.decisions.some(d => d.rootId === x.id));
     return {
       ...(brief ? { brief, receipt: familyReceipt(all).receipt } : {}),
-      id: x.id, title: x.title, status: { text: st.text, tone: st.tone }, note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
+      id: x.id, title: x.title, status: check ? { text: own.text, tone: own.tone } : { text: st.text, tone: st.tone }, mark: own.mark, ...(check ? { check } : {}), note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
       folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,

@@ -3,9 +3,9 @@ import type { TasksBridge } from "../../electron/preload";
 import { MAX_NOTE_CHARS, MEMORY_KINDS, type MemoryNote } from "../shared/memory.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { esc, shortPath } from "./tasks-format.js";
+import { esc } from "./tasks-format.js";
 
-export function mountMemoryView(api: TasksBridge, projects: () => string[]) {
+export function mountMemoryView(api: TasksBridge, projects: () => string[], nameOf: (dir: string) => string) {
   let dir = "";
   let notes: MemoryNote[] = [];
 
@@ -15,7 +15,7 @@ export function mountMemoryView(api: TasksBridge, projects: () => string[]) {
     const all = [...new Set([...(dir ? [dir] : []), ...projects()])];
     host.innerHTML = `
       <p class="tk-hint">${esc(t("task.mem.hint"))}</p>
-      <label class="tk-field tk-mem-project"><span>${esc(t("task.use.by.project"))}</span><select data-mem-dir>${all.map((p) => `<option value="${esc(p)}"${p === dir ? " selected" : ""}>${esc(shortPath(p, 3))}</option>`).join("")}</select></label>
+      <label class="tk-field tk-mem-project"><span>${esc(t("task.use.by.project"))}</span><select data-mem-dir>${all.map((p) => `<option value="${esc(p)}"${p === dir ? " selected" : ""} title="${esc(p)}">${esc(nameOf(p))}</option>`).join("")}</select></label>
       ${dir ? `
         <form class="tk-mem-add" data-mem-add>
           <select data-mem-kind aria-label="${esc(t("task.mem.kind"))}">${kinds("rule")}</select>

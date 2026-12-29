@@ -101,15 +101,17 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
     const u = accountUse(usage[key] && { ...usage[key]!, broken: undefined }, Date.now());
     if (refused(key)) return `<p class="acc-warn">${say("use.broken")}</p>`;
     const left = u.state === "out" ? 0 : u.left;
-    const about = left === undefined ? (a.agent === "claude" ? t("acc.use.later") : "") : limitText(usage[key], u.resetsAt);
-    return `<div class="acc-use"><span>${say("use")}${about ? ` <small>${esc(about)}</small>` : ""}</span><b>${left === undefined ? say("use.unknown") : u.state === "out" ? say("use.out") : say("use.left", { n: String(Math.round(left)) })}</b></div>
-      ${left === undefined ? "" : `<div class="acc-bar" data-level="${u.state}"><i style="width:${Math.round(left)}%"></i></div>`}`;
+    // Nothing is known yet: said once, not as a value that is missing.
+    if (left === undefined) return state === "in" ? `<p class="acc-hint">${say(a.agent === "claude" ? "use.later" : "use.unknown")}</p>` : "";
+    const about = limitText(usage[key], u.resetsAt);
+    return `<div class="acc-bar" data-level="${u.state}"><i style="width:${Math.round(left)}%"></i></div>
+      <div class="acc-use"><b>${u.state === "out" ? say("use.out") : say("use.left", { n: String(Math.round(left)) })}</b>${about ? `<small>${esc(about)}</small>` : ""}</div>`;
   }
 
   function detailsHtml(a: AiAccount): string {
     const mail = a.label && a.email && a.label !== a.email ? `<span class="acc-mail">${esc(a.email)}</span>` : "";
     const plan = a.metered ? "" : planName(a);
-    return `${mail}${plan ? `<span>${esc(plan)}</span><i aria-hidden="true">·</i>` : ""}${stateHtml(a)}`;
+    return `${mail}${stateHtml(a)}${plan ? `<i aria-hidden="true">·</i><span>${esc(plan)}</span>` : ""}`;
   }
 
   function menuHtml(id: string, label: string, items: Array<[act: string, text: string, danger?: boolean] | null>): string {
@@ -144,7 +146,7 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
         <div class="acc-who">${editing === key
           ? `<form class="acc-rename" data-rename><input maxlength="60" data-name aria-label="${say("menu.rename")}" value="${esc(a.label)}" placeholder="${esc(a.email ?? name)}"><button type="submit" class="primary tk-btn">${say("save")}</button>${button("rename-close", say("cancel"))}</form>`
           : `<b title="${esc(name)}">${esc(name)}</b>`}<small data-status aria-live="polite">${detailsHtml(a)}</small></div>
-        ${isDefault ? `<span class="acc-pill">${say("default")}</span>` : ""}
+        ${roleHtml(a, isDefault)}
         ${menuHtml(key, t("acc.menu", { name }), [
           ...(isDefault ? [] : [["default", t("acc.menu.default")] as [string, string]]),
           ["rename", t("acc.menu.rename")], ["refresh", t("acc.menu.refresh")],
@@ -157,12 +159,31 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
       ${running ? flowHtml(running) : `<div class="acc-actions" data-fix>${fixHtml(a)}</div>`}
     </div>`;
   }
+  /** What the account is for: the default one, or which one work goes to when that is used up. */
+  function roleHtml(a: AiAccount, isDefault: boolean): string {
+    if (isDefault) return `<span class="acc-role is-default">${say("default")}</span>`;
+    if (!switchOn(settings!, a.agent)) return "";
+    const to = switchTargets(settings!, a.agent);
+    const i = to.findIndex((x) => accountKey(x) === accountKey(a));
+    return `<span class="acc-role">${i < 0 ? say("role.off") : to.length === 1 ? say("role.next") : say("role.nth", { n: String(i + 1) })}</span>`;
+  }
+
   /** The one thing to do about an account that cannot be used. */
   function fixHtml(a: AiAccount): string {
     const key = accountKey(a);
     const state = checks.get(key)?.manual ? undefined : states.get(key)?.state;
     if (state === "out" || (state === "in" && refused(key))) return button("login", say(state === "in" ? "menu.relogin" : "login"), state === "in" ? "ghost" : "primary");
     return state === "failed" || state === "unknown" ? button("refresh", say("again")) : "";
+  }
+
+  /** Where work goes now, and what comes after: the first in the row that is signed in and not used up is in use. */
+  function wayHtml(agent: Service): string {
+    const s = settings!;
+    const chain = [defaultAccount(s, agent), ...switchTargets(s, agent)];
+    const then = s.policy.handoff === "auto" && !s.handoffTo.some((id) => s.profiles.some((p) => p.id === id && p.agent !== agent)) ? "wait" : s.policy.handoff;
+    const spent = (a: AiAccount): boolean => accountUse(usage[accountKey(a)] && { ...usage[accountKey(a)]!, broken: undefined }, Date.now()).state === "out";
+    const now = chain.find((a) => states.get(accountKey(a))?.state === "in" && !refused(accountKey(a)) && !spent(a));
+    return `${chain.map((a) => `<li${a === now ? ' class="is-now"' : ""}><b title="${esc(nameOf(a))}">${esc(nameOf(a).replace(/@[^\s@]+/, ""))}</b>${a === now ? `<small>${say("switch.now")}</small>` : spent(a) ? `<small>${say("use.out")}</small>` : ""}</li>`).join("")}<li class="is-end">${say(`switch.end.${then}`)}</li>`;
   }
 
   function switchHtml(agent: Service, list: AiAccount[]): string {
@@ -173,16 +194,15 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
     const on = switchOn(s, agent);
     const to = switchTargets(s, agent);
     const can = rest.some((a) => !a.metered);
-    const then = s.policy.handoff === "auto" && !s.handoffTo.some((id) => s.profiles.some((p) => p.id === id && p.agent !== agent)) ? "wait" : s.policy.handoff;
     const text = !can ? t("acc.switch.none") : [
-      !on ? t("acc.switch.off") : to.length === 1 ? t("acc.switch.one", { name: nameOf(to[0]!) }) : t("acc.switch.many"),
-      ...(on ? [t(`acc.switch.then.${then}`)] : []),
+      t(on ? "acc.switch.on" : "acc.switch.off"),
       ...(on && Object.values(s.projects).some((p) => p.allowedAccounts) ? [t("acc.switch.projects")] : []),
     ].join(" ");
     const order = [...to, ...rest.filter((a) => !to.some((x) => accountKey(x) === accountKey(a)))];
     return `<div class="acc-switch">
       <label class="acc-line"><span class="acc-who"><b>${say("switch")}</b><small>${esc(text)}</small></span>
         <span class="settings-switch"><input type="checkbox" class="settings-toggle" role="switch" data-switch="${agent}" ${on ? "checked" : ""} ${can ? "" : "disabled"}><span class="settings-switch-track"></span></span></label>
+      ${on && can ? `<ol class="acc-way" data-way="${agent}" aria-label="${say("switch.way")}">${wayHtml(agent)}</ol>` : ""}
       ${on && rest.length > 1 ? `<ol class="acc-order" aria-label="${say("switch.targets")}">${order.map((a) => {
         const i = to.findIndex((x) => accountKey(x) === accountKey(a));
         const name = nameOf(a);
@@ -230,7 +250,7 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
     const cards = SERVICES.map(cardHtml).join("");
     const waiting = SERVICES.some((agent) => settings && accountsOf(settings, agent).some((a) => !isConnected(a) && !states.has(accountKey(a))));
     const keys = settings?.connections ?? [];
-    return `<div class="acc-line acc-top"><h3>${say("title")}</h3>${button("connect", `${icons.plus(14)} ${say("connect")}`)}</div>
+    return `<div class="acc-line acc-top"><h3>${say("title")}</h3>${cards ? button("connect", `${icons.plus(14)} ${say("connect")}`, "primary") : ""}</div>
       <p class="acc-hint">${say("lead")}</p>
       ${cards || (waiting ? `<p class="acc-empty" role="status">${say("checkingAll")}</p>` : `<div class="acc-empty"><b>${say("empty")}</b><p class="acc-hint">${say("empty.hint")}</p>${button("connect", say("connect"), "primary")}</div>`)}
       ${keys.length ? `<section class="acc-card acc-choices">${linkHtml("keys", say("api"), esc(keys.map((c) => c.label).join(", ")))}</section>` : ""}
@@ -253,6 +273,8 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
     row.querySelector("[data-usage]")!.innerHTML = useHtml(a);
     const fix = row.querySelector("[data-fix]");
     if (fix) fix.innerHTML = fixHtml(a);
+    const way = el.querySelector(`[data-way="${a.agent}"]`);
+    if (way) way.innerHTML = wayHtml(a.agent);
   }
 
   // ── checking ──────────────────────────────────────────────────────────

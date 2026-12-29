@@ -5,7 +5,8 @@
  */
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
-import { reviewPending } from "./tasks-format.js";
+import { reviewPending, shownState } from "./tasks-format.js";
+import { markHtml } from "./task-mark.js";
 import { bindSend, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
@@ -312,7 +313,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="tk-files-in hidden" data-files></div>
       <div class="tk-new-row">
         <button type="button" class="tk-chip tk-chip-icon" data-attach>${icons.attach(13)}</button>
-        <label class="tk-chip tk-chip-select">${icons.bot(12)}<select data-lead></select></label><span class="ai-pick" data-lead-more></span>
+        <label class="tk-chip tk-chip-select"><span data-lead-name aria-hidden="true"></span>${icons.chevronDown(12)}<select data-lead></select></label><span class="ai-pick" data-lead-more></span>
         <button type="button" class="tk-chip" data-how aria-haspopup="menu"></button>
         <button type="submit" class="primary tk-start" data-start aria-live="polite"></button>
       </div>
@@ -355,7 +356,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     goalEl.setAttribute("aria-label", t("task.new.placeholder"));
     const cwd = cwdNow();
     const f = q<HTMLButtonElement>("[data-folder]");
-    f.innerHTML = `${icons.folder(12)}<span>${esc(cwd ? (allProjects().some((p) => p.dir === cwd) ? projectName(cwd) : shortPath(cwd)) : t("task.new.autoFolder"))}</span>${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
+    f.innerHTML = `${icons.folder(14)}<small>${esc(t("task.new.project"))}</small><span>${esc(cwd ? (allProjects().some((p) => p.dir === cwd) ? projectName(cwd) : shortPath(cwd)) : t("task.new.autoFolder"))}</span>${icons.chevronDown(12)}${cwd ? `<i data-no-folder title="${esc(t("task.new.noFolderUse"))}">${icons.close(10)}</i>` : ""}`;
     f.title = cwd || t("task.new.autoFolderHint");
     const clip = q<HTMLButtonElement>("[data-attach]");
     clip.title = t("task.new.attach");
@@ -399,7 +400,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     q("[data-plan]").textContent = strategy !== "auto" && !next ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
     const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     const chosen: ChatSettings = { mode: how, base: p, own: policy, kind, worktree: wt, worktreeBase: settings.projects[cwd]?.worktree ?? false, criteria: criteriaEl.value.split("\n").filter((x) => x.trim()).length };
-    q("[data-settings]").innerHTML = `${icons.settings(12)}<span>${esc([t("task.new.options"), settingsSummary(chosen)].join(" · "))}</span>`;
+    q("[data-settings]").innerHTML = `${icons.settings(14)}<small>${esc(t("task.new.options"))}</small><span>${esc(settingsSummary(chosen))}</span>${icons.chevronDown(12)}`;
     q("[data-options-body]").innerHTML = settingsHtml(chosen);
     q("[data-set-scope]").textContent = t("task.new.scope");
     q("[data-set-reset]").textContent = t("task.new.reset");
@@ -640,10 +641,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const on = !isFinished(root.status) && all.some((x) => x.session === "working" || x.session === "starting");
     const status = statusText(asTask(shown));
     const quiet = isFinished(root.status) && !asked && root.status !== "failed";
-    const qa = quiet || root.status === "paused" ? qaShort(root) : null;
+    const s = shownState(asTask(shown));
+    const qa = quiet ? qaShort(root) : null;
     return {
-      x: root, on, status, tone: asked ? "need" : statusTone(asTask(shown)), at: Math.max(...all.map((x) => x.updatedAt)),
-      line: asked ? decisionLine(asked) : quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : [qa?.tone === "bad" ? qa.text : "", kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing || status].filter(Boolean).join(" · "),
+      x: root, on, status: s.check ? s.text : status, tone: asked ? "need" : s.tone, mark: asked ? "need" : s.mark, at: Math.max(...all.map((x) => x.updatedAt)),
+      line: asked ? decisionLine(asked) : quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : [s.check ? s.text : "", kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing || status].filter(Boolean).join(" · "),
     };
   }
 
@@ -1010,7 +1012,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const chat = mountChat({
     api, host: bodyEl, family, nameOf, projectName,
     resultHtml: (x, r) => resultHtml(x, r),
-    verdict: (x) => { const s = x.id === x.rootId ? qaShort(x) : null; return s ? tone(s.text, s.tone) : ""; },
+    verdict: (x) => { const s = x.id === x.rootId ? qaShort(x) : null; return s && !shownState(asTask(x)).check ? tone(s.text, s.tone) : ""; },
     tail: (x) => tailHtml(x),
     onLog: (id, log) => progress.know(id, log),
     redraw: () => { if (view === "task" && drawerOpen) renderDrawer(); },
@@ -1058,7 +1060,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
   };
 
-  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])]);
+  const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])], projectName);
   memoryView.wire(bodyEl);
   wireOutputs(bodyEl, api, () => sel);
   const answers = wireDecisions(bodyEl, api, {
@@ -1236,7 +1238,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const lines = versionLines(r);
     return `
       <details class="tk-round is-${state}" data-key="${esc(key)}" data-default="${latest}"${(toggled.get(key) ?? latest) ? " open" : ""}>
-        <summary>${latest ? "" : esc(t("task.follow.previous")) + " · "}${esc(t("task.qa.round", { n: String(r.n) }))}${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</summary>
+        <summary>${esc(t("task.qa.round", { n: String(r.n) }))}${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}</summary>
         ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
         ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
         ${next?.verdict && !next.stopped && next.verdict !== "skipped" && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
@@ -1259,11 +1261,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
     ].join("");
     const some = (list: string[]): string => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ` ${t("task.stand.more", { n: String(list.length - 3) })}` : ""}`;
-    return `<div class="tk-checkup"><div class="tk-checkup-say tk-edge-${r.tone}"><h3><i class="tk-dot tk-${r.tone}"></i>${esc(r.title)}</h3>
+    const mark = r.tone === "bad" ? "fail" : r.tone === "need" ? "need" : r.tone === "ok" ? "done" : r.tone === "review" ? (r.ask ? "again" : "live") : x.status === "paused" ? "paused" : "off";
+    return `<div class="tk-checkup"><div class="tk-checkup-say tk-edge-${r.tone}${acts || r.tone === "bad" ? " is-boxed" : ""}"><h3>${markHtml(mark, r.tone)}${esc(r.title)}</h3>
         ${r.defects.length ? `<ul>${r.defects.slice(0, 5).map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
         ${r.next ? `<p>${esc(r.next)}</p>` : ""}
-        ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: some(files) }))}</p>` : ""}</div>
-      ${acts ? `<div class="tk-actions">${acts}</div>` : ""}
+        ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: some(files) }))}</p>` : ""}
+        ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>
       <dl>${r.rows.map((k) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}">${esc(k.text)}</dd></div>`).join("")}</dl>
       ${r.open.length ? `<ul class="tk-checkup-open">${r.open.map((k) => `<li>${esc(plain(k))}</li>`).join("")}</ul>` : ""}
       ${currentSteps(asTask(x))}
@@ -1272,9 +1275,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   function qaHtml(root: TaskView): string {
     if (!root.qa.length) return root.status === "checking" ? reviewHtml(root) : `<p class="tk-hint">${esc(beforeReview(root))}</p>`;
+    // While the result is being changed again there is no review of it yet: all there are belong to the past.
+    const rounds = [...root.qa].reverse();
+    const now = reviewPending(root) ? [] : rounds.slice(0, 1);
+    const past = rounds.slice(now.length);
     return `${reviewHtml(root)}
-      <h3 class="tk-h">${esc(t("task.review.history"))}</h3>
-      ${[...root.qa].reverse().map((round, index) => roundHtml(root, round, index === 0)).join("")}`;
+      ${now.length ? `<section class="tk-rounds"><h3 class="tk-h">${esc(t("task.review.now"))}</h3>${now.map((round) => roundHtml(root, round, true)).join("")}</section>` : ""}
+      ${past.length ? `<section class="tk-rounds is-past"><h3 class="tk-h">${esc(t("task.review.before"))}<em>${past.length}</em></h3>${past.map((round) => roundHtml(root, round, false)).join("")}</section>` : ""}`;
   }
 
   function resultHtml(x: TaskView, r = x.report): string {
@@ -1446,7 +1453,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </div>
       <div class="tk-title"><h2>${esc(isQaRole(x.role) ? `${t(`task.role.${x.role}`)} · ${root?.title ?? ""}` : x.title)}</h2></div>
       <div class="tk-head-meta">
-        ${x.id === x.rootId && x.status === "done" && x.qaStale && qaShort(asTask(x))?.tone === "review" ? tone(qaShort(asTask(x))!.text, "review") : tone(statusText(asTask(x)), statusTone(asTask(x)))}
+        ${stateHtml(x)}
         <span>${esc(`${isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`)} · ${profileLabel(x)}${x.model ? ` · ${x.model}` : ""}`)}</span>
         ${sessionText(x) ? `<span>${esc(sessionText(x))}</span>` : ""}
         <span class="tk-head-acts">
@@ -1458,6 +1465,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </div>
       ${recoveryHtml(x)}
       ${tabsHtml(x)}`;
+  }
+
+  /** The first thing under the title: what state it is in. */
+  function stateHtml(x: TaskView): string {
+    const s = x.id === x.rootId ? shownState(asTask(x)) : { text: statusText(asTask(x)), tone: statusTone(asTask(x)), mark: undefined, check: false };
+    return `<span class="tk-state tk-tone-${s.tone}">${s.mark ? markHtml(s.mark, s.tone) : ""}<b>${esc(s.text)}</b></span>${s.check && x.status === "paused" ? `<span>${esc(statusText(asTask(x)))}</span>` : ""}`;
   }
 
   /** One AI of the task beside the page: what goes on, what it was asked, gave and got. */
@@ -1532,7 +1545,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (view !== "task") {
       renderPeek();
       say.classList.add("hidden");
-      bodyEl.classList.remove("is-chat");
+      bodyEl.classList.remove("is-chat", "is-diff");
+      deps.stageHost.classList.toggle("is-new", view === "new");
       bodyEl.classList.toggle("is-form", view === "usage" || view === "project" || view === "decisions" || view === "memory");
       d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : view === "issue" ? issues.title() : view === "new" ? "" : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
       if (view === "new") {
@@ -1572,7 +1586,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (anew) loadTab(x, true);
     bodyEl.dataset.task = x.id;
     bodyEl.classList.remove("is-form");
+    deps.stageHost.classList.remove("is-new");
     bodyEl.classList.toggle("is-chat", tabOf(x) === "chat");
+    bodyEl.classList.toggle("is-diff", tabOf(x) === "changes");
     if (tabOf(x) === "chat") chat.paint(x, anew);
     else {
       const focus = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>("[data-node]");

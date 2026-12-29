@@ -6,6 +6,7 @@ import { accountsOf, defaultAccount, isConnected, isPlain, profileOn, SERVICES, 
 import { accountKey, type AgentProfile, type AiAccount, type TaskSettings } from "../shared/task-core.js";
 import { accountName } from "./account-format.js";
 import { t } from "./i18n.js";
+import { icons } from "./icons.js";
 import { agentName, esc } from "./tasks-format.js";
 import "./ai-accounts.css";
 
@@ -83,7 +84,8 @@ export function aiPicker(lead: HTMLSelectElement, more: HTMLElement, changed: ()
     changed();
   });
   const option = (value: string, name: string, on: boolean, off = false): string => `<option value="${esc(value)}"${on ? " selected" : ""}${off ? " disabled" : ""}>${esc(off ? `${name} · ${t("ai.state.out")}` : name)}</option>`;
-  const chip = (attr: string, label: string, options: string): string => `<label class="tk-chip tk-chip-select" title="${esc(label)}"><select ${attr} aria-label="${esc(label)}">${options}</select></label>`;
+  /** The box says the choice in short; the list behind it says all there is to know about each. */
+  const chip = (attr: string, label: string, now: string, options: string): string => `<label class="tk-chip tk-chip-select" title="${esc(`${label}: ${now}`)}"><span aria-hidden="true">${esc(now.replace(/@[^\s@]+/, ""))}</span>${icons.chevronDown(12)}<select ${attr} aria-label="${esc(label)}">${options}</select></label>`;
 
   return {
     /** Another place, or the work was started: the next one begins with the settings again. */
@@ -103,11 +105,13 @@ export function aiPicker(lead: HTMLSelectElement, more: HTMLElement, changed: ()
           return option(s === mine ? now : first.profileId, s.name, s === mine, first.out);
         }).join("") + c.others.map(single).join("") + group(t("pick.own"), c.own.map(single));
       lead.value = now;
+      const name = lead.parentElement?.querySelector("[data-lead-name]");
+      if (name) name.textContent = mine?.name ?? all.find((x) => x.profileId === now)?.name ?? o.auto.name;
       const profile = o.settings.profiles.find((p) => p.id === now);
       const models = profile && isPlain(profile) ? o.models(profile.agent) : [];
       if (!models.some((m) => m.id === model)) model = "";
-      more.innerHTML = (models.length ? chip("data-pick-model", t("pick.models"), option("", t("pick.models.default"), !model) + models.map((m) => option(m.id, m.label, m.id === model)).join("")) : "") +
-        (mine && mine.accounts.length > 1 ? chip("data-pick-account", t("pick.accounts"), mine.accounts.map((a) => {
+      more.innerHTML = (models.length ? chip("data-pick-model", t("pick.models"), models.find((m) => m.id === model)?.label ?? t("pick.models.default"), option("", t("pick.models.default"), !model) + models.map((m) => option(m.id, m.label, m.id === model)).join("")) : "") +
+        (mine && mine.accounts.length > 1 ? chip("data-pick-account", t("pick.accounts"), mine.accounts.find((a) => a.profileId === now)?.name ?? "", mine.accounts.map((a) => {
           const p = o.settings.profiles.find((x) => x.id === a.profileId)!;
           return option(a.profileId, [a.name, a.isDefault ? t("pick.accounts.default") : "", o.use(p)].filter(Boolean).join(" · "), a.profileId === now, a.out);
         }).join("")) : "");

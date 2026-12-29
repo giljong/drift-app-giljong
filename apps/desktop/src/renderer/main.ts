@@ -809,6 +809,7 @@ app.innerHTML = `
           aria-label="Close"
         >${icons.close(14)}</button>
 
+        <h3 class="settings-page" id="settings-page"></h3>
         <div class="settings-pane" data-settings-pane="general">
           <div class="form-grid settings-form">
             <label>
@@ -4800,6 +4801,10 @@ function setSettingsCategory(cat: SettingsCategory): void {
     .forEach((pane) => {
       pane.classList.toggle("hidden", pane.dataset.settingsPane !== cat);
     });
+  // These two name themselves: one of them has pages of its own.
+  const page = document.getElementById("settings-page")!;
+  page.textContent = document.querySelector(`[data-settings-cat="${cat}"] > span:last-child`)?.textContent ?? "";
+  page.classList.toggle("hidden", cat === "tasks" || cat === "issues");
   if (cat === "permissions") void renderSettingsPermissions();
   if (cat === "tasks") void taskSettings?.show();
   if (cat === "issues") issuesSettings?.show();

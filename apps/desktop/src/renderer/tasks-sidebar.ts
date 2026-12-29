@@ -3,14 +3,15 @@ import type { TaskView } from "../../electron/tasks/service";
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { esc, shortPath, type Tone } from "./tasks-format.js";
+import { markHtml } from "./task-mark.js";
+import { esc, shortPath, type Mark, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 import { projectMark } from "./tasks-projects.js";
 
 /** So many chats of a project stand there at first. */
 export const FEW = 6;
 
-export type Chat = { x: TaskView; tone: Tone; status: string; /** An AI is at it now. */ on: boolean; /** What it waits for or does, when that is worth a line. */ line: string; at: number };
+export type Chat = { x: TaskView; tone: Tone; mark: Mark; status: string; /** An AI is at it now. */ on: boolean; /** What it waits for or does, when that is worth a line. */ line: string; at: number };
 export type SidebarInput = {
   projects: ProjectView[];
   chats: (dir: string) => Chat[];
@@ -29,7 +30,7 @@ export type SidebarInput = {
 };
 
 function chatHtml(c: Chat, open: boolean, tag = ""): string {
-  return `<div class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}"><i class="tk-dot tk-${c.tone}${c.on ? " is-on" : ""}" role="img" aria-label="${esc(c.status)}"></i><span><b>${esc(c.x.title)}</b>${tag || c.line ? `<small class="tk-tone-${c.tone}">${esc([tag, c.line].filter(Boolean).join(" · "))}</small>` : ""}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
+  return `<div class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}">${markHtml(c.on && c.mark === "live" ? "live" : c.mark, c.tone, c.status)}<span><b>${esc(c.x.title)}</b>${tag || c.line ? `<small class="tk-tone-${c.tone}">${esc([tag, c.line].filter(Boolean).join(" · "))}</small>` : ""}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
 }
 
 export function sidebarHtml(s: SidebarInput): string {
@@ -47,7 +48,7 @@ export function sidebarHtml(s: SidebarInput): string {
     const open = !s.closed.has(p.dir);
     // What waits for the user or runs is never hidden behind "more".
     const first = s.all.has(p.dir) ? kept : kept.filter((c, i) => i < FEW || isOpen(c) || c.tone === "need" || c.on);
-    const need = kept.filter((c) => c.tone === "need" || c.tone === "bad" && !c.x.finishedAt).length;
+    const need = kept.filter((c) => c.tone === "need" || c.tone === "bad" && !c.x.finishedAt && c.x.status !== "paused").length;
     const on = kept.filter((c) => c.on).length;
     const name = s.name(p.dir);
     return `<section class="ch-project${s.current === p.dir ? " is-now" : ""}" data-project="${esc(p.dir)}">

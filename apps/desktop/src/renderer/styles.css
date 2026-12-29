@@ -24,9 +24,19 @@
   --line: rgba(255, 255, 255, 0.05);
   --line-strong: rgba(255, 255, 255, 0.09);
   --text: #f2f4f6;
-  --text-2: #8b95a1;
-  --text-3: #6b7684;
+  --text-2: #a0aab6;
+  --text-3: #808b99;
   --accent: #4f8fca;
+  /* Under white text: the accent itself is too light for it. */
+  --accent-fill: #3775b0;
+  /* Type scale, docs/workspace/DESIGN.md. No other sizes. */
+  --fs-page: 20px;
+  --fs-title: 18px;
+  --fs-head: 15px;
+  --fs-body: 14px;
+  --fs-ui: 13px;
+  --fs-cap: 12px;
+  --fs-tag: 11px;
   --accent-soft: rgba(79, 143, 202, 0.16);
   /* Claude brand — used for the Claude tab and Claude-specific actions. */
   --claude: #d97757;
@@ -198,7 +208,7 @@ button {
   background: var(--elevated);
   border-radius: var(--radius-sm);
   padding: 0.42rem 0.7rem;
-  font-size: 12px;
+  font-size: var(--fs-ui);
   font-weight: 560;
   transition:
     background 140ms ease,
@@ -211,7 +221,7 @@ button:hover {
 }
 
 button.primary {
-  background: var(--accent);
+  background: var(--accent-fill);
   border-color: transparent;
   color: #fff;
   font-weight: 650;
@@ -219,7 +229,7 @@ button.primary {
 
 button.primary:hover {
   filter: brightness(1.06);
-  background: var(--accent);
+  background: var(--accent-fill);
 }
 
 button.ghost {
@@ -241,7 +251,7 @@ button.danger {
 }
 
 button:disabled {
-  opacity: 0.4;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -1913,15 +1923,15 @@ body.is-resizing-col {
 }
 
 .modal.modal-settings {
-  width: min(720px, calc(100vw - 2rem));
-  --settings-max-h: min(640px, calc(100vh - 2.5rem));
+  width: min(820px, calc(100vw - 2rem));
+  --settings-max-h: min(700px, calc(100vh - 2.5rem));
   /* The same height on every page: otherwise the menu moves away under the pointer and a click lands outside. */
   height: var(--settings-max-h);
   max-height: var(--settings-max-h);
   padding: 0;
   gap: 0;
   display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
+  grid-template-columns: 176px minmax(0, 1fr);
   /* 행이 내용 높이로 늘어나면 본문이 잘리기만 하고 스크롤이 안 됨 */
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
@@ -1939,7 +1949,7 @@ body.is-resizing-col {
 
 .settings-side h2 {
   margin: 0 0.35rem;
-  font-size: 14px;
+  font-size: var(--fs-head);
   font-weight: 650;
   letter-spacing: -0.02em;
 }
@@ -1964,10 +1974,11 @@ body.is-resizing-col {
   background: transparent;
   color: var(--text-2);
   font: inherit;
-  font-size: 12px;
+  font-size: var(--fs-ui);
   font-weight: 520;
   text-align: left;
   cursor: pointer;
+  min-height: 34px;
 }
 
 .settings-side-item:hover {
@@ -1998,7 +2009,7 @@ body.is-resizing-col {
   min-width: 0;
   min-height: 0;
   max-height: var(--settings-max-h);
-  padding: 1.2rem 1.35rem 1.35rem;
+  padding: 20px 24px 28px;
   overflow: auto;
 }
 
@@ -2014,13 +2025,22 @@ body.is-resizing-col {
   z-index: 1;
 }
 
+.settings-page {
+  min-height: 32px;
+  margin: 0 40px 16px 0;
+  font-size: var(--fs-title);
+  font-weight: 700;
+  line-height: 28px;
+}
+.settings-page.hidden { display: none; }
+
 .settings-pane {
   display: grid;
   gap: 1rem;
   align-content: start;
   /* Keep fields clear of the floating close control. */
-  padding-right: 2.1rem;
-  max-width: 440px;
+  padding-right: 0;
+  max-width: none;
 }
 
 .settings-pane.hidden {
@@ -2160,10 +2180,13 @@ body.is-resizing-col {
   gap: 0.4rem;
 }
 
+.settings-form.form-grid { gap: 20px; }
+.settings-form label.settings-toggle-row { display: flex; }
+.settings-form label.settings-toggle-row .settings-toggle-copy > span:first-child { color: var(--text); font-size: var(--fs-ui); font-weight: 560; }
 .settings-form label > span:first-child {
   display: block;
-  color: var(--text-2);
-  font-size: 12px;
+  color: var(--text);
+  font-size: var(--fs-ui);
   font-weight: 560;
   letter-spacing: -0.01em;
   line-height: 1.3;
@@ -6704,6 +6727,8 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
     --sidebar: 252px;
     --agent: 300px;
   }
+  /* The list never takes the room of what is read, whatever width it was given in a wide window. */
+  .layout { grid-template-columns: var(--rail) clamp(180px, 23vw, var(--sidebar)) var(--col-split) minmax(0, 1fr); }
 }
 
 /* —— Meetings workspace —— */
