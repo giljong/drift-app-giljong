@@ -4,7 +4,8 @@ import { world } from "./helpers/engine-world";
 import { eventText } from "../src/renderer/tasks-format";
 import { settledWell } from "../src/shared/issues";
 import { waitOf } from "../src/shared/task-waits";
-import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
+import { connectAccount, setDefaultAccount, setSwitch } from "../src/shared/account-policy";
+import { accountKey, homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
 describe("a task that has to wait", () => {
   it("names the task in its folder and offers a worktree only where one can be made", async () => {
@@ -1308,6 +1309,30 @@ describe("usage limit", () => {
     // Everyone is out: wait for this one's reset.
     expect(h.t(id)).toMatchObject({ profileId: "codex", status: "waiting", hold: { auto: true } });
     expect(h.t(id).handoffs).toHaveLength(2);
+  });
+
+  it("the switch of a service: another account goes on with the same model, and the work waits when none is left", async () => {
+    const two = setSwitch(connectAccount(normalizeSettings({ handoffTo: ["codex"] }), { agent: "claude", configDir: "/b" }), "claude", true);
+    // The CLI's own account is the default here, as for a user who had signed in before.
+    const settings = setSwitch(setDefaultAccount(two, accountKey({ agent: "claude" })), "claude", true);
+    const second = settings.profiles.find((p) => p.configDir === "/b")!.id;
+    const h = world({ settings });
+    const id = await h.start("Do it", { profileId: "claude", model: "opus" });
+    await h.work(id);
+    limit(h, id, 7_200_000);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ profileId: second, model: "opus", status: "running", policy: { handoff: "wait" }, handoffs: [{ by: "policy", reason: "limit" }] });
+    expect(h.w.opened.at(-1)).toMatchObject({ taskId: id });
+    await h.work(id);
+    limit(h, id, 3_600_000);
+    await h.settle();
+    expect(h.t(id)).toMatchObject({ profileId: second, status: "waiting", hold: { auto: true } });
+    const stops = world({ settings });
+    const other = await stops.start("Do it", { profileId: "claude", policy: { handoff: "ask" } });
+    await stops.work(other);
+    limit(stops, other, 3_600_000);
+    await stops.settle();
+    expect(stops.t(other)).toMatchObject({ profileId: "claude", status: "waiting", waitingFor: "limit", handoffs: [] });
   });
 
   it("auto without a listed substitute does not pick one", async () => {

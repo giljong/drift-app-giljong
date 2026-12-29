@@ -112,6 +112,7 @@ import { isShort, startsOf, type StartHow } from "../../src/shared/task-waits";
 import { quoted } from "../../src/shared/issues";
 import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
+import { onAccount } from "../../src/shared/account-policy";
 import { identity, nextAllowed, permitted } from "../../src/shared/project-access";
 
 export type LaunchSpec = {
@@ -337,6 +338,8 @@ export type CreateInput = {
   main?: string;
   doneCriteria?: string[];
   profileId?: string;
+  /** For this task only, instead of the profile's own. */
+  model?: string;
   policy?: Partial<TaskPolicy>;
   origin?: TaskOrigin;
   relatedIds?: string[];
@@ -740,9 +743,11 @@ export function createTaskEngine(deps: EngineDeps) {
     return !old || old.profileId !== p.id || accountKey(old) === accountKey(p);
   }
   function successor(t: Task) {
+    // "Stop and tell me", said for this very task, also stops the change of accounts.
+    if (rootOf(t).own?.handoff === "ask") return undefined;
     const tried = new Set(t.triedAccounts ?? []);
     tried.add(accountKey(profileOf(t)));
-    return nextAllowed(deps.settings(), projectOf(rootOf(t)), profileOf(t), accounts, now(), usableFor(t), tried, true)?.profile;
+    return nextAllowed(deps.settings(), projectOf(rootOf(t)), profileOf(t), accounts, now(), usableFor(t), tried, true, t.policy.handoff)?.profile;
   }
   const mayUse = (p: AgentProfile): boolean => mayAutoUse(p, deps.traits?.(p).paid ?? false);
   function delegationProfiles(t: Task): AgentProfile[] {
@@ -1381,13 +1386,13 @@ export function createTaskEngine(deps: EngineDeps) {
   async function outOfReach(t: Task, error: TurnError): Promise<void> {
     const mode = t.policy.handoff;
     const why = error.kind === "limit" ? "limit" : "account";
-    if (mode === "auto" && why === "limit") {
+    if (why === "limit") {
       const next = successor(t);
       if (next) {
         await handOver(t, next, "policy", why);
         return;
       }
-      log(t, "handoff:none");
+      if (mode === "auto") log(t, "handoff:none");
     }
     const auto = mode !== "ask" && why === "limit" && Boolean(error.resetsAt);
     move(t, "waiting", error.text, why);
@@ -1428,12 +1433,14 @@ export function createTaskEngine(deps: EngineDeps) {
 
   // ── handover ──────────────────────────────────────────────────────────
 
-  function assign(t: Task, to: AgentProfile): void {
+  /** `keepModel`: another account of the same service goes on with the model the task had. */
+  function assign(t: Task, to: AgentProfile, keepModel = false): void {
+    const same = keepModel && t.agent === to.agent && !to.connection && !profileOf(t).connection;
     t.assignedAccount = identity(deps.settings(), to);
     t.profileId = to.id;
     t.agent = to.agent;
     if (to.model) t.model = to.model;
-    else delete t.model;
+    else if (!same) delete t.model;
   }
 
   async function handOver(t: Task, to: AgentProfile, by: TaskHandoff["by"], reason: TaskHandoff["reason"]): Promise<void> {
@@ -1485,7 +1492,7 @@ export function createTaskEngine(deps: EngineDeps) {
         ...(isQaRole(t.role) ? { evidenceDir: deps.taskDir(t.id) } : {}),
       }) + (lost ? "\n\nIts last changes are still on the computer it worked on and could not be copied here. Check what is missing." : "");
       if (off()) return;
-      assign(t, to);
+      assign(t, to, by === "policy");
       const next: TaskHandoff = { at: now(), by, reason, from, to: workerOf(t), files, note };
       const last = t.handoffs.at(-1);
       // The one before never started: its note is replaced, not lost.
@@ -1861,15 +1868,13 @@ export function createTaskEngine(deps: EngineDeps) {
     const use = accountUse(accounts[accountKey(profileOf(t))], now());
     if (use.state === "out" && use.resetsAt) {
       const next =
-        t.policy.handoff === "auto" && !t.sessions.length
-          ? successor(t)
-          : undefined;
+        t.sessions.length ? undefined : successor(t);
       if (!next) {
         begun.delete(t.id);
         return outOfReach(t, { kind: "limit", text: "", resetsAt: use.resetsAt });
       }
       t.triedAccounts = [accountKey(profileOf(t))];
-      assign(t, next);
+      assign(t, next, true);
       deps.notify(t, "handoff");
       log(t, "profile", next.label);
     }
@@ -3166,8 +3171,10 @@ export function createTaskEngine(deps: EngineDeps) {
       detectKind(goal, { code: deps.isCode?.(input.cwd) ?? true, attachments: files.map((f) => f.name) });
     const pick = pickProfile("lead", { kind, text: goal, attachments: files.map((f) => f.name) }, input.project ?? input.cwd, { profileId: input.profileId, dirs });
     if (pick.none) return { error: "no_auto_profile" };
+    const model = pick.profile.id === input.profileId && onAccount(pick.profile) ? cleanText(input.model, 80) : "";
     const t = newTask(
       {
+        ...(/^[\w.:\-\[\]/@]+$/.test(model) ? { model } : {}),
         id: `T${++seq}`,
         kind,
         ...(mode ? { mode } : {}),

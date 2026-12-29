@@ -12,11 +12,15 @@ export type AccountRequest = { action: "cancel"; attempt?: string } | { action: 
   configDir?: string;
 };
 export type AccountReply = {
-  reason?: "folder" | "duplicate" | "interrupted" | "loginFailed" | "verifyFailed";
+  reason?: "folder" | "duplicate" | "sameAccount" | "interrupted" | "loginFailed" | "verifyFailed";
   state: "in" | "out" | "unknown" | "missing" | "failed" | "cancelled" | "busy" | "waiting";
   configDir?: string;
   email?: string;
   plan?: string;
+  /** Billed for what is used, not a plan. */
+  metered?: true;
+  /** What is left of the plan, when the tool says it. */
+  windows?: NonNullable<AccountState["windows"]>;
 };
 
 export function preferredHome(s: TaskSettings, agent: string) {

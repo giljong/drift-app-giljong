@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { LOGIN_OVERRIDES } from "../src/shared/ai-accounts";
 import type { AccountReply, AccountRequest, LoginProgress } from "../src/shared/ai-accounts";
-import { accountKey, type AgentProfile, type AiAccount, type TaskAgent } from "../src/shared/task-core";
+import { accountKey, EMAIL_RE, type AgentProfile, type AiAccount, type TaskAgent } from "../src/shared/task-core";
+import type { CodexAccount } from "./codex-account";
 import { answerOf, loginStatus } from "./support/health";
 
 type Agent = AiAccount["agent"];
@@ -17,6 +18,8 @@ type Deps = {
   make?: typeof makeHome;
   openLogin?: (url: string) => Promise<void>;
   exists?: (dir: string) => Promise<boolean>;
+  /** What `codex login status` does not say: address, plan and what is left. */
+  codex?: (cli: string, env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<CodexAccount>;
 };
 
 async function makeHome(dir: string) {
@@ -31,9 +34,11 @@ function publicStatus(agent: Agent, result: Awaited<ReturnType<typeof answerOf>>
   if (agent !== "claude" || state !== "in") return reply;
   try {
     const data = JSON.parse(result.text);
-    if (typeof data.email === "string" && /^[^\s@<>]{1,64}@[a-z0-9.-]{1,190}$/i.test(data.email)) reply.email = data.email;
+    if (typeof data.email === "string" && EMAIL_RE.test(data.email)) reply.email = data.email;
     if (typeof data.subscriptionType === "string" && /^(free|pro|max|team|enterprise|premium|organization)$/i.test(data.subscriptionType))
       reply.plan = data.subscriptionType;
+    // A key or a cloud contract instead of a plan: every call is billed.
+    else if (typeof data.authMethod === "string" && !/^(claude\.ai|oauth_token|none)$/i.test(data.authMethod)) reply.metered = true;
   } catch { /* Older versions may mix diagnostics into the status. */ }
   return reply;
 }
@@ -79,6 +84,10 @@ export function loginChecks(probe: (agent: TaskAgent, dir?: string) => Promise<b
   }
   return { check, isOut };
 }
+
+/** The same person on the same plan. One address may stand for a personal and a company plan: those are two accounts. */
+const isKnown = (agent: Agent, who: AccountReply, rows: AiAccount[]): boolean => Boolean(who.email) &&
+  rows.some(a => a.agent === agent && a.email?.toLowerCase() === who.email!.toLowerCase() && a.plan === who.plan);
 
 export function createAiAccounts(deps: Deps) {
   let active: AbortController | undefined;
@@ -167,7 +176,10 @@ export function createAiAccounts(deps: Deps) {
       }
       const env = accountEnv(base, agent, dir);
       reason = "verifyFailed";
-      const status = async () => publicStatus(agent, await run(cli, agent === "claude" ? ["auth", "status"] : ["login", "status"], env, 12000, signal));
+      const status = async () => {
+        const reply = publicStatus(agent, await run(cli, agent === "claude" ? ["auth", "status"] : ["login", "status"], env, 12000, signal));
+        return agent === "codex" && reply.state === "in" && deps.codex ? { ...reply, ...await deps.codex(cli, env, signal) } : reply;
+      };
       if (action === "status") return await status();
       const finish = (reply: AccountReply): AccountReply => signal.aborted ? cancelled() :
         action === "create" ? { ...reply, configDir: dir } : reply;
@@ -208,6 +220,12 @@ export function createAiAccounts(deps: Deps) {
       reason = "verifyFailed";
       show("verify");
       const verified = await status();
+      const fresh = !configDir && (action === "create" || (action === "login" && !deps.registered().some(a => a.agent === agent && !a.configDir && a.seen)));
+      if (fresh && verified.state === "in" && isKnown(agent, verified, deps.registered())) {
+        // Signed in to an account that is here already: nothing of this second sign-in stays behind.
+        await run(cli, agent === "claude" ? ["auth", "logout"] : ["logout"], env, 20000, undefined, false);
+        return { ...failed, reason: "sameAccount", email: verified.email };
+      }
       return finish(verified.state === (verb === "login" ? "in" : "out") ? verified : { ...failed, reason });
     } catch {
       return signal.aborted ? cancelled() : { ...failed, reason, ...(retryDir ? { configDir: retryDir } : {}) };

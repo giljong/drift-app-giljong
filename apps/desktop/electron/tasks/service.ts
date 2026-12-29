@@ -1653,6 +1653,7 @@ export function createTaskService(deps: Deps) {
     },
     syncOrigins: engine.syncOrigins,
     noteCost: engine.noteCost,
+    noteAccount: engine.noteAccount,
     /** Plan use a Claude statusline showed: of a task's account, or of the default one. */
     noteClaudeUse(cardId: string, u: { fiveHour?: PlanWindow; sevenDay?: PlanWindow }): void {
       const s = engine.taskByCard(cardId)?.sessions.at(-1);
