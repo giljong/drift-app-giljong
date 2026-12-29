@@ -41,6 +41,8 @@ export function mountUsageView(deps: {
   tasks: () => TaskView[];
   settings: () => TaskSettings | null;
   limits: () => Array<{ label: string; left: number; reset?: string }>;
+  /** AIs that cannot work until the user signs in again. */
+  signedOut: () => string[];
   /** The project the user is in, "" for all, and what a project is called. */
   project: () => string;
   projectName: (dir: string) => string;
@@ -87,6 +89,15 @@ export function mountUsageView(deps: {
     return rows.length ? rows.reduce((n, r) => n + totalTokens(r), 0) : null;
   };
 
+  /** What each plan has left, as a bar; who has to sign in first is said in its place. */
+  function limitsHtml(): string {
+    const rows = [
+      ...deps.limits().map((l) => { const n = Math.max(0, Math.min(100, Math.round(l.left))); return `<li><span>${esc(l.label)}</span><span class="tk-bar"><i style="width:${n}%"></i></span><b>${esc(t("task.use.left", { n: String(n) }))}</b></li>`; }),
+      ...deps.signedOut().map((label) => `<li><span>${esc(label)}</span><b class="tk-tone-need">${esc(t("ai.state.out"))}</b></li>`),
+    ];
+    return rows.length ? `<ul class="pj-limits">${rows.join("")}</ul>` : `<p class="tk-hint">${esc(t("task.use.limitsNone"))}</p>`;
+  }
+
   async function render(host: HTMLElement): Promise<void> {
     host.innerHTML = `<p class="tk-hint">…</p>`;
     const u = await load();
@@ -100,29 +111,22 @@ export function mountUsageView(deps: {
     const stats = insights(tasks, u.estimatedUsd, dir, days ? new Date(dayBefore(days - 1) + "T00:00:00").getTime() : 0, Date.now());
     const { usd, priced, eligible } = stats;
     const coverage = getLocale() === "ko" ? "기간 내 생성된 업무·하위 업무 중 Claude 추정치" : "Claude estimates for tasks and parts created in period";
-    const limits = deps.limits();
     const missing = [...new Set(u.missing.filter(m => stats.included.has(m.taskId)).map((m) => t(`task.use.missing.${m.why}`, { agent: agentName(m.agent as "claude") })))];
-    const stat = (name: string, value: string, hint: string, muted = false): string =>
-      `<div class="tk-stat"><small>${esc(name)}</small><b${muted ? ' class="is-none"' : ""}>${esc(value)}</b><small>${esc(hint)}</small></div>`;
+    const seg = `<div class="ib-seg" role="radiogroup">${PERIODS.map((p) => `<button type="button" role="radio" aria-checked="${p === days}" class="${p === days ? "on" : ""}" data-days="${p}">${esc(t(`task.use.period.${p}`))}</button>`).join("")}</div>`;
     host.innerHTML = `
-      <div class="tk-stats">
-        ${stat(t("task.use.tokens"), rows.length ? compact(total) : "—", t("task.use.tokensHint"))}
-        ${stat(t("task.use.limits"), limits.length ? limits.map((l) => `${l.label} ${Math.round(l.left)}%`).join(" · ") : "—", limits.length ? "" : t("task.use.limitsNone"), !limits.length)}
-        ${stat(t("task.use.estimate"), priced ? `≈ $${usd.toFixed(2)}` : "—", `${coverage} · ${priced}/${eligible}`, !priced)}
-        ${stat(t("task.use.billed"), "—", t("task.use.billedNone"), true)}
-      </div>
-      <div class="tk-use-tools">
-        <div class="ib-seg" role="radiogroup">${PERIODS.map((p) => `<button type="button" role="radio" aria-checked="${p === days}" class="${p === days ? "on" : ""}" data-days="${p}">${esc(t(`task.use.period.${p}`))}</button>`).join("")}</div>
-        <label class="tk-field tk-inline"><span>${esc(t("task.use.by.project"))}</span><select data-only><option value="">${esc(t("project.all"))}</option>${[...new Set([...dirs, ...(dir ? [dir] : [])])].map((p) => `<option value="${esc(p)}"${p === dir ? " selected" : ""}>${esc(deps.projectName(p))}</option>`).join("")}</select></label>
-        <label class="tk-field tk-inline"><span>${esc(t("task.use.by"))}</span><select data-by>${GROUPS.map((g) => `<option value="${g}"${g === by ? " selected" : ""}>${esc(t(`task.use.by.${g}`))}</option>`).join("")}</select></label>
-      </div>
-      ${performanceTables(stats)}
+      <section class="tk-sec"><h3>${esc(t("task.use.limits"))}</h3>${limitsHtml()}</section>
+      <section class="tk-sec"><div class="tk-use-head"><h3>${esc(t("task.use.used"))}</h3>${seg}
+        <select data-only aria-label="${esc(t("task.use.by.project"))}"><option value="">${esc(t("project.all"))}</option>${[...new Set([...dirs, ...(dir ? [dir] : [])])].map((p) => `<option value="${esc(p)}"${p === dir ? " selected" : ""}>${esc(deps.projectName(p))}</option>`).join("")}</select></div>
+      ${rows.length ? `<p class="tk-use-total"><b title="${total.toLocaleString()}">${compact(total)}</b> ${esc(t("task.use.tokens"))}</p>` : ""}
+      ${priced ? `<p class="tk-hint" title="${esc(`${coverage} · ${priced}/${eligible}`)}">${esc(t("task.use.about", { usd: usd.toFixed(2) }))}</p>` : ""}
+      ${groups.length ? `<label class="tk-field tk-inline"><span>${esc(t("task.use.by"))}</span><select data-by>${GROUPS.map((g) => `<option value="${g}"${g === by ? " selected" : ""}>${esc(t(`task.use.by.${g}`))}</option>`).join("")}</select></label>` : ""}
       ${groups.length ? `
       <table class="tk-use">
         <thead><tr><th>${esc(t(`task.use.by.${by}`))}</th><th>${esc(t("task.use.col.input"))}</th><th>${esc(t("task.use.col.cache"))}</th><th>${esc(t("task.use.col.output"))}</th><th>${esc(t("task.use.col.total"))}</th></tr></thead>
         <tbody>${groups.map((g) => `<tr><th scope="row"><span title="${esc(label(g.key))}">${esc(label(g.key))}</span><i style="width:${Math.max(1, Math.round((g.total / max) * 100))}%"></i></th><td>${compact(g.tokens.input)}</td><td>${compact(g.tokens.cacheRead + g.tokens.cacheWrite)}</td><td>${compact(g.tokens.output)}</td><td><b title="${g.total.toLocaleString()}">${compact(g.total)}</b></td></tr>`).join("")}</tbody>
       </table>` : `<p class="tk-hint">${esc(t("task.use.empty"))}</p>`}
-      ${missing.length ? `<p class="tk-hint">${esc(t("task.use.missing", { list: missing.join(", ") }))}</p>` : ""}`;
+      ${missing.length ? `<p class="tk-hint">${esc(t("task.use.missing", { list: missing.join(", ") }))}</p>` : ""}</section>
+      ${performanceTables(stats)}`;
     host.querySelectorAll<HTMLButtonElement>("[data-days]").forEach((b) => {
       b.onclick = () => {
         days = Number(b.dataset.days);
@@ -133,8 +137,9 @@ export function mountUsageView(deps: {
       only = (e.target as HTMLSelectElement).value;
       void render(host);
     };
-    host.querySelector<HTMLSelectElement>("[data-by]")!.onchange = (e) => {
-      by = (e.target as HTMLSelectElement).value as UsageGroupBy;
+    const group = host.querySelector<HTMLSelectElement>("[data-by]");
+    if (group) group.onchange = () => {
+      by = group.value as UsageGroupBy;
       void render(host);
     };
   }
@@ -146,13 +151,12 @@ export function mountUsageView(deps: {
     },
     /** All projects in two lines, for the overview. Drawn again when the records have been read. */
     short(redraw: () => void): string {
-      const limits = deps.limits();
       // The records grow all the time; for a number in passing once a minute is enough.
       if (Date.now() - sumAt > 60_000) {
         sumAt = Date.now();
         void load().then((u) => { sum = weekOf(u); redraw(); }, () => undefined);
       }
-      return `<section><h2>${esc(t("task.usage"))}</h2><p>${esc(sum === null ? "…" : t("project.week", { n: compact(sum) }))}</p>${limits.length ? `<ul class="pj-limits">${limits.map((l) => `<li><span>${esc(l.label)}</span><span class="tk-bar"><i style="width:${Math.max(0, Math.min(100, Math.round(l.left)))}%"></i></span><b>${esc(t("task.use.left", { n: String(Math.round(l.left)) }))}</b></li>`).join("")}</ul>` : `<p class="tk-hint">${esc(t("task.use.limitsNone"))}</p>`}<div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-do="usage">${esc(t("project.usageMore"))}</button></div></section>`;
+      return `<section><h2>${esc(t("task.use.limits"))}</h2>${limitsHtml()}<p class="tk-hint">${sum === null ? "" : `${esc(t("project.week", { n: compact(sum) }))} · `}<button type="button" class="tk-link" data-pj-do="usage">${esc(t("project.usageMore"))}</button></p></section>`;
     },
     async tokensOfProject(dir: string): Promise<number | null> {
       const rows = (await load()).rows.filter((r) => r.project === dir && r.day >= dayBefore(29));

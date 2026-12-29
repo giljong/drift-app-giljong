@@ -58,7 +58,7 @@ fun isPrivateNet(address: String): Boolean = Regex("""100\.(6[4-9]|[7-9]\d|1[01]
 @Serializable data class PreviewAt(val port: Int, val path: String)
 @Serializable data class Notes(val kinds: List<Choice> = emptyList(), val notes: List<Note> = emptyList())
 @Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "", val hint: String = "")
-@Serializable data class Choice(val id: String, val label: String = "")
+@Serializable data class Choice(val id: String, val label: String = "", val hint: String = "")
 @Serializable data class Parent(val id: String, val title: String = "")
 @Serializable data class RowItem(val title: String = "", val sub: String = "", val pill: Pill? = null, val side: String = "", val open: String = "")
 @Serializable data class FileItem(val name: String = "", val ref: String = "", val size: Long = 0, val image: Boolean = false)

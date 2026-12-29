@@ -9,6 +9,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -21,6 +23,14 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -39,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import app.drift.workspace.DriftApp
 import app.drift.workspace.PcView
 import app.drift.workspace.R
+import app.drift.workspace.link.Choice
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.LinkError
 import app.drift.workspace.team.TeamTask
@@ -109,7 +120,9 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
+    // What starts it stays in reach of the thumb, however long the page above is.
+    Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding()) {
+    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(12.dp)) {
         if (team != null) Panel { Text(team.title, style = MaterialTheme.typography.titleMedium); if (team.body.isNotBlank()) Markdown(team.body.take(4000)); Hint(stringResource(R.string.team_private)) }
         if (uid.isNotEmpty()) Panel {
             if (issue == null) Loading() else {
@@ -122,30 +135,60 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         OutlinedTextField(text, ::type, Modifier.fillMaxWidth().heightIn(min = if (!given) 160.dp else 90.dp), label = { Text(stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)) }, trailingIcon = { MicButton { type(joinText(text, it)) } })
         FileChips(draft.files) { draft.files -= it }
         Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; Hint(stringResource(R.string.attach_sub)) }
-        if (pcs.size == 1) { Field(R.string.new_pc) { Text(p.pc.name) } } else Field(R.string.new_pc) { Picker("${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { it.pc.id to it.pc.name }) { pcId = it } }
-        Field(R.string.new_folder) {
+        // Text, AI, way of working, project, then what rarely changes: the same order and names as on the computer.
+        Column {
+            PickRow(stringResource(R.string.new_ai), profileNow?.label ?: stringResource(R.string.new_ai_default), items = snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }) { profile = it }
+            val mode = modes.find { it.id == (chosen["mode"] ?: "") }
+            if (modes.isNotEmpty()) PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), mode?.hint.orEmpty(), modes) { chosen["mode"] = it }
             val none = stringResource(R.string.new_folder_none)
-            Picker(folderNow?.name ?: none, listOf("" to none) + snap.folders.map { it.path to "${it.name}\n${it.path}" }) { folder = it }
-        }
-        Field(R.string.new_ai) { Picker(profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { it.id to it.label }) { profile = it } }
-        if (modes.isNotEmpty()) Column {
-            Hint(snap.options.first { it.id == "mode" }.label)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (m in modes) FilterChip((chosen["mode"] ?: "") == m.id, { chosen["mode"] = m.id }, { Text(m.label) }) }
+            PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, items = listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, paths = true) { folder = it }
+            // With one computer there is nothing to choose.
+            if (pcs.size > 1) PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", items = pcs.map { Choice(it.pc.id, it.pc.name) }) { pcId = it }
         }
         if (snap.options.isNotEmpty()) Fold(stringResource(R.string.new_options), false, "options") {
+            Hint(stringResource(R.string.new_policy))
             for (o in snap.options) {
                 // A separate worktree needs a folder that has one.
                 if (o.id == "worktree" && folderNow == null || o.id == "mode") continue
+                // A plain chat has no report to check.
+                if (chosen["mode"] == "chat" && (o.id == "qa" || o.id == "confirmResult")) continue
                 val now = chosen[o.id] ?: o.value
                 if (o.choices.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(now == "true", role = Role.Switch) { chosen[o.id] = it.toString() }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(o.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(now == "true", null) }
-                else Column { Hint(o.label); Picker(o.choices.find { it.id == now }?.label.orEmpty(), o.choices.map { it.id to it.label }) { chosen[o.id] = it } }
+                else PickRow(o.label, o.choices.find { it.id == now }?.label.orEmpty(), items = o.choices) { chosen[o.id] = it }
             }
         }
-        Hint(stringResource(R.string.new_policy))
-        Button({ start(false) }, Modifier.fillMaxWidth(), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
+    }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
         if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))
+        Button({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
+    }
     }
     if (takeOver) Confirm(stringResource(R.string.err_busy), stringResource(R.string.takeover_sub), stringResource(R.string.takeover), onNo = { takeOver = false }) { start(true) }
+}
+
+/** One choice as a line of its own: what it is about, what holds now, and all of it to tap. */
+@Composable
+fun PickRow(title: String, now: String, hint: String = "", items: List<Choice>, paths: Boolean = false, pick: (String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.heightIn(min = 56.dp).padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Hint(title)
+                Text(now, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (hint.isNotEmpty()) Hint(hint)
+            }
+            Icon(Icons.Default.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(open, { open = false }) {
+            for (x in items) DropdownMenuItem({
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    Text(x.label, fontWeight = if (x.label == now) FontWeight.SemiBold else null)
+                    if (x.hint.isNotEmpty()) Text(x.hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = if (paths) 1 else 3, overflow = if (paths) TextOverflow.StartEllipsis else TextOverflow.Ellipsis)
+                }
+            }, { open = false; pick(x.id) })
+        }
+    }
+    HorizontalDivider()
 }
 
 @Composable

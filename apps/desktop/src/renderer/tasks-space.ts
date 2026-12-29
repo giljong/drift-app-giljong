@@ -11,7 +11,7 @@ import { roundState, reviewNow } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import type { SessionRow } from "./tasks-home.js";
-import { clockTime, esc, eventText, plain, roundStateText, shortPath, taskClock, verdictOf, verdictTone, versionLines, type Tone } from "./tasks-format.js";
+import { clockTime, esc, eventText, plain, reportLine, roundStateText, shortPath, taskClock, verdictOf, verdictTone, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 
 export type SpaceDeps = {
@@ -70,6 +70,7 @@ export function mountSpace(deps: SpaceDeps) {
         ...others.map((r) => line({ data: `data-pj-do="web" data-arg="${esc(r.id)}"`, title: r.preview!, subs: [esc(where(r, dir)), esc(r.title)] })),
       ])) : ""}
       ${past.length ? sec(t("space.sessions.past"), past.length, ul(past.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), subs: [esc(where(r, dir)), esc(at(x, r))], side: `<time title="${esc(clockTime(x.updatedAt))}">${esc(ago(x.updatedAt))}</time>` })))) : ""}
+      ${computer()}
       </div></div>`;
   }
 
@@ -109,13 +110,13 @@ export function mountSpace(deps: SpaceDeps) {
       const tone = state ? (r.qaStale && !r.qaLater ? "review" : "rest") : verdictTone(verdict);
       return line({
         data: `data-open="${esc(r.id)}"`, title: r.title, tone,
-        subs: [esc(where(r, dir)), `<span class="tk-tone-${tone}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${verdict}`)}`)}</span>`, state ? `<span class="tk-tone-${tone}">${esc(state)}</span>` : "", esc(versionLines(last)[0] ?? "")],
+        subs: [esc(where(r, dir)), `<span class="tk-tone-${tone}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${verdict}`)}`)}</span>`, state ? `<span class="tk-tone-${tone}">${esc(state)}</span>` : ""],
         side: `<time title="${esc(clockTime(last.startedAt))}">${esc(ago(last.startedAt))}</time>`,
       });
     };
     return `<div class="tv-page"><div>
       ${sec(t("space.results.reports"), done.length, done.length
-        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: deps.status(r).tone, subs: [esc(where(r, dir)), esc(plain(r.report!.summary.split("\n").find((l) => l.trim()) ?? ""))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
+        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: deps.status(r).tone, subs: [esc(where(r, dir)), esc(reportLine(r.report!.summary))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
         : none(t("space.results.none")))}
       </div><div>
       ${sec(t("space.results.reviews"), reviewed.length, reviewed.length ? ul(reviewed.slice(0, MAX_ROWS).map(review)) : none(t("space.results.noReview")))}
@@ -150,14 +151,8 @@ export function mountSpace(deps: SpaceDeps) {
     if (!v) return "";
     const gb = (mb: number): string => `${(mb / 1024).toLocaleString(getLocale() === "ko" ? "ko-KR" : "en-US", { maximumFractionDigits: mb < 10_240 ? 1 : 0 })} GB`;
     const use = Object.values(v.use).reduce((a, u) => ({ cpu: a.cpu + u.cpu, memMb: a.memMb + u.memMb }), { cpu: 0, memMb: 0 });
-    const m = v.machine;
-    const rows: Array<[string, string, boolean]> = [
-      [t("space.cpu"), `${Math.min(100, Math.round((m.load1 / m.cores) * 100))}%`, m.load1 > m.cores],
-      ...(m.freeMemMb === undefined ? [] : [[t("space.memory"), gb(m.freeMemMb), m.memory !== "ok"] as [string, string, boolean]]),
-      ...(m.diskFreeMb === undefined ? [] : [[t("space.disk"), gb(m.diskFreeMb), m.diskFreeMb < 5_120] as [string, string, boolean]]),
-      ...(use.memMb ? [[t("space.taskUse"), `CPU ${Math.round(use.cpu)}% · ${gb(use.memMb)}`, false] as [string, string, boolean]] : []),
-    ];
-    return `<section><h2>${esc(t("space.machine"))}</h2><dl class="tv-machine">${rows.map(([k, val, bad]) => `<dt>${esc(k)}</dt><dd${bad ? ' class="tk-tone-need"' : ""}>${esc(val)}</dd>`).join("")}</dl></section>`;
+    // How busy the computer is as a whole stands in the top bar; here is the part that the tasks take.
+    return use.memMb ? `<section><h2>${esc(t("space.taskUse"))}</h2><p class="tk-hint">CPU ${Math.round(use.cpu)}% · ${gb(use.memMb)}</p></section>` : "";
   }
 
   /** The project's name with what is started from it. */
@@ -169,5 +164,5 @@ export function mountSpace(deps: SpaceDeps) {
     const receipts = rows.filter(x => x.unseen && x.cursor).map(({ id, cursor }) => ({ id, cursor }));
     if (receipts.length) void deps.api.act("seen", JSON.stringify(receipts));
   };
-  return { sessions, results, activity, computer, head, seen };
+  return { sessions, results, activity, head, seen };
 }

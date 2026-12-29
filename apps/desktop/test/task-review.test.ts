@@ -22,15 +22,16 @@ const texts = (x: Task): string[] => reviewOf(x)!.rows.map((r) => r.text);
 describe("who has checked a task", () => {
   it("tells automatic checks, the AI review and the user apart", () => {
     const x = task({ qa: [round({})], report: report() });
-    expect(texts(x)).toEqual(["통과", "통과", "필요 없음"]);
-    expect(reviewOf(x)).toMatchObject({ ask: "", changed: "" });
+    expect(texts(x)).toEqual(["통과", "통과", "없음"]);
+    expect(reviewOf(x)).toMatchObject({ title: "검수를 통과했습니다", tone: "ok", ask: "", changed: "" });
   });
   it("a pass before a later change counts for nothing now, and an AI can look again", () => {
     const x = task({ qa: [round({})], report: report(["실제 결제"]), qaStale: true, events: [{ at: 30, type: "qa:stale", text: "a.ts, b.ts" }] });
     const r = reviewOf(x)!;
-    expect(texts(x)).toEqual(["통과 (변경 전 기준)", "통과했지만 무효", "권장: AI가 확인하지 못한 항목 1개"]);
+    expect(texts(x)).toEqual(["통과 (변경 전 기준)", "변경 전 파일만 통과", "AI가 확인하지 못한 항목 1개"]);
     expect(r).toMatchObject({ ask: "again", changed: "a.ts, b.ts", open: ["실제 결제"] });
     expect(r.next).toContain("AI에게 재검수를 맡길 수 있습니다");
+    expect(r.title).toBe("다시 검수해야 합니다");
     expect(qaShort(x)!.tone).not.toBe("need");
   });
   it("changed by a later task that passed its own review: said quietly, and the old pass still does not count", () => {

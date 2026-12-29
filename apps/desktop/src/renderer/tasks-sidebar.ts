@@ -57,15 +57,15 @@ export function sidebarHtml(s: SidebarInput): string {
   }).join("");
 }
 
-export type MenuItem = { id: string; label: string; danger?: boolean; off?: string } | "-";
+export type MenuItem = { id: string; label: string; danger?: boolean; off?: string; /** What it means, below its name. */ hint?: string; /** Chosen now; the menu then is a choice of one. */ on?: boolean } | "-";
 /** A small menu at a button. Resolves with what was chosen, or null. */
 export function askMenu(anchor: HTMLElement, items: MenuItem[]): Promise<string | null> {
   document.querySelector(".ch-menu")?.dispatchEvent(new Event("close-menu"));
   return new Promise((resolve) => {
     const pop = document.createElement("div");
-    pop.className = "pj-pop ch-menu";
+    pop.className = `pj-pop ch-menu${items.some((i) => i !== "-" && i.hint) ? " has-hints" : ""}`;
     pop.setAttribute("role", "menu");
-    pop.innerHTML = items.map((i) => (i === "-" ? `<hr/>` : `<button type="button" role="menuitem" data-id="${esc(i.id)}" class="${i.danger ? "is-danger" : ""}"${i.off ? ` disabled title="${esc(i.off)}"` : ""}>${esc(i.label)}</button>`)).join("");
+    pop.innerHTML = items.map((i) => (i === "-" ? `<hr/>` : `<button type="button" role="${i.on === undefined ? "menuitem" : "menuitemradio"}"${i.on === undefined ? "" : ` aria-checked="${i.on}"`} data-id="${esc(i.id)}" class="${i.danger ? "is-danger" : ""}"${i.off ? ` disabled title="${esc(i.off)}"` : ""}>${i.hint ? `<span><b>${esc(i.label)}</b><small>${esc(i.hint)}</small></span>${i.on ? icons.check(14) : ""}` : esc(i.label)}</button>`)).join("");
     document.body.append(pop);
     const at = anchor.getBoundingClientRect();
     pop.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - pop.offsetWidth - 8))}px`;
@@ -86,6 +86,6 @@ export function askMenu(anchor: HTMLElement, items: MenuItem[]): Promise<string 
       if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); done(null); }
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); buttons[(i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
     });
-    buttons[0]?.focus();
+    (buttons.find((b) => b.getAttribute("aria-checked") === "true") ?? buttons[0])?.focus();
   });
 }

@@ -51,7 +51,7 @@ export function projectEnvHtml(e: EnvConfig | undefined): string {
     `<label class="tk-field"><span>${esc(t(`project.env.${key}`))}</span><input data-pj-env="${key}" spellcheck="false" placeholder="${esc(hint)}" value="${esc(e?.[key] ?? "")}"/></label>`;
   const area = (key: "copy" | "vars", hint: string, value: string): string =>
     `<label class="tk-field"><span>${esc(t(`project.env.${key}`))}</span><textarea data-pj-env="${key}" rows="3" spellcheck="false" placeholder="${esc(hint)}">${esc(value)}</textarea></label>`;
-  return `<section class="tk-sec"><h3>${esc(t("project.env"))}</h3><p class="tk-hint">${esc(t("project.envHint"))}</p>
+  return `<p class="tk-hint">${esc(t("project.envHint"))}</p>
     <div class="tk-env-form">
       ${line("setup", "npm ci")}
       ${area("copy", t("project.env.copyHint"), (e?.copy ?? []).join("\n"))}
@@ -60,7 +60,7 @@ export function projectEnvHtml(e: EnvConfig | undefined): string {
       <p class="tk-hint">${esc(t("project.env.varsHint"))}</p>
       ${line("cleanup", "")}
       <label class="tk-check"><input type="checkbox" data-pj-env="keepServer" ${e?.keepServer ? "checked" : ""}/>${esc(t("project.env.keep"))}</label>
-    </div></section>`;
+    </div>`;
 }
 
 /** What the form says. What cannot be kept (projectEnvProblems tells it) does not take the stored value with it. */

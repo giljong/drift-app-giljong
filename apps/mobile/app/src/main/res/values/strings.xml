@@ -226,7 +226,7 @@
     <string name="all_projects">All projects</string>
     <string name="no_match">No task matches.</string>
     <string name="files_n">%1$d files</string>
-    <string name="new_options">Options</string>
+    <string name="new_options">Settings</string>
     <string name="notes">Project notes</string>
     <string name="notes_sub">Tasks in this project are told what fits their work.</string>
     <string name="notes_add">What should every task know?</string>
@@ -255,7 +255,7 @@
     <string name="flow_all">All</string>
     <string name="flow_say">AI\'s words</string>
     <string name="flow_do">Actions</string>
-    <string name="flow_team">Teamwork and state</string>
+    <string name="flow_team">AIs and state</string>
     <string name="flow_failed">Failed</string>
     <string name="flow_running">Running</string>
     <string name="flow_none">Nothing recorded yet.</string>
@@ -298,7 +298,7 @@
     <string name="tab_chat">Chat</string>
     <string name="tab_info">Details</string>
     <string name="save">Save</string>
-    <string name="tab_together">Teamwork</string>
+    <string name="tab_together">AIs</string>
     <string name="minutes">%1$d min</string>
     <string name="hours_minutes">%1$d h %2$d min</string>
     <string name="to_latest">To the latest</string>

@@ -302,25 +302,38 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
     `<label class="tk-field"><span>${esc(t(`task.opt.${k}`))}</span><select data-pj-policy="${k}">${opts([["", general(t(`task.opt.${k}.${s.policy[k]}`))], ...CHOICES[k].filter(v => k !== "git" || capGit(s.policy.git, v as typeof s.policy.git) === v).map((v): [string, string] => [v, t(`task.opt.${k}.${v}`)])], p.policy?.[k] ?? "")}</select></label>`;
   const yes = (key: string, label: string, now: boolean | undefined, base: boolean): string =>
     `<label class="tk-field"><span>${esc(label)}</span><select data-pj-yes="${key}">${opts([["", general(t(base ? "project.on" : "project.off"))], ["true", t("project.on")], ["false", t("project.off")]], now === undefined ? "" : String(now))}</select></label>`;
-  return `<p class="tk-hint">${esc(dir)}</p>
-    <section class="tk-sec"><label class="tk-field"><span>${esc(t("project.name"))}</span><input data-pj-name maxlength="60" value="${esc(p.name ?? "")}" placeholder="${esc(folderName(dir))}"/></label></section>
-    <section class="tk-sec"><h3>${esc(t("task.set.roles"))}</h3><div class="tk-grid">${TASK_ROLES.map(role).join("")}</div></section>
-    <section class="tk-sec"><h3>${esc(t("project.policy"))}</h3><p class="tk-hint">${esc(t("project.policyHint"))}</p><div class="tk-grid">${(Object.keys(CHOICES) as Choice[]).map(choice).join("")}
-      ${yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix)}${yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult)}
-      <p class="tk-hint">${esc(t("task.git.scope"))}</p>
-      ${yes("worktree", t("task.opt.worktree"), p.worktree, false)}${yes("memory", t("task.opt.memory"), p.memory, s.memory)}</div></section>
-    <section class="tk-sec"><h3>${esc(t("space.also"))}</h3><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
-      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div></section>
-    <section class="tk-sec"><h3>${ko ? "프로젝트 자료 공유 범위" : "Project data access"}</h3>
+  const same = t("project.same");
+  /** One group: closed it says only what this project does differently. Its fields stay in the page, so all of them are saved. */
+  const group = (id: string, title: string, own: string[], html: string, none = same): string => {
+    const says = own.filter(Boolean);
+    return `<details class="pj-set" data-pj-group="${id}"><summary><h3>${esc(title)}</h3><span${says.length ? "" : ' class="is-same"'}>${esc(says.slice(0, 2).join(" · ") || none)}${says.length > 2 ? ` ${esc(t("task.stand.more", { n: String(says.length - 2) }))}` : ""}</span></summary><div class="pj-set-body">${html}</div></details>`;
+  };
+  const own = (...ks: Choice[]): string[] => ks.map((k) => (p.policy?.[k] ? `${t(`task.opt.${k}`)}: ${t(`task.opt.${k}.${p.policy[k]}`)}` : ""));
+  const said = (label: string, now: boolean | undefined): string => (now === undefined ? "" : `${label}: ${t(now ? "project.on" : "project.off")}`);
+  const env = p.env ?? {};
+  const access = `<h4>${ko ? "자료를 볼 수 있는 계정" : "Accounts that may see this project"}</h4>
       <label class="tk-check"><input type="checkbox" data-restrict ${p.allowedAccounts ? "checked" : ""}>${ko ? "선택한 계정으로만 업무 실행" : "Allow only selected accounts"}</label>
       <div class="tk-grid">${[...accounts].map(([key,label]) => `<label class="tk-check"><input type="checkbox" data-access value="${esc(key)}" ${p.allowedAccounts?.includes(key) ? "checked" : ""}>${esc(label)}</label>`).join("")}</div>
       <label class="tk-field"><span>${ko ? "자동 인계 시 자료 전달" : "Automatic transfer"}</span><select data-transfer>${opts([
         ["listed", ko ? "허용한 다른 제공사 포함" : "Include allowed providers"],
         ["account", ko ? "같은 서비스의 다른 계정만" : "Another account on the same service"],
         ["model", ko ? "같은 모델의 다른 실행 도구만" : "Another runtime for the same model"],
-      ], p.transfer ?? "listed")}</select></label></section>
-    ${projectEnvHtml(p.env)}
-    ${used || !s.projects[dir] ? "" : `<button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p>`}`;
+      ], p.transfer ?? "listed")}</select></label>`;
+  return `<p class="tk-hint">${esc(t("project.policyHint"))}</p>
+    <section class="tk-sec"><label class="tk-field pj-set-name"><span>${esc(t("project.name"))}</span><input data-pj-name maxlength="60" value="${esc(p.name ?? "")}" placeholder="${esc(folderName(dir))}"/></label></section>
+    ${group("check", t("task.new.g.check"), [...own("decisions", "qa"), said(t("task.opt.autoFix"), p.policy?.autoFix), said(t("task.opt.confirmResult"), p.policy?.confirmResult)],
+      choice("decisions") + choice("qa") + yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix) + yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult))}
+    ${group("may", t("task.new.g.may"), [...own("permission", "git"), said(t("project.worktree"), p.worktree)],
+      `${choice("permission")}${choice("git")}<p class="tk-hint">${esc(t("task.git.scope"))}</p>${yes("worktree", t("task.opt.worktree"), p.worktree, false)}`)}
+    ${group("who", t("project.g.who"), [...TASK_ROLES.filter((r) => p.roles?.[r]).map((r) => `${t(`task.role.${r}`)}: ${profile(p.roles![r])}`), ...own("delegation", "handoff"), p.allowedAccounts ? t("project.onlyAccounts", { n: String(p.allowedAccounts.length) }) : "", p.transfer && p.transfer !== "listed" ? (ko ? "자동 인계 제한" : "Transfer limited") : ""],
+      `${choice("delegation")}${choice("handoff")}<h4>${esc(t("task.set.roles"))}</h4>${TASK_ROLES.map(role).join("")}${access}`)}
+    ${group("folder", t("project.g.folder"), [shortPath(dir, 3), p.also?.length ? t("project.nFolders", { n: String(p.also.length) }) : "", said(t("project.memory"), p.memory)],
+      `<p class="tk-hint pj-path">${esc(dir)}</p><h4>${esc(t("space.also"))}</h4><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
+      <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div>
+      ${yes("memory", t("task.opt.memory"), p.memory, s.memory)}`)}
+    ${group("env", t("project.g.env"), [env.setup ? t("project.env.setup") : "", env.dev ? t("project.env.dev") : "", env.copy?.length ? t("project.env.nCopy", { n: String(env.copy.length) }) : "", env.vars && Object.keys(env.vars).length ? t("project.env.nVars", { n: String(Object.keys(env.vars).length) }) : "", env.cleanup ? t("project.env.cleanup") : ""],
+      projectEnvHtml(p.env), t("project.unset"))}
+    ${used || !s.projects[dir] ? "" : `<div class="pj-set-end"><button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p></div>`}`;
 }
 
 /** What the form says, next to what was set before. Empty choices follow the general settings again. */

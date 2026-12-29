@@ -157,6 +157,9 @@ export function qaShort(x: Checked): Said | null {
 export type Review = {
   /** Automatic checks, the independent AI, the user: three different things that "reviewed" could mean. */
   rows: Array<Said & { name: string }>;
+  /** The outcome in a few words, for who reads nothing else. */
+  title: string;
+  tone: Tone;
   /** What the state means and who does something about it. */
   next: string;
   /** "again": an AI can review what is there now. */
@@ -204,7 +207,10 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
   const user: Said = asks ? { text: t("task.review.user.now"), tone: "need" } : open.length ? { text: t("task.review.user.some", { n: String(open.length) }), tone: "rest" } : { text: t(isFinished(x.status) ? "task.review.user.no" : "task.review.user.later"), tone: "rest" };
   const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : later ? "later" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
+  const says = next === "stalePass" || next === "staleOther" ? "stale" : next || (r && verdictOf(x, r) === "stopped" ? "stopped" : seen && v && v !== "skipped" ? (v === "fail" ? "fail" : v === "pass" ? "pass" : "unsure") : "none");
   return {
+    title: t(`task.review.title.${says}`),
+    tone: ({ user: "need", running: "review", fixing: "review", again: "review", stale: "review", staleSkip: "review", pass: r && verifyFailed(r) ? "bad" : "ok", fail: "bad", unsure: "need" } as Record<string, Tone>)[says] ?? "rest",
     rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
     next: next === "running" && preparing(x) ? t(x.checkSteps?.length ? "task.review.next.checks" : "task.review.next.preparing")
       : next ? t(`task.review.next.${next}`, { by: later }) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
@@ -318,6 +324,13 @@ export const dayTime = (at: number, now = Date.now()): string =>
 /** One-line previews: an AI's Markdown marks are noise there. */
 export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/\[([^\]\n]+)\]\([^)\s]+\)/g, "$1").replace(/`+|\*\*/g, "");
 
+/** What a report says first: its first sentence, not the heading, the table or the label above it. */
+export function reportLine(summary: string): string {
+  const rows = summary.split("\n").map((l) => l.trim()).filter(Boolean);
+  const said = rows.find((l) => !/^(#|\||```|---|===)/.test(l) && !/^(\*\*[^*]+\*\*|[^.!?]{1,20}):?$/.test(l.replace(/^[-*]\s+/, "")));
+  return plain((said ?? rows.find((l) => !/^(\||```|---|===)/.test(l)) ?? "").replace(/^([-*]|\d+[.)])\s+/, ""));
+}
+
 export function elapsed(ms: number): string {
   const s = Math.max(0, Math.round(ms / 1000));
   const ko = getLocale() === "ko";
@@ -358,7 +371,7 @@ export function statusOf(x: StatusFields, root?: Pick<Task, "qa">): { text: stri
     const r = [...(root?.qa ?? [])].reverse().find((q) => q.results[kind])?.results[kind];
     if (r) return { text: t(`task.verdict.${r.verdict}`), tone: verdictTone(r.verdict), note: foundText(r) };
   }
-  return { text: statusText(x), tone: statusTone(x), note: reasonText(x) || (x.report?.summary ?? "") };
+  return { text: statusText(x), tone: statusTone(x), note: reasonText(x) || reportLine(x.report?.summary ?? "") };
 }
 
 /** A line of a task's history; empty for what only the engine cares about. */

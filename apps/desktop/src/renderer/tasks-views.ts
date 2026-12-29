@@ -10,8 +10,8 @@ import { chainOf, matches, spansOf, stageOf, STAGES, type Stage, type WorkFilter
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { clockTime, decisionLine, elapsed, esc, plain, shortPath, qaShort, taskClock, type Tone } from "./tasks-format.js";
-import { busyLine, familyLive } from "./tasks-flow.js";
+import { clockTime, decisionLine, elapsed, esc, plain, reportLine, shortPath, qaShort, taskClock, type Tone } from "./tasks-format.js";
+import { familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
 import { returnGroup } from "../shared/return-brief.js";
@@ -47,8 +47,6 @@ export type TaskViewsDeps = {
   who: (x: TaskView) => string;
   decisions: () => Decision[];
   decision: (d: Decision) => string;
-  /** AIs that can work here, with what is known of their plan. */
-  ais: () => Array<{ id: string; label: string; use: string; out: boolean }>;
   tokens: (ids: string[]) => Promise<number | null>;
   /** Folder of the project the user is in; "" = all of them. */
   project: () => string;
@@ -61,7 +59,7 @@ export type TaskViewsDeps = {
   sideAction: (what: string, arg: string) => void;
   /** Tokens of all projects lately, and what is left of the plans. */
   usage: () => string;
-  space: { seen?: (rows: TaskView[]) => void; sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; computer: () => string; head: (dir: string) => string };
+  space: { seen?: (rows: TaskView[]) => void; sessions: (dir: string) => string; results: (dir: string, text: string) => string; activity: (dir: string) => string; head: (dir: string) => string };
   /** Work of other services: draws itself, in an element of its own. */
   issues: { list: HTMLElement; show: () => void; hide: () => void };
   /** What its AI does right now, in one line; "" when nothing is known. */
@@ -159,100 +157,79 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   // ── overview ────────────────────────────────────────────────────────────
 
   let shown = new Map<string, TaskView[]>();
+  let activityOpen = false;
   function home(list: TaskView[]): string {
     shown = new Map();
     const roots = new Set(list.map((r) => r.id));
     const asks = deps.decisions().filter((d) => roots.has(d.rootId));
     const asked = new Set(asks.map((d) => d.rootId));
+    const dir = deps.project();
+    // Every task stands in one place only: where its state puts it.
     const rest = list.filter((r) => !asked.has(r.id));
-    const stopped = rest.filter((r) => stage(r) === "need");
-    const broke = (r: TaskView): boolean => ["failed", "blocked"].includes(speaker(r).status);
-    const stuck = stopped.filter(broke);
-    const waits = stopped.filter((r) => !broke(r));
-    const paused = rest.filter((r) => r.status === "paused" && stage(r) !== "need");
+    const of = (...s: Stage[]): TaskView[] => rest.filter((r) => s.includes(stage(r)));
+    const needs = of("need");
+    const live = of("working", "checking");
+    const paused = of("waiting").filter((r) => r.status === "paused");
+    const queued = of("waiting").filter((r) => r.status !== "paused");
+    // Ended or stopped since the user last looked; only what is drawn can be marked as read.
+    const news = new Map(rest.map((r) => [r.id, returnGroup(deps.family(r.id), false)] as const));
+    const done = of("finished").filter((r) => r.finishedAt && r.status !== "cancelled").sort((p, q) => q.finishedAt! - p.finishedAt!);
+    const ended = [...done.filter((r) => news.get(r.id)), ...done.filter((r) => !news.get(r.id)).slice(0, 6)];
+    const line = (r: TaskView, sub: string, side: string, tone: Tone, id = r.id, now = ""): string => {
+      const fresh = news.get(r.id);
+      if (fresh) shown.set(r.id, deps.family(r.id));
+      return `
+      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(r.title)}${fresh ? `<em>${esc(t(fresh === "done" ? "space.newResult" : "space.newStop"))}</em>` : ""}</b><small>${[esc(place(r)), sub].filter(Boolean).join(" · ")}</small>${now ? `<small class="tv-live">${esc(now)}</small>` : ""}</span></button>${side}</li>`;
+    };
     const halted = (r: TaskView): string => {
       const x = speaker(r);
       const s = deps.status(x);
-      return line(r, r.title, `${at(r)}<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(plain(s.note.split("\n")[0]!))}`, quick(r), s.tone, x.id);
+      const why = plain(s.note.split("\n")[0]!);
+      // Under "stopped" the reason is enough; what needs the user says first what that is.
+      return line(r, x.status === "paused" && why ? esc(why) : `<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(why)}`, quick(r), s.tone, x.id);
     };
-    const busy = list.flatMap((r) => deps.family(r.id).filter((x) => !isFinished(x.status) && (x.session === "working" || x.status === "running")).map((x) => ({ x, r })));
-    const next = list.filter((r) => r.status === "queued");
-    const ended = list.filter((r) => r.finishedAt && stage(r) === "finished" && r.status !== "cancelled").sort((p, q) => q.finishedAt! - p.finishedAt!).slice(0, 6);
-    const line = (r: TaskView, title: string, sub: string, side: string, tone: Tone, id = r.id, now = ""): string => `
-      <li><button type="button" class="tv-line${on(r)}" data-open="${esc(id)}"><i class="tk-dot tk-${tone}"></i><span><b>${esc(title)}</b><small>${sub}</small>${now ? `<small class="tv-live">${esc(now)}</small>` : ""}</span></button>${side}</li>`;
-    const at = (r: TaskView): string => (place(r) ? `${esc(place(r))} · ` : "");
-    const sec = (title: string, n: number, html: string): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}</h2>${html}</section>` : "");
+    const working = (r: TaskView): string => {
+      const busy = deps.family(r.id).filter((x) => !isFinished(x.status) && (x.session === "working" || x.status === "running"));
+      const x = busy.find((k) => k.id !== r.id) ?? busy[0] ?? r;
+      const who = [x.id === r.id ? "" : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title, deps.who(x), busy.length > 1 ? t("task.stand.more", { n: String(busy.length - 1) }) : ""];
+      return line(r, who.filter(Boolean).map(esc).join(" · ") || esc(deps.status(r).text), `<time>${esc(taskClock(deps.asTask(r)))}</time>`, deps.status(r).tone, r.id, deps.live(x));
+    };
+    const sec = (title: string, n: number, html: string, side = ""): string => (html ? `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}${side}</h2>${html}</section>` : "");
     const ul = (rows: string[]): string => (rows.length ? `<ul class="tv-lines">${rows.join("")}</ul>` : "");
-    const dir = deps.project();
-    const week = Date.now() - 7 * 24 * HOUR;
-    const stats = (): string => {
-      const n = (...s: Stage[]): number => list.filter((r) => s.includes(stage(r))).length;
-      const rows: Array<[string, number, Tone]> = [
-        ["need", asks.length ? new Set([...asked, ...waits.map((r) => r.id)]).size : waits.length, "need"],
-        ["live", n("working", "checking"), "work"],
-        ["stuck", list.filter((r) => broke(r) && stage(r) === "need").length, "bad"],
-        ["wait", n("waiting"), "rest"],
-        ["done", list.filter((r) => r.status === "done" && (r.finishedAt ?? 0) > week).length, "ok"],
-      ];
-      return list.length ? `<dl class="tv-stats">${rows.map(([k, v, tone]) => `<div${v ? "" : ' class="is-zero"'}><dt>${esc(t(`space.stat.${k}`))}</dt><dd class="tk-tone-${tone}">${v}</dd></div>`).join("")}</dl>` : "";
-    };
     /** Every project with what goes on there; choosing one goes into it. */
     const projects = (): string => {
-      const cards = deps.projects().map((p) => {
-        const rs = p.roots as TaskView[];
-        const n = (...s: Stage[]): number => rs.filter((r) => s.includes(stage(r))).length;
-        const busyHere = rs.flatMap((r) => deps.family(r.id).filter((x) => x.session === "working" && !isFinished(x.status)));
-        const last = rs.filter((r) => r.status === "done" && r.finishedAt).sort((a, c) => c.finishedAt! - a.finishedAt!)[0];
+      const rows = deps.projects().map((p) => {
+        const n = (...s: Stage[]): number => (p.roots as TaskView[]).filter((r) => s.includes(stage(r))).length;
         const counts = [
           n("need") ? `<span class="tk-tone-need">${esc(t("task.view.nNeed", { n: String(n("need")) }))}</span>` : "",
           n("working", "checking") ? `<span class="tk-tone-work">${esc(t("task.view.nLive", { n: String(n("working", "checking")) }))}</span>` : "",
           n("waiting") ? esc(t("task.view.nWait", { n: String(n("waiting")) })) : "",
         ].filter(Boolean);
-        const now = busyHere[0];
-        // What the user has to look at comes before what goes on by itself.
-        const first = rs.find((r) => stage(r) === "need") ?? (now ? undefined : rs.find((r) => stage(r) === "waiting"));
-        const asks = first ? `<small${stage(first) === "need" ? ' class="tk-tone-need"' : ""}>${esc(`${deps.status(first).text}: ${first.title}`)}</small>` : "";
-        return `<li><button type="button" class="pj-card" data-pick-project="${esc(p.dir)}" title="${esc(p.dir)}"><b>${esc(deps.projectName(p.dir))}</b><small>${counts.join(" · ") || esc(t(rs.length ? "project.quiet" : "project.empty"))}</small>
-          ${asks}${now ? `<small class="tv-live">${esc(busyLine(busyHere, deps.who))}</small>` : last && !asks ? `<small>${esc(t("project.lastDone", { title: last.title, time: ago(last.finishedAt!) }))}</small>` : ""}</button></li>`;
+        return `<li><button type="button" class="tv-line" data-pick-project="${esc(p.dir)}" title="${esc(p.dir)}"><span><b>${esc(deps.projectName(p.dir))}</b><small>${counts.join(" · ") || esc(t(p.roots.length ? "project.quiet" : "project.empty"))}</small></span></button></li>`;
       });
-      return `<section><h2>${esc(t("task.view.projects"))}<em>${cards.length}</em></h2><ul class="pj-cards">${cards.join("")}<li><button type="button" class="pj-card is-add" data-add-project>${icons.folderPlus(14)}<b>${esc(t("project.add"))}</b></button></li></ul></section>`;
+      return sec(t("task.view.projects"), rows.length, ul(rows)) || `<button type="button" class="tk-btn" data-add-project>${icons.folderPlus(13)}${esc(t("project.add"))}</button>`;
     };
     const others = dir ? deps.decisions().filter((d) => !roots.has(d.rootId) && projectOf(deps.roots().find((r) => r.id === d.rootId) ?? ({ projectDir: dir } as TaskView)) !== dir) : [];
-    const all = deps.roots().filter((r) => !r.archived).flatMap((r) => deps.family(r.id));
-    const ais = deps.ais().map((p) => {
-      const doing = all.filter((x) => x.profileId === p.id && x.session === "working" && !isFinished(x.status)).length;
-      return `<li class="tv-ai"><b>${esc(p.label)}</b><small>${[p.out ? `<span class="tk-tone-need">${esc(t("ai.state.out"))}</span>` : doing ? `<span class="tk-tone-work">${esc(t("task.view.nDoing", { n: String(doing) }))}</span>` : esc(t("task.view.idle")), esc(p.use)].filter(Boolean).join(" · ")}</small></li>`;
-    });
-    const ko = getLocale() === "ko";
-    const brief = rest.flatMap(r => {
-      const family = deps.family(r.id);
-      const group = returnGroup(family, false);
-      if (!group) return [];
-      shown.set(r.id, family);
-      const label = group === "done" ? (ko ? "완료" : "Done") : (ko ? "중단·실패" : "Interrupted");
-      return [line(r, r.title, at(r) + esc(label), "", group === "done" ? "ok" : "need")];
-    });
-    return `<div class="tv-home"><div class="tv-main">
-        ${dir ? deps.space.head(dir) : ""}
-        ${stats()}
-        ${others.length ? `<button type="button" class="pj-others" data-pj-do="decisions" data-arg="">${esc(t("project.elsewhere", { n: String(others.length) }))}<span>${esc(t("project.look"))}</span></button>` : ""}
-        <section><h2>${esc(t("task.view.asks"))}${asks.length + waits.length ? `<em>${asks.length + waits.length}</em>` : ""}</h2>
+    const nNeeds = asks.length + needs.length;
+    const main = [
+      nNeeds ? `<section><h2>${esc(t("task.view.asks"))}<em>${nNeeds}</em></h2>
           ${asks.slice(0, dir ? 5 : 2).map((d) => deps.decision(d)).join("")}
           ${asks.length > (dir ? 5 : 2) ? `<button type="button" class="ghost tk-btn" data-pj-do="decisions" data-arg="">${esc(t("space.asksAll", { n: String(asks.length) }))}</button>` : ""}
-          ${ul(waits.map(halted))}
-          ${asks.length + waits.length ? "" : empty(t("task.view.asksNone"))}</section>
-        ${brief.length ? `<section><h2>${ko ? "지난 확인 이후" : "Since you last checked"}<em>${brief.length}</em><button type="button" class="ghost tk-btn" data-seen>${ko ? "표시된 업무 확인" : "Mark shown tasks as read"}</button></h2>${ul(brief)}</section>` : ""}
-        ${sec(t("space.stuck"), stuck.length, ul(stuck.map(halted)))}
-        ${dir ? "" : projects()}
-        ${sec(t("task.view.now"), busy.length, ul(busy.map(({ x, r }) => line(r, x.id === r.id ? r.title : `${isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title}`, [esc(place(r)), esc(deps.who(x)), x.id === r.id ? "" : esc(r.title), esc(deps.status(x).text)].filter(Boolean).join(" · "), `<time>${esc(taskClock(deps.asTask(x)))}</time>`, deps.status(x).tone, x.id, deps.live(x)))))}
-        ${sec(t("task.view.paused"), paused.length, ul(paused.map(halted)))}
-        ${sec(t("task.view.next"), next.length, ul(next.map((r) => line(r, r.title, at(r) + esc(deps.status(r).note || deps.status(r).text), quick(r), "rest"))))}
-        ${sec(t("task.view.results"), 0, ul(ended.map((r) => line(r, r.title, at(r) + esc(plain(r.report?.summary.split("\n")[0] ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok"))))}
-        ${sec(t("space.activity"), 0, deps.space.activity(dir))}
+          ${ul(needs.map(halted))}</section>` : "",
+      sec(t("space.running"), live.length, ul(live.map(working))),
+      sec(t("task.view.paused"), paused.length, ul(paused.map(halted))),
+      sec(t("task.view.next"), queued.length, ul(queued.map((r) => line(r, esc(deps.status(r).note || deps.status(r).text), quick(r), "rest")))),
+    ].join("");
+    const results = ul(ended.map((r) => line(r, esc(reportLine(r.report?.summary ?? "") || (r.versions?.at(-1)?.files[0]?.name ?? r.report?.artifacts[0]?.split(/[\\/]/).pop() ?? "")), `${qa(r)}${outputs(r) ? `<span>${esc(t("task.view.files", { n: String(outputs(r)) }))}</span>` : ""}<time title="${esc(clockTime(r.finishedAt!))}">${esc(ago(r.finishedAt!))}</time>`, "ok")));
+    const read = shown.size ? `<button type="button" class="tk-link" data-seen>${esc(t("space.readAll"))}</button>` : "";
+    return `<div class="tv-home"><div class="tv-main">
+        ${dir ? deps.space.head(dir) : ""}
+        ${others.length ? `<button type="button" class="pj-others" data-pj-do="decisions" data-arg="">${esc(t("project.elsewhere", { n: String(others.length) }))}<span>${esc(t("project.look"))}</span></button>` : ""}
+        ${main || `<p class="tv-none tv-quiet">${esc(t(list.length ? "space.allQuiet" : "task.view.none"))}</p>`}
+        ${results ? sec(t("space.ended"), 0, results, read) : read}
+        ${list.length ? `<details class="tv-recent" data-activity${activityOpen ? " open" : ""}><summary>${esc(t("space.activity"))}</summary>${deps.space.activity(dir)}</details>` : ""}
       </div><aside class="tv-side">
-        ${dir ? deps.side(dir) : ""}
-        ${dir ? "" : deps.space.computer()}
-        ${sec(t("task.view.ais"), 0, ul(ais))}
+        ${dir ? deps.side(dir) : projects()}
         ${dir ? "" : deps.usage()}
       </aside></div>`;
   }
@@ -527,6 +504,10 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       draw();
     } else if (d.example) deps.example(t(`task.example.${d.example}`));
   });
+  deps.stage.addEventListener("toggle", (e) => {
+    const el = e.target as HTMLDetailsElement;
+    if (el.matches("[data-activity]")) activityOpen = el.open;
+  }, true);
   new ResizeObserver(() => { if (active && view === "work" && layout === "chain") drawWires(); }).observe(deps.stage);
   // Times on screen move on without any request to an AI.
   window.setInterval(() => { if (!document.hidden) render(); }, 15_000);

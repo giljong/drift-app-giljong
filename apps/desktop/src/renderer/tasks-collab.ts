@@ -10,7 +10,7 @@ import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { moveIcon, moveText } from "./tasks-chat-view.js";
-import { clockTime, dayTime, elapsed, esc, kindVerdictOf, plain, taskClock, verdictTone, type Tone } from "./tasks-format.js";
+import { clockTime, dayTime, elapsed, esc, kindVerdictOf, plain, reportLine, taskClock, verdictTone, type Tone } from "./tasks-format.js";
 
 export type CollabDeps = {
   family: (rootId: string) => TaskView[];
@@ -56,7 +56,7 @@ export function mapHtml(root: TaskView, deps: CollabDeps, since = 0): string {
     const qa = isQaRole(x.role);
     const live = on ? deps.live(x) : "";
     // Only what is in the way, or what it says of itself: the state is there already.
-    const line = live || deps.waits(x) || (isFinished(x.status) && !qa ? plain(x.report?.summary.split("\n").find((l) => l.trim()) ?? "") : "") || plain(s.note.split("\n")[0] ?? "");
+    const line = live || deps.waits(x) || (isFinished(x.status) && !qa ? reportLine(x.report?.summary ?? "") : "") || plain(s.note.split("\n")[0] ?? "");
     const from = x.dependsOn.filter((d) => all.some((o) => o.id === d)).map(deps.nameOf);
     const rounds = qa ? roundsOf(root, x) : [];
     const kids = x.id === root.id ? all.filter((k) => k.id !== root.id && !isQaRole(k.role) && k.status !== "cancelled") : [];

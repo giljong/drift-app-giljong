@@ -124,7 +124,7 @@ describe("new work and project notes from a phone", () => {
     expect(JSON.stringify(createView(() => s).detail("T1", () => ""))).not.toMatch(/Users|abc|qa\.internal/);
     x.qaStale = true;
     expect(sections()[0]!.blocks[0]).toMatchObject({ t: "p", text: expect.stringContaining("does not cover the current files") });
-    expect(JSON.stringify(sections()[0])).toContain("Passed, but no longer valid");
+    expect(JSON.stringify(sections()[0])).toContain("Passed before the files changed");
   });
 
   it("tells who should look again, what went between two AIs, and which of two folders it is", () => {

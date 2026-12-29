@@ -229,7 +229,7 @@ export function createMobileService(deps: MobileDeps) {
           issues: issues.on(),
           // Without choices: a switch.
           options: [
-            { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`) })) },
+            { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`), ...(k ? { hint: t(`task.mode.${k}.hint`) } : {}) })) },
             { id: "kind", label: t("task.opt.kind"), value: "", choices: ["", ...WORK_KINDS].map((k) => ({ id: k, label: t(`task.kind.${k || "auto"}`) })) },
             { id: "qa", label: t("task.opt.qa"), value: s.settings.policy.qa, choices: QA.map((k) => ({ id: k, label: t(`task.opt.qa.${k}`) })) },
             { id: "confirmResult", label: t("task.opt.confirmResult"), value: String(s.settings.policy.confirmResult), choices: [] },

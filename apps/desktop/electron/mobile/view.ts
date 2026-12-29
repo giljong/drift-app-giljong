@@ -26,7 +26,7 @@ import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
 import { beforeReview, teamStage, reviewPending, verifyFailed } from "../../src/renderer/tasks-format.js";
 import {
-  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
+  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
   gitSummary,
   roundStateText, standingText, timeRows, versionLines,
@@ -563,7 +563,7 @@ export function createView(raw: () => TasksState) {
       }
       add("git-policy", t("task.opt.git"), [{ t: "p", text: gitSummary(asTask(x), gitStanding(s.settings, asTask(root), asTask(x))) }, { t: "hint", text: t("task.git.onPc") }], x.events.some(e => e.type === "git:blocked"));
       const before = (x.earlier ?? []).slice().reverse();
-      if (before.length) add("earlier", t("task.sec.earlier"), before.map((k) => ({ t: "fold", title: `${clockTime(k.at)} · ${plain(k.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 120)}`, blocks: [{ t: "md", text: k.summary }, ...listBlock(t("task.sec.checks"), k.checks), ...listBlock(t("task.sec.unverified"), k.unverified)] }) as Block), false);
+      if (before.length) add("earlier", t("task.sec.earlier"), before.map((k) => ({ t: "fold", title: `${clockTime(k.at)} · ${reportLine(k.summary).slice(0, 120)}`, blocks: [{ t: "md", text: k.summary }, ...listBlock(t("task.sec.checks"), k.checks), ...listBlock(t("task.sec.unverified"), k.unverified)] }) as Block), false);
       if (last) add("outputs", t("task.sec.outputs"), [{ t: "files", task: x.id, items: last.files.map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]);
       const kids = family(s, x.id).filter((k) => k.id !== x.id);
       if (isRoot && kids.length)
@@ -712,7 +712,7 @@ export function createView(raw: () => TasksState) {
       const reviewed = roots.flatMap((r) => { const q = r.qa.filter((k) => k.verdict && k.verdict !== "skipped").at(-1); return q ? [{ r, q }] : []; });
       const outs = roots.filter((r) => r.versions?.at(-1)?.files.length).slice(0, 10);
       return [
-        ...page_("reports", t("space.results.reports"), roots.filter((r) => r.report).map((r) => ({ title: r.title, sub: sub(where(r), plain(r.report!.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 200)), pill: pillOf(r), side: dayTime(r.finishedAt ?? r.updatedAt), open: r.id })), t("space.results.none")),
+        ...page_("reports", t("space.results.reports"), roots.filter((r) => r.report).map((r) => ({ title: r.title, sub: sub(where(r), reportLine(r.report!.summary).slice(0, 200)), pill: pillOf(r), side: dayTime(r.finishedAt ?? r.updatedAt), open: r.id })), t("space.results.none")),
         ...page_("reviews", t("space.results.reviews"), reviewed.map(({ r, q }) => ({ title: r.title, sub: sub(where(r), t("task.qa.round", { n: String(q.n) }), reviewNow(asTask(r)) === q && !r.qaStale ? "" : roundStateText(roundState(asTask(r), q)), versionLines(q)[0] ?? ""), pill: ((v) => ({ text: t(`task.verdict.${v}`), tone: (r.qaStale && !r.qaLater ? "review" : r.qaStale ? "rest" : reviewNow(asTask(r)) !== q ? "rest" : verdictTone(v)) as Tone }))(verdictOf(asTask(r), q)), side: dayTime(q.startedAt), open: r.id })), t("space.results.noReview")),
         ...(outs.length ? [{ id: "outputs", title: t("space.results.outputs"), open: true, blocks: outs.flatMap((r): Block[] => [{ t: "h", text: r.title }, { t: "files", task: r.id, items: r.versions!.at(-1)!.files.slice(0, 6).map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]) }] : []),
       ];

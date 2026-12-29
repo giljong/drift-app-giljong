@@ -6,13 +6,13 @@ import type { TasksBridge } from "../../electron/preload";
 import type { TaskView } from "../../electron/tasks/service";
 import type { ActivityLog } from "../shared/activity.js";
 import type { Move } from "../shared/collab.js";
-import { isQaRole, type Task, type TaskReport } from "../shared/task-core.js";
+import { isFinished, isQaRole, type Task, type TaskReport } from "../shared/task-core.js";
 import { copyText } from "./clipboard.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
 import { chatOf, reportText, stepsText, type ChatItem, movesText, moveText } from "./tasks-chat.js";
-import { clockTime, dayTime, elapsed, esc, plain } from "./tasks-format.js";
+import { clockTime, dayTime, elapsed, esc, plain, reportLine } from "./tasks-format.js";
 import { diffHtml } from "./tasks-progress.js";
 import { showToast } from "./toast.js";
 
@@ -90,7 +90,7 @@ export function mountChat(deps: ChatDeps) {
         sources.set(i.key, reportText(isQaRole(x.role) ? deps.nameOf(x.id) : x.title, i.report));
         const head = `<b>${esc(t(i.earlier ? "task.chat.earlier" : x.id !== x.rootId ? "task.chat.partReport" : x.status === "done" ? "task.chat.final" : "task.chat.report"))}</b>${i.earlier ? "" : deps.verdict(x)}`;
         const body = `<div data-cv-text>${deps.resultHtml(x, i.report)}</div>`;
-        return i.earlier ? `<details class="cv-report is-earlier"><summary>${head}<span>${esc(plain(i.report.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 100))}</span></summary>${body}<div class="cv-foot">${copyButtons("report")}${time}</div></details>` : `<section class="cv-report"><header>${head}${time}</header>${body}<div class="cv-foot">${copyButtons("report")}</div></section>`;
+        return i.earlier ? `<details class="cv-report is-earlier"><summary>${head}<span>${esc(reportLine(i.report.summary).slice(0, 100))}</span></summary>${body}<div class="cv-foot">${copyButtons("report")}${time}</div></details>` : `<section class="cv-report"><header>${head}${time}</header>${body}<div class="cv-foot">${copyButtons("report")}</div></section>`;
       }
     }
   }
@@ -109,7 +109,9 @@ export function mountChat(deps: ChatDeps) {
       drawn = new Map();
       shownFor = x.id;
     }
-    const all = chatOf(x as Task, deps.family(x.rootId) as Task[], known ?? { steps: [] }, deps.projectName);
+    // An open question stands at the end with its answers: not also as a step above them.
+    const all = chatOf(x as Task, deps.family(x.rootId) as Task[], known ?? { steps: [] }, deps.projectName)
+      .filter((i) => isFinished(x.status) || i.k !== "move" || i.move.kind !== "question" || i.move.to !== "user" || i.move.state !== "open");
     const n = more.get(x.id) ?? PAGE;
     const rows: Array<[string, string]> = [];
     if (all.length > n) rows.push(["more", `<button type="button" class="ghost tk-btn cv-more" data-cv-more>${esc(t("task.chat.older", { n: String(all.length - n) }))}</button>`]);

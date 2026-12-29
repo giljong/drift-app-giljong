@@ -22,8 +22,9 @@ export const envEn: Record<string, string> = {
   "task.set.noHosts": "To run on another computer, save an SSH connection first.",
   "task.set.guard": "Hold new tasks back while memory or disk space is short, or the processor is overloaded",
 
-  "project.env": "Work folder and server",
   "project.envHint": "Preparing, bringing files along and cleaning up apply to tasks with a folder of their own (worktree). The server and the variables apply to every task; without a folder of its own the server runs in the original folder. A worktree keeps files apart; it is not a security barrier. The commands run on this computer as you.",
+  "project.env.nCopy": "{n} files brought along",
+  "project.env.nVars": "{n} variables",
   "project.env.setup": "Prepare a new work folder",
   "project.env.dev": "Start the development server",
   "project.env.devHint": "npm run dev -- --port $PORT",
@@ -177,8 +178,9 @@ export const envKo: Record<string, string> = {
   "task.set.noHosts": "다른 컴퓨터에서 실행하려면 먼저 SSH 연결을 저장해 주세요.",
   "task.set.guard": "메모리나 디스크가 부족하거나 CPU가 과부하면 새 업무 시작을 미룹니다",
 
-  "project.env": "작업 폴더와 서버",
   "project.envHint": "준비, 파일 가져오기, 정리는 별도 작업 폴더(worktree)를 쓰는 업무에만 적용됩니다. 서버와 환경변수는 모든 업무에 적용되며, 별도 폴더가 없으면 서버가 원본 폴더에서 실행됩니다. worktree는 파일만 나눌 뿐 보안 격리가 아닙니다. 명령은 이 컴퓨터에서 사용자 권한으로 실행됩니다.",
+  "project.env.nCopy": "가져올 파일 {n}개",
+  "project.env.nVars": "환경변수 {n}개",
   "project.env.setup": "새 작업 폴더 준비",
   "project.env.dev": "개발 서버 시작",
   "project.env.devHint": "npm run dev -- --port $PORT",

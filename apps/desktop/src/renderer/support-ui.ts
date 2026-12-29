@@ -342,6 +342,8 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   let sending = "";
   const blank = () => ({ kind: "bug" as FeedbackKind, title: "", body: "", shot: null as string | null, log: null as string | null });
   let form = blank();
+  /** The report form is open: most who come here only look something up. */
+  let writing = false;
   const active = (): boolean => !helpHost.classList.contains("hidden") && helpHost.offsetParent !== null;
 
   const itemRow = (i: Health["items"][number]): string => {
@@ -384,7 +386,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
         <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="guide">${esc(t("help.guide"))}</button>${state?.app.custom ? `<button type="button" class="ghost tk-btn" data-do="licenses">${esc(t("help.licenses"))}</button>` : ""}</div>
       </section>
       <section><h3>${esc(t("fb.title"))}</h3>
-        <form class="sp-form">
+        <details class="sp-write"${writing || form.title || form.body || form.shot || form.log ? " open" : ""}><summary>${esc(t("fb.write"))}</summary><form class="sp-form">
           <label class="tk-field"><span>${esc(t("fb.kind"))}</span><select data-f="kind">${FEEDBACK_KINDS.map((k) => `<option value="${k}"${k === form.kind ? " selected" : ""}>${esc(t(`fb.kind.${k}`))}</option>`).join("")}</select></label>
           <label class="tk-field"><span>${esc(t("fb.what"))}</span><input data-f="title" maxlength="200" required value="${esc(form.title)}" /></label>
           <label class="tk-field"><span>${esc(t("fb.body"))}</span><textarea data-f="body" rows="4">${esc(form.body)}</textarea></label>
@@ -395,12 +397,13 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
           <p class="tk-hint">${esc(t("fb.log.note"))}</p>
           ${form.log ? `<details><summary>${esc(t("fb.log.show"))}</summary><pre class="sp-log">${esc(form.log)}</pre></details>` : ""}
           <button type="submit" class="tk-btn">${esc(t("fb.save"))}</button>
-        </form>
+        </form></details>
         ${reports.length ? `<h4>${esc(t("fb.list"))}</h4><ul class="sp-list">${reports.map(reportRow).join("")}</ul>` : ""}
       </section>
       <section><h3>${esc(t("help.external"))}</h3><p class="tk-hint">${esc(t("help.external.sub"))}</p>
         ${EXTERNAL.map((id) => { const x = state?.external[id]; return `<label class="tk-check"><input type="checkbox" data-external="${id}"${x?.on ? " checked" : ""}${!x || x.locked ? " disabled" : ""}/>${esc(t(`help.external.${id}`))}${x?.locked ? ` <small class="tk-hint">${esc(t("help.external.locked"))}</small>` : ""}</label>`; }).join("")}
       </section>`;
+    helpHost.querySelector<HTMLDetailsElement>(".sp-write")!.ontoggle = (e) => { writing = (e.target as HTMLDetailsElement).open; };
     if (key) {
       const el = helpHost.querySelector<HTMLInputElement>(`[data-f="${key}"]`);
       el?.focus();

@@ -59,11 +59,11 @@
     <string name="share_again">%1$s에 다시 공유</string>
     <string name="share_title">%1$s에 공유</string>
     <string name="share_sub">워크스페이스의 모든 사람이 아래 글과 고른 파일을 봅니다.</string>
-    <string name="new_goal">무엇을 할까요?</string>
+    <string name="new_goal">할 일이나 질문을 적어 주세요</string>
     <string name="new_more">AI에게 덧붙일 말 (팀에는 보이지 않음)</string>
     <string name="new_pc">PC</string>
     <string name="new_folder">프로젝트</string>
-    <string name="new_folder_none">이 업무용 새 폴더</string>
+    <string name="new_folder_none">업무용 새 폴더</string>
     <string name="new_ai">AI</string>
     <string name="new_ai_default">기본 AI</string>
     <string name="new_policy">AI가 묻지 않고 할 수 있는 일은 PC의 설정을 따릅니다.</string>
@@ -225,7 +225,7 @@
     <string name="all_projects">전체 프로젝트</string>
     <string name="no_match">조건에 맞는 업무가 없습니다.</string>
     <string name="files_n">파일 %1$d개</string>
-    <string name="new_options">옵션</string>
+    <string name="new_options">작업 설정</string>
     <string name="notes">프로젝트 기억</string>
     <string name="notes_sub">이 프로젝트의 업무를 시작할 때 관련된 내용을 AI에게 알려 줍니다.</string>
     <string name="notes_add">모든 업무가 알아야 할 것</string>
@@ -254,7 +254,7 @@
     <string name="flow_all">전체</string>
     <string name="flow_say">AI 설명</string>
     <string name="flow_do">실행</string>
-    <string name="flow_team">협업·상태</string>
+    <string name="flow_team">참여 AI·상태</string>
     <string name="flow_failed">실패</string>
     <string name="flow_running">실행 중</string>
     <string name="flow_none">아직 기록이 없습니다.</string>
@@ -297,7 +297,7 @@
     <string name="tab_chat">대화</string>
     <string name="tab_info">정보</string>
     <string name="save">저장</string>
-    <string name="tab_together">협업</string>
+    <string name="tab_together">참여 AI</string>
     <string name="minutes">%1$d분</string>
     <string name="hours_minutes">%1$d시간 %2$d분</string>
     <string name="to_latest">최신 내용으로</string>
