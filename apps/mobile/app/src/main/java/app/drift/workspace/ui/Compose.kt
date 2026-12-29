@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import app.drift.workspace.DriftApp
 import app.drift.workspace.PcView
 import app.drift.workspace.R
+import app.drift.workspace.link.NewOption
 import app.drift.workspace.link.Choice
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.LinkError
@@ -139,13 +140,19 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         Column {
             PickRow(stringResource(R.string.new_ai), profileNow?.label ?: stringResource(R.string.new_ai_default), items = snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }) { profile = it }
             val mode = modes.find { it.id == (chosen["mode"] ?: "") }
-            if (modes.isNotEmpty()) PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), mode?.hint.orEmpty(), modes) { chosen["mode"] = it }
+            if (modes.isNotEmpty()) PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), mode?.hint.orEmpty(), modes) { if (it != (chosen["mode"] ?: "")) chosen.remove("qa"); chosen["mode"] = it }
             val none = stringResource(R.string.new_folder_none)
             PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, items = listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, paths = true) { folder = it }
             // With one computer there is nothing to choose.
             if (pcs.size > 1) PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", items = pcs.map { Choice(it.pc.id, it.pc.name) }) { pcId = it }
         }
-        if (snap.options.isNotEmpty()) Fold(stringResource(R.string.new_options), false, "options") {
+        // What holds is seen without opening it: a choice, else what the way of working brings, else the project.
+        fun qaLabel(o: NewOption): String {
+            val id = chosen["qa"].orEmpty().ifEmpty { when (chosen["mode"]) { "careful" -> "always"; "quick" -> "risk"; else -> "" } }
+            return o.choices.find { it.id == id && id.isNotEmpty() }?.label ?: folderNow?.qa?.ifEmpty { null } ?: o.choices.firstOrNull()?.label.orEmpty()
+        }
+        val qaNow = if (chosen["mode"] == "chat") "" else snap.options.find { it.id == "qa" }?.let { "${it.label}: ${qaLabel(it)}" }.orEmpty()
+        if (snap.options.isNotEmpty()) Fold(listOf(stringResource(R.string.new_options), qaNow).filter { it.isNotEmpty() }.joinToString(" · "), false, "options") {
             Hint(stringResource(R.string.new_policy))
             for (o in snap.options) {
                 // A separate worktree needs a folder that has one.
@@ -154,7 +161,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 if (chosen["mode"] == "chat" && (o.id == "qa" || o.id == "confirmResult")) continue
                 val now = chosen[o.id] ?: o.value
                 if (o.choices.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(now == "true", role = Role.Switch) { chosen[o.id] = it.toString() }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(o.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(now == "true", null) }
-                else PickRow(o.label, o.choices.find { it.id == now }?.label.orEmpty(), items = o.choices) { chosen[o.id] = it }
+                else PickRow(o.label, if (o.id == "qa") qaLabel(o) else o.choices.find { it.id == now }?.label.orEmpty(), items = o.choices) { chosen[o.id] = it }
             }
         }
     }

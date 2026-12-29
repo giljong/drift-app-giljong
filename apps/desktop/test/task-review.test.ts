@@ -88,6 +88,13 @@ describe("who has checked a task", () => {
     expect(qaShort(x)).toEqual({ text: "자동 검사 실패", tone: "need" });
     expect(checksOf(x).map((c) => c.text)).toEqual(["실패: typecheck"]);
   });
+  it("a task that stopped with defects left says that first, not only that it stopped", () => {
+    const bad = round({ verdict: "fail", results: { func: { verdict: "fail", summary: "", defects: [{ title: "합계가 음수가 됨", severity: "high" }], cases: [], unverified: [], evidence: [] } } });
+    const r = reviewOf(task({ status: "paused", statusReason: "restart", qa: [bad] }))!;
+    expect(r).toMatchObject({ title: "결함이 남은 채 멈춰 있습니다", tone: "bad", defects: ["합계가 음수가 됨"] });
+    expect(r.next).toContain("재개하면");
+    expect(reviewOf(task({ status: "paused", qa: [round({})] }))!.title).toBe("멈춰 있습니다");
+  });
 });
 
 describe("the page of how AIs work together", () => {

@@ -320,18 +320,18 @@ export function projectSettingsHtml(s: TaskSettings, dir: string, used: boolean,
         ["model", ko ? "같은 모델의 다른 실행 도구만" : "Another runtime for the same model"],
       ], p.transfer ?? "listed")}</select></label>`;
   return `<p class="tk-hint">${esc(t("project.policyHint"))}</p>
-    <section class="tk-sec"><label class="tk-field pj-set-name"><span>${esc(t("project.name"))}</span><input data-pj-name maxlength="60" value="${esc(p.name ?? "")}" placeholder="${esc(folderName(dir))}"/></label></section>
+    <section class="tk-sec"><label class="tk-field pj-set-name"><span>${esc(t("project.name"))}</span><input data-pj-name maxlength="60" value="${esc(p.name || folderName(dir))}" data-folder-name="${esc(folderName(dir))}"/></label></section>
     ${group("check", t("task.new.g.check"), [...own("decisions", "qa"), said(t("task.opt.autoFix"), p.policy?.autoFix), said(t("task.opt.confirmResult"), p.policy?.confirmResult)],
       choice("decisions") + choice("qa") + yes("autoFix", t("task.opt.autoFix"), p.policy?.autoFix, s.policy.autoFix) + yes("confirmResult", t("task.opt.confirmResult"), p.policy?.confirmResult, s.policy.confirmResult))}
     ${group("may", t("task.new.g.may"), [...own("permission", "git"), said(t("project.worktree"), p.worktree)],
       `${choice("permission")}${choice("git")}<p class="tk-hint">${esc(t("task.git.scope"))}</p>${yes("worktree", t("task.opt.worktree"), p.worktree, false)}`)}
     ${group("who", t("project.g.who"), [...TASK_ROLES.filter((r) => p.roles?.[r]).map((r) => `${t(`task.role.${r}`)}: ${profile(p.roles![r])}`), ...own("delegation", "handoff"), p.allowedAccounts ? t("project.onlyAccounts", { n: String(p.allowedAccounts.length) }) : "", p.transfer && p.transfer !== "listed" ? (ko ? "자동 인계 제한" : "Transfer limited") : ""],
-      `${choice("delegation")}${choice("handoff")}<h4>${esc(t("task.set.roles"))}</h4>${TASK_ROLES.map(role).join("")}${access}`)}
+      `${choice("delegation")}${choice("handoff")}<h4>${esc(t("task.set.roles"))}</h4><div class="pj-roles">${TASK_ROLES.map(role).join("")}</div>${access}`)}
     ${group("folder", t("project.g.folder"), [shortPath(dir, 3), p.also?.length ? t("project.nFolders", { n: String(p.also.length) }) : "", said(t("project.memory"), p.memory)],
       `<p class="tk-hint pj-path">${esc(dir)}</p><h4>${esc(t("space.also"))}</h4><p class="tk-hint">${esc(t("space.alsoHint"))}</p><ul class="pj-also" data-pj-also>${(p.also ?? []).map(alsoRow).join("")}</ul>
       <div class="tk-actions"><button type="button" class="ghost tk-btn" data-pj-also-add>${icons.folderPlus(12)}${esc(t("space.alsoAdd"))}</button><select class="tk-btn${others.length ? "" : " hidden"}" data-pj-join aria-label="${esc(t("space.alsoProject"))}">${joinOptions(others)}</select></div>
       ${yes("memory", t("task.opt.memory"), p.memory, s.memory)}`)}
-    ${group("env", t("project.g.env"), [env.setup ? t("project.env.setup") : "", env.dev ? t("project.env.dev") : "", env.copy?.length ? t("project.env.nCopy", { n: String(env.copy.length) }) : "", env.vars && Object.keys(env.vars).length ? t("project.env.nVars", { n: String(Object.keys(env.vars).length) }) : "", env.cleanup ? t("project.env.cleanup") : ""],
+    ${group("env", t("project.g.env"), [env.setup ? t("project.env.setup") : "", env.dev ? t("project.env.dev") : "", env.copy?.length ? t("project.env.nCopy", { n: String(env.copy.length) }) : "", env.vars && Object.keys(env.vars).length ? t("project.env.nVars", { n: String(Object.keys(env.vars).length) }) : "", env.cleanup ? t("project.env.cleanup") : "", env.keepServer ? t("project.env.keep") : ""],
       projectEnvHtml(p.env), t("project.unset"))}
     ${used || !s.projects[dir] ? "" : `<div class="pj-set-end"><button type="button" class="ghost tk-btn" data-pj-remove>${esc(t("project.remove"))}</button><p class="tk-hint">${esc(t("project.removeHint"))}</p></div>`}`;
 }
@@ -343,8 +343,10 @@ export function readProjectForm(host: HTMLElement, stored?: ProjectSettings): Pr
     out.allowedAccounts = [...host.querySelectorAll<HTMLInputElement>("[data-access]:checked")].map(x => x.value);
   const transfer = host.querySelector<HTMLSelectElement>("[data-transfer]")?.value;
   if (transfer === "account" || transfer === "model") out.transfer = transfer;
-  const name = host.querySelector<HTMLInputElement>("[data-pj-name]")?.value.trim();
-  if (name) out.name = name;
+  const named = host.querySelector<HTMLInputElement>("[data-pj-name]");
+  const name = named?.value.trim();
+  // The name of the folder is what it is called anyway: kept only when it was set to that before.
+  if (name && (name !== named!.dataset.folderName || stored?.name === name)) out.name = name;
   const policy: Partial<TaskPolicy> = {};
   host.querySelectorAll<HTMLSelectElement>("[data-pj-role]").forEach((el) => { if (el.value) (out.roles ??= {})[el.dataset.pjRole as TaskRole] = el.value; });
   host.querySelectorAll<HTMLSelectElement>("[data-pj-policy]").forEach((el) => { if (el.value) Object.assign(policy, { [el.dataset.pjPolicy!]: el.value }); });

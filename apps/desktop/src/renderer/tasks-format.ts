@@ -66,7 +66,7 @@ export function statusText(x: Pick<Task, "status" | "waitingFor" | "statusReason
 /** The session in words that say what it rests for; nothing where the state says it all. */
 export function sessionText(x: Pick<Task, "status" | "session">): string {
   // Paused or not begun, that there is no session says nothing new.
-  if (isFinished(x.status) || x.status === "paused" || x.status === "queued") return "";
+  if (isFinished(x.status) || x.status === "paused" || x.status === "queued" || (x.status === "waiting" && x.session === "closed")) return "";
   if (x.session !== "idle") return t(`task.session.${x.session}`);
   if (x.status === "delegated") return t("task.session.forParts");
   if (x.status === "checking") return t("task.session.forCheck");
@@ -160,6 +160,8 @@ export type Review = {
   /** The outcome in a few words, for who reads nothing else. */
   title: string;
   tone: Tone;
+  /** What the reviewers found, while it is not fixed. */
+  defects: string[];
   /** What the state means and who does something about it. */
   next: string;
   /** "again": an AI can review what is there now. */
@@ -206,11 +208,12 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const asks = !isFinished(x.status) && x.status !== "paused" && (asked || (x.status === "waiting" && x.waitingFor !== "peer" && !x.hold?.auto));
   const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
   const user: Said = asks ? { text: t("task.review.user.now"), tone: "need" } : open.length ? { text: t("task.review.user.some", { n: String(open.length) }), tone: "rest" } : { text: t(isFinished(x.status) ? "task.review.user.no" : "task.review.user.later"), tone: "rest" };
-  const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : later ? "later" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
+  const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? (v === "fail" && !old && !stale ? "pausedFail" : "paused") : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : later ? "later" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
   const says = next === "stalePass" || next === "staleOther" ? "stale" : next || (r && verdictOf(x, r) === "stopped" ? "stopped" : seen && v && v !== "skipped" ? (v === "fail" ? "fail" : v === "pass" ? "pass" : "unsure") : "none");
   return {
     title: t(`task.review.title.${says}`),
-    tone: ({ user: "need", running: "review", fixing: "review", again: "review", stale: "review", staleSkip: "review", pass: r && verifyFailed(r) ? "bad" : "ok", fail: "bad", unsure: "need" } as Record<string, Tone>)[says] ?? "rest",
+    defects: v === "fail" && !old && !stale && !running ? Object.values(r?.results ?? {}).flatMap((k) => (k?.defects ?? []).map((d) => d.title)) : [],
+    tone: ({ user: "need", running: "review", fixing: "review", again: "review", stale: "review", staleSkip: "review", pass: r && verifyFailed(r) ? "bad" : "ok", fail: "bad", pausedFail: "bad", unsure: "need" } as Record<string, Tone>)[says] ?? "rest",
     rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
     next: next === "running" && preparing(x) ? t(x.checkSteps?.length ? "task.review.next.checks" : "task.review.next.preparing")
       : next ? t(`task.review.next.${next}`, { by: later }) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
@@ -327,7 +330,10 @@ export const plain = (s: string): string => s.replace(/^#+\s+/gm, "").replace(/\
 /** What a report says first: its first sentence, not the heading, the table or the label above it. */
 export function reportLine(summary: string): string {
   const rows = summary.split("\n").map((l) => l.trim()).filter(Boolean);
-  const said = rows.find((l) => !/^(#|\||```|---|===)/.test(l) && !/^(\*\*[^*]+\*\*|[^.!?]{1,20}):?$/.test(l.replace(/^[-*]\s+/, "")));
+  const item = /^([-*]|\d+[.)])\s+/;
+  // A short line is a label when a list, a table or a colon follows it; otherwise it is what was done.
+  const label = (l: string, next = ""): boolean => /^\*\*[^*]+\*\*:?$|:$/.test(l.replace(item, "")) || (!item.test(l) && !/[.!?]$/.test(l) && l.length <= 20 && (item.test(next) || next.startsWith("|")));
+  const said = rows.find((l, i) => !/^(#|\||```|---|===)/.test(l) && !label(l, rows[i + 1]));
   return plain((said ?? rows.find((l) => !/^(\||```|---|===)/.test(l)) ?? "").replace(/^([-*]|\d+[.)])\s+/, ""));
 }
 
@@ -486,7 +492,7 @@ export function teamStage(x: Pick<Task, "status">, children: readonly Pick<Task,
   const ko = getLocale() === "ko";
   const jobs = children.filter(c => !isQaRole(c.role));
   if (jobs.some(c => c.status === "running")) return ko ? "하위 업무 진행 중" : "Subtasks in progress";
-  if (jobs.some(c => !isFinished(c.status))) return ko ? "하위 업무 위임 · 상태 확인" : "Subtasks assigned";
+  if (jobs.some(c => !isFinished(c.status))) return ko ? "나누어 맡긴 일의 상태" : "Subtasks assigned";
   if (jobs.length) {
     if (jobs.some(c => c.status !== "done")) return ko ? "하위 업무 종료 · 결과 확인" : "Subtasks ended · check results";
     return x.status === "running" || x.status === "delegated"
@@ -496,7 +502,7 @@ export function teamStage(x: Pick<Task, "status">, children: readonly Pick<Task,
   if (x.status === "queued") return ko ? "협업 필요 여부 판단 전" : "Awaiting assignment";
   if (x.status === "running") return ko ? "담당 AI가 단독 수행 중" : "Lead working independently";
   if (x.status === "done") return ko ? "하위 업무 없이 완료" : "Completed without subtasks";
-  return ko ? "위임한 하위 업무 없음" : "No subtasks assigned";
+  return ko ? "나누어 맡긴 일이 없습니다" : "No subtasks assigned";
 }
 
 export function beforeReview(x: Pick<Task, "status" | "waitingFor" | "report">): string {

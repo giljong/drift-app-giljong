@@ -186,7 +186,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
       const s = deps.status(x);
       const why = plain(s.note.split("\n")[0]!);
       // Under "stopped" the reason is enough; what needs the user says first what that is.
-      return line(r, x.status === "paused" && why ? esc(why) : `<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(why)}`, quick(r), s.tone, x.id);
+      return line(r, x.status === "paused" && why ? esc(why) : `<span class="tk-tone-${s.tone}">${esc(s.text)}</span> ${esc(why)}`, `${qaShort(r)?.tone === "bad" ? qa(r) : ""}${quick(r)}`, s.tone, x.id);
     };
     const working = (r: TaskView): string => {
       const busy = deps.family(r.id).filter((x) => !isFinished(x.status) && (x.session === "working" || x.status === "running"));
@@ -256,7 +256,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   function stages(list: TaskView[]): string {
     return `<div class="tv-stages">${STAGES.map((s) => {
       const rows = list.filter((r) => stage(r) === s);
-      return `<section class="tv-col" data-stage="${s}"><h2>${esc(t(`task.stage.${s}`))}<em>${rows.length}</em></h2><ul>${rows.slice(0, 50).map(card).join("")}</ul>${s === "finished" && !filter.ended ? `<button type="button" class="ghost tk-btn" data-show-ended>${esc(t("task.view.showEnded"))}</button>` : ""}</section>`;
+      return `<section class="tv-col" data-stage="${s}"><h2>${esc(t(`task.stage.${s}`))}${s === "finished" && !filter.ended ? "" : `<em>${rows.length}</em>`}</h2><ul>${rows.slice(0, 50).map(card).join("")}</ul>${s === "finished" && !filter.ended ? `<button type="button" class="ghost tk-btn" data-show-ended>${esc(t("task.view.showEnded"))}</button>` : ""}</section>`;
     }).join("")}</div>`;
   }
 

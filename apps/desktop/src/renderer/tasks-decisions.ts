@@ -6,7 +6,7 @@ import { renderMarkdown } from "./markdown.js";
 import { clockTime, dayTime, decisionBody, decisionLine, decisionTitle, esc, optionText } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
-export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: string } = {}): string {
+export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: string; /** Written answers go into the box of the chat. */ below?: boolean } = {}): string {
   const long = decisionBody(d);
   const written = d.options.some((x) => x.detail || (x.label && !x.id.startsWith("handoff:")));
   const button = (x: DecisionOption): string =>
@@ -29,7 +29,7 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
       ${facts ? `<dl class="tk-dec-facts">${facts}</dl>` : ""}
       ${d.options.length ? `<div class="${written ? "tk-opts" : "tk-actions"}">${d.options.map(written ? row : button).join("")}</div>` : ""}
       ${d.consent && d.kind === "question" ? `<p class="tk-hint">${esc(t("task.dec.consent"))}</p>` : ""}
-      ${d.freeText ? `<form class="tk-dec-say" data-dec-say><input type="text" maxlength="4000" value="${esc(o.draft ?? "")}" placeholder="${esc(t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change"))}" aria-label="${esc(t("task.dec.write"))}"/><button type="submit" class="ghost tk-btn">${esc(t("task.input.send"))}</button></form>` : ""}
+      ${d.freeText && !o.below ? `<form class="tk-dec-say" data-dec-say><input type="text" maxlength="4000" value="${esc(o.draft ?? "")}" placeholder="${esc(t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change"))}" aria-label="${esc(t("task.dec.write"))}"/><button type="submit" class="ghost tk-btn">${esc(t("task.input.send"))}</button></form>` : ""}
     </article>`;
 }
 

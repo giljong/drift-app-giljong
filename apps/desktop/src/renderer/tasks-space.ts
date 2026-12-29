@@ -39,7 +39,7 @@ export function mountSpace(deps: SpaceDeps) {
   const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; now?: string; side?: string; tip?: string }): string =>
     `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? `<i class="tk-dot tk-${o.tone}"></i>` : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
   const ul = (rows: string[]): string => `<ul class="tv-lines">${rows.join("")}</ul>`;
-  const roleName = (x: TaskView): string => (x.id === x.rootId ? t("task.team.lead") : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.id);
+  const roleName = (x: TaskView): string => (x.id === x.rootId ? t("task.team.lead") : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title);
 
   function sessions(dir: string): string {
     const roots = mine(dir).filter((r) => !r.archived);
@@ -57,19 +57,22 @@ export function mountSpace(deps: SpaceDeps) {
       .sort((p, q) => q.x.updatedAt - p.x.updatedAt)
       .slice(0, MAX_ROWS);
     const at = (x: TaskView, r: TaskView): string => (x.id === r.id ? r.title : `${roleName(x)} · ${r.title}`);
+    /** The task a session belongs to says more than the name of the AI. */
+    const ownerOf = (cardId: string) => all.find(({ x }) => x.sessions.some((s) => s.cardId === cardId));
+    const openRow = (cardId: string, title: string): { title: string; who: string } => { const o = ownerOf(cardId); return o ? { title: at(o.x, o.r), who: esc(deps.who(o.x)) } : { title, who: "" }; };
     return `<div class="tv-page"><div>
       ${sec(t("space.sessions.now"), busy.length, busy.length
-        ? ul(busy.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), tone: "work", subs: [esc(where(r, dir)), esc(at(x, r)), esc(taskClock(deps.asTask(x)))], now: deps.live(x) })))
+        ? ul(busy.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: at(x, r), tone: "work", subs: [esc(deps.who(x)), esc(where(r, dir)), esc(taskClock(deps.asTask(x)))], now: deps.live(x) })))
         : none(t("space.sessions.none")))}
       ${sec(t("space.sessions.open"), open.length, open.length
-        ? ul(open.slice(0, MAX_ROWS).map((c) => line({ data: `data-pj-do="card" data-arg="${esc(c.cardId)}"`, title: c.title, subs: [c.kind === "terminal" ? esc(t("project.terminal")) : esc(t(c.status === "running" ? "project.session.running" : c.status === "waiting" ? "project.session.waiting" : "project.session.idle"))], tone: c.kind === "terminal" ? undefined : c.status === "running" ? "work" : c.status === "waiting" ? "need" : "rest" })))
+        ? ul(open.slice(0, MAX_ROWS).map((c) => line({ data: `data-pj-do="card" data-arg="${esc(c.cardId)}"`, title: openRow(c.cardId, c.title).title, subs: [openRow(c.cardId, c.title).who, c.kind === "terminal" ? esc(t("project.terminal")) : esc(t(c.status === "running" ? "project.session.running" : c.status === "waiting" ? "project.session.waiting" : "project.session.idle"))], tone: c.kind === "terminal" ? undefined : c.status === "running" ? "work" : c.status === "waiting" ? "need" : "rest" })))
         : none(t("space.sessions.noneOpen")))}
       </div><div>
       ${servers.length + others.length ? sec(t("space.sessions.servers"), servers.length + others.length, ul([
         ...servers.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: x.env!.server!.url ?? t("task.env.server"), tone: x.env!.server!.phase === "on" ? "ok" : x.env!.server!.phase === "failed" ? "bad" : "work", subs: [esc(where(r, dir)), esc(r.title)] })),
         ...others.map((r) => line({ data: `data-pj-do="web" data-arg="${esc(r.id)}"`, title: r.preview!, subs: [esc(where(r, dir)), esc(r.title)] })),
       ])) : ""}
-      ${past.length ? sec(t("space.sessions.past"), past.length, ul(past.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: deps.who(x), subs: [esc(where(r, dir)), esc(at(x, r))], side: `<time title="${esc(clockTime(x.updatedAt))}">${esc(ago(x.updatedAt))}</time>` })))) : ""}
+      ${past.length ? sec(t("space.sessions.past"), past.length, ul(past.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: at(x, r), subs: [esc(deps.who(x)), esc(where(r, dir))], side: `<time title="${esc(clockTime(x.updatedAt))}">${esc(ago(x.updatedAt))}</time>` })))) : ""}
       ${computer()}
       </div></div>`;
   }

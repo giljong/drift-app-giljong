@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="return_brief">Since your last check</string>
+    <string name="new_result">New result</string>
+    <string name="new_stop">Newly stopped</string>
     <string name="mark_task_seen">Mark this update as read</string>
     <string name="retry_unverified">Request only unverified checks</string>
     <string name="app_name" translatable="false">Drift</string>
@@ -220,7 +221,7 @@
     <string name="err_other">This did not work.</string>
     <string name="group_need">Needs you</string>
     <string name="group_checking">In review</string>
-    <string name="group_waiting">Waiting</string>
+    <string name="group_waiting">Waiting · Paused</string>
     <string name="search_tasks">Find a chat</string>
     <string name="clear">Clear</string>
     <string name="all_projects">All projects</string>

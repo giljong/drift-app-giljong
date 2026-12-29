@@ -6,7 +6,7 @@ import path from "node:path";
 import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import { askOf, isPermission, type Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
-import { AUTO_PROFILE, homeOf, projectOf, isFinished, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
+import { AUTO_PROFILE, homeOf, projectOf, isFinished, settingsFor, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
 import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
@@ -97,11 +97,13 @@ export function createMobileService(deps: MobileDeps) {
     return all.filter((x) => x.rootId === root);
   };
   /** Folders the user opened to phones and those tasks have run in: a phone picks from these and cannot name another. */
-  const folders = (tasks: TaskView[]): Array<{ path: string; name: string }> => {
+  const folders = (tasks: TaskView[]): Array<{ path: string; name: string; qa: string }> => {
     const own = deps.tasks.state().settings.projects;
     const all = [...new Set([...link.settings().folders.filter((p) => existsSync(p)), ...Object.keys(own).filter((p) => existsSync(p)), ...tasks.filter((x) => x.id === x.rootId).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((x) => [projectOf(x), homeOf(x)])])].slice(0, 60).map((dir) => ({ dir, name: own[dir]?.name || path.basename(dir) }));
     const apart = tellApart(all);
-    return all.map((p) => ({ path: p.dir, name: apart.get(p.dir) ?? p.name }));
+    const s = deps.tasks.state().settings;
+    // What "as set for the project" comes to there.
+    return all.map((p) => ({ path: p.dir, name: apart.get(p.dir) ?? p.name, qa: t(`task.opt.qa.${settingsFor(s, p.dir).policy.qa}`) }));
   };
 
   const known = (folder: string): boolean => folders(deps.tasks.state().tasks).some((f) => f.path === folder);
@@ -229,9 +231,9 @@ export function createMobileService(deps: MobileDeps) {
           issues: issues.on(),
           // Without choices: a switch.
           options: [
-            { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`), ...(k ? { hint: t(`task.mode.${k}.hint`) } : {}) })) },
+            { id: "mode", label: t("task.mode"), value: "", choices: ["", ...TASK_MODES].map((k) => ({ id: k, label: t(`task.mode.${k || "project"}`), ...(k ? { hint: t(k === "team" ? "task.mode.team.split" : `task.mode.${k}.hint`) } : {}) })) },
             { id: "kind", label: t("task.opt.kind"), value: "", choices: ["", ...WORK_KINDS].map((k) => ({ id: k, label: t(`task.kind.${k || "auto"}`) })) },
-            { id: "qa", label: t("task.opt.qa"), value: s.settings.policy.qa, choices: QA.map((k) => ({ id: k, label: t(`task.opt.qa.${k}`) })) },
+            { id: "qa", label: t("task.opt.qa"), value: "", choices: ["", ...QA].map((k) => ({ id: k, label: k ? t(`task.opt.qa.${k}`) : t("task.mode.asSet", { v: t(`task.opt.qa.${s.settings.policy.qa}`) }) })) },
             { id: "confirmResult", label: t("task.opt.confirmResult"), value: String(s.settings.policy.confirmResult), choices: [] },
             { id: "worktree", label: t("task.opt.worktree"), value: "false", choices: [] },
           ],

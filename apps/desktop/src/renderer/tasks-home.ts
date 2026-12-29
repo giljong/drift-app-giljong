@@ -55,7 +55,7 @@ export function mountProjectSide(deps: {
         : hint(t("project.noGit")), k?.git?.repo ? b("git", t("task.act.git")) : ""),
       sec(t("task.mem.title"), k?.notes.length ? `<ul class="pj-notes">${[...k.notes].sort((p, q) => Number(q.pinned ?? false) - Number(p.pinned ?? false)).slice(0, 3).map((n) => `<li><small>${esc(t(`task.mem.${n.kind}`))}</small> ${esc(plain(n.text))}</li>`).join("")}</ul>` : hint(t("project.noNotes")), b("memory", k?.notes.length ? t("project.allNotes", { n: String(k.notes.length) }) : t("project.addNote"))),
       sec(t("task.usage"), hint(k?.tokens == null ? t("project.noUsage") : t("project.tokens", { n: compact(k.tokens) })), b("usage", t("project.usageMore"))),
-      e ? sec(t("project.run"), hint([`${t("task.new.lead")} ${e.profiles.find((p) => p.id === who)?.label ?? t("task.set.autoPick")}`, `${t("task.opt.qa")} ${t(`task.opt.qa.${e.policy.qa}`)}`, `${t("task.opt.permission")} ${t(`task.opt.permission.${e.policy.permission}`)}`, s!.projects[dir]?.worktree ? t("project.byWorktree") : ""].filter(Boolean).join(" · ")), b("settings", t("project.settings"))) : "",
+      e ? sec(t("project.run"), hint([`${t("task.new.lead")} ${e.profiles.find((p) => p.id === who)?.label ?? t("task.set.autoPick")}`, `${t("task.opt.qa")} ${t(`task.opt.qa.${e.policy.qa}`)}`, `${t("task.opt.permission")} ${t(`task.opt.permission.${e.policy.permission}`)}`, s!.projects[dir]?.worktree ? t("project.byWorktree") : ""].filter(Boolean).join(" · "))) : "",
     ].join("");
   }
 

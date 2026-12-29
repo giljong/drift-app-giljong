@@ -85,6 +85,7 @@ export function askMenu(anchor: HTMLElement, items: MenuItem[]): Promise<string 
       const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
       if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); done(null); }
       else if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); buttons[(i + (e.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length]?.focus(); }
+      else if (e.key === "Home" || e.key === "End") { e.preventDefault(); buttons.at(e.key === "Home" ? 0 : -1)?.focus(); }
     });
     (buttons.find((b) => b.getAttribute("aria-checked") === "true") ?? buttons[0])?.focus();
   });

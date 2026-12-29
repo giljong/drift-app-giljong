@@ -71,7 +71,7 @@ import { modePolicy, TASK_MODES, type TaskMode } from "../shared/task-mode.js";
 import { nextAllowed, permitted } from "../shared/project-access.js";
 import { mountChat } from "./tasks-chat-view.js";
 import { collabHtml, drawLinks, movesHtml, type CollabDeps } from "./tasks-collab.js";
-import { askMode, settingsHtml, settingsSummary, type ChatSettings } from "./tasks-composer.js";
+import { askMode, keepForMode, settingsHtml, settingsSummary, type ChatSettings } from "./tasks-composer.js";
 import { askMenu, sidebarHtml, type Chat, type MenuItem } from "./tasks-sidebar.js";
 import { showToast } from "./toast.js";
 
@@ -184,6 +184,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** The chat fills the middle. Otherwise it stands beside the board or the views. */
   let wide = true;
   let mode: TaskMode | null = null;
+  /** The mode the user picked, while a setting that does not go with it has turned it into another one. */
+  let picked: TaskMode | null = null;
   const modes = new Map<string, TaskMode>();
   const folded = new Set<string>();
   const unfolded = new Set<string>();
@@ -335,6 +337,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   const modeNow = (): TaskMode => mode ?? modes.get(project) ?? "chat";
 
+  /** The project whose settings this chat starts from, also when it was only chosen as its folder. */
+  const ownDefaults = (): string => { const dir = cwdNow(); return dir && allProjects().some((p) => p.dir === dir) ? dir : project; };
+
   function renderComposer(): void {
     const how = modeNow();
     q("[data-nw-title]").textContent = project ? t("task.chat.newIn", { name: projectName(project) }) : t("task.chat.new");
@@ -397,7 +402,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       : (ko ? "초기화 시각까지 대기, 시각 미확인 시 직접 재시도" : "Wait for reset, or retry manually if unknown");
     const hint = next ? [next.profile.label, ko ? "허용 순서·가용량 기준" : "By priority and availability",
       useText(next.profile) || (ko ? "잔여량 미확인" : "Usage unknown")].join(" · ") : fallback;
-    q("[data-plan]").textContent = strategy === "ask" ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
+    q("[data-plan]").textContent = strategy !== "auto" ? "" : (ko ? "한도 도달 시 " : "At limit, ") + hint;
     const wt = worktree ?? settings.projects[cwd]?.worktree ?? false;
     const chosen: ChatSettings = { mode: how, base: p, own: policy, kind, worktree: wt, worktreeBase: settings.projects[cwd]?.worktree ?? false, criteria: criteriaEl.value.split("\n").filter((x) => x.trim()).length };
     q("[data-settings]").innerHTML = `${icons.settings(12)}<span>${esc([t("task.new.options"), settingsSummary(chosen)].join(" · "))}</span>`;
@@ -405,7 +410,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     q("[data-set-scope]").textContent = t("task.new.scope");
     q("[data-set-reset]").textContent = t("task.new.reset");
     q("[data-set-reset]").classList.toggle("hidden", !Object.keys(policy).length && !kind && worktree === null);
-    q("[data-set-defaults]").textContent = t(project ? "task.new.projectDefaults" : "task.new.defaults");
+    q("[data-set-defaults]").textContent = t(ownDefaults() ? "task.new.projectDefaults" : "task.new.defaults");
   }
 
   const growGoal = (): void => {
@@ -426,7 +431,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
     if (el === leadEl) { leadPicked = true; renderComposer(); return; }
-    if (name) policy = { ...policy, [name]: el.value };
+    if (name) {
+      policy = { ...policy, [name]: el.value };
+      // "Careful" means that every change is reviewed, "quick" that one AI does it: otherwise it is ordinary teamwork.
+      if ((name === "qa" && modeNow() === "careful" && el.value !== "always") || (modeNow() === "quick" && ((name === "delegation" && el.value !== "off") || (name === "qa" && el.value !== "risk")))) { picked = modeNow(); mode = "team"; }
+    }
     else if (el.matches("[data-opt-fix]")) policy = { ...policy, autoFix: (el as HTMLInputElement).checked };
     else if (el.matches("[data-opt-confirm]")) policy = { ...policy, confirmResult: (el as HTMLInputElement).checked };
     else if (el.matches("[data-opt-kind]")) kind = el.value as WorkKind | "";
@@ -619,7 +628,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     origin = undefined;
     policy = {};
     worktree = null;
-    mode = null;
+    mode = picked = null;
     renderComposer();
     receipts.set(r.id, { requestId: "" });
     open(r.id, wide);
@@ -637,10 +646,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const on = !isFinished(root.status) && all.some((x) => x.session === "working" || x.session === "starting");
     const status = statusText(asTask(shown));
     const quiet = isFinished(root.status) && !asked && root.status !== "failed";
-    const qa = quiet ? qaShort(root) : null;
+    const qa = quiet || root.status === "paused" ? qaShort(root) : null;
     return {
       x: root, on, status, tone: asked ? "need" : statusTone(asTask(shown)), at: Math.max(...all.map((x) => x.updatedAt)),
-      line: asked ? decisionLine(asked) : quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : [kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing || status].filter(Boolean).join(" · "),
+      line: asked ? decisionLine(asked) : quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : [qa?.tone === "bad" ? qa.text : "", kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing || status].filter(Boolean).join(" · "),
     };
   }
 
@@ -727,9 +736,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       renderComposer();
     } else if (el.matches("[data-folder]")) pickPlace(el);
     else if (el.matches("[data-how]")) {
-      void askMode(el, modeNow()).then((m) => {
+      void askMode(el, modeNow(), settings ? { ...settingsFor(settings, cwdNow()).policy, ...(modeNow() === "team" ? policy : {}) } : undefined).then((m) => {
         if (!m) return;
+        if (m !== modeNow()) policy = keepForMode(policy);
         mode = m;
+        picked = null;
         modes.set(project, m);
         try {
           localStorage.setItem(MODE_KEY, JSON.stringify(Object.fromEntries(modes)));
@@ -747,10 +758,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       policy = {};
       kind = "";
       worktree = null;
+      mode = picked ?? mode;
+      picked = null;
       renderComposer();
       q("[data-settings]").focus();
     } else if (el.matches("[data-set-defaults]")) {
-      if (project) setUp(project);
+      const at = ownDefaults();
+      if (at) setUp(at);
       else deps.openSettings();
     } else if (el.matches("[data-drop-origin]")) {
       origin = undefined;
@@ -889,7 +903,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const canCheck = Boolean(x.report) && (x.status === "done" || x.status === "waiting") && x.waitingFor !== "decision" && x.mode !== "chat";
     const items: MenuItem[] = [
       { id: "rename", label: t("task.chat.rename") },
-      ...(x.sessions.length ? [{ id: "session", label: t("task.act.session") }] : []),
       { id: "board", label: t("task.act.board") },
       ...((x.kind ?? "dev") === "dev" && x.git !== false ? [{ id: "git", label: t("task.act.git") }] : []),
       ...(canCheck ? [{ id: "recheck", label: t("task.act.recheck") }] : []),
@@ -1017,7 +1030,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const now = x.status === "queued" || isFinished(x.status) ? "" : `${decisionsFor(x.id).length ? "" : standHtml(x)}${progress.nowHtml(x)}`;
     const other = beside && x.session === "working" ? `<p class="tk-hint tk-warn">${esc(t("task.chat.sameFolder", { name: beside.title }))}</p>` : "";
     const review = isRoot && (x.status === "checking" || x.statusReason === "fixing") ? reviewHtml(x) : "";
-    return `${now}${review}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-peek="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
+    const again = isRoot && x.status === "done" ? reviewOf(asTask(x)) : null;
+    const recheck = again?.ask ? `<section class="tk-stand"><b>${esc(again.title)}</b><p>${esc(again.next)}</p><div class="tk-actions">${btn("recheck", "primary", t(again.ask === "again" ? "task.act.recheck" : "task.act.firstcheck"))}</div></section>` : "";
+    return `${now}${review}${recheck}${other}${needHtml(x)}${parts.map((c) => `<div class="tk-child-need"><button type="button" class="tk-link" data-peek="${esc(c.id)}">${esc(nameOf(c.id))}</button>${needHtml(c).replace(/data-act="/g, `data-for="${esc(c.id)}" data-act="`)}</div>`).join("")}`;
   }
 
   /** The board, a file or a page is to be seen: the chat steps beside it. */
@@ -1097,7 +1112,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   function needHtml(x: TaskView): string {
     const cards = decisionsFor(x.id);
-    if (cards.length) return cards.map((d) => decisionHtml(d, { draft: answers.draftOf(d.id) || peekAnswers.draftOf(d.id) })).join("");
+    // The one question of the chat that is open is answered in the box below: one place to write, not two.
+    const below = sel === x.id && tabOf(x) === "chat" && cards.length === 1 && cards[0]!.kind === "question" && x.waitingFor === "question" && !isQaRole(x.role) && !x.archived;
+    if (cards.length) return cards.map((d) => decisionHtml(d, { below, draft: answers.draftOf(d.id) || peekAnswers.draftOf(d.id) })).join("");
     const wait = waitHtml(x);
     if (wait) return wait;
     const mine = needsUser(x) || x.hold || x.status === "paused";
@@ -1150,14 +1167,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** Who worked, from when to when, why it changed, and how far each one got. */
   function recoveryHtml(x: TaskView): string {
     const ko = getLocale() === "ko";
-    const paused = x.status === "paused" && x.statusReason === "restart";
     const h = x.handoffs.at(-1);
     const handoff = !h ? "" : !h.delivered ? t("task.handoff.pending") : h.workStartedAt ?
       (ko ? "인계 전달 후 작업 시작" : "Handoff delivered and work started") : (ko ? "전달됨 · 작업 재개 미확인" : "Delivered · restart unconfirmed");
     const rows = (x.id === x.rootId ? family(x.id) : [x]).filter(v => v.status === "paused" && v.uncertainInstructions?.length);
-    if (!paused && !rows.length && (!handoff || isFinished(x.status))) return "";
-    const last = x.events.filter(e => e.type.startsWith("status:") && e.type !== "status:paused").at(-1);
-    return `<div class="tk-hint">${paused ? esc((ko ? "재시작으로 중단 · 마지막 상태 " : "Paused on restart · last state ") + (last ? eventText(last) : x.title)) : ""}
+    if (!rows.length && (!handoff || isFinished(x.status))) return "";
+    return `<div class="tk-hint">
       ${esc(handoff)}
       ${rows.map(v => `<details open><summary>${esc(v.id)} · ${ko ? "전달 여부를 확인하고 재개하세요" : "Check delivery before resuming"}</summary>
         ${v.outbox.filter(m => v.uncertainInstructions?.includes(m.id)).map(m => `<p>${esc(m.text)}</p>`).join("")}
@@ -1244,11 +1259,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!r) return "";
     const files = r.changed.split(", ").filter(Boolean);
     const acts = [
+      x.status === "paused" ? btn("resume", "primary") : "",
       r.ask ? btn("recheck", "primary", t(r.ask === "again" ? "task.act.recheck" : "task.act.firstcheck")) : r.later ? btn("recheck") : "",
       r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
     ].join("");
     const some = (list: string[]): string => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ` ${t("task.stand.more", { n: String(list.length - 3) })}` : ""}`;
     return `<div class="tk-checkup"><div class="tk-checkup-say tk-edge-${r.tone}"><h3><i class="tk-dot tk-${r.tone}"></i>${esc(r.title)}</h3>
+        ${r.defects.length ? `<ul>${r.defects.slice(0, 5).map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
         ${r.next ? `<p>${esc(r.next)}</p>` : ""}
         ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: some(files) }))}</p>` : ""}</div>
       ${acts ? `<div class="tk-actions">${acts}</div>` : ""}
@@ -1363,7 +1380,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `
       ${isRoot || isQaRole(x.role) ? "" : section(t("task.team.goes", { n: String(runsOf(asTask(x)).length) }), runsHtml(x))}
       ${section(t("task.sec.outputs"), outputsHtml(x))}
-      ${section(t("task.opt.git"), gitHtml(x), `git-policy:${x.id}`, x.events.some(e => e.type === "git:blocked"))}
+      ${section([t("task.opt.git"), settings ? t(`task.opt.git.${gitStanding(settings, asTask(tasks.get(x.rootId) ?? x), asTask(x)).level}`) : ""].filter(Boolean).join(" · "), gitHtml(x), `git-policy:${x.id}`, x.events.some(e => e.type === "git:blocked"))}
       ${isRoot && (x.preview || (x.kind ?? "dev") === "dev") ? section(t("task.sec.preview"), previewHtml(x), `web:${x.id}`, Boolean(x.preview)) : ""}
       ${isQaRole(x.role) ? "" : section(t("task.sec.env"), envSection(x), `env:${x.id}`)}
       ${section(t("task.sec.workers"), workersHtml(x))}
@@ -1434,7 +1451,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       </div>
       <div class="tk-title"><h2>${esc(isQaRole(x.role) ? `${t(`task.role.${x.role}`)} · ${root?.title ?? ""}` : x.title)}</h2></div>
       <div class="tk-head-meta">
-        ${tone(statusText(asTask(x)), statusTone(asTask(x)))}
+        ${x.id === x.rootId && x.status === "done" && x.qaStale && qaShort(asTask(x))?.tone === "review" ? tone(qaShort(asTask(x))!.text, "review") : tone(statusText(asTask(x)), statusTone(asTask(x)))}
         <span>${esc(`${isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`)} · ${profileLabel(x)}${x.model ? ` · ${x.model}` : ""}`)}</span>
         ${sessionText(x) ? `<span>${esc(sessionText(x))}</span>` : ""}
         <span class="tk-head-acts">
@@ -1620,10 +1637,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function renderInstructions(x: TaskView): void {
     const lead = x.role === "lead";
     const reviewing = x.status === "checking";
-    if (!reviewing && intents.get(x.id) === "now") intents.delete(x.id);
+    // What is said to an open question is its answer: it does not wait for the end of the turn.
+    const answering = !reviewing && x.waitingFor === "question";
+    if (answering || (!reviewing && intents.get(x.id) === "now")) intents.delete(x.id);
     showTiming(x);
     timing.querySelector("span")!.textContent = t("task.follow.mode");
-    const choices = (reviewing ? ["auto", "now"] : ["auto", "after"]).map(mode =>
+    const choices = (reviewing ? ["auto", "now"] : answering ? ["auto"] : ["auto", "after"]).map(mode =>
       `<option value="${mode}">${esc(t("task.follow." + (mode === "auto" && reviewing ? "queue" : mode)))}</option>`).join("");
     if (intent.dataset.was !== choices) {
       intent.innerHTML = choices;
@@ -1729,13 +1748,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const at = (e.target as HTMLElement).closest<HTMLElement>("[data-say-mode]");
     const id = sel;
     if (!at || !id) return;
-    void askMode(at, tasks.get(id)?.mode).then((mode) => {
-      if (!mode || mode === tasks.get(id)?.mode) return;
+    const x = tasks.get(id);
+    void askMode(at, x?.mode, settings && x ? settingsFor(settings, projectOf(x)).policy : undefined).then((mode) => {
+      if (!mode || mode === tasks.get(id)?.mode) return at.focus();
       void api.edit(id, { mode }).then((r) => {
         say(r);
         // What was not taken must not look chosen.
-        delete d("[data-say-how]").dataset.was;
+        const how = d("[data-say-how]");
+        const focused = how.contains(document.activeElement) || document.activeElement === document.body;
+        delete how.dataset.was;
+        (document.activeElement as HTMLElement | null)?.blur();
         renderDrawer();
+        if (focused) how.querySelector<HTMLElement>("[data-say-mode]")?.focus();
       });
     });
   });
@@ -1975,12 +1999,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     restoreCriteria(goals.get(dir)?.criteria);
     files = goals.get(dir)?.files ?? [];
     origin = goals.get(dir)?.origin;
-    mode = null;
+    mode = picked = null;
     growGoal();
     project = dir;
     other = null;
     leadPicked = false;
     worktree = null;
+    kind = "";
     policy = {};
     try {
       localStorage.setItem(PROJECT_KEY, dir);

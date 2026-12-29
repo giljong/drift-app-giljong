@@ -33,7 +33,7 @@ export function changedSettings(s: ChatSettings): string[] {
     s.kind ? t(`task.kind.${s.kind}`) : "",
     // A plain chat is neither reviewed nor split: what was chosen for another mode says nothing here.
     ...(s.mode === "chat" ? [] : [says("decisions"), says("delegation"), differs("autoFix") ? yes(nowOf(s, "autoFix"), "task.new.fixes") : "", differs("confirmResult") ? yes(nowOf(s, "confirmResult"), "task.new.confirms") : ""]),
-    says("permission"), says("handoff"),
+    says("handoff"),
     s.worktree !== s.worktreeBase ? yes(s.worktree, "task.new.apart") : "",
   ].filter(Boolean);
 }
@@ -44,6 +44,8 @@ export function settingsSummary(s: ChatSettings): string {
   return [
     s.mode === "chat" ? "" : t(`task.new.qa.${nowOf(s, "qa")}`),
     t(`task.opt.git.${gitOf(s)}`),
+    // What the AI may do without asking is seen before starting, whoever set it.
+    nowOf(s, "permission") === "cli" && s.base.permission === "cli" ? "" : `${t("task.opt.permission")} ${t(`task.opt.permission.${nowOf(s, "permission")}`)}`,
     ...changed.slice(0, 2),
     changed.length > 2 ? t("task.stand.more", { n: String(changed.length - 2) }) : "",
   ].filter(Boolean).join(" · ");
@@ -51,10 +53,10 @@ export function settingsSummary(s: ChatSettings): string {
 
 /** The settings themselves, by what the user wants to say with them. */
 export function settingsHtml(s: ChatSettings): string {
-  const field = (label: string, attr: string, rows: Array<[string, string]>, now: string): string =>
-    `<label class="tk-field"><span>${esc(label)}</span><select ${attr}>${rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
+  const field = (label: string, attr: string, rows: Array<[string, string]>, now: string, own = false): string =>
+    `<label class="tk-field"><span>${esc(label)}${own ? ` <em>${esc(t("task.new.own"))}</em>` : ""}</span><select ${attr}>${rows.map(([v, l]) => `<option value="${esc(v)}"${v === now ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
   const pick = (k: "decisions" | "qa" | "delegation" | "handoff" | "permission" | "git", values: readonly string[]): string =>
-    field(t(`task.opt.${k}`), `data-opt="${k}"`, values.map((v) => [v, t(`task.opt.${k}.${v}`)]), String(nowOf(s, k)));
+    field(t(`task.opt.${k}`), `data-opt="${k}"`, values.map((v) => [v, t(`task.opt.${k}.${v}`)]), String(nowOf(s, k)), nowOf(s, k) !== s.base[k]);
   const check = (attr: string, on: boolean, label: string): string => `<label class="tk-check"><input type="checkbox" ${attr} ${on ? "checked" : ""}/>${esc(label)}</label>`;
   const group = (title: string, html: string): string => `<div class="nw-group"><h3>${esc(title)}</h3>${html}</div>`;
   const chat = s.mode === "chat";
@@ -68,9 +70,21 @@ export function settingsHtml(s: ChatSettings): string {
   ].join("");
 }
 
+/** What a mode comes to with the settings of the project: only "team" leaves the review and the splitting to them. */
+export function modeHint(m: TaskMode, base?: Pick<TaskPolicy, "qa" | "delegation">): string {
+  if (m !== "team" || !base || (base.qa === "auto" && base.delegation === "auto")) return t(`task.mode.${m}.hint`);
+  return `${t(`task.mode.team.${base.delegation === "off" ? "alone" : "split"}`)} ${t("task.mode.team.asSet", { qa: t(`task.new.qa.${base.qa}`) })}`;
+}
+
+/** What was chosen by hand and stays when the mode changes: the review and the splitting are what a mode is about. */
+export function keepForMode(own: Partial<TaskPolicy>): Partial<TaskPolicy> {
+  const { qa: _qa, delegation: _delegation, ...rest } = own;
+  return rest;
+}
+
 /** How the AI works, each with what it means: read when it is chosen, and only then. */
-export async function askMode(anchor: HTMLElement, now: TaskMode | undefined): Promise<TaskMode | null> {
-  const id = await askMenu(anchor, TASK_MODES.map((m) => ({ id: m, label: t(`task.mode.${m}`), hint: t(`task.mode.${m}.hint`), on: m === now })));
+export async function askMode(anchor: HTMLElement, now: TaskMode | undefined, base?: TaskPolicy): Promise<TaskMode | null> {
+  const id = await askMenu(anchor, TASK_MODES.map((m) => ({ id: m, label: t(`task.mode.${m}`), hint: modeHint(m, base), on: m === now })));
   return id as TaskMode | null;
 }
 

@@ -336,6 +336,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   // ── help and feedback ─────────────────────────────────────────────────
 
   let health: Health | null = null;
+  let unread = false;
   let state: SupportState | null = null;
   let reports: FeedbackView[] = [];
   let team: TeamView | null = null;
@@ -381,9 +382,9 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     const key = typing && helpHost.contains(typing) ? typing.dataset.f : undefined;
     const caret = key ? typing!.selectionStart : null;
     helpHost.innerHTML = `
-      <section><h3>${esc(t("help.state"))}</h3>${toolList()}
+      <section><h3>${esc(t("help.state"))}</h3>${unread && !tools ? `<p class="tk-hint">${esc(t("help.state.failed"))}</p>` : toolList()}
         ${health ? `<ul class="sp-list">${health.items.map(itemRow).join("")}</ul>` : ""}
-        <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="guide">${esc(t("help.guide"))}</button>${state?.app.custom ? `<button type="button" class="ghost tk-btn" data-do="licenses">${esc(t("help.licenses"))}</button>` : ""}</div>
+        <div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="check"${tools || unread ? "" : " disabled"}>${icons.refresh(12)} ${esc(t("ai.check"))}</button><button type="button" class="ghost tk-btn" data-do="guide">${esc(t("help.guide"))}</button>${state?.app.custom ? `<button type="button" class="ghost tk-btn" data-do="licenses">${esc(t("help.licenses"))}</button>` : ""}</div>
       </section>
       <section><h3>${esc(t("fb.title"))}</h3>
         <details class="sp-write"${writing || form.title || form.body || form.shot || form.log ? " open" : ""}><summary>${esc(t("fb.write"))}</summary><form class="sp-form">
@@ -414,8 +415,14 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
   async function loadHelp(): Promise<void> {
     [state, reports, team] = await Promise.all([deps.api.state(), deps.api.feedback(), deps.team.state()]);
     paintHelp();
-    health = await deps.api.health();
-    tools = health.tools;
+    // Without an answer the page says so and can ask again; it must not say "checking" for ever.
+    try {
+      health = await deps.api.health();
+      tools = health.tools;
+      unread = false;
+    } catch {
+      unread = true;
+    }
     paintHelp();
   }
 

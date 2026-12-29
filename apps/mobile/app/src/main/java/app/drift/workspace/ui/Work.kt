@@ -125,10 +125,10 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
     LaunchedEffect(withIssues, shown.all { it.state.conn == Conn.Online }) { if (page == "issues" && !withIssues && shown.all { it.state.conn == Conn.Online }) page = "work" }
     val mine = shown.flatMap { p -> p.state.snapshot.rows.filter { project == null || it.folder == project.second.dir }.map { p to it } }.sortedByDescending { it.second.updatedAt }
     val rows = mine.filter { it.second.matches(words) }
-    val changed = rows.filter { !it.second.archived && it.second.brief in setOf("done", "stopped") }
-    val rest = rows.filter { it.second.archived || it.second.brief !in setOf("done", "stopped") }
+    // Each task stands once, where its state puts it; what is new says so on its card, as in the window.
+    val rest = rows
     val live = rest.filter { !it.second.archived && it.second.at != "finished" }
-    val done = rest.filter { if (archived) it.second.archived else !it.second.archived && it.second.at == "finished" }
+    val done = rest.filter { if (archived) it.second.archived else !it.second.archived && it.second.at == "finished" }.sortedByDescending { it.second.brief.isNotEmpty() }
     val card: @Composable (Pair<PcView, TaskRow>) -> Unit = { (p, x) -> TaskCard(p, x, pcs.size > 1, project == null, selected == "task/${p.pc.id}/${x.id}") { open("task/${p.pc.id}/${x.id}") } }
     // The list keeps its place by item, so what comes in above the first one would stay out of sight.
     val at = rememberLazyListState()
@@ -172,22 +172,18 @@ fun TaskList(app: DriftApp, pcs: List<PcView>, selected: String, open: (String) 
         else if (rows.isEmpty()) item("nothing") { Hint(stringResource(R.string.no_match), Modifier.padding(vertical = 24.dp)) }
         val need = live.filter { it.second.at == "need" }
         if (need.isNotEmpty()) { item("stage-need") { StageTitle("need", need.size) }; items(need, { "${it.first.pc.id}/${it.second.id}" }) { card(it) } }
-        // How each project stands comes after what needs the user and before the single tasks.
-        if (changed.isNotEmpty()) {
-            item("brief") { Text(stringResource(R.string.return_brief), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall) }
-            items(changed, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
-        }
-        val here = every.filter { (p, _) -> p in shown }.sortedByDescending { (_, x) -> (if (x.need > 0) 4 else 0) + (if (x.working > 0) 2 else 0) + (if (x.waiting > 0) 1 else 0) }
-        if (project == null && words.isEmpty() && here.size > 1) {
-            item("projects") { Row(Modifier.padding(top = 8.dp).semantics { heading() }, Arrangement.spacedBy(8.dp)) { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleSmall); Hint(here.size.toString()) } }
-            items(if (allProjects) here else here.take(4), { "p-${it.first.pc.id}/${it.second.dir}" }) { x -> ProjectCard(x.first, x.second, pcs.size > 1) { pick(x) } }
-            if (here.size > 4) item("projects-more") { TextButton({ allProjects = !allProjects }) { Text(if (allProjects) stringResource(R.string.collapse) else stringResource(R.string.more_n, here.size - 4)) } }
-        }
         for (s in STAGES.drop(1)) {
             val at2 = live.filter { it.second.at == s }
             if (at2.isEmpty()) continue
             item("stage-$s") { StageTitle(s, at2.size) }
             items(at2, { "${it.first.pc.id}/${it.second.id}" }) { card(it) }
+        }
+        // How each project stands comes after the tasks themselves: the chips above lead there, too.
+        val here = every.filter { (p, _) -> p in shown }.sortedByDescending { (_, x) -> (if (x.need > 0) 4 else 0) + (if (x.working > 0) 2 else 0) + (if (x.waiting > 0) 1 else 0) }
+        if (project == null && words.isEmpty() && here.size > 1) {
+            item("projects") { Row(Modifier.padding(top = 8.dp).semantics { heading() }, Arrangement.spacedBy(8.dp)) { Text(stringResource(R.string.projects), style = MaterialTheme.typography.titleSmall); Hint(here.size.toString()) } }
+            items(if (allProjects) here else here.take(4), { "p-${it.first.pc.id}/${it.second.dir}" }) { x -> ProjectCard(x.first, x.second, pcs.size > 1) { pick(x) } }
+            if (here.size > 4) item("projects-more") { TextButton({ allProjects = !allProjects }) { Text(if (allProjects) stringResource(R.string.collapse) else stringResource(R.string.more_n, here.size - 4)) } }
         }
         if (rest.any { it.second.finished }) item("done") {
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -300,10 +296,11 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, withProject: Boolea
         if (x.live.isNotEmpty() && x.waiting == 0) Text(x.live, style = MaterialTheme.typography.bodySmall, color = toneColor("work"), maxLines = 2, overflow = TextOverflow.Ellipsis)
         else if (x.note.isNotEmpty()) Text(x.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
         x.qa?.let { PillView(it) }
+        val fresh = when (x.brief) { "done" -> stringResource(R.string.new_result); "stopped" -> stringResource(R.string.new_stop); else -> "" }
         val count = if (x.total > 0) stringResource(R.string.subtasks, x.done, x.total) else ""
         val files = if (x.files > 0) stringResource(R.string.files_n, x.files) else ""
         val wait = if (x.waiting > 0) stringResource(R.string.waiting_n, x.waiting) else ""
-        Text(listOf(wait, x.who, count, files, x.team, if (withProject) x.project else "", if (withPc) p.pc.name else "", clock(x.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(listOf(fresh, wait, x.who, count, files, x.team, if (withProject) x.project else "", if (withPc) p.pc.name else "", clock(x.updatedAt)).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

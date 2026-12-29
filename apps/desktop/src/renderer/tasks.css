@@ -827,6 +827,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .pj-set > summary .is-same { color: var(--text-2); }
 .pj-set-body { display: grid; gap: 12px; padding: 4px 4px 24px 28px; }
 .pj-set-body .tk-hint, .pj-set-body h4 { margin: 0; }
+.pj-roles { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .pj-set-body h4 { margin-top: 8px; color: var(--text); font-size: 12px; }
 .pj-set-body > .tk-field, .pj-set-name { grid-template-columns: 220px minmax(0, 1fr); align-items: center; gap: 16px; }
 .pj-set-body .tk-field select, .pj-set-name input { height: 32px; }
@@ -1110,10 +1111,10 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .nw h2 { margin: 0 0 6px; font-size: 18px; font-weight: 700; line-height: 24px; }
 .nw .tk-new { gap: 12px; padding: 12px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--panel); }
 .nw .tk-new textarea { min-height: 104px; padding: 4px 6px; border: 0; background: none; font-size: 14px; resize: none; box-shadow: none; outline: none; }
-.nw .tk-new:focus-within { border-color: var(--accent); }
+.nw .tk-new:has(textarea:focus) { border-color: var(--accent); }
 .nw .tk-new-row { align-items: center; gap: 8px; }
 .nw .tk-chip { flex: 0 1 auto; max-width: 260px; height: 32px; }
-.nw .tk-chip[data-how] { color: var(--text); font-weight: 600; }
+.nw .tk-chip[data-how] { background-color: var(--elevated); color: var(--text); font-size: 13px; }
 .nw .tk-start { flex: none; height: 32px; margin-left: auto; padding: 0 18px; }
 /* What rarely changes: below the box, and quiet until it is wanted. */
 .nw-under { display: flex; justify-content: space-between; gap: 8px; min-width: 0; }
@@ -1130,6 +1131,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .nw-group textarea { width: 100%; min-height: 56px; padding: 8px 10px; font-size: 12px; line-height: 18px; resize: vertical; }
 .nw-group .tk-field { grid-template-columns: 168px minmax(0, 1fr); align-items: center; gap: 12px; }
 .nw-group .tk-field select { height: 32px; }
+.nw-group .tk-field em { color: var(--accent); font-style: normal; }
 .nw-group .tk-check { min-height: 24px; }
 .nw-set [data-plan] { margin-top: -12px; }
 @media (max-width: 720px) { .nw-group .tk-field { grid-template-columns: minmax(0, 1fr); gap: 4px; } .nw .tk-new-row { flex-wrap: wrap; } }
@@ -1165,7 +1167,6 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .tk-h { margin: 0 0 8px; font-size: 12px; font-weight: 700; }
 
 /* ── how AIs work together (tasks-collab.ts) ── */
-.cb-intro { margin: 0 0 16px !important; color: var(--text-2); }
 .cb-map { position: relative; display: grid; gap: 20px; }
 .cb-map > svg { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
 /* What the lines are drawn behind. */

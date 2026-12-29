@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="return_brief">지난 확인 이후</string>
+    <string name="new_result">새 결과</string>
+    <string name="new_stop">새로 중지됨</string>
     <string name="mark_task_seen">여기까지 확인</string>
     <string name="retry_unverified">미확인 조건만 다시 요청</string>
     <string name="tab_tasks">업무</string>
@@ -219,7 +220,7 @@
     <string name="err_other">처리하지 못했습니다.</string>
     <string name="group_need">확인 필요</string>
     <string name="group_checking">검수 중</string>
-    <string name="group_waiting">대기</string>
+    <string name="group_waiting">대기 · 일시 중지</string>
     <string name="search_tasks">채팅 찾기</string>
     <string name="clear">지우기</string>
     <string name="all_projects">전체 프로젝트</string>

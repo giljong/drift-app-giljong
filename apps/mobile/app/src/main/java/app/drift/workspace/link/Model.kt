@@ -48,7 +48,7 @@ data class Decision(
 )
 
 @Serializable data class Profile(val id: String, val label: String = "", val ready: Boolean = true)
-@Serializable data class Folder(val path: String, val name: String = "")
+@Serializable data class Folder(val path: String, val name: String = "", val qa: String = "")
 /** How a new task is handled; without choices it is a switch. */
 @Serializable data class NewOption(val id: String, val label: String = "", val value: String = "", val choices: List<Choice> = emptyList())
 @Serializable data class Note(val id: String, val kind: String = "", val text: String = "", val pinned: Boolean = false, val by: String = "")

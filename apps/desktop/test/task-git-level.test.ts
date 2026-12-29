@@ -235,5 +235,5 @@ it("writes down what was asked, refused, kept and changed, in the same words eve
   expect(said).not.toContain("차단");
   expect(said).toContain("현재 적용 중: 로컬 커밋까지");
   expect(said).toContain("변경 예정: Push까지");
-  expect(said).toContain("전역 상한: Push까지");
+  expect(said).toContain("공통 설정의 상한: Push까지");
 });

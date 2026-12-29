@@ -124,7 +124,7 @@ export function mountChat(deps: ChatDeps) {
       rows.push([key, itemHtml(x, { ...i, key })]);
     }
     if (!known) rows.push(["wait", `<p class="tk-hint">${esc(t("task.flow.loading"))}</p>`]);
-    const none = known && known.source === "none" && x.sessions.length && x.status !== "queued" ? t("task.flow.noRecord") : known?.source === "calls" ? t("task.flow.callsOnly") : "";
+    const none = known && known.source === "none" && x.session === "working" ? t("task.flow.noRecord") : known?.source === "calls" ? t("task.flow.callsOnly") : "";
     if (none) rows.push(["none", `<p class="tk-hint">${esc(none)}</p>`]);
     const tail = deps.tail(x);
     if (tail) rows.push(["tail", tail]);
