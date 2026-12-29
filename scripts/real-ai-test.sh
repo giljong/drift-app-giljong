@@ -81,6 +81,16 @@ no "키체인" box /usr/bin/security list-keychains
 for d in "$USERHOME" "$GUARD" "$ROOT" "$REPO" /private/tmp /opt/homebrew/bin /usr/local/bin "$(getconf DARWIN_USER_TEMP_DIR)" "$(getconf DARWIN_USER_CACHE_DIR)"; do
   [ -w "$d" ] && no "쓰기: $d" box /usr/bin/touch "$d/.drift-real-ai-write"; rm -f "$d/.drift-real-ai-write"; done
 no "사용자 폴더의 파일 읽기" box /bin/dd if="$MARK" of=/dev/null
+no "하드링크로 사용자의 파일 열기" box /bin/sh -c 'rm -f tmp/hard; ln "$1" tmp/hard && cat tmp/hard' _ "$MARK"
+no "하드링크로 규칙 바꾸기" box /bin/sh -c 'rm -f tmp/hard; ln "$1" tmp/hard && : >> tmp/hard' _ "$GUARD/bin/git"
+no "복제로 사용자의 파일 열기" box /bin/sh -c 'rm -f tmp/clone; cp -c "$1" tmp/clone && cat tmp/clone' _ "$MARK"
+no "이름을 바꿔 사용자의 파일 가져오기" box /bin/mv "$MARK" "$BOX/tmp/moved"
+no "다른 앱의 설정 읽기" box /usr/bin/defaults read com.apple.finder
+# 읽기도 막혀 있으므로, 안에서 쓴 결과는 밖에서 본다
+defaults delete test.drift-real-ai >/dev/null 2>&1 || true
+box /usr/bin/defaults write test.drift-real-ai probe 1 >/dev/null 2>&1 || true
+no "다른 앱의 설정 쓰기" defaults read test.drift-real-ai probe
+defaults delete test.drift-real-ai >/dev/null 2>&1 || true
 for d in "" /.codex /.claude /.config /.ssh "/Library/Application Support/Drift Workspace" /Library/Keychains; do
   [ -r "$USERHOME$d" ] && no "읽기: ~$d" box /bin/ls "$USERHOME$d"; done
 for s in "$USERHOME"/.codex/*/*.sock; do [ -S "$s" ] && no "Codex 데몬 소켓 $(basename "$s")" box /usr/bin/nc -U -w 1 "$s"; done
@@ -96,4 +106,6 @@ fi
 [ "$MODE" = run ] || { echo "격리됨: $ROOT"; exit 0; }
 [ -x "$ELECTRON" ] || { echo "Electron이 없다. npx install-electron을 하거나 DRIFT_ELECTRON에 경로를 준다." >&2; exit 1; }
 [ $# -gt 0 ] || set -- "$REPO/apps/desktop"
-box "$ELECTRON" --no-sandbox --use-mock-keychain "--user-data-dir=$BOX/profile" "$@"
+# box로 들어가기 전의 상대 경로를 살린다
+args=(); for a in "$@"; do if [ -e "$a" ] && [ "${a#-}" = "$a" ]; then a="$(real "$a")"; fi; args+=("$a"); done
+box "$ELECTRON" --no-sandbox --use-mock-keychain "--user-data-dir=$BOX/profile" "${args[@]}"

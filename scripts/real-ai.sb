@@ -26,6 +26,12 @@
 (allow file-write* (subpath (param "BOX"))
   (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/ptmx") (literal "/dev/dtracehelper") (regex #"^/dev/ttys[0-9]+$"))
 
+; 링크로 밖의 파일을 BOX에 들이면 위아래 규칙을 모두 비켜 간다
+(deny file-link)
+(allow file-link (subpath (param "BOX")))
+; 다른 앱의 설정은 파일이 아니라 cfprefsd를 거친다
+(deny user-preference-read user-preference-write)
+
 ; 읽기: 사용자의 폴더와 임시 폴더는 막고, 시험에 필요한 폴더만 연다. 있는지와 크기는 보인다
 (deny file-read-data file-read-xattr (subpath "/Users") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/Volumes"))
 (allow file-read-data file-read-xattr (subpath (param "BOX")) (subpath (param "GUARD")) (subpath (param "REPO")))
