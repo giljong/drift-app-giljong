@@ -785,10 +785,10 @@ app.innerHTML = `
             <span class="settings-side-ico" aria-hidden="true">${icons.phone(15)}</span>
             <span data-i18n="settings.cat.mobile">Phone</span>
           </button>
-          <button type="button" class="settings-side-item" data-settings-cat="permissions">
+          ${/* Screen Recording and Accessibility are switches of macOS: on Windows there is nothing to set. */ api.platform === "win32" ? "" : `<button type="button" class="settings-side-item" data-settings-cat="permissions">
             <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
             <span data-i18n="settings.cat.permissions">Permissions</span>
-          </button>
+          </button>`}
           <button type="button" class="settings-side-item" data-settings-cat="updates">
             <span class="settings-side-ico" aria-hidden="true">${icons.refresh(15)}</span>
             <span data-i18n="settings.cat.updates">Updates</span>
