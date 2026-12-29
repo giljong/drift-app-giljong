@@ -6,7 +6,7 @@
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
-import { NOT_SAVED, Outbox, readOutbox, type Unsent } from "./outbox.js";
+import { NO_REPLY, NOT_SAVED, Outbox, readOutbox, type Unsent, writeOutbox } from "./outbox.js";
 import { bindSend, fieldRoom, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
@@ -599,7 +599,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const declined = "declined";
   const failText = (error: string): string =>
     error === "no_folder" ? t("task.new.noFolder") : error === "ai_signed_out" ? t("task.new.signedOut") : error.startsWith("attachment_") ? t(`task.new.${error}`)
-      : error === "no_reply" ? t("task.send.noReply") : error === "interrupted" ? t("task.send.interrupted") : error === "save_failed" ? t("task.err.save_failed") : errorLine(error);
+      : error === NO_REPLY ? t("task.send.noReply") : error === "no_task" ? t("task.send.noTask") : error === "interrupted" ? t("task.send.interrupted") : error === "save_failed" ? t("task.err.save_failed") : errorLine(error);
 
   /** Waits no longer than a minute: then it counts as not answered, and the user can go on. The id keeps another try harmless. */
   const answered = <T,>(call: Promise<T>): Promise<T> => {
@@ -608,6 +608,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   };
   async function sendNew(item: Unsent<Sent>, sent: Extract<Sent, { kind: "new" }>): Promise<{ ok: true } | { error: string }> {
     const input = { ...sent.input, files: item.files, requestId: item.id };
+    /** Only asked whether it is safe: the user has seen it start. */
+    const known = item.seen;
     let r = await answered(api.create(input));
     if ("error" in r && r.error === "busy") {
       if (!(await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") }))) return { error: declined };
@@ -621,7 +623,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     outbox.seen(item.lane, () => true);
     receipts.set(id, { requestId: "" });
     // The user may be elsewhere by now, or write the next one: that stays.
-    if (view === "new" && project === placeOf(back) && !goalEl.value.trim() && !files.length && !unsentNew().length) open(id, wide);
+    if (!known && view === "new" && project === placeOf(back) && !goalEl.value.trim() && !files.length && !unsentNew().length) open(id, wide);
     return { ok: true };
   }
   async function sendSay(item: Unsent<Sent>, sent: Extract<Sent, { kind: "say" }>): Promise<{ ok: true } | { error: string }> {
@@ -641,6 +643,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     /* no storage */
   }
   const unsaved = new Set<string>();
+  let looseTold = false;
   const outbox = new Outbox<Sent>({
     send: async (item) => {
       const r = await (item.payload.kind === "new" ? sendNew(item, item.payload) : sendSay(item, item.payload));
@@ -665,25 +668,37 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       }
     },
     store: (items) => {
-      try {
-        // What an earlier run left is taken up only when the tasks are known; until then it must not be written over.
-        localStorage.setItem(OUTBOX_KEY, JSON.stringify([...left.filter((l) => !items.some((i) => i.id === l.id)), ...items]));
-      } catch {
-        /* no storage: it is still in memory */
+      // What an earlier run left is taken up only when the tasks are known; until then it must not be written over.
+      const loose = writeOutbox([...left.filter((l) => !items.some((i) => i.id === l.id)), ...items], (raw) => localStorage.setItem(OUTBOX_KEY, raw));
+      api.flushStorage();
+      if (!loose.size) looseTold = false;
+      else if (!looseTold) {
+        looseTold = true;
+        // Most are with the service in a moment. Said when one is not.
+        setTimeout(() => {
+          if (outbox.open().some((i) => outbox.isLoose(i.id))) showToast(t("task.send.loose"), "error", { detail: t("task.send.looseWhy") });
+          else looseTold = false;
+        }, 1000);
       }
+      return loose;
     },
   });
   /** The task has it: as a message of its own, or in line for later. */
   const takenOver = (x: TaskView, id: string): boolean => x.instructionIds?.includes(id) || x.activeFollowUp?.requestId === id || x.followUps?.some((f) => f.requestId === id) || false;
   /** Where a new chat that did not start is shown and goes back to: its project may be gone by now. */
   const placeOf = (back: Composed): string => (allProjects().some((p) => p.dir === back.project) ? back.project : "");
-  const unsentNew = (): Unsent<Sent>[] => outbox.open().filter((i) => i.payload.kind === "new" && placeOf(i.payload.back) === project);
+  /** With them stands what was written to a task that is gone: it can go into the field, wherever that is. */
+  const unsentNew = (): Unsent<Sent>[] => outbox.open().filter((i) => i.payload.kind === "new" ? placeOf(i.payload.back) === project : i.lane.startsWith("new:"));
 
   function unsentHtml(i: Unsent<Sent>): string {
     const failed = i.state === "failed";
     const names = i.files.length ? `<ul class="tk-files">${i.files.map((f) => `<li>${esc(f.split(/[\\/]/).pop()!)}</li>`).join("")}</ul>` : "";
     const button = (what: string, text: string): string => `<button type="button" class="ghost tk-btn" data-unsent="${esc(i.id)}" data-unsent-do="${what}">${esc(text)}</button>`;
-    return `<div class="cv-user cv-unsent is-${i.state}"><div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div><div class="cv-foot" role="status"><span>${esc(t(`task.send.${i.state}`))}${failed && i.error ? ` · ${esc(failText(i.error))}` : ""}</span>${failed ? button("retry", t("task.act.retry")) : ""}${(failed && i.error !== NOT_SAVED) || i.state === "waiting" ? button("back", t("task.send.back")) : ""}</div></div>`;
+    // The task shows the text itself; here stands only that it is not safe yet.
+    const said = i.seen && i.payload.kind === "say";
+    const state = !i.seen ? t(`task.send.${i.state}`) : i.error === NOT_SAVED ? t("task.send.unsaved") : t("task.send.checking");
+    const why = failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : outbox.isLoose(i.id) ? t("task.send.looseShort") : "";
+    return `<div class="cv-user cv-unsent is-${i.state}">${said ? "" : `<div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div>`}<div class="cv-foot" role="status"><span>${esc([state, why].filter(Boolean).join(" · "))}</span>${failed && i.error !== "no_task" ? button("retry", t("task.act.retry")) : ""}${!i.seen && ((failed && i.error !== NOT_SAVED) || i.state === "waiting") ? button("back", t("task.send.back")) : ""}</div></div>`;
   }
   function renderUnsentNew(): void {
     const at = q("[data-unsent-new]");
@@ -698,6 +713,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const item = outbox.take(id);
     if (!item) return;
     const join = (now: string): string => [item.text, now].filter((x) => x.trim()).join("\n\n");
+    if (item.payload.kind === "say" && item.lane.startsWith("new:")) {
+      goalEl.value = join(goalEl.value);
+      files = [...files, ...item.files.filter((p) => !files.some((f) => f.path === p)).map((p) => ({ name: p.split(/[\\/]/).pop()!, path: p }))];
+      growGoal();
+      renderComposer();
+      goalEl.focus();
+      return;
+    }
     if (item.payload.kind === "say") {
       const lane = item.lane;
       sayFiles.set(lane, [...new Set([...item.files, ...(sayFiles.get(lane) ?? [])])]);
@@ -736,7 +759,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (el.dataset.unsentDo === "retry") return outbox.retry(id);
     const why = outbox.open().find((i) => i.id === id)?.error;
     // Another try is harmless, but written anew it is another instruction.
-    if (why !== "no_reply" && why !== "interrupted") return putBack(id);
+    if (why !== NO_REPLY && why !== "interrupted") return putBack(id);
     void askFsConfirm({ title: t("task.send.back"), body: t("task.send.backUnsure"), okLabel: t("task.send.back"), cancelLabel: t("files.dialogCancel") }).then((yes) => { if (yes) putBack(id); });
   }, true);
 
@@ -2674,10 +2697,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       arrived = true;
       const before = lastIn(project);
       if (before && !sel) open(before);
-      const earlier = left;
+      // The task may never have reached the disk, or be deleted: the words stay with the user.
+      const earlier = left.map((i): Unsent<Sent> => i.payload.kind === "new" || i.state === "accepted" || tasks.has(i.lane) ? i : { ...i, lane: `new:${i.id}`, state: "failed", error: "no_task", seen: false });
       left = [];
       outbox.resume(earlier, (i) => i.payload.kind === "new" ? [...tasks.values()].some((x) => x.requestId === i.id) : takenOver(tasks.get(i.lane) ?? ({} as TaskView), i.id),
-        (i) => i.payload.kind === "new" || tasks.has(i.lane));
+        (i) => i.lane.startsWith("new:") || tasks.has(i.lane));
       const stuck = outbox.open().filter((i) => i.state === "failed");
       if (stuck.length) showToast(t("task.send.left", { n: String(stuck.length) }), "info", { detail: stuck.map((i) => i.text.split("\n")[0]!.slice(0, 80)).join("\n") });
     }

@@ -15,7 +15,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 | `packages/core`, `packages/host-local`, `packages/host-ssh` | `@drift/*` npm 워크스페이스 패키지 (TS 소스를 직접 import) |
 | `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
 | `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
-| `scripts/` | `release.mjs`, `fetch-agent-desktop.mjs`, `fetch-win-openssh.mjs`, `patch-electron-name.mjs`, `after-sign-mac.cjs`, `verify.sh` |
+| `scripts/` | `release.mjs`, `fetch-agent-desktop.mjs`, `fetch-win-openssh.mjs`, `patch-electron-name.mjs`, `after-sign-mac.cjs`, `verify.sh`, `real-ai-test.sh`(실제 AI 시험의 격리) |
 | `.github/workflows/release-windows.yml` | Windows 릴리스 CI (태그 `v*` / 수동 실행) |
 
 ## 명세 고정
@@ -55,6 +55,7 @@ npm run build        # vite build → apps/desktop/dist(무시), dist-electron(�
 - 비밀번호 차단 우회 금지: `screen-ai.ts`의 `screen_type` 비밀번호 유사 문자열 거부와 `desktop-ai.ts`의 보안 필드(sensitive ref) 입력 거부를 건드리지 않는다. 비밀번호를 읽거나 대신 입력하지 않는다.
 - `docs/guide/`를 직접 수정하지 않는다. 원본은 `docs-src/`이고 빌드 결과만 커밋한다.
 - 승인 없이 릴리스·배포·버전 범프(`release.mjs`, `release:*`, `dist:*`, `package.json`의 `version`), 강제 푸시(`git push --force`), 파일·브랜치·태그 삭제, PR 머지를 하지 않는다.
+- 실제 AI(Claude Code, Codex 등)를 부르는 시험용 앱은 `scripts/real-ai-test.sh`로만 띄운다. 프롬프트로 금지하거나 도구를 끄는 것은 격리가 아니다. 이유와 절차는 `docs/workspace/TESTING.md` 9절에 있다.
 - 비밀(SSH 비밀번호, `.env`, 토큰)을 커밋하거나 로그에 출력하지 않는다. `scripts/release.mjs`는 작업 트리에 커밋되지 않은 변경이 없고 HEAD가 `origin/main`에 포함될 때만 실행된다.
 
 ## 분업형 handoff 4칸

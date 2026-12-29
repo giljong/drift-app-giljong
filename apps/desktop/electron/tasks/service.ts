@@ -1609,6 +1609,7 @@ export function createTaskService(deps: Deps) {
       return notes.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
+    ipc.on("tasks:flush-storage", (e) => e.sender.session.flushStorageData());
     ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options)));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {

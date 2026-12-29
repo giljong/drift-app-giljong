@@ -20,8 +20,10 @@ export type Unsent<P> = {
   at: number;
   state: UnsentState;
   error?: string;
-  /** The task shows it itself by now. */
+  /** The task shows it itself by now. It has it in memory; only the answer to `send` says that it is on disk. */
   seen?: boolean;
+  /** It is taking longer than usual until it is safe. */
+  late?: boolean;
   payload: P;
 };
 
@@ -29,20 +31,27 @@ export type Unsent<P> = {
 const KEEP_MS = 5000;
 /** The task has it, but only in memory: until it is on disk it is asked again, so that it survives whatever happens. */
 export const NOT_SAVED = "save_failed";
+/** No answer came. Whether it arrived, and whether it is on disk, is not known. */
+export const NO_REPLY = "no_reply";
 const AGAIN_MS = 6000;
+/** From here on it is said that something the task shows already is not safe yet. */
+const LATE_MS = 1500;
 /** What was left behind longer ago than this is not sent without asking. */
 const STALE_MS = 10 * 60_000;
 
 export type OutboxDeps<P> = {
   send: (item: Unsent<P>) => Promise<{ ok: true } | { error: string }>;
   changed: (lane: string) => void;
-  store: (items: readonly Unsent<P>[]) => void;
+  /** Writes them down. Returns the ids of those that could not be. */
+  store: (items: readonly Unsent<P>[]) => ReadonlySet<string>;
   now?: () => number;
 };
 
 export class Outbox<P> {
   private items: Unsent<P>[] = [];
   private readonly now: () => number;
+  private loose: ReadonlySet<string> = new Set();
+  private readonly asking = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(private readonly deps: OutboxDeps<P>) {
     this.now = deps.now ?? Date.now;
@@ -58,11 +67,15 @@ export class Outbox<P> {
 
   /** What is still to be shown of a lane. */
   of(lane: string): Unsent<P>[] {
-    return this.items.filter((i) => i.lane === lane && !i.seen);
+    return this.open().filter((i) => i.lane === lane);
   }
-  /** Everything of all lanes that is still to be shown. */
+  /** Everything of all lanes that is still to be shown. What the task shows itself is left out only while nothing is wrong with it. */
   open(): Unsent<P>[] {
-    return this.items.filter((i) => !i.seen);
+    return this.items.filter((i) => !i.seen || i.state === "failed" || (i.late && i.state !== "accepted"));
+  }
+  /** Only in memory: it is gone when the app is closed before the service has it. */
+  isLoose(id: string): boolean {
+    return this.loose.has(id) && this.items.some((i) => i.id === id && i.state !== "accepted");
   }
 
   retry(id: string): void {
@@ -77,39 +90,54 @@ export class Outbox<P> {
   /** Takes back what has not gone out. What is on its way, or has arrived, can no longer be taken back. */
   take(id: string): Unsent<P> | undefined {
     const item = this.items.find((i) => i.id === id);
-    if (item?.error === NOT_SAVED) return;
-    if (!item || (item.state !== "failed" && item.state !== "waiting")) return;
+    // What the task has already would only be said twice.
+    if (!item || item.seen || item.error === NOT_SAVED || (item.state !== "failed" && item.state !== "waiting")) return;
     this.drop(item);
     this.pump(item.lane);
     this.tell(item.lane);
     return item;
   }
 
-  /** The task shows these itself. */
+  /** The task shows these itself. That alone does not make them safe: the task may have them in memory only. */
   seen(lane: string, has: (id: string) => boolean): void {
     for (const i of this.items.filter((x) => x.lane === lane && !x.seen && has(x.id))) {
-      if (i.error === NOT_SAVED) continue;
       i.seen = true;
-      // It arrived after all, only the answer did not. What stands behind it goes on.
-      if (i.state === "failed") {
-        this.accept(i);
-        this.tell(lane);
-      }
+      // It arrived, only the answer did not. Asked again under its id, the service says when it is on disk.
+      if (i.state === "failed") this.again(i, 0);
     }
   }
 
-  /** What an earlier run of the app left behind. `known`: the service has it already. `keep`: false for what no longer has a place. */
+  /** What an earlier run of the app, or of the window, left behind. `known`: the service has it. `keep`: false for what no longer has a place. */
   resume(left: readonly Unsent<P>[], known: (item: Unsent<P>) => boolean, keep: (item: Unsent<P>) => boolean): void {
     const mine = new Set(this.items.map((i) => i.id));
-    const back = left.filter((i) => !mine.has(i.id) && (i.error === NOT_SAVED || !known(i)) && keep(i)).map((i): Unsent<P> =>
-      // Taken over but not in the state on disk: the app ended before it was saved.
-      i.error === NOT_SAVED && (known(i) || this.now() - i.at <= STALE_MS) ? { ...i, state: "waiting", error: undefined, seen: false } : i.state === "failed" && i.error !== NOT_SAVED ? { ...i } : this.now() - i.at > STALE_MS ? { ...i, state: "failed", error: "interrupted", seen: false } : { ...i, state: "waiting", seen: false });
+    const back = left.filter((i) => !mine.has(i.id) && keep(i)).map((i): Unsent<P> => {
+      const { error, late: _, ...item } = i;
+      // Has it, but perhaps not on disk: only the window may have been closed. To ask is harmless.
+      if (known(i)) return { ...item, state: "waiting", seen: true };
+      if (i.state === "failed" && error !== NOT_SAVED) return { ...i, seen: false };
+      if (this.now() - i.at > STALE_MS) return { ...item, state: "failed", error: "interrupted", seen: false };
+      return { ...item, state: "waiting", seen: false };
+    });
     this.items = [...back, ...this.items];
     for (const lane of new Set(back.map((i) => i.lane))) {
       this.pump(lane);
       this.deps.changed(lane);
     }
-    this.deps.store(this.items);
+    this.store();
+  }
+
+  private store(): void {
+    const was = this.loose;
+    this.loose = this.deps.store(this.items);
+    for (const lane of new Set(this.items.filter((i) => was.has(i.id) !== this.loose.has(i.id)).map((i) => i.lane))) this.deps.changed(lane);
+  }
+  /** Asks once more, by itself. */
+  private again(item: Unsent<P>, ms: number): void {
+    if (this.asking.has(item.id)) return;
+    this.asking.set(item.id, setTimeout(() => {
+      this.asking.delete(item.id);
+      this.retry(item.id);
+    }, ms));
   }
 
   private drop(item: Unsent<P>): void {
@@ -117,7 +145,7 @@ export class Outbox<P> {
   }
 
   private tell(lane: string): void {
-    this.deps.store(this.items);
+    this.store();
     this.deps.changed(lane);
   }
 
@@ -127,30 +155,34 @@ export class Outbox<P> {
     if (next?.state !== "waiting") return;
     next.state = "sending";
     // Written down before it leaves.
-    this.deps.store(this.items);
+    this.store();
     void this.deliver(next);
   }
 
   private async deliver(item: Unsent<P>): Promise<void> {
     let r: { ok: true } | { error: string };
+    const late = setTimeout(() => {
+      item.late = true;
+      this.deps.changed(item.lane);
+    }, LATE_MS);
     try {
       r = await this.deps.send(item);
     } catch {
       // Nobody knows whether it arrived. The same id makes another try harmless.
-      r = { error: "no_reply" };
+      r = { error: NO_REPLY };
     }
-    if ("error" in r && (!item.seen || r.error === NOT_SAVED)) {
+    clearTimeout(late);
+    if ("ok" in r) this.accept(item);
+    else {
       item.state = "failed";
       item.error = r.error;
-      if (r.error === NOT_SAVED) {
-        // The task may show it already. That it is not safe yet is still to be seen.
-        item.seen = false;
-        setTimeout(() => this.retry(item.id), AGAIN_MS);
-      }
-    } else this.accept(item);
+      // The task has it, so nobody has to decide anything: it is asked again until it is known to be on disk.
+      if (r.error === NOT_SAVED || (item.seen && r.error === NO_REPLY)) this.again(item, AGAIN_MS);
+    }
     this.tell(item.lane);
   }
 
+  /** Only for an answer of the service: it comes when the message is on disk. */
   private accept(item: Unsent<P>): void {
     item.state = "accepted";
     delete item.error;
@@ -159,6 +191,24 @@ export class Outbox<P> {
       this.tell(item.lane);
     }, KEEP_MS);
     this.pump(item.lane);
+  }
+}
+
+/** Writes down as much as there is room for, the largest left out first. Returns the ids that are not on disk. */
+export function writeOutbox<P>(items: readonly Unsent<P>[], write: (raw: string) => void): Set<string> {
+  const out = new Set<string>();
+  let rest = [...items];
+  for (;;) {
+    try {
+      write(JSON.stringify(rest));
+      return out;
+    } catch {
+      if (!rest.length) return new Set(items.map((i) => i.id));
+      const size = (i: Unsent<P>): number => JSON.stringify(i).length;
+      const big = rest.reduce((a, b) => (size(b) > size(a) ? b : a));
+      out.add(big.id);
+      rest = rest.filter((i) => i !== big);
+    }
   }
 }
 

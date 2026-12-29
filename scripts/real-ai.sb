@@ -1,0 +1,38 @@
+; 실제 AI로 Drift를 시험할 때 시험용 앱과 그 자식 프로세스 전부에 거는 macOS 샌드박스.
+; 뒤에 오는 규칙이 앞의 규칙을 이긴다. scripts/real-ai-test.sh가 ROOT, HOME, BUSY를 채운다.
+(version 1)
+(allow default)
+
+; 화면과 다른 앱: 다른 앱에 명령하기, 키보드와 마우스 입력 만들기, 앱 열기, 손쉬운 사용, 화면 찍기
+(deny appleevent-send)
+(deny hid-control)
+(deny lsopen)
+(deny mach-lookup
+  (global-name-regex #"^com\.apple\.(axserver|tccd|screencapture|replayd|replaykit|coreservices\.appleevents)")
+  (global-name-regex #"(?i)(openai|codex|\.sky|anthropic|claude|drift)"))
+(deny process-exec*
+  (literal "/usr/bin/osascript") (literal "/usr/sbin/screencapture") (literal "/bin/launchctl")
+  (subpath "/Applications") (subpath (string-append (param "HOME") "/Applications"))
+  (regex #"(?i)/(computer-use|node_repl|cua_node|agent-desktop)(/|$)"))
+
+; 사용자의 파일: 시험 폴더 밖에는 쓰지 못하고, 실제 앱의 기록과 로그인은 읽지도 못한다
+(deny file-write* (subpath "/Users") (subpath "/private/tmp") (subpath "/Applications") (subpath "/Volumes"))
+(deny file-read*
+  (subpath (string-append (param "HOME") "/.codex"))
+  (subpath (string-append (param "HOME") "/.claude"))
+  (literal (string-append (param "HOME") "/.claude.json"))
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Drift Workspace"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Claude"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Codex"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/Google")))
+(allow file-read* file-write* (subpath (param "ROOT")))
+
+; 키체인: 실제 로그인 토큰과 비밀번호가 있다. 시험용 로그인은 시험 폴더의 파일로 남는다
+(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc") (global-name "com.apple.secd"))
+(deny file-read* (subpath (string-append (param "HOME") "/Library/Keychains")))
+
+; 이미 떠 있는 프로그램: 소켓과, 시험을 시작할 때 열려 있던 이 컴퓨터의 포트
+(deny network-outbound (remote unix-socket (path-regex #"^/(Users|private/tmp|private/var/folders)/")))
+(allow network-outbound (remote unix-socket (subpath (param "ROOT"))))
+;BUSY

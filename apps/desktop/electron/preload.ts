@@ -1061,6 +1061,8 @@ export type TasksBridge = {
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
   instruct: (id: string, text: string, files?: string[], requestId?: string, options?: import("../src/shared/task-core").InstructionOptions) => Promise<{ ok: true } | { error: string }>;
   /** Answer a decision card. Fails with "gone" when it was already settled. */
+  /** Has the browser write its storage to disk now. By itself it takes its time, and a crash meanwhile loses it. */
+  flushStorage: () => void;
   decide: (id: string, input: DecisionInputs) => Promise<{ ok: true; id?: string; /** Done, but not on disk yet. */ unsaved?: true } | { error: string }>;
   pickFiles: () => Promise<Array<{ name: string; path: string; size: number }>>;
   /** Open a deliverable with the computer's own program, or save a copy elsewhere. */
@@ -1788,6 +1790,7 @@ const api: DesktopApi = {
     create: (input) => ipcRenderer.invoke("tasks:create", input),
     act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
     instruct: (id, text, files, requestId, options) => ipcRenderer.invoke("tasks:instruct", { id, text, files, requestId, options }),
+    flushStorage: () => ipcRenderer.send("tasks:flush-storage"),
     decide: (id, input) => ipcRenderer.invoke("tasks:decide", { id, ...input }),
     pickFiles: () => ipcRenderer.invoke("tasks:pick-files"),
     openOutput: (id, file) => ipcRenderer.invoke("tasks:open-output", { id, file }),

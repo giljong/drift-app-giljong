@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Outbox, readOutbox, type Unsent } from "../src/renderer/outbox";
+import { Outbox, readOutbox, type Unsent, writeOutbox } from "../src/renderer/outbox";
 
 type Reply = { ok: true } | { error: string };
 
 /** The service's side: takes an id once, answers when the test says so. */
 function world() {
-  const disk = { raw: "[]" };
+  /** `room`: how many characters can be written down. */
+  const disk = { raw: "[]", room: Infinity };
   const taken: string[] = [];
   const calls: Array<{ item: Unsent<{}>; answer: (r: Reply) => void; lose: () => void }> = [];
   const box = new Outbox<{}>({
@@ -15,7 +16,7 @@ function world() {
       lose: () => { if (!taken.includes(item.id)) taken.push(item.id); no(new Error("gone")); },
     })),
     changed: () => {},
-    store: (items) => { disk.raw = JSON.stringify(items); },
+    store: (items) => writeOutbox(items, (raw) => { if (raw.length > disk.room) throw new Error("QuotaExceededError"); disk.raw = raw; }),
   });
   const settle = () => vi.advanceTimersByTimeAsync(0);
   const states = (lane = "T1") => box.of(lane).map((i) => `${i.text}:${i.state}`);
@@ -44,18 +45,66 @@ describe("outbox", () => {
     expect(h.calls.map((c) => c.item.text)).toEqual(["하나", "다른 업무", "둘"]);
   });
 
-  it("goes on when only the answer was lost, whichever comes first: the task with the message, or the failure", async () => {
+  it("does not take what the task shows for saved: it asks again until the service says so, then goes on", async () => {
+    // Whichever comes first: the task with the message, or the lost answer.
     for (const early of [true, false]) {
       const h = world();
-      h.box.add("T1", "하나", [], {});
+      const item = h.box.add("T1", "하나", [], {});
       h.box.add("T1", "둘", [], {});
-      if (early) h.box.seen("T1", (id) => id === h.calls[0]!.item.id);
+      if (early) h.box.seen("T1", (id) => id === item.id);
       h.calls[0]!.lose();
       await h.settle();
       if (!early) h.box.seen("T1", (id) => h.taken.includes(id));
+      expect(h.states()).toEqual(["하나:failed", "둘:waiting"]);
+      // Sent from the field again it would arrive twice.
+      expect(h.box.take(item.id)).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(6000);
+      // Again without an answer: however long it takes, it stays written down.
+      h.calls[1]!.lose();
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(h.calls.map((c) => c.item.id)).toEqual([item.id, item.id, item.id]);
+      expect(h.stored().map((i) => i.text)).toEqual(["하나", "둘"]);
+      h.calls[2]!.answer({ ok: true });
+      await h.settle();
       expect(h.states()).toEqual(["둘:sending"]);
-      expect(h.calls.map((c) => c.item.text)).toEqual(["하나", "둘"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(h.stored().map((i) => i.text)).toEqual(["둘"]);
     }
+  });
+
+  it("says after a moment that something the task shows already is not saved yet", async () => {
+    const h = world();
+    h.box.add("T1", "하나", [], {});
+    h.box.seen("T1", () => true);
+    expect(h.states()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(h.states()).toEqual(["하나:sending"]);
+    h.calls[0]!.answer({ ok: true });
+    await h.settle();
+    expect(h.states()).toEqual([]);
+  });
+
+  it("knows which messages could not be written down, and keeps the others", async () => {
+    const h = world();
+    const small = h.box.add("T1", "하나", [], {});
+    h.disk.room = 600;
+    const big = h.box.add("T1", "둘".repeat(600), [], {});
+    const next = h.box.add("T1", "셋", [], {});
+    expect([small, big, next].map((i) => h.box.isLoose(i.id))).toEqual([false, true, false]);
+    expect(h.stored().map((i) => i.text)).toEqual(["하나", "셋"]);
+    // With the service it is safe.
+    h.calls[0]!.answer({ ok: true });
+    await h.settle();
+    h.calls[1]!.answer({ ok: true });
+    await h.settle();
+    expect(h.box.isLoose(big.id)).toBe(false);
+    // Nothing can be written at all.
+    h.disk.room = 0;
+    const last = h.box.add("T2", "넷", [], {});
+    expect(h.box.isLoose(last.id)).toBe(true);
+    h.disk.room = Infinity;
+    h.box.add("T2", "다섯", [], {});
+    expect(h.box.isLoose(last.id)).toBe(false);
   });
 
   it("keeps what is in the task but not on disk, whatever the task shows, until it is", async () => {
@@ -121,7 +170,7 @@ describe("outbox", () => {
     expect(h.stored()).toEqual([]);
   });
 
-  it("sends what a closed app left behind, but not what arrived, has no place or is old", async () => {
+  it("sends what a closed app left behind, asks about what the task has, and leaves what has no place or is old", async () => {
     const a = world();
     for (const text of ["접수됨", "저장 전 종료", "대기"]) a.box.add("T1", text, [], {});
     a.box.add("T9", "지운 업무", [], {});
@@ -130,11 +179,16 @@ describe("outbox", () => {
     const left = [...a.stored(), old, unsaved];
     const b = world();
     b.box.resume(left, (i) => i.text === "접수됨", (i) => i.lane !== "T9");
+    // Only the window may have been closed: that the service has it does not say that it is on disk.
+    expect(b.states()).toEqual(["저장 전 종료:waiting", "대기:waiting"]);
+    expect(b.stored().map((i) => i.text)).toContain("접수됨");
+    expect(b.calls.map((c) => c.item.id)).toEqual([left[0]!.id]);
+    b.calls[0]!.answer({ ok: true });
+    await b.settle();
     expect(b.states()).toEqual(["저장 전 종료:sending", "대기:waiting"]);
     expect(b.states("T2")).toEqual(["오래됨:failed"]);
     expect(b.box.of("T3")).toMatchObject([{ state: "failed", error: "interrupted" }]);
-    expect(b.calls).toHaveLength(1);
-    expect(b.calls[0]!.item.id).toBe(left[1]!.id);
+    expect(b.calls.map((c) => c.item.id)).toEqual([left[0]!.id, left[1]!.id]);
   });
 
   it("reads nothing from damaged storage", () => {
