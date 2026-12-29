@@ -1626,10 +1626,15 @@ export function createTaskEngine(deps: EngineDeps) {
 
   /** The user kept working in a finished session: the QA verdict may no longer hold. */
   async function checkStale(root: Task, onlyOwn = false): Promise<void> {
+    await voidVerdict(root, onlyOwn);
+    await noteLater(root, onlyOwn);
+  }
+
+  async function voidVerdict(root: Task, onlyOwn: boolean): Promise<void> {
     const settled = () => root.status === "done" || (root.status === "waiting" && root.waitingFor === "decision");
     if (!settled() || root.qaStale || !root.qa.at(-1)?.verdict) return;
     const round: ReviewRound = root.qa.at(-1)!;
-    const own = new Set([...root.qa.flatMap((r) => r.files), ...(root.report?.changedFiles ?? [])]);
+    const own = ownFiles(root);
     const missed = await missedThen(root).catch(() => []);
     const moved = round.submission && !root.reviewed ? ["?"] : missed.length ? missed :
       (await movedSince(root).catch(() => ["?"])).filter((f) => f === "?" || !onlyOwn || own.has(f));
@@ -1638,7 +1643,74 @@ export function createTaskEngine(deps: EngineDeps) {
     if (lost.length) round.missingEvidence = lost;
     if (!moved.length && !lost.length) return;
     root.qaStale = true;
+    root.qaMoved = moved;
     log(root, missed.length ? "qa:missed" : "qa:stale", moved.slice(0, 10).join(", "));
+  }
+
+  const ownFiles = (root: Task): Set<string> => new Set([...root.qa.flatMap((r) => r.files), ...(root.report?.changedFiles ?? [])]);
+
+  /** An independent review that ended well, project checks included. */
+  function passedReview(root: Task): boolean {
+    const r = root.qa.at(-1);
+    return r?.verdict === "pass" && !r.stopped && !r.moved && Boolean(r.kinds.length || r.carried.length) &&
+      r.verify?.status !== "failed" && r.verify?.status !== "error" && !(r as ReviewRound).missingEvidence?.length;
+  }
+
+  /**
+   * Chats that follow each other change the same files, and each voids the verdict before it. Where a later
+   * one passed its own review of exactly what is there now, that is said instead of asking for another review.
+   * `qaStale` stays: the later review was not about what this task was asked for.
+   */
+  async function noteLater(root: Task, onlyOwn: boolean): Promise<void> {
+    const round = root.qa.at(-1);
+    if (!root.qaStale || !round) return;
+    let later: string[] = [];
+    if (root.status === "done" && root.reviewed && passedReview(root) && !lostFiles(root, round).length) {
+      try {
+        const there = await look(root);
+        const moved = (await mineOf(root, root.reviewed, there)).files;
+        if (root.qa.at(-1) !== round || !root.qaStale) return;
+        // Its own session went on: whatever is different now counts, not only what was reviewed.
+        if (!onlyOwn && root.qaMoved) root.qaMoved = [...new Set([...root.qaMoved, ...moved])];
+        const own = ownFiles(root);
+        const noted = root.qaMoved;
+        const open = noted ? moved.filter((f) => own.has(f) || noted.includes(f)) : moved;
+        if (open.length && !noted?.includes("?")) later = await laterReviews(root, round, open, there);
+      } catch { later = []; }
+      if (root.qa.at(-1) !== round || !root.qaStale) return;
+    }
+    if (later.join() === (root.qaLater ?? []).join()) return;
+    if (later.length) root.qaLater = later;
+    else delete root.qaLater;
+    touch(root);
+  }
+
+  /** The later tasks that reviewed all of these files as they are `there`; none when one file is left over. */
+  async function laterReviews(root: Task, round: QaRound, files: string[], there: TreeSnapshot): Promise<string[]> {
+    const left = new Set(files);
+    const by: string[] = [];
+    const later = [...tasks.values()]
+      .filter((o) => o.role === "lead" && o.id !== root.id && o.projectDir === root.projectDir && passedReview(o) && o.qa.at(-1)!.startedAt > round.startedAt)
+      .sort((a, b) => b.qa.at(-1)!.startedAt - a.qa.at(-1)!.startedAt);
+    for (const o of later) {
+      const seen = o.reviewed;
+      // Where not everything could be read, "no difference" proves nothing.
+      if (!left.size || !seen || seen.cut || there.cut) continue;
+      const looked = new Set(o.qa.flatMap((r) => r.files));
+      const mine = [...left].filter((f) => looked.has(f) && repoOf(seen, f) === repoOf(there, f));
+      if (!mine.length) continue;
+      const since = new Set(await deps.changedFiles(root.projectDir, seen, there));
+      const held = mine.filter((f) => !since.has(f));
+      if (held.length) by.push(o.id);
+      for (const f of held) left.delete(f);
+    }
+    return left.size ? [] : by;
+  }
+
+  /** A review has passed: tasks before it that asked for another one because of these files need none. */
+  async function calmEarlier(root: Task): Promise<void> {
+    for (const o of [...tasks.values()])
+      if (o.role === "lead" && o.id !== root.id && !o.archived && o.qaStale && !o.qaLater && o.projectDir === root.projectDir) await noteLater(o, true);
   }
 
   function lostFiles(root: Task, round: QaRound): string[] {
@@ -1981,6 +2053,8 @@ export function createTaskEngine(deps: EngineDeps) {
     root.reviewed = snap;
     // Only now: a check that is stopped before this leaves the last review as void as it was.
     delete root.qaStale;
+    delete root.qaMoved;
+    delete root.qaLater;
     root.qa.push(round);
     // Only code inspection is independent of the project's build and test
     // outputs. Screen reviewers and any dependent work wait for the result.
@@ -2401,6 +2475,7 @@ export function createTaskEngine(deps: EngineDeps) {
       suggest(root, round);
       finish(root);
       settledRoot(root);
+      void calmEarlier(root);
       return;
     }
     if (verdict !== "fail") {

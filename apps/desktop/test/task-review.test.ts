@@ -33,6 +33,14 @@ describe("who has checked a task", () => {
     expect(r.next).toContain("AI에게 재검수를 맡길 수 있습니다");
     expect(qaShort(x)!.tone).not.toBe("need");
   });
+  it("changed by a later task that passed its own review: said quietly, and the old pass still does not count", () => {
+    const x = task({ qa: [round({})], report: report(), qaStale: true, qaLater: ["T4"], events: [{ at: 30, type: "qa:stale", text: "a.ts" }] });
+    expect(qaShort(x)).toEqual({ text: "이후 T4에서 변경됨", tone: "rest" });
+    expect(texts(x).slice(0, 2)).toEqual(["통과 (변경 전 기준)", "통과 (변경 전 기준)"]);
+    expect(reviewOf(x)).toMatchObject({ ask: "", later: true, changed: "a.ts" });
+    expect(reviewOf(x)!.next).toContain("T4");
+    expect(checksOf(x)).toEqual([]);
+  });
   it("does not speak of a review that never took place", () => {
     const x = task({ qa: [round({ kinds: [], results: {}, verify: undefined, verdict: "skipped", reason: "noChanges" })], report: report(), qaStale: true });
     expect(texts(x).slice(0, 2)).toEqual(["실행 안 함", "받지 않음"]);

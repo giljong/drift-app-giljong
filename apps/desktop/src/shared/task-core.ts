@@ -585,6 +585,10 @@ export type Task = {
   /** Root only. */
   qa: QaRound[];
   qaStale?: boolean;
+  /** Files whose change made the verdict void. Missing: from a version that did not note them. */
+  qaMoved?: string[];
+  /** Later tasks whose passed review was about these files as they are now. The verdict stays void; nobody has to look again. */
+  qaLater?: string[];
   proposals: TaskProposal[];
   /** Root only. */
   attachments?: TaskAttachment[];

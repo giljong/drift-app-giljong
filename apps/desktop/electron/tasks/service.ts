@@ -78,7 +78,7 @@ import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
 /** What the renderer sees: everything but the file lists of the trees (can be large). */
 /** `git`: the folder was a Git repository when the task began; not known before that. */
-export type TaskView = Omit<Task, "baseline" | "reviewed"> & { git?: boolean; cursor?: string; unseen?: boolean };
+export type TaskView = Omit<Task, "baseline" | "reviewed" | "qaMoved"> & { git?: boolean; cursor?: string; unseen?: boolean };
 
 export type TaskAction =
   | "seen" | "resend-instructions" | "keep-instructions"
@@ -362,7 +362,7 @@ export function createTaskService(deps: Deps) {
   }
 
   const view = (t: Task): TaskView => {
-    const { baseline, reviewed: _omit2, ...rest } = t;
+    const { baseline, reviewed: _omit2, qaMoved: _omit3, ...rest } = t;
     return { ...rest, ...positions.view(t), ...(baseline ? { git: baseline.git } : {}) };
   };
 

@@ -552,7 +552,7 @@ export function createView(raw: () => TasksState) {
         const notes = qaNotes(asTask(x));
         const review = isRoot ? reviewOf(asTask(x), s.decisions.some((d) => d.rootId === x.id)) : null;
         // What was checked stands before what the AI says about its own work.
-        if (checks.length || review?.ask) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: review.rows.map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i === 2 ? "" : checks.filter((c) => (c.name === review.rows[0]!.name) === !i && (i || !k.text.startsWith(c.text))).map((c) => (i ? `${c.name}: ${c.text}` : c.text)).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
+        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: review.rows.map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i === 2 ? "" : checks.filter((c) => (c.name === review.rows[0]!.name) === !i && (i || !k.text.startsWith(c.text))).map((c) => (i ? `${c.name}: ${c.text}` : c.text)).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),
@@ -713,7 +713,7 @@ export function createView(raw: () => TasksState) {
       const outs = roots.filter((r) => r.versions?.at(-1)?.files.length).slice(0, 10);
       return [
         ...page_("reports", t("space.results.reports"), roots.filter((r) => r.report).map((r) => ({ title: r.title, sub: sub(where(r), plain(r.report!.summary.split("\n").find((l) => l.trim()) ?? "").slice(0, 200)), pill: pillOf(r), side: dayTime(r.finishedAt ?? r.updatedAt), open: r.id })), t("space.results.none")),
-        ...page_("reviews", t("space.results.reviews"), reviewed.map(({ r, q }) => ({ title: r.title, sub: sub(where(r), t("task.qa.round", { n: String(q.n) }), reviewNow(asTask(r)) === q && !r.qaStale ? "" : roundStateText(roundState(asTask(r), q)), versionLines(q)[0] ?? ""), pill: ((v) => ({ text: t(`task.verdict.${v}`), tone: (r.qaStale ? "review" : reviewNow(asTask(r)) !== q ? "rest" : verdictTone(v)) as Tone }))(verdictOf(asTask(r), q)), side: dayTime(q.startedAt), open: r.id })), t("space.results.noReview")),
+        ...page_("reviews", t("space.results.reviews"), reviewed.map(({ r, q }) => ({ title: r.title, sub: sub(where(r), t("task.qa.round", { n: String(q.n) }), reviewNow(asTask(r)) === q && !r.qaStale ? "" : roundStateText(roundState(asTask(r), q)), versionLines(q)[0] ?? ""), pill: ((v) => ({ text: t(`task.verdict.${v}`), tone: (r.qaStale && !r.qaLater ? "review" : r.qaStale ? "rest" : reviewNow(asTask(r)) !== q ? "rest" : verdictTone(v)) as Tone }))(verdictOf(asTask(r), q)), side: dayTime(q.startedAt), open: r.id })), t("space.results.noReview")),
         ...(outs.length ? [{ id: "outputs", title: t("space.results.outputs"), open: true, blocks: outs.flatMap((r): Block[] => [{ t: "h", text: r.title }, { t: "files", task: r.id, items: r.versions!.at(-1)!.files.slice(0, 6).map((f) => ({ name: f.name, ref: f.path, size: f.size, image: isImage(f.name) })) }]) }] : []),
       ];
     },

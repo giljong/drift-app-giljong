@@ -75,7 +75,7 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 
 type Said = { text: string; tone: Tone };
 export const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
-type Checked = Pick<Task, "status" | "qa" | "qaStale" | "addenda" | "statusReason" | "requirementRevision" | "checkSteps">;
+type Checked = Pick<Task, "status" | "qa" | "qaStale" | "qaLater" | "addenda" | "statusReason" | "requirementRevision" | "checkSteps">;
 
 export function reviewPending(x: Checked): boolean {
   const last = x.qa.at(-1);
@@ -130,6 +130,8 @@ export function qaNotes(x: Checked): string {
     open ? t("task.qa.open", { n: String(open) }) : "",
   ].filter(Boolean).join(" · ");
 }
+/** The later tasks whose passed review was about the files as they are now. */
+export const laterBy = (x: Pick<Task, "qaStale" | "qaLater">): string => (x.qaStale ? (x.qaLater ?? []).join(", ") : "");
 /** A review in a few words for lists. A pass does not hide what stands next to it. */
 export function qaShort(x: Checked): Said | null {
   if (preparing(x)) return { text: `${t("task.sec.qa")} ${t("task.verdict.running")}`, tone: "review" };
@@ -137,6 +139,8 @@ export function qaShort(x: Checked): Said | null {
   // Not the user's turn: an AI can look again. Never looked at is something else than looked at too early.
   if (r?.verdict === "skipped" && x.qaStale && !outdated(x)) return { text: t("task.qa.unseen"), tone: "review" };
   if (reviewPending(x) && !x.qaStale && !r?.stopped) return { text: t("task.follow.pending"), tone: "review" };
+  // A later task had these files reviewed: nothing is left to do here.
+  if (r?.verdict && laterBy(x) && !outdated(x)) return { text: t("task.qa.later", { by: laterBy(x) }), tone: "rest" };
   if (r?.verdict && x.qaStale && !outdated(x)) return { text: t("task.qa.again"), tone: "review" };
   // Nobody reviewed it, and still its own checks have failed.
   if (r?.verdict === "skipped" && verifyFailed(r) && !outdated(x)) return { text: `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}`, tone: "need" };
@@ -157,6 +161,8 @@ export type Review = {
   next: string;
   /** "again": an AI can review what is there now. */
   ask: "again" | "first" | "";
+  /** Later tasks had the changed files reviewed: another review is possible, and not needed. */
+  later: boolean;
   /** Files that changed after the review, as far as they were noted. */
   changed: string;
   /** What no AI could check, in its own words. */
@@ -172,6 +178,7 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const running = preparing(x) || (x.status === "checking" && !r?.verdict);
   const old = (outdated(x) || (!x.qaStale && reviewPending(x))) && !running;
   const stale = Boolean(x.qaStale) && !old && !running;
+  const later = stale ? laterBy(x) : "";
   const seen = Boolean(r && (r.kinds.length || r.carried.length));
   const v = r?.verdict;
   const checks = ((): Said => {
@@ -190,18 +197,19 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
     if (verdictOf(x, r!) === "stopped") return { text: t("task.review.stopped"), tone: "rest" };
     if (x.statusReason === "fixing") return { text: t("task.follow.pending"), tone: "review" };
     if (old) return { text: t("task.review.onlyEarlier"), tone: "rest" };
-    if (stale) return v === "pass" ? { text: t("task.review.void"), tone: "review" } : { text: t("task.review.old", { text: t(`task.verdict.${v}`) }), tone: "rest" };
+    if (stale) return v === "pass" && !later ? { text: t("task.review.void"), tone: "review" } : { text: t("task.review.old", { text: t(`task.verdict.${v}`) }), tone: "rest" };
     return v === "fail" ? { text: t("task.review.fail"), tone: "bad" } : { text: t(`task.verdict.${v!}`), tone: verdictTone(v!) };
   })();
   const asks = !isFinished(x.status) && x.status !== "paused" && (asked || (x.status === "waiting" && x.waitingFor !== "peer" && !x.hold?.auto));
   const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
   const user: Said = asks ? { text: t("task.review.user.now"), tone: "need" } : open.length ? { text: t("task.review.user.some", { n: String(open.length) }), tone: "rest" } : { text: t(isFinished(x.status) ? "task.review.user.no" : "task.review.user.later"), tone: "rest" };
-  const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
+  const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? "paused" : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : later ? "later" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
   return {
     rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
     next: next === "running" && preparing(x) ? t(x.checkSteps?.length ? "task.review.next.checks" : "task.review.next.preparing")
-      : next ? t(`task.review.next.${next}`) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
-    ask: x.status === "done" && x.report && stale ? (seen && v !== "skipped" ? "again" : "first") : "",
+      : next ? t(`task.review.next.${next}`, { by: later }) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
+    later: Boolean(later),
+    ask: x.status === "done" && x.report && stale && !later ? (seen && v !== "skipped" ? "again" : "first") : "",
     changed: stale ? ([...x.events].reverse().find((e) => /^qa:(stale|moved|missed)$/.test(e.type))?.text ?? "") : "",
     open,
   };

@@ -1273,7 +1273,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!r) return "";
     const files = r.changed.split(", ").filter(Boolean);
     const acts = [
-      r.ask ? btn("recheck", "primary", t(r.ask === "again" ? "task.act.recheck" : "task.act.firstcheck")) : "",
+      r.ask ? btn("recheck", "primary", t(r.ask === "again" ? "task.act.recheck" : "task.act.firstcheck")) : r.later ? btn("recheck") : "",
       r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
       more ? `<button type="button" class="ghost tk-btn" data-tab="qa">${esc(t("task.qa.see"))}</button>` : "",
     ].join("");
@@ -2444,7 +2444,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     renderList();
     // Others change files too: is the verdict still about what is there?
     const root = tasks.get(tasks.get(taskId)!.rootId);
-    if (root && (root.status === "done" || root.status === "waiting") && root.qa.length && !root.qaStale) void api.act("check", root.id);
+    if (root && (root.status === "done" || root.status === "waiting") && root.qa.length) void api.act("check", root.id);
   }
   function close(): void {
     drawerOpen = false;

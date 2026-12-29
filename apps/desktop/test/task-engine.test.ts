@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTaskEngine, type EngineState, type LaunchSpec, type OpenRequest } from "../electron/tasks/engine";
 import { world } from "./helpers/engine-world";
 import { eventText } from "../src/renderer/tasks-format";
+import { settledWell } from "../src/shared/issues";
 import { waitOf } from "../src/shared/task-waits";
 import { homeOf, normalizeSettings, type Task, type LocalVerify, type TreeSnapshot, type TurnError } from "../src/shared/task-core";
 
@@ -1445,6 +1446,90 @@ describe("fewer turns, fewer leftovers", () => {
     again.w.tree = { ...h.w.tree, files: { "a.ts": "2" } };
     await again.e.checkCurrent(id);
     expect(again.t(id).qaStale).toBe(true);
+  });
+
+  describe("a later task changed the reviewed files", () => {
+    type World = ReturnType<typeof world>;
+    const put = (h: World, files: Record<string, string>): void => { h.w.tree = { ...h.w.tree, files: { ...h.w.tree.files, ...files } }; };
+    /** A chat that changes files and hands them in; its review has begun. */
+    const handIn = async (h: World, files: Record<string, string>): Promise<string> => {
+      await h.settle(1000);
+      const id = await h.start();
+      await h.work(id);
+      put(h, files);
+      await h.report(id);
+      await h.work(`${id}.Q1`);
+      return id;
+    };
+    const passed = async (h: World, files: Record<string, string>): Promise<string> => {
+      const id = await handIn(h, files);
+      await h.pass(`${id}.Q1`);
+      return id;
+    };
+
+    it("names the task whose passed review covers them, and never makes the old pass count again", async () => {
+      const h = world();
+      const ids: string[] = [];
+      for (const n of ["1", "2", "3", "4"]) ids.push(await passed(h, { "a.ts": n }));
+      for (const id of ids) await h.e.checkCurrent(id);
+      expect(ids.map((id) => h.t(id).qaLater)).toEqual([["T4"], ["T4"], ["T4"], undefined]);
+      expect(ids.map((id) => Boolean(h.t(id).qaStale))).toEqual([true, true, true, false]);
+      expect(ids.map((id) => settledWell(h.t(id)))).toEqual([false, false, false, true]);
+
+      // Then somebody edits the file by hand: nobody has reviewed what is there now.
+      const again = world({ state: h.w.saved });
+      again.w.tree = { ...h.w.tree, files: { "a.ts": "by hand" } };
+      for (const id of ids) await again.e.checkCurrent(id);
+      expect(ids.map((id) => [again.t(id).qaStale, again.t(id).qaLater])).toEqual(ids.map(() => [true, undefined]));
+    });
+
+    it("asks for another review until the later one has passed, and then says so without being opened", async () => {
+      const h = world();
+      const a = await passed(h, { "a.ts": "1" });
+      const b = await handIn(h, { "a.ts": "2" });
+      await h.e.checkCurrent(a);
+      expect(h.t(a)).toMatchObject({ qaStale: true });
+      expect(h.t(a).qaLater).toBeUndefined();
+      await h.pass(`${b}.Q1`);
+      await h.settle();
+      expect(h.t(a).qaLater).toEqual([b]);
+    });
+
+    it.each([
+      ["its project checks failed", { status: "failed", summary: "1 failed" } as const, "pass"],
+      ["it could not check everything", { status: "passed", summary: "ok" } as const, "unverified"],
+    ])("does not count a later review when %s", async (_why, verify, verdict) => {
+      const h = world();
+      const a = await passed(h, { "a.ts": "1" });
+      h.w.verify = verify;
+      const b = await handIn(h, { "a.ts": "2" });
+      await h.pass(`${b}.Q1`, { verdict });
+      await h.e.checkCurrent(a);
+      expect(h.t(a).qaStale).toBe(true);
+      expect(h.t(a).qaLater).toBeUndefined();
+    });
+
+    it("still asks when one of the changed files was in no later review", async () => {
+      const h = world();
+      const a = await passed(h, { "a.ts": "1", "b.ts": "1" });
+      put(h, { "b.ts": "by hand" });
+      await passed(h, { "a.ts": "2" });
+      await h.e.checkCurrent(a);
+      expect(h.t(a).qaStale).toBe(true);
+      expect(h.t(a).qaLater).toBeUndefined();
+    });
+
+    it("still asks when its own session went on in another file after the review", async () => {
+      const h = world();
+      const a = await passed(h, { "a.ts": "1" });
+      await h.sig(a, "working");
+      put(h, { "new.ts": "1" });
+      await h.endTurn(a);
+      expect(h.t(a).qaStale).toBe(true);
+      await passed(h, { "a.ts": "2" });
+      await h.e.checkCurrent(a);
+      expect(h.t(a).qaLater).toBeUndefined();
+    });
   });
 });
 
