@@ -16,6 +16,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.graphics.Color
+import app.drift.workspace.ui.AccentFill
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -237,14 +246,22 @@ class MainActivity : FragmentActivity() {
                 topBar = { TopAppBar({ val name = titles[place].takeIf { !split }; Text(name ?: title(if (split) tab else place), style = if (name != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis) }, navigationIcon = { if (stack.size > 1) IconButton({ stack.removeAt(stack.lastIndex) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } }) },
                 bottomBar = { if (!wide && stack.size == 1) NavigationBar { for (t in TABS) NavigationBarItem(tab == t, { go(t) }, { icon(t) }, label = { navLabel(t) }) } },
                 snackbarHost = { SnackbarHost(bar) },
-                floatingActionButton = { if (place == "tasks" && pcs.isNotEmpty()) ExtendedFloatingActionButton({ Text(stringResource(R.string.new_task)) }, { Icon(Icons.Default.Add, stringResource(R.string.new_task)) }, { go("new") }) },
+                floatingActionButton = { if (place == "tasks" && pcs.isNotEmpty()) ExtendedFloatingActionButton({ Text(stringResource(R.string.new_task), style = MaterialTheme.typography.titleSmall) }, { Icon(Icons.Default.Add, stringResource(R.string.new_task)) }, { go("new") }, shape = MaterialTheme.shapes.large, containerColor = AccentFill, contentColor = Color.White) },
             ) { pad ->
                 Row(Modifier.fillMaxSize().padding(pad).consumeWindowInsets(pad)) {
                     if (split) {
                         Box(Modifier.width(360.dp)) { Place(tab, pcs, place) { p -> while (stack.size > 1) stack.removeAt(stack.lastIndex); go(p) } }
                         VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Box(Modifier.weight(1f)) { if (stack.size > 1) Place(place, pcs, place, ::go) else Hint(stringResource(R.string.pick_task), Modifier.align(Alignment.Center)) }
-                    } else Box(Modifier.weight(1f)) { Place(place, pcs, place, ::go) }
+                    } else {
+                        // Deeper comes in from the right and goes back there; another tab only takes the place of the last.
+                        val depth = stack.size
+                        AnimatedContent(place to depth, Modifier.weight(1f), {
+                            val (from, to) = initialState.second to targetState.second
+                            if (from == to || initialState.first in TABS && targetState.first in TABS) fadeIn(tween(160)) togetherWith fadeOut(tween(90))
+                            else { val way = if (to > from) 1 else -1; (slideInHorizontally(tween(240)) { way * it / 5 } + fadeIn(tween(200))) togetherWith (slideOutHorizontally(tween(200)) { -way * it / 8 } + fadeOut(tween(120))) }
+                        }, contentKey = { it.first }, label = "place") { (at, _) -> Box(Modifier.fillMaxSize()) { Place(at, pcs, at, ::go) } }
+                    }
                 }
             }
         }

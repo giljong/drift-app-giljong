@@ -32,8 +32,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -148,10 +146,13 @@ fun clock(at: Long): String {
 }
 
 @Composable
-fun PillView(p: Pill) {
+fun PillView(p: Pill, mark: String = "") {
     if (p.text.isEmpty()) return
     val c = toneColor(p.tone)
-    Text(p.text, color = c, style = MaterialTheme.typography.labelMedium, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 3.dp))
+    Row(Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 3.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        if (mark.isNotEmpty()) MarkView(mark, p.tone, 14.dp)
+        Text(p.text, color = c, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
 }
 
 @Composable
@@ -245,10 +246,10 @@ fun Files(task: String, items: List<FileItem>, link: PcLink, scope: CoroutineSco
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         for (x in items) {
             var busy by remember(x.ref) { mutableStateOf(false) }
-            FilledTonalButton({
+            SoftButton({
                 busy = true
                 scope.attempt(c, { busy = false }) { val f = target(x); link.download(task, x.ref, f); openFile(c, f) }
-            }, enabled = !busy, shape = MaterialTheme.shapes.small) { Text(if (busy) "${x.name} …" else x.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
+            }, enabled = !busy) { Text(if (busy) "${x.name} …" else x.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) }
         }
     }
 }
@@ -269,6 +270,7 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
             val rows = b.itemsAs<RowItem>()
             rows.forEachIndexed { i, r ->
                 Row(Modifier.fillMaxWidth().then(if (r.open.isEmpty()) Modifier else Modifier.clickable { open(r.open) }.heightIn(min = 48.dp)).padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    if (r.mark.isNotEmpty()) MarkView(r.mark, r.pill?.tone ?: "rest")
                     // A time beside a long text leaves neither enough room.
                     val under = r.side.length > 5 && r.sub.isNotEmpty()
                     Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
@@ -287,12 +289,12 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
         "propose" -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(b.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
             Hint(b.text)
-            if (b.taken) Hint(stringResource(R.string.taken)) else if (level == "full") FilledTonalButton({ propose(b) }) { Text(stringResource(R.string.take)) }
+            if (b.taken) Hint(stringResource(R.string.taken)) else if (level == "full") SoftButton({ propose(b) }) { Text(stringResource(R.string.take)) }
         }
-        "share" -> if (level == "full") Button({ share(b) }) { Text(stringResource(if (b.again) R.string.share_again else R.string.share_do, b.channel)) }
+        "share" -> if (level == "full") MainButton({ share(b) }) { Text(stringResource(if (b.again) R.string.share_again else R.string.share_do, b.channel)) }
         "issue" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val c = LocalContext.current
-            if (level == "full") FilledTonalButton({ issue(b.id) }) { Text(stringResource(if (b.again) R.string.report_again else R.string.report_do)) }
+            if (level == "full") SoftButton({ issue(b.id) }) { Text(stringResource(if (b.again) R.string.report_again else R.string.report_do)) }
             if (b.url.isNotEmpty()) TextButton({ openWeb(c, b.url) }) { Text(stringResource(R.string.issue_original)) }
         }
         "fold" -> Fold(b.title, false, "fold-${b.title}", small = true) { Blocks(b.blocks, link, scope, open, propose, share, level, issue) }

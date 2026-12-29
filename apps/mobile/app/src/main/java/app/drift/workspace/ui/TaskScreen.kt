@@ -41,18 +41,15 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -73,9 +70,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.*
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -160,7 +159,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             StaleNote(p)
             if (row != null) { Text(row.title, style = MaterialTheme.typography.titleLarge); PillView(row.status); if (row.note.isNotEmpty()) Text(row.note) }
             when {
-                failed != null -> { Text(stringResource(errorText(failed!!))); FilledTonalButton({ tries++ }) { Text(stringResource(R.string.retry)) } }
+                failed != null -> { Text(stringResource(errorText(failed!!))); SoftButton({ tries++ }) { Text(stringResource(R.string.retry)) } }
                 p.state.conn == Conn.Online || p.state.conn == Conn.Connecting -> Loading()
                 else -> Hint(stringResource(R.string.needs_connection))
             }
@@ -214,6 +213,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 enabled = canSend && (!editing || text.isNotBlank())) { Text(label) }
         }, dismissButton = { TextButton({ change = null }, enabled = !sending.busy) { Text(stringResource(R.string.cancel)) } })
     }
+    // The shape the list gives this task; a part of a task has none of its own.
+    val shape = snap.rows.find { it.id == id }?.shape.orEmpty()
     val tabs = listOf("chat", "team", "qa", "info")
     var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
     val tab = chosen.takeIf { it in tabs } ?: "chat"
@@ -257,8 +258,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 }
             }
             if (d.retryConditions.isNotEmpty() && full) {
-                FilledTonalButton({
-                    val request = sending.begin(d.retryConditions, emptyList()) ?: return@FilledTonalButton
+                SoftButton({
+                    val request = sending.begin(d.retryConditions, emptyList()) ?: return@SoftButton
                     var sent = false
                     scope.attempt(c, { sending.finish(sent) }) {
                         p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(d.retryConditions), "requestId" to JsonPrimitive(request)))
@@ -296,18 +297,21 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     for (a in d.actions.filter { it.id in STARTS }) Column {
                         val may = !busy && full
                         val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
-                        if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else FilledTonalButton(go, enabled = may) { Text(a.label) }
+                        if (a.tone == "primary") MainButton(go, Modifier.fillMaxWidth(), enabled = may) { Text(a.label) } else SoftButton(go, Modifier.heightIn(min = 48.dp), enabled = may) { Text(a.label) }
                         if (a.hint.isNotEmpty()) Hint(a.hint)
                     }
                     if (w.hint.isNotEmpty()) Hint(w.hint)
                 }
             }
             if (d.need.isNotEmpty() && d.need != d.status.text) Text(d.need, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
+            // What goes on with it takes the whole width; the rest stands below.
+            val acts = d.actions.filter { (d.wait == null || it.id !in STARTS) && (it != again) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }
+            for (a in acts.filter { it.tone == "primary" }) MainButton({ if (a.confirm.isEmpty()) act(a) else ask = a }, Modifier.fillMaxWidth(), enabled = !busy && full) { Text(a.label) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (a in d.actions.filter { (d.wait == null || it.id !in STARTS) && (it != again) && (tab != "chat" || it.tone == "primary" || it.id == "pause") }) {
+                for (a in acts.filter { it.tone != "primary" }) {
                     val may = !busy && online && (p.pc.level == "full" || (p.pc.level == "answer" && a.id == "pause"))
                     val go = { if (a.confirm.isEmpty()) act(a) else ask = a }
-                    if (a.tone == "primary") Button(go, enabled = may) { Text(a.label) } else OutlinedButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
+                    LineButton(go, enabled = may) { Text(a.label, color = if (a.tone == "danger" && may) MaterialTheme.colorScheme.error else Color.Unspecified) }
                 }
                 if (tab != "chat" && d.handoff.isNotEmpty()) Picker(stringResource(R.string.handoff), d.handoff.map { it.id to it.label }, enabled = full && !busy) { run("handoff", "profileId" to JsonPrimitive(it)) }
             }
@@ -316,14 +320,14 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val reviewCard: @Composable () -> Unit = {
         if (d.review != null && again != null) Panel {
             Text(d.review.line, style = MaterialTheme.typography.bodyMedium)
-            FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
+            MainButton({ act(again) }, Modifier.fillMaxWidth(), enabled = full && !busy) { Text(d.review.act) }
         }
     }
     val sections: @Composable (Section) -> Unit = { s ->
         Panel {
             Fold(s.title, s.open, "$place-${s.id}") {
                 Blocks(s.blocks, p.link, scope, { if (s.id in TEAM) look(it) else open("task/${p.pc.id}/$it") }, { b -> run("propose", "proposalId" to JsonPrimitive(b.id)) { r -> (r["id"] as? JsonPrimitive)?.content?.let { open("task/${p.pc.id}/$it") } } }, { sharing = it }, if (full) "full" else "view") { open("report/${p.pc.id}/$it") }
-                if (s.id == "checks" && d.review != null && again != null) FilledTonalButton({ act(again) }, enabled = full && !busy) { Text(d.review.act) }
+                if (s.id == "checks" && d.review != null && again != null) MainButton({ act(again) }, Modifier.fillMaxWidth(), enabled = full && !busy) { Text(d.review.act) }
             }
         }
     }
@@ -333,15 +337,14 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             StaleNote(p)
             d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillView(d.status)
+                PillView(d.status, shape)
                 val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
                 Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f), lines = 1)
                 if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                tabs.forEachIndexed { i, k -> SegmentedButton(tab == k, { chosen = k }, SegmentedButtonDefaults.itemShape(i, tabs.size), icon = {}) { Text(when (k) { "chat" -> stringResource(R.string.tab_chat); "team" -> if (ko) "협업" else "Team"; "qa" -> if (ko) "검수" else "QA"; else -> stringResource(R.string.tab_info) }, maxLines = 1) } }
-            }
         }
+        TextTabs(tabs.map { k -> k to when (k) { "chat" -> stringResource(R.string.tab_chat); "team" -> stringResource(R.string.tab_together); "qa" -> stringResource(R.string.tab_review); else -> stringResource(R.string.tab_info) } }, tab) { chosen = it }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         when (tab) {
             // The latest stands at the bottom, where the answer is written.
             "chat" -> Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -361,11 +364,11 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 if (tab == "info") item("now") { now() }
                 if (tab == "info") item("links") {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
-                        if (d.git || d.log) FilledTonalButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
-                        if (d.preview) FilledTonalButton({ open("preview/${p.pc.id}/$root") }, enabled = full) { Text(stringResource(R.string.preview)) }
+                        SoftButton({ open("log/${p.pc.id}/$id") }) { Text(stringResource(R.string.conversation)) }
+                        if (d.git || d.log) SoftButton({ open("changes/${p.pc.id}/$id") }) { Text(stringResource(R.string.changes)) }
+                        if (d.preview) SoftButton({ open("preview/${p.pc.id}/$root") }, enabled = full) { Text(stringResource(R.string.preview)) }
                         // An older computer sends no options and has no notes for phones either.
-                        snap.rows.find { it.id == root }?.folder?.takeIf { it.isNotEmpty() && snap.options.isNotEmpty() }?.let { f -> FilledTonalButton({ open("notes/${p.pc.id}/${Uri.encode(f)}") }) { Text(stringResource(R.string.notes)) } }
+                        snap.rows.find { it.id == root }?.folder?.takeIf { it.isNotEmpty() && snap.options.isNotEmpty() }?.let { f -> SoftButton({ open("notes/${p.pc.id}/${Uri.encode(f)}") }) { Text(stringResource(R.string.notes)) } }
                     }
                 }
                 // States and messages stand in the conversation; the report does, too.
@@ -385,7 +388,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             if (d.instructionReview == false && sending.mode == "now") sending.mode = "auto"
         }
         val mode: (@Composable () -> Unit)? = if (!full) null else ({
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                 if (selection != null && choices.size > 1) {
                     val timing = if (ko) "적용 시점" else "Apply"
                     Picker("$timing · ${selection.label}", choices.map { it.id to it.label }, enabled = canSend) { sending.mode = it }
@@ -432,7 +435,7 @@ private fun PeekSheet(p: PcView, id: String, mark: Long, close: () -> Unit, look
                     if (d.live.isNotEmpty()) Text(d.live, color = toneColor("work"), style = MaterialTheme.typography.bodyMedium)
                     d.wait?.let { Text(it.line, style = MaterialTheme.typography.bodyMedium) }
                     if ((d.need.isNotEmpty() && d.need != d.status.text) || d.decisions.isNotEmpty()) Text(d.need.ifEmpty { d.decisions.first().line }, color = toneColor("need"), style = MaterialTheme.typography.bodyMedium)
-                    OutlinedButton(whole) { Text(stringResource(R.string.open_whole)) }
+                    LineButton(whole) { Text(stringResource(R.string.open_whole)) }
                 }
             }
             items(d.sections.filter { it.id in PEEK || it.id.startsWith("qa-") }, { "k-$id-${it.id}" }) { s -> Panel { Fold(s.title, s.open, "peek-$id-${s.id}") { Blocks(s.blocks, p.link, scope, look) } } }
@@ -491,7 +494,7 @@ private fun ShareDialog(b: Block, close: () -> Unit, send: (String, List<String>
 fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = true, modifier: Modifier = Modifier, pick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        OutlinedButton({ open = true }, enabled = enabled) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        LineButton({ open = true }, enabled = enabled) { Text("$label ▾", maxLines = 1, overflow = TextOverflow.Ellipsis) }
         DropdownMenu(open, { open = false }) { for ((id, text) in items) DropdownMenuItem({ Column { Text(text.substringBefore('\n')); if ('\n' in text) Text(text.substringAfter('\n'), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.StartEllipsis) } }, { open = false; pick(id) }) }
     }
 }
@@ -505,7 +508,10 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
     var files by remember(key) { mutableStateOf(unsent[key]?.second.orEmpty()) }
     if (key.startsWith("say/")) KeepUnsent(key) { text to files }
     val sending = gate ?: remember(key) { InstructionSend() }
+    // One line until it is written in; then as high as the text, up to a part of the screen, so that what it is about stays in view.
     var used by remember(key) { mutableStateOf(false) }
+    val most = (LocalConfiguration.current.screenHeightDp * 0.3f).coerceIn(110f, 300f).dp
+    val open = used || text.isNotEmpty() || files.isNotEmpty()
     // A send may finish after the user left and reopened this screen.
     var observed by remember(sending) { mutableIntStateOf(sending.delivered) }
     LaunchedEffect(sending.delivered) {
@@ -536,31 +542,43 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
             }
         }
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(8.dp)) {
-            // Matters once something is being written; until then the conversation has the room.
-            if (above != null && (used || text.isNotEmpty() || files.isNotEmpty())) Box(Modifier.padding(horizontal = 4.dp)) { above() }
-            FileChips(files) { if (!sending.busy) files = files - it }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (attach && !sending.busy) AttachButton { uris: List<Uri> -> scope.attempt(c) {
-                    val added = takeIn(c, uris)
-                    if (!sending.busy) files = files + added
-                } }
-                OutlinedTextField(text, { if (!sending.busy) text = it },
-                    Modifier.weight(1f).onFocusChanged { if (it.isFocused) used = true }.onPreviewKeyEvent {
-                        if (gate == null || it.isShiftPressed || (it.key != Key.Enter && it.key != Key.NumPadEnter)) false
-                        else {
-                            if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) submit()
-                            true
-                        }
-                    },
-                    readOnly = sending.busy,
-                    keyboardOptions = KeyboardOptions(imeAction = if (gate != null) ImeAction.Send else ImeAction.Default),
-                    keyboardActions = KeyboardActions(onSend = { submit() }),
-                    placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    trailingIcon = { if (!sending.busy) MicButton { if (!sending.busy) text = joinText(text, it) } }, maxLines = 5)
-                if (sending.busy) Text(stringResource(R.string.sending))
-                else IconButton(::submit, enabled = online && (text.isNotBlank() || files.isNotEmpty())) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send)) }
+    val clip: @Composable () -> Unit = {
+        if (attach && !sending.busy) AttachButton { uris: List<Uri> -> scope.attempt(c) {
+            val added = takeIn(c, uris)
+            if (!sending.busy) files = files + added
+        } }
+    }
+    val go: @Composable () -> Unit = {
+        if (sending.busy) Text(stringResource(R.string.sending), Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+        else FilledIconButton(::submit, Modifier.size(44.dp), online && (text.isNotBlank() || files.isNotEmpty()), MaterialTheme.shapes.medium, IconButtonDefaults.filledIconButtonColors(containerColor = AccentFill, contentColor = Color.White)) { Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.send), Modifier.size(20.dp)) }
+    }
+    Column(Modifier.fillMaxWidth().imePadding().navigationBarsPadding().padding(12.dp, 6.dp, 12.dp, 8.dp)) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer, border = BorderStroke(1.dp, if (used) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!open) clip()
+                    // Enter is a new line here: sending has its own button. A keyboard that is plugged in also sends with Ctrl+Enter.
+                    TextField(text, { if (!sending.busy) text = it },
+                        Modifier.weight(1f).heightIn(max = if (used) most else 96.dp).onFocusChanged { used = it.isFocused }.onPreviewKeyEvent {
+                            if (!it.isCtrlPressed || (it.key != Key.Enter && it.key != Key.NumPadEnter)) false
+                            else {
+                                if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) submit()
+                                true
+                            }
+                        },
+                        readOnly = sending.busy, minLines = if (used) 3 else 1, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge,
+                        placeholder = { Text(if (online) hint else stringResource(R.string.needs_connection), maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                    if (!open) Box(Modifier.padding(end = 6.dp)) { go() }
+                }
+                if (open) Column(Modifier.padding(4.dp, 0.dp, 6.dp, 6.dp)) {
+                    FileChips(files) { if (!sending.busy) files = files - it }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        clip()
+                        if (!sending.busy) MicButton { if (!sending.busy) text = joinText(text, it) }
+                        Box(Modifier.weight(1f).padding(horizontal = 4.dp)) { above?.invoke() }
+                        go()
+                    }
+                }
             }
         }
     }

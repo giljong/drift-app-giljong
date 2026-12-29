@@ -9,8 +9,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -22,17 +20,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -133,18 +132,23 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 if (issue.files.isNotEmpty()) { Hint(stringResource(R.string.issue_files)); FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { for (f in issue.files) FilterChip(f.id in attach, { attach = if (f.id in attach) attach - f.id else attach + f.id }, { Text(f.label) }) } }
             }
         }
-        OutlinedTextField(text, ::type, Modifier.fillMaxWidth().heightIn(min = if (!given) 160.dp else 90.dp), label = { Text(stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)) }, trailingIcon = { MicButton { type(joinText(text, it)) } })
-        FileChips(draft.files) { draft.files -= it }
-        Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; Hint(stringResource(R.string.attach_sub)) }
-        // Text, AI, way of working, project, then what rarely changes: the same order and names as on the computer.
-        Column {
-            PickRow(stringResource(R.string.new_ai), profileNow?.label ?: stringResource(R.string.new_ai_default), items = snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }) { profile = it }
-            val mode = modes.find { it.id == (chosen["mode"] ?: "") }
-            if (modes.isNotEmpty()) PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), mode?.hint.orEmpty(), modes) { if (it != (chosen["mode"] ?: "")) chosen.remove("qa"); chosen["mode"] = it }
+        // Where, what, by whom, then what rarely changes: names and choices are those of the computer.
+        Group {
             val none = stringResource(R.string.new_folder_none)
-            PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, items = listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, paths = true) { folder = it }
+            PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, folderNow?.path.orEmpty(), R.drawable.ic_folder, paths = true) { folder = it }
             // With one computer there is nothing to choose.
-            if (pcs.size > 1) PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", items = pcs.map { Choice(it.pc.id, it.pc.name) }) { pcId = it }
+            if (pcs.size > 1) { Line(); PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { Choice(it.pc.id, it.pc.name) }, p.pc.id, R.drawable.ic_pc) { pcId = it } }
+        }
+        val hint = stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)
+        InputBox(text, ::type, hint, if (given) 3 else 5, 380.dp) {
+            FileChips(draft.files) { draft.files -= it }
+            Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; MicButton { type(joinText(text, it)) } }
+        }
+        if (draft.files.isNotEmpty()) Hint(stringResource(R.string.attach_sub))
+        Group {
+            PickRow(stringResource(R.string.new_ai), profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }, profileNow?.id, R.drawable.ic_ai) { profile = it }
+            val mode = modes.find { it.id == (chosen["mode"] ?: "") }
+            if (modes.isNotEmpty()) { Line(); PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), modes, chosen["mode"].orEmpty(), R.drawable.ic_mode) { if (it != (chosen["mode"] ?: "")) chosen.remove("qa"); chosen["mode"] = it } }
         }
         // What holds is seen without opening it: a choice, else what the way of working brings, else the project.
         fun qaLabel(o: NewOption): String {
@@ -152,51 +156,49 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             return o.choices.find { it.id == id && id.isNotEmpty() }?.label ?: folderNow?.qa?.ifEmpty { null } ?: o.choices.firstOrNull()?.label.orEmpty()
         }
         val qaNow = if (chosen["mode"] == "chat") "" else snap.options.find { it.id == "qa" }?.let { "${it.label}: ${qaLabel(it)}" }.orEmpty()
-        if (snap.options.isNotEmpty()) Fold(listOf(stringResource(R.string.new_options), qaNow).filter { it.isNotEmpty() }.joinToString(" · "), false, "options") {
-            Hint(stringResource(R.string.new_policy))
+        var more by rememberSaveable { mutableStateOf(false) }
+        if (snap.options.isNotEmpty()) Group {
+            ValueRow(stringResource(R.string.new_options), qaNow, R.drawable.ic_sliders, Role.Button, more) { more = !more }
+            if (more) Hint(stringResource(R.string.new_policy), Modifier.padding(14.dp, 0.dp, 14.dp, 8.dp))
+            if (more)
             for (o in snap.options) {
                 // A separate worktree needs a folder that has one.
                 if (o.id == "worktree" && folderNow == null || o.id == "mode") continue
                 // A plain chat has no report to check.
                 if (chosen["mode"] == "chat" && (o.id == "qa" || o.id == "confirmResult")) continue
                 val now = chosen[o.id] ?: o.value
-                if (o.choices.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(now == "true", role = Role.Switch) { chosen[o.id] = it.toString() }.heightIn(min = 48.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(o.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(now == "true", null) }
-                else PickRow(o.label, if (o.id == "qa") qaLabel(o) else o.choices.find { it.id == now }?.label.orEmpty(), items = o.choices) { chosen[o.id] = it }
+                Line()
+                if (o.choices.isEmpty()) Row(Modifier.fillMaxWidth().toggleable(now == "true", role = Role.Switch) { chosen[o.id] = it.toString() }.heightIn(min = 52.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) { Text(o.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(now == "true", null) }
+                else PickRow(o.label, if (o.id == "qa") qaLabel(o) else o.choices.find { it.id == now }?.label.orEmpty(), o.choices) { chosen[o.id] = it }
             }
         }
     }
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
         if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level))
-        Button({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { Text(stringResource(if (busy) R.string.sending else R.string.start)) }
+        MainButton({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { if (!busy) Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Text(stringResource(if (busy) R.string.sending else R.string.start), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleSmall) }
     }
     }
     if (takeOver) Confirm(stringResource(R.string.err_busy), stringResource(R.string.takeover_sub), stringResource(R.string.takeover), onNo = { takeOver = false }) { start(true) }
 }
 
-/** One choice as a line of its own: what it is about, what holds now, and all of it to tap. */
+/** Where something longer is written, here and under a task: one frame with what belongs to it. It grows with the text up to `max` and scrolls inside from there on. */
 @Composable
-fun PickRow(title: String, now: String, hint: String = "", items: List<Choice>, paths: Boolean = false, pick: (String) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    Box {
-        Row(Modifier.fillMaxWidth().clickable(role = Role.DropdownList) { open = true }.heightIn(min = 56.dp).padding(vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Hint(title)
-                Text(now, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (hint.isNotEmpty()) Hint(hint)
-            }
-            Icon(Icons.Default.KeyboardArrowDown, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        DropdownMenu(open, { open = false }) {
-            for (x in items) DropdownMenuItem({
-                Column(Modifier.padding(vertical = 6.dp)) {
-                    Text(x.label, fontWeight = if (x.label == now) FontWeight.SemiBold else null)
-                    if (x.hint.isNotEmpty()) Text(x.hint, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, maxLines = if (paths) 1 else 3, overflow = if (paths) TextOverflow.StartEllipsis else TextOverflow.Ellipsis)
-                }
-            }, { open = false; pick(x.id) })
+fun InputBox(text: String, type: (String) -> Unit, hint: String, lines: Int, max: Dp, modifier: Modifier = Modifier, below: @Composable () -> Unit) {
+    var on by remember { mutableStateOf(false) }
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer, border = BorderStroke(1.dp, if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)) {
+        Column {
+            TextField(text, type, Modifier.fillMaxWidth().heightIn(max = max).onFocusChanged { on = it.isFocused }, placeholder = { Text(hint) }, minLines = lines, colors = bare(), textStyle = MaterialTheme.typography.bodyLarge)
+            Column(Modifier.padding(4.dp, 0.dp, 8.dp, 4.dp)) { below() }
         }
     }
-    HorizontalDivider()
 }
+
+/** A field without a frame of its own. */
+@Composable
+fun bare() = TextFieldDefaults.colors(
+    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent,
+    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent, disabledIndicatorColor = Color.Transparent,
+)
 
 @Composable
 fun Field(label: Int, content: @Composable () -> Unit) = Column { Hint(stringResource(label)); content() }

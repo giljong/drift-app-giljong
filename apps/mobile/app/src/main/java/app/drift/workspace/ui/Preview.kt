@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -161,7 +160,7 @@ fun PreviewScreen(p: PcView, task: String) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     Panel(Modifier.padding(16.dp)) {
                         Text(stringResource(m))
-                        FilledTonalButton({ start = null; tries++ }) { Text(stringResource(R.string.retry)) }
+                        SoftButton({ start = null; tries++ }) { Text(stringResource(R.string.retry)) }
                     }
                 }
             }

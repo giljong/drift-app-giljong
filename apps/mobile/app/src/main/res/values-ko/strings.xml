@@ -5,7 +5,7 @@
     <string name="mark_task_seen">여기까지 확인</string>
     <string name="retry_unverified">미확인 조건만 다시 요청</string>
     <string name="tab_tasks">업무</string>
-    <string name="tab_decisions">확인</string>
+    <string name="tab_decisions">확인 필요</string>
     <string name="nav_decisions">확인</string>
     <string name="tab_team">팀</string>
     <string name="tab_settings">설정</string>
@@ -219,6 +219,8 @@
     <string name="err_no_app">이 파일을 열 앱이 없습니다.</string>
     <string name="err_other">처리하지 못했습니다.</string>
     <string name="group_need">확인 필요</string>
+    <string name="group_checks">검수 조치 필요</string>
+    <string name="tab_review">검수</string>
     <string name="group_checking">검수 중</string>
     <string name="group_waiting">대기 · 일시 중지</string>
     <string name="search_tasks">채팅 찾기</string>

@@ -26,7 +26,7 @@ import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
 import { beforeReview, teamStage, reviewPending, shownState, verifyFailed, type Mark } from "../../src/renderer/tasks-format.js";
 import {
-  agentName, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reviewTiles, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
+  agentName, checkLine, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reviewTiles, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
   bareReason, foundText, ON_PC, whyText,
   gitSummary,
   roundStateText, standingText, timeRows, versionLines,
@@ -310,7 +310,7 @@ export function createView(raw: () => TasksState) {
     const brief = returnGroup(all, s.decisions.some(d => d.rootId === x.id));
     return {
       ...(brief ? { brief, receipt: familyReceipt(all).receipt } : {}),
-      id: x.id, title: x.title, status: check ? { text: own.text, tone: own.tone } : { text: st.text, tone: st.tone }, mark: own.mark, ...(check ? { check } : {}), note: plain((held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
+      id: x.id, title: x.title, status: check ? { text: own.text, tone: own.tone } : { text: st.text, tone: st.tone }, mark: own.mark, ...(check ? { check } : {}), note: plain((check ? checkLine(reviewOf(asTask(x))) : held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
       folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
@@ -593,7 +593,7 @@ export function createView(raw: () => TasksState) {
           add("qa-stage", t("task.sec.qa"), [{ t: "hint", text: beforeReview(x) }]);
       }
       if (isRoot && kids.length) add("collab", t("task.collab.talk"), together(s, x));
-      if (pending && !preparing(asTask(x))) add("recheck-pending", t("task.sec.qa"), [{ t: "hint", text: t("task.follow.pending") }]);
+      if (pending && !preparing(asTask(x))) add("recheck-pending", t("task.review.now"), [{ t: "hint", text: t("task.follow.pending") }]);
       if (isRoot) for (const r of [...x.qa].reverse()) {
         const active = current === r;
         const prefix = t(active ? "task.sec.qa" : "task.follow.previous");

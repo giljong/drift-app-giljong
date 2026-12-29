@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -63,7 +62,7 @@ fun NotesScreen(p: PcView, folder: String) {
                     OutlinedTextField(text, { text = it.take(400) }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.notes_add)) }, trailingIcon = { MicButton { text = joinText(text, it) } }, maxLines = 5)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Picker(n.kinds.find { it.id == kind }?.label.orEmpty(), n.kinds.map { it.id to it.label }, modifier = Modifier.weight(1f)) { kind = it }
-                        Button({ change("text" to JsonPrimitive(text.trim()), "kind" to JsonPrimitive(kind)) { text = "" } }, enabled = may && text.isNotBlank()) { Text(stringResource(R.string.add)) }
+                        MainButton({ change("text" to JsonPrimitive(text.trim()), "kind" to JsonPrimitive(kind)) { text = "" } }, enabled = may && text.isNotBlank()) { Text(stringResource(R.string.add)) }
                     }
                 }
             }

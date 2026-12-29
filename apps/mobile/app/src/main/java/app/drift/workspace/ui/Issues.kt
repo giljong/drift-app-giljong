@@ -19,8 +19,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -147,10 +145,10 @@ fun IssueScreen(p: PcView, uid: String, open: (String) -> Unit) {
         if (x.title.isNotEmpty()) Text(x.title, style = MaterialTheme.typography.titleLarge)
         val may = p.state.conn == Conn.Online && p.pc.level == "full" && !busy
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (x.task.isNotEmpty()) Button({ open("task/${p.pc.id}/${x.task}") }) { Text(stringResource(R.string.issue_open_task, x.task)) }
+            if (x.task.isNotEmpty()) MainButton({ open("task/${p.pc.id}/${x.task}") }) { Text(stringResource(R.string.issue_open_task, x.task)) }
             else if (x.problem.isEmpty()) {
-                Button({ open("newissue/${p.pc.id}/${Uri.encode(uid)}") }, enabled = may) { Text(stringResource(R.string.issue_to_ai)) }
-                FilledTonalButton({
+                MainButton({ open("newissue/${p.pc.id}/${Uri.encode(uid)}") }, enabled = may) { Text(stringResource(R.string.issue_to_ai)) }
+                SoftButton({
                     busy = true
                     scope.attempt(c, { busy = false }) {
                         val r = p.link.command("issue", mapOf("uid" to JsonPrimitive(uid), "folder" to JsonPrimitive(x.dir), "start" to JsonPrimitive(false)))
@@ -219,7 +217,7 @@ fun ReportScreen(p: PcView, task: String, done: () -> Unit) {
                 for (s in x.states) FilterChip(to == s.id, { to = s.id }, { Text(s.label) })
             }
         }
-        Button({
+        MainButton({
             busy = true
             scope.attempt(c, { busy = false }) {
                 try {

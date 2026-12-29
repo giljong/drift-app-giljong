@@ -224,6 +224,12 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   };
 }
 
+/** What is wrong with a review, in one line. */
+export function checkLine(v: Review | null): string {
+  const files = (v?.changed ?? "").split(", ").filter(Boolean);
+  return v?.defects[0] ?? (files.length ? t("task.review.changed", { list: files.slice(0, 2).join(", ") }) : v?.next ?? "");
+}
+
 /** The same with each reviewer by itself, as long as what they said is about the result as it is now. */
 export function reviewTiles(x: Checked, r: Review): Array<Said & { name: string; mark: Mark }> {
   const ai = x.qaStale ? [] : checksOf(x).filter((k) => k.name !== t("task.qa.verify"));

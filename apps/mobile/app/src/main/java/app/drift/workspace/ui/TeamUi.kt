@@ -18,8 +18,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -95,7 +93,7 @@ fun TeamScreen(app: DriftApp, open: (String) -> Unit) {
             if (st.problem.isNotEmpty()) {
                 val stale = if (st.syncedAt > 0) stringResource(R.string.team_since, clock(st.syncedAt)) else ""
                 Text("${stringResource(errorText(TeamFailure(st.problem)))} $stale", color = toneColor("need"), style = MaterialTheme.typography.bodySmall)
-                if (st.problem == "signed_out" || st.problem == "account_disabled") Button({ app.team.signOut() }) { Text(stringResource(R.string.sign_in_again)) }
+                if (st.problem == "signed_out" || st.problem == "account_disabled") MainButton({ app.team.signOut() }) { Text(stringResource(R.string.sign_in_again)) }
                 else { Hint(stringResource(R.string.team_personal_ok)); TextButton({ app.team.refresh() }) { Text(stringResource(R.string.retry)) } }
             }
         }
@@ -146,7 +144,7 @@ private fun NewTeamTask(app: DriftApp, s: Space, done: () -> Unit) = Panel {
     val nobody = stringResource(R.string.nobody)
     Field(R.string.assignee) { Picker(if (to.isEmpty()) nobody else s.nameOf(to), listOf("" to nobody) + s.members.filter { it.active }.map { it.id to it.name }) { to = it } }
     Hint(stringResource(R.string.team_sees))
-    Button({ busy = true; scope.attempt(c, { busy = false }) { app.team.create(s.id, title.trim(), body.trim(), null, to.ifEmpty { null }); done() } }, enabled = !busy && title.isNotBlank()) { Text(stringResource(R.string.team_create)) }
+    MainButton({ busy = true; scope.attempt(c, { busy = false }) { app.team.create(s.id, title.trim(), body.trim(), null, to.ifEmpty { null }); done() } }, enabled = !busy && title.isNotBlank()) { Text(stringResource(R.string.team_create)) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -178,7 +176,7 @@ fun TeamTaskScreen(app: DriftApp, spaceId: String, id: String, open: (String) ->
                     if (t.status != "done" && t.status != "cancelled") {
                         val busyOther = t.run?.let { it.userId != me && (it.state == "working" || it.state == "waiting") } == true
                         val label = @Composable { Text(stringResource(R.string.give_to_ai)) }
-                        if (busyOther) FilledTonalButton({ open("new/${s.id}/$id") }) { label() } else Button({ open("new/${s.id}/$id") }) { label() }
+                        if (busyOther) SoftButton({ open("new/${s.id}/$id") }) { label() } else MainButton({ open("new/${s.id}/$id") }) { label() }
                         Hint(stringResource(R.string.team_private))
                     }
                 }
@@ -187,7 +185,7 @@ fun TeamTaskScreen(app: DriftApp, spaceId: String, id: String, open: (String) ->
             items(s.results.filter { it.taskId == id }.sortedByDescending { it.at }, { "r-${it.id}" }) { r ->
                 Panel {
                     Text("${stringResource(R.string.result)} · ${who(r.actor, s)}", style = MaterialTheme.typography.titleSmall); Hint(clock(r.at)); Markdown(r.text)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (f in r.files) FilledTonalButton({ scope.attempt(c) { val to = cacheFile(c, "team/${f.id}", f.name); app.team.download(s.id, f, to); openFile(c, to) } }, enabled = online) { Text(f.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) } }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) { for (f in r.files) SoftButton({ scope.attempt(c) { val to = cacheFile(c, "team/${f.id}", f.name); app.team.download(s.id, f, to); openFile(c, to) } }, enabled = online) { Text(f.name, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) } }
                 }
             }
             items(s.messages.filter { it.taskId == id }, { "m-${it.id}" }) { m -> Column { Hint("${who(m.actor, s)} · ${clock(m.at)}"); Markdown(m.text) } }
@@ -217,13 +215,13 @@ private fun SignIn(app: DriftApp) {
         val f = found
         if (f == null) {
             OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.server_address)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-            Button({ go { found = app.team.probe(url) } }, enabled = !busy && url.isNotBlank()) { Text(stringResource(R.string.next)) }
+            MainButton({ go { found = app.team.probe(url) } }, enabled = !busy && url.isNotBlank()) { Text(stringResource(R.string.next)) }
         } else {
             Text(f.second.name, style = MaterialTheme.typography.titleMedium)
             Hint(f.first)
             f.second.auth.oidc?.let { o ->
                 if (sso != null) { Hint(stringResource(R.string.sso_wait)); TextButton({ sso?.cancel() }) { Text(stringResource(R.string.cancel)) } }
-                else Button({ sso = go { app.team.sso(f.first, f.second) { at -> c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(at))) } } }, enabled = !busy) { Text(stringResource(R.string.sso_with, o.label)) }
+                else MainButton({ sso = go { app.team.sso(f.first, f.second) { at -> c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(at))) } } }, enabled = !busy) { Text(stringResource(R.string.sso_with, o.label)) }
             }
             if (f.second.auth.password) {
                 if (joining) {
@@ -232,7 +230,7 @@ private fun SignIn(app: DriftApp) {
                 }
                 OutlinedTextField(email, { email = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.email)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
                 OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text(stringResource(if (joining) R.string.password_new else R.string.password)) }, singleLine = true, visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                FilledTonalButton({ go { if (joining) app.team.join(f.first, f.second, code, email, name, password) else app.team.login(f.first, f.second, email, password) } }, enabled = !busy && email.isNotBlank() && password.isNotEmpty() && (!joining || (code.isNotBlank() && name.isNotBlank()))) { Text(stringResource(if (joining) R.string.join else R.string.sign_in)) }
+                SoftButton({ go { if (joining) app.team.join(f.first, f.second, code, email, name, password) else app.team.login(f.first, f.second, email, password) } }, enabled = !busy && email.isNotBlank() && password.isNotEmpty() && (!joining || (code.isNotBlank() && name.isNotBlank()))) { Text(stringResource(if (joining) R.string.join else R.string.sign_in)) }
                 TextButton({ joining = !joining }) { Text(stringResource(if (joining) R.string.have_account else R.string.have_code)) }
             }
             TextButton({ found = null }) { Text(stringResource(R.string.other_server)) }

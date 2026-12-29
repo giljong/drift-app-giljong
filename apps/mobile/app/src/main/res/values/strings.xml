@@ -6,7 +6,7 @@
     <string name="retry_unverified">Request only unverified checks</string>
     <string name="app_name" translatable="false">Drift</string>
     <string name="tab_tasks">Tasks</string>
-    <string name="tab_decisions">Decisions</string>
+    <string name="tab_decisions">Needs you</string>
     <string name="nav_decisions">Decide</string>
     <string name="tab_team">Team</string>
     <string name="tab_settings">Settings</string>
@@ -220,6 +220,8 @@
     <string name="err_no_app">No app on this phone opens this file.</string>
     <string name="err_other">This did not work.</string>
     <string name="group_need">Needs you</string>
+    <string name="group_checks">Review needs action</string>
+    <string name="tab_review">Review</string>
     <string name="group_checking">In review</string>
     <string name="group_waiting">Waiting · Paused</string>
     <string name="search_tasks">Find a chat</string>

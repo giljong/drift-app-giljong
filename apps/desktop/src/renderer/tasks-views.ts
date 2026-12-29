@@ -11,7 +11,7 @@ import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { markHtml } from "./task-mark.js";
-import { clockTime, decisionLine, elapsed, esc, plain, reportLine, reviewOf, shortPath, shownState, qaShort, taskClock, type Mark, type Tone } from "./tasks-format.js";
+import { checkLine, clockTime, decisionLine, elapsed, esc, plain, reportLine, reviewOf, shortPath, shownState, qaShort, taskClock, type Mark, type Tone } from "./tasks-format.js";
 import { familyLive } from "./tasks-flow.js";
 import { ago } from "./tasks-format.js";
 import { getLocale } from "./i18n.js";
@@ -135,11 +135,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     return x.id === r.id && own.check ? { ...own, note: checkNote(r) } : { ...s, mark: own.mark };
   };
   /** What is wrong with the review, in one line. */
-  function checkNote(r: TaskView): string {
-    const v = reviewOf(deps.asTask(r));
-    const files = (v?.changed ?? "").split(", ").filter(Boolean);
-    return v?.defects[0] ?? (files.length ? t("task.review.changed", { list: files.slice(0, 2).join(", ") }) : v?.next ?? "");
-  }
+  const checkNote = (r: TaskView): string => checkLine(reviewOf(deps.asTask(r)));
   const activeMs = (r: TaskView): string => {
     const now = Date.now();
     const ms = deps.family(r.id).reduce((n, x) => n + x.activeMs + (x.workingSince ? now - x.workingSince : 0), 0);

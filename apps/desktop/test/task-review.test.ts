@@ -4,7 +4,7 @@ vi.hoisted(() => { (globalThis as { document?: unknown }).document = { addEventL
 import { setLocale } from "../src/renderer/i18n";
 import { chatOf, movesText } from "../src/renderer/tasks-chat";
 import { mapHtml, movesHtml, type CollabDeps } from "../src/renderer/tasks-collab";
-import { checksOf, dayTime, elapsed, qaShort, reviewOf, shownState, verdictOf } from "../src/renderer/tasks-format";
+import { checksOf, dayTime, elapsed, qaShort, reviewOf, reviewTiles, shownState, verdictOf } from "../src/renderer/tasks-format";
 import { tellApart } from "../src/renderer/tasks-projects";
 import { tipPlace } from "../src/renderer/tips";
 import { movesOf } from "../src/shared/collab";
@@ -35,6 +35,11 @@ describe("who has checked a task", () => {
     const x = task({ qa: [round({})], report: report() });
     expect(texts(x)).toEqual(["통과", "통과", "없음"]);
     expect(reviewOf(x)).toMatchObject({ title: "검수를 통과했습니다", tone: "ok", ask: "", changed: "" });
+  });
+  it("names each reviewer only while its word is about the result as it is now", () => {
+    const names = (x: ReturnType<typeof task>): string[] => reviewTiles(x, reviewOf(x)!).map((k) => `${k.name}: ${k.text}`);
+    expect(names(task({ qa: [round({})], report: report() }))).toEqual(["자동 검사: 통과", "기능 QA: 통과", "내가 볼 것: 없음"]);
+    expect(names(task({ qa: [round({})], report: report(), qaStale: true }))[1]).toBe("다른 AI의 검수: 변경 전 파일만 통과");
   });
   it("a pass before a later change counts for nothing now, and an AI can look again", () => {
     const x = task({ qa: [round({})], report: report(["실제 결제"]), qaStale: true, events: [{ at: 30, type: "qa:stale", text: "a.ts, b.ts" }] });

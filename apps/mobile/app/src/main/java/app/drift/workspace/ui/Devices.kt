@@ -27,8 +27,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
@@ -116,15 +115,15 @@ fun PairScreen(app: DriftApp, given: String, done: () -> Unit) {
             at != null -> {
                 Text(stringResource(R.string.pair_found, at.name), style = MaterialTheme.typography.titleMedium)
                 Hint(at.addresses.joinToString(", "))
-                Button({ problem = null; pairing = Pairing(at, app.phoneName()) }) { Text(stringResource(R.string.connect)) }
+                MainButton({ problem = null; pairing = Pairing(at, app.phoneName()) }) { Text(stringResource(R.string.connect)) }
                 TextButton({ link = null }) { Text(stringResource(R.string.cancel)) }
             }
             else -> {
                 Text(stringResource(R.string.pair_how))
-                Button({ look() }) { Text(stringResource(R.string.scan)) }
+                MainButton({ look() }) { Text(stringResource(R.string.scan)) }
                 OutlinedTextField(typed, { typed = it; problem = null }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.paste_link)) },
                     singleLine = true, keyboardActions = KeyboardActions(onDone = { checkLink() }))
-                FilledTonalButton({ checkLink() }, enabled = typed.isNotBlank()) { Text(stringResource(R.string.next)) }
+                SoftButton({ checkLink() }, enabled = typed.isNotBlank()) { Text(stringResource(R.string.next)) }
                 Hint(stringResource(R.string.pair_network))
             }
         }
@@ -168,16 +167,20 @@ fun SettingsScreen(app: DriftApp, pcs: List<PcView>, open: (String) -> Unit) {
                     OutlinedTextField(a, { a = it.trim() }, Modifier.fillMaxWidth(), label = { Text(stringResource(R.string.address)) }, supportingText = { Text(stringResource(R.string.address_sub)) }, singleLine = true)
                     val port = pc.addresses.firstOrNull()?.substringAfterLast(':') ?: "47830"
                     val full = if (Regex(""":\d+$""").containsMatchIn(a)) a else "$a:$port"
-                    FilledTonalButton({ p.link.change { it.copy(addresses = (listOf(full) + it.addresses).distinct()) }; p.link.kick(); addressOf = null }, enabled = Regex("""[\w.\-]+:\d{2,5}""").matches(full)) { Text(stringResource(R.string.add)) }
+                    SoftButton({ p.link.change { it.copy(addresses = (listOf(full) + it.addresses).distinct()) }; p.link.kick(); addressOf = null }, enabled = Regex("""[\w.\-]+:\d{2,5}""").matches(full)) { Text(stringResource(R.string.add)) }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton({ open("usage/${pc.id}") }, enabled = p.state.conn == Conn.Online) { Text(stringResource(R.string.usage)) }
-                    TextButton({ addressOf = if (addressOf == pc.id) null else pc.id }) { Text(stringResource(R.string.add_address)) }
-                    TextButton({ removing = p }) { Text(stringResource(R.string.remove_pc), color = MaterialTheme.colorScheme.error) }
+                Column {
+                    val line = MaterialTheme.colorScheme.outlineVariant
+                    HorizontalDivider(color = line)
+                    ActionRow(stringResource(R.string.usage), p.state.conn == Conn.Online) { open("usage/${pc.id}") }
+                    HorizontalDivider(color = line)
+                    ActionRow(stringResource(R.string.add_address)) { addressOf = if (addressOf == pc.id) null else pc.id }
+                    HorizontalDivider(color = line)
+                    ActionRow(stringResource(R.string.remove_pc), danger = true) { removing = p }
                 }
             }
         }
-        FilledTonalButton({ open("pair") }) { Text(stringResource(R.string.add_pc)) }
+        SoftButton({ open("pair") }) { Text(stringResource(R.string.add_pc)) }
 
         Text(stringResource(R.string.notifications), style = MaterialTheme.typography.titleSmall)
         Panel {
@@ -220,14 +223,14 @@ private fun UpdatePanel(app: DriftApp) {
                 Text(stringResource(R.string.update_there, x.at.version), style = MaterialTheme.typography.bodyLarge)
                 x.problem?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
                 if (x.at.notes.isNotBlank()) Fold(stringResource(R.string.update_notes), false, "update-${x.at.version}", small = true) { Text(x.at.notes, style = MaterialTheme.typography.bodySmall) }
-                Button({ app.updates.load() }) { Text(stringResource(R.string.update_load, (x.at.size / 1_000_000).coerceAtLeast(1).toInt())) }
+                MainButton({ app.updates.load() }) { Text(stringResource(R.string.update_load, (x.at.size / 1_000_000).coerceAtLeast(1).toInt())) }
                 TextButton({ openWeb(c, "https://github.com/${BuildConfig.UPDATE_REPO}/releases/tag/${x.at.tag}") }) { Text(stringResource(R.string.update_page)) }
             }
             is Update.Loading -> { Text(stringResource(R.string.update_loading, x.percent)); TextButton({ app.updates.cancel() }) { Text(stringResource(R.string.cancel)) } }
             is Update.Ready -> {
                 Text(stringResource(R.string.update_ready, x.at.version))
                 Hint(stringResource(R.string.update_ready_sub))
-                Button({ runCatching { app.updates.install(c) }.onFailure { say(c.getString(R.string.update_failed)) } }) { Text(stringResource(R.string.update_install)) }
+                MainButton({ runCatching { app.updates.install(c) }.onFailure { say(c.getString(R.string.update_failed)) } }) { Text(stringResource(R.string.update_install)) }
             }
         }
     }
