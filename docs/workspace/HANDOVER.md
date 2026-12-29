@@ -2,7 +2,7 @@
 
 ## 화면과 정보 구조 재설계
 
-브랜치 `feature/ux-redesign`. main에 병합하지 않았다. 분석, 설계 이미지, 전후 화면, 검수 결과는 [design/ux-redesign](design/ux-redesign/README.md)에 있다.
+2026-12-29 main에 병합했다. 설치 파일은 만들지 않았다. 분석, 설계 이미지, 전후 화면, 검수 결과는 [design/ux-redesign](design/ux-redesign/README.md)에 있다.
 
 - **새 채팅.** 입력, AI, 실행 방식, 시작을 한 상자에 두고 나머지는 `작업 설정`에 모았다(`tasks-composer.ts`). 닫힌 줄이 지금 적용되는 검수, Git 범위, 권한, 바꾼 것을 말한다.
 - **실행 방식과 검수.** 방식을 바꾸면 직접 고른 검수와 일 나누기는 지우고 그 방식의 값을 쓴다(`keepForMode`). 정밀 검수에서 검수를 `항상`이 아닌 값으로 바꾸면 방식이 자동 협업이 된다. 빠른 작업에서 검수나 일 나누기를 바꿔도 같다. 되돌리기는 고른 방식(`picked`)까지 되살린다. 엔진의 `modePolicy`는 그대로다.
@@ -17,7 +17,7 @@
 
 ## AI 계정 화면과 계정 자동 전환
 
-브랜치 `feature/ai-accounts-redesign`. main에 병합하지 않았고 설치 파일도 만들지 않았다. 설계와 전후 화면은 [design/ai-accounts](design/ai-accounts/README.md)에 있다.
+2026-12-29 main에 병합했다. 설치 파일은 만들지 않았다. 설계와 전후 화면은 [design/ai-accounts](design/ai-accounts/README.md)에 있다.
 
 - **화면.** `설정 → AI 팀`의 첫 화면은 서비스별 계정, 남은 사용량, 기본 계정, 자동 전환 스위치만 보여 준다. 나머지는 `새 채팅 기본값`과 `고급 설정`으로 옮겼다. 없앤 기능은 없다.
 - **규칙.** `src/shared/account-policy.ts` 한 곳에 있다. 화면, 새 채팅의 AI 선택(`src/renderer/ai-choice.ts`), 업무 엔진이 같이 쓴다. 스위치는 `TaskSettings.accountSwitch`에 저장하고, 없으면 예전 설정대로 동작한다.
