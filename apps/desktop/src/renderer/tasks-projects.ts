@@ -180,7 +180,7 @@ export function mountProjectSwitch(host: HTMLElement, source: () => ProjectSourc
   let find = "";
 
   const badge = (r: Pick<ProjectRow, "need" | "live">): string =>
-    `${r.need ? `<em class="is-need" title="${esc(t("task.view.nNeed", { n: String(r.need) }))}">${r.need}</em>` : ""}${r.live ? `<em class="is-live" title="${esc(t("task.view.nLive", { n: String(r.live) }))}">${r.live}</em>` : ""}`;
+    `${r.need ? `<em class="is-need" >${esc(t("task.view.nNeed", { n: String(r.need) }))}</em>` : ""}${r.live ? `<em>${esc(t("task.view.nLive", { n: String(r.live) }))}</em>` : ""}`;
 
   function render(): void {
     const s = source();

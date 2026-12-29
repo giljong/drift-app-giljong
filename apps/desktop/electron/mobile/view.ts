@@ -50,7 +50,7 @@ export type Block =
   | { t: "md" | "p" | "h" | "hint" | "code"; text: string }
   | { t: "list"; items: string[] }
   | { t: "facts"; rows: Array<[string, string]> }
-  | { t: "rows"; items: Array<{ title: string; sub?: string; pill?: Pill; mark?: Mark; side?: string; open?: string }> }
+  | { t: "rows"; items: Array<{ title: string; sub?: string; pill?: Pill; side?: string; open?: string }> }
   | { t: "files"; task: string; items: Array<{ name: string; ref: string; size?: number; image: boolean }> }
   | { t: "propose"; id: string; title: string; text: string; taken: boolean }
   | { t: "share"; text: string; files: string[]; channel: string; again: boolean }
@@ -71,7 +71,7 @@ export type TaskRow = {
   /** Where it stands for the user (src/shared/task-views.ts). */
   stage: Stage; qa?: Pill; files: number;
   /** The shape beside its state, and whether its review left something to do (shownState in src/renderer/tasks-format.ts). */
-  mark: Mark; check?: boolean;
+  check?: boolean;
   /** What an AI of it does right now; "" when nothing is known. */
   live: string;
   /** Moves with everything any AI of it does, so that a phone knows when to look again. */
@@ -310,7 +310,7 @@ export function createView(raw: () => TasksState) {
     const brief = returnGroup(all, s.decisions.some(d => d.rootId === x.id));
     return {
       ...(brief ? { brief, receipt: familyReceipt(all).receipt } : {}),
-      id: x.id, title: x.title, status: check ? { text: own.text, tone: own.tone } : { text: st.text, tone: st.tone }, mark: own.mark, ...(check ? { check } : {}), note: plain((check ? checkLine(reviewOf(asTask(x))) : held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
+      id: x.id, title: x.title, status: check ? { text: own.text, tone: own.tone } : { text: st.text, tone: st.tone }, ...(check ? { check } : {}), note: plain((check ? checkLine(reviewOf(asTask(x))) : held?.line ?? (["running", "delegated", "checking"].includes(says.status) ? stands(s, says)?.line : undefined) ?? st.note).split("\n")[0]!).slice(0, 200), live: familyLive(x, all, (k) => live(s, k), (k) => profile(s, k)), pulse: isFinished(x.status) ? 0 : mark(JSON.stringify([all.map(k => s.live[k.id]), x.qa.at(-1)?.startedAt, x.checkSteps, x.qa.at(-1)?.verify?.steps, x.checkSteps?.some(k => k.status === "running" || k.status === "queued") ? Math.floor(Date.now() / 1000) : 0, x.followUps?.map(f => [f.id, f.revision]), x.activeFollowUp?.id])), who: profile(s, x),
       folder: projectOf(x), project: nameOfProject(s, projectOf(x)), done: kids.length ? p.done : 0, total: kids.length ? p.total : 0,
       waiting: s.decisions.filter((d) => d.rootId === x.id).length,
       updatedAt: Math.max(...all.map((k) => k.updatedAt)), workedMs: x.activeMs, workingSince: x.workingSince ?? 0,
@@ -556,7 +556,7 @@ export function createView(raw: () => TasksState) {
         const notes = qaNotes(asTask(x));
         const review = isRoot ? reviewOf(asTask(x), s.decisions.some((d) => d.rootId === x.id)) : null;
         // What was checked stands before what the AI says about its own work.
-        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: reviewTiles(asTask(x), review).map((k, i) => ({ title: k.name, mark: k.mark, pill: { text: k.text, tone: k.tone }, sub: i ? "" : checks.filter((c) => c.name === t("task.qa.verify") && !k.text.startsWith(c.text)).map((c) => c.text).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
+        if (checks.length || review?.ask || review?.later) add("checks", t("task.sec.qa"), [...(review?.next ? [{ t: "p", text: review.next } as Block] : []), ...(review ? [{ t: "rows", items: reviewTiles(asTask(x), review).map((k, i) => ({ title: k.name, pill: { text: k.text, tone: k.tone }, sub: i ? "" : checks.filter((c) => c.name === t("task.qa.verify") && !k.text.startsWith(c.text)).map((c) => c.text).join(" · ") })) } as Block] : []), ...(notes ? [{ t: "p", text: notes } as Block] : [])]);
         add("result", t(isRoot && x.status === "checking" ? "task.sec.resultClaimed" : "task.sec.result"), [
           { t: "md", text: r.summary },
           ...(r.changedFiles.length ? [{ t: "h", text: t("task.sec.files") } as Block, ...fileBlock(x.id, r.changedFiles)] : []),

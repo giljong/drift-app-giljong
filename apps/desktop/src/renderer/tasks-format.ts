@@ -231,11 +231,10 @@ export function checkLine(v: Review | null): string {
 }
 
 /** The same with each reviewer by itself, as long as what they said is about the result as it is now. */
-export function reviewTiles(x: Checked, r: Review): Array<Said & { name: string; mark: Mark }> {
+export function reviewTiles(x: Checked, r: Review): Array<Said & { name: string }> {
   const ai = x.qaStale ? [] : checksOf(x).filter((k) => k.name !== t("task.qa.verify"));
   const [checks, any, user] = r.rows as [Review["rows"][number], Review["rows"][number], Review["rows"][number]];
-  const mark = (k: Said): Mark => (k.tone === "ok" ? "done" : k.tone === "bad" ? "fail" : k.tone === "need" ? "need" : k.tone === "review" ? (r.ask === "again" ? "again" : "live") : "wait");
-  return [checks, ...(ai.length ? ai : [any]), user].map((k) => ({ ...k, mark: mark(k) }));
+  return [checks, ...(ai.length ? ai : [any]), user];
 }
 
 /** Which result a review is about, when that is not the one the task has now. */

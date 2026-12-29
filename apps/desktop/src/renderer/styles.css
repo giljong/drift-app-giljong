@@ -406,11 +406,7 @@ html.is-win .titlebar {
 .strip-metric-ico {
   display: inline-grid;
   place-items: center;
-  color: var(--ok);
-}
-
-.strip-metric-ico.warn {
-  color: var(--warn);
+  color: var(--text-3);
 }
 
 .strip-metric.hot .strip-metric-ico,
@@ -464,7 +460,7 @@ html.is-win .titlebar {
   height: 100%;
   width: 0%;
   border-radius: inherit;
-  background: var(--ok);
+  background: var(--text-3);
   transition: width 240ms ease;
 }
 
@@ -567,7 +563,7 @@ button.strip-pill {
 
 .layout {
   display: grid;
-  grid-template-columns: var(--rail) var(--sidebar) var(--col-split) minmax(0, 1fr);
+  grid-template-columns: var(--rail) var(--side) var(--col-split) minmax(0, 1fr);
   gap: 0;
   min-height: 0;
   padding: 0;
@@ -747,6 +743,8 @@ body.is-resizing-col {
   box-shadow: 0 0 0 1.5px var(--panel, #1a1a1a);
 }
 
+/* The page itself says what waits. */
+.rail-btn.active > .rail-btn-badge,
 .rail-btn-badge.hidden {
   display: none;
 }
@@ -1798,14 +1796,7 @@ body.is-resizing-col {
 }
 
 .fs-dialog-backdrop {
-  position: fixed;
-  inset: 0;
   z-index: 95;
-  background: rgba(6, 8, 12, 0.64);
-  backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
-  padding: 1rem;
 }
 
 .fs-dialog-backdrop.hidden {
@@ -1813,7 +1804,7 @@ body.is-resizing-col {
 }
 
 .fs-dialog {
-  width: min(360px, calc(100vw - 2rem));
+  --dialog-w: 360px;
   padding: 1rem;
   border-radius: 16px;
   border: 1px solid var(--line-strong);
@@ -1927,18 +1918,17 @@ body.is-resizing-col {
 }
 
 .modal.modal-settings {
-  width: min(820px, calc(100vw - 2rem));
-  --settings-max-h: min(700px, calc(100vh - 2.5rem));
+  --dialog-w: 820px;
+  --dialog-h: 700px;
   /* The same height on every page: otherwise the menu moves away under the pointer and a click lands outside. */
-  height: var(--settings-max-h);
-  max-height: var(--settings-max-h);
+  height: var(--dialog-h);
   padding: 0;
   gap: 0;
   display: grid;
   grid-template-columns: 176px minmax(0, 1fr);
   /* 행이 내용 높이로 늘어나면 본문이 잘리기만 하고 스크롤이 안 됨 */
   grid-template-rows: minmax(0, 1fr);
-  overflow: hidden;
+  position: relative;
 }
 
 .settings-side {
@@ -1995,24 +1985,12 @@ body.is-resizing-col {
   color: var(--text);
 }
 
-.settings-side-ico {
-  display: grid;
-  place-items: center;
-  color: var(--text-3);
-  flex: 0 0 auto;
-}
-
-.settings-side-item.is-active .settings-side-ico {
-  color: var(--text-2);
-}
-
 .settings-body {
   position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  max-height: var(--settings-max-h);
   padding: 20px 24px 28px;
   overflow: auto;
 }
@@ -2152,28 +2130,13 @@ body.is-resizing-col {
   display: none;
 }
 
-@media (max-width: 640px) {
-  .modal.modal-settings {
-    width: min(100vw - 1rem, 520px);
-    grid-template-columns: 1fr;
-    max-height: min(90vh, 720px);
-  }
-
-  .settings-side {
-    border-right: 0;
-    border-bottom: 1px solid var(--line);
-    padding-bottom: 0.65rem;
-  }
-
-  .settings-side-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
-  }
-
-  .settings-side-item {
-    flex: 1 1 auto;
-    justify-content: center;
-  }
+/* Not wide enough for two columns: the menu is one line above, which can be pushed sideways. */
+@container dialogs (max-width: 640px) {
+  .modal.modal-settings { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .settings-side { gap: 0; padding: 8px 48px 8px 8px; border-right: 0; border-bottom: 1px solid var(--line); }
+  .settings-side h2 { display: none; }
+  .settings-side-nav { flex-direction: row; overflow-x: auto; }
+  .settings-side-item { flex: none; width: auto; }
 }
 
 .settings-form {
@@ -6390,19 +6353,13 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: #ffe6e9;
 }
 
+/* Place and size of dialogs: layout.css. */
 .modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: rgba(6, 8, 12, 0.64);
-  backdrop-filter: blur(6px);
-  display: grid;
-  place-items: center;
   /* 수신함 미리보기 창(.inbox-stage, 65)·보드 도구(60)보다 위 */
   z-index: 70;
 }
 
 .modal {
-  width: min(460px, calc(100vw - 2rem));
   background: var(--panel);
   border: 0;
   border-radius: 16px;
@@ -6481,13 +6438,13 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .modal.modal-ssh {
-  width: min(520px, calc(100vw - 2rem));
+  --dialog-w: 520px;
   gap: 0.9rem;
 }
 
 .modal.modal-shortcuts {
-  width: min(520px, calc(100vw - 2rem));
-  max-height: min(640px, calc(100vh - 2.5rem));
+  --dialog-w: 520px;
+  --dialog-h: 640px;
   gap: 0.7rem;
   padding: 0.95rem 1rem 1rem;
   grid-template-rows: auto auto minmax(0, 1fr);
@@ -6728,11 +6685,8 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 @media (max-width: 1100px) {
   :root {
     --rail: 48px;
-    --sidebar: 252px;
     --agent: 300px;
   }
-  /* The list never takes the room of what is read, whatever width it was given in a wide window. */
-  .layout { grid-template-columns: var(--rail) clamp(180px, 23vw, var(--sidebar)) var(--col-split) minmax(0, 1fr); }
 }
 
 /* —— Meetings workspace —— */
@@ -7087,13 +7041,13 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: var(--text);
 }
 
-.ftag-mgr {
-  width: min(380px, calc(100vw - 2rem));
+.fs-dialog.ftag-mgr {
+  --dialog-w: 380px;
 }
 .ftag-mgr-list {
   display: grid;
   gap: 0.2rem;
-  max-height: 50vh;
+  max-height: 50cqh;
   overflow-y: auto;
 }
 .ftag-mgr-line {
@@ -7829,6 +7783,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   display: none;
 }
 
+.meeting-pane { container: meeting / inline-size; }
 .meeting-body {
   flex: 1;
   min-height: 0;
@@ -7912,7 +7867,7 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
   color: #f0a0a8;
 }
 
-@media (max-width: 1100px) {
+@container meeting (max-width: 760px) {
   .meeting-body {
     grid-template-columns: 1fr;
     overflow: auto;
@@ -9420,12 +9375,11 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 }
 
 .modal.modal-flow {
-  width: min(720px, calc(100vw - 2rem));
-  max-height: min(820px, calc(100vh - 2.5rem));
+  --dialog-w: 720px;
+  --dialog-h: 820px;
   padding: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
 }
 
 .flow-editor-head {
@@ -10117,12 +10071,11 @@ body:has(.potomon-invite-toast:not([hidden])) .toast-host {
 
 /* ── Claude MCP servers modal ── */
 .modal.modal-claude-mcp {
-  width: min(440px, calc(100vw - 2rem));
-  max-height: min(76vh, 620px);
+  --dialog-w: 440px;
+  --dialog-h: 620px;
   padding: 0;
   gap: 0;
   grid-template-rows: auto auto minmax(0, 1fr);
-  overflow: hidden;
 }
 
 .mcp-head {
@@ -10703,9 +10656,8 @@ html.is-mac .update-bar {
 
 /* Claude same-file conflict: what each card changed, side by side */
 .modal-conflict-diff {
-  width: min(1100px, calc(100vw - 2rem));
-  max-height: calc(100vh - 4rem);
-  grid-template-rows: auto auto minmax(0, 1fr);
+  --dialog-w: 1100px;
+  grid-template-rows: auto auto minmax(120px, 1fr);
 }
 
 .conflict-diff-head {
@@ -10933,9 +10885,7 @@ html.is-mac .update-bar {
   background: var(--accent);
 }
 .modal.modal-automation {
-  width: min(440px, calc(100vw - 2rem));
-  max-height: calc(100vh - 3rem);
-  overflow-y: auto;
+  --dialog-w: 440px;
   align-content: start;
 }
 .au-in {
@@ -11080,7 +11030,7 @@ html.is-mac .update-bar {
   outline-offset: 2px;
 }
 .modal.modal-handoff {
-  width: min(680px, calc(100vw - 2rem));
+  --dialog-w: 680px;
 }
 .handoff-route {
   display: flex;
@@ -11098,8 +11048,9 @@ html.is-mac .update-bar {
   color: var(--text-2);
 }
 .handoff-brief {
-  min-height: 340px;
-  max-height: 60vh;
+  height: 340px;
+  min-height: 120px;
+  max-height: 60cqh;
   resize: vertical;
   padding: 0.6rem 0.7rem;
   border-radius: 10px;
@@ -14456,7 +14407,7 @@ button.git-session:hover {
 
 /* "+ 서브" sheet */
 .modal.modal-subagent {
-  width: min(560px, calc(100vw - 2rem));
+  --dialog-w: 560px;
 }
 .subagent-field {
   display: grid;
@@ -14556,8 +14507,8 @@ button.git-session:hover {
 
 /* Verify log viewer */
 .modal.modal-verify {
-  width: min(760px, calc(100vw - 2rem));
-  max-height: min(720px, calc(100vh - 2.5rem));
+  --dialog-w: 760px;
+  --dialog-h: 720px;
   grid-template-rows: auto auto auto auto auto auto minmax(0, 1fr);
 }
 .verify-head {

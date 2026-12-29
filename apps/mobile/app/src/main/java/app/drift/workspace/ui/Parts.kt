@@ -146,11 +146,12 @@ fun clock(at: Long): String {
 }
 
 @Composable
-fun PillView(p: Pill, mark: String = "") {
+fun PillView(p: Pill) {
     if (p.text.isEmpty()) return
     val c = toneColor(p.tone)
+    // Only what asks for something has a ground of its own. What is done or goes on by itself is one quiet word.
+    if (p.tone !in listOf("need", "bad", "review")) return Text(p.text, color = if (p.tone == "work") c else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium, maxLines = 1)
     Row(Modifier.clip(RoundedCornerShape(50)).background(c.copy(alpha = 0.14f)).padding(horizontal = 8.dp, vertical = 3.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-        if (mark.isNotEmpty()) MarkView(mark, p.tone, 14.dp)
         Text(p.text, color = c, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
 }
@@ -270,7 +271,6 @@ fun Blocks(blocks: List<Block>, link: PcLink, scope: CoroutineScope, open: (Stri
             val rows = b.itemsAs<RowItem>()
             rows.forEachIndexed { i, r ->
                 Row(Modifier.fillMaxWidth().then(if (r.open.isEmpty()) Modifier else Modifier.clickable { open(r.open) }.heightIn(min = 48.dp)).padding(vertical = 6.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    if (r.mark.isNotEmpty()) MarkView(r.mark, r.pill?.tone ?: "rest")
                     // A time beside a long text leaves neither enough room.
                     val under = r.side.length > 5 && r.sub.isNotEmpty()
                     Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {

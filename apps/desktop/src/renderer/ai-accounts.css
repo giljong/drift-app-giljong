@@ -20,7 +20,6 @@
 .acc-who [data-status] > span { min-width: 0; overflow-wrap: anywhere; }
 .acc-who [data-status] > .acc-mail { flex-basis: 100%; }
 .acc-who [data-status] > i { font-style: normal; opacity: 0.6; }
-.acc [data-state="in"] { color: var(--ok); }
 .acc :is([data-state="out"], [data-state="missing"], [data-state="unknown"]) { color: var(--warn); }
 
 .acc-card { display: grid; min-width: 0; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: 12px; }
@@ -34,7 +33,6 @@
 .acc-row > :not(.acc-line) { margin-left: 48px; }
 .acc-row > [data-usage] { margin-right: 40px; }
 .acc-row > :empty { display: none; }
-.acc-face { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--elevated); font-size: var(--fs-body); font-weight: 600; }
 .acc-role { flex: none; color: var(--text-2); font-size: var(--fs-ui); white-space: nowrap; }
 .acc-role.is-default { color: var(--accent-text); font-weight: 600; }
 .acc-use { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; flex-wrap: wrap; font-size: var(--fs-ui); }

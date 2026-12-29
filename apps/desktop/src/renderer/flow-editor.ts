@@ -58,7 +58,7 @@ export function createFlowEditor(
   backdrop.setAttribute("role", "dialog");
   backdrop.setAttribute("aria-modal", "true");
   backdrop.innerHTML = `
-    <div class="modal modal-flow">
+    <div class="modal is-framed modal-flow">
       <header class="flow-editor-head">
         <div class="flow-editor-head-copy">
           <h2 data-i18n="flow.editorTitle">${t("flow.editorTitle")}</h2>

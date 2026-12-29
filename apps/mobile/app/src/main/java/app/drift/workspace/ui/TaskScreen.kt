@@ -214,7 +214,6 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
         }, dismissButton = { TextButton({ change = null }, enabled = !sending.busy) { Text(stringResource(R.string.cancel)) } })
     }
     // The shape the list gives this task; a part of a task has none of its own.
-    val shape = snap.rows.find { it.id == id }?.shape.orEmpty()
     val tabs = listOf("chat", "team", "qa", "info")
     var chosen by rememberSaveable(p.pc.id, id) { mutableStateOf("chat") }
     val tab = chosen.takeIf { it in tabs } ?: "chat"
@@ -337,7 +336,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             StaleNote(p)
             d.parent?.let { TextButton({ open("task/${p.pc.id}/${it.id}") }, contentPadding = PaddingValues(0.dp)) { Text("↑ ${it.title}", maxLines = 1, overflow = TextOverflow.Ellipsis) } }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PillView(d.status, shape)
+                PillView(d.status)
                 val worked = d.workedMs + if (online && d.workingSince > 0) System.currentTimeMillis() - d.workingSince else 0
                 Hint(listOf(d.who, d.session, if (worked >= 60_000) minutes(worked) else "").filter { it.isNotEmpty() }.joinToString(" · "), Modifier.weight(1f), lines = 1)
                 if (d.modes.isNotEmpty()) IconButton({ naming = true }, enabled = full) { Icon(Icons.Default.Edit, stringResource(R.string.rename), Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }

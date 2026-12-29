@@ -11,8 +11,7 @@ import { roundState, reviewNow } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import type { SessionRow } from "./tasks-home.js";
-import { markHtml } from "./task-mark.js";
-import { shownState, type Mark } from "./tasks-format.js";
+import { shownState } from "./tasks-format.js";
 import { clockTime, esc, eventText, plain, reportLine, roundStateText, shortPath, taskClock, verdictOf, verdictTone, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
 
@@ -38,8 +37,8 @@ export function mountSpace(deps: SpaceDeps) {
   const none = (s: string): string => `<p class="tv-none">${esc(s)}</p>`;
   const sec = (title: string, n: number, html: string, side = ""): string => `<section><h2>${esc(title)}${n ? `<em>${n}</em>` : ""}${side}</h2>${html}</section>`;
   const where = (r: TaskView, dir: string): string => (dir ? "" : deps.projectName(projectOf(r)));
-  const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; mark?: Mark; now?: string; side?: string; tip?: string }): string =>
-    `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? (o.mark ? markHtml(o.mark, o.tone) : `<i class="tk-dot tk-${o.tone}"></i>`) : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
+  const line = (o: { data: string; title: string; subs: string[]; tone?: Tone; now?: string; side?: string; tip?: string }): string =>
+    `<li><button type="button" class="tv-line" ${o.data}${o.tip ? ` title="${esc(o.tip)}"` : ""}>${o.tone ? `<i class="tk-dot tk-${o.tone}"></i>` : ""}<span><b>${esc(o.title)}</b><small>${o.subs.filter(Boolean).join(" · ")}</small>${o.now ? `<small class="tv-live">${esc(o.now)}</small>` : ""}</span></button>${o.side ?? ""}</li>`;
   const ul = (rows: string[]): string => `<ul class="tv-lines">${rows.join("")}</ul>`;
   const roleName = (x: TaskView): string => (x.id === x.rootId ? t("task.team.lead") : isQaRole(x.role) ? t(`task.role.${x.role}`) : x.title);
 
@@ -64,7 +63,7 @@ export function mountSpace(deps: SpaceDeps) {
     const openRow = (cardId: string, title: string): { title: string; who: string } => { const o = ownerOf(cardId); return o ? { title: at(o.x, o.r), who: esc(deps.who(o.x)) } : { title, who: "" }; };
     return `<div class="tv-page"><div>
       ${sec(t("space.sessions.now"), busy.length, busy.length
-        ? ul(busy.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: at(x, r), tone: "work", subs: [esc(deps.who(x)), esc(where(r, dir)), esc(taskClock(deps.asTask(x)))], now: deps.live(x) })))
+        ? ul(busy.map(({ x, r }) => line({ data: `data-open="${esc(x.id)}"`, title: at(x, r), subs: [esc(deps.who(x)), esc(where(r, dir)), esc(taskClock(deps.asTask(x)))], now: deps.live(x) })))
         : none(t("space.sessions.none")))}
       ${sec(t("space.sessions.open"), open.length, open.length
         ? ul(open.slice(0, MAX_ROWS).map((c) => line({ data: `data-pj-do="card" data-arg="${esc(c.cardId)}"`, title: openRow(c.cardId, c.title).title, subs: [openRow(c.cardId, c.title).who, c.kind === "terminal" ? esc(t("project.terminal")) : esc(t(c.status === "running" ? "project.session.running" : c.status === "waiting" ? "project.session.waiting" : "project.session.idle"))], tone: c.kind === "terminal" ? undefined : c.status === "running" ? "work" : c.status === "waiting" ? "need" : "rest" })))
@@ -106,6 +105,8 @@ export function mountSpace(deps: SpaceDeps) {
       .flatMap((r) => (r.versions?.at(-1)?.files ?? []).map((f) => ({ f, r })))
       .filter(({ f, r }) => has(f.name, r.title) && !seen.has(f.path) && seen.add(f.path));
     const kept = dir ? notesOf(dir).filter((n) => has(n.text)) : [];
+    /** A result whose review asks for something, or that has none, says so; one that is simply done does not. */
+    const asks = (r: TaskView): string => { const s = shownState(deps.asTask(r)); return s.check || s.tone === "bad" ? `<span class="tk-tone-${s.tone}">${esc(s.text)}</span>` : ""; };
     const review = (r: TaskView): string => {
       const last = r.qa.filter((k) => k.verdict && k.verdict !== "skipped").at(-1)!;
       // Files that changed since are said also when the check of them was stopped.
@@ -114,14 +115,14 @@ export function mountSpace(deps: SpaceDeps) {
       // It no longer says anything about the files as they are; the user has nothing to do about that.
       const tone = state ? (r.qaStale && !r.qaLater ? "review" : "rest") : verdictTone(verdict);
       return line({
-        data: `data-open="${esc(r.id)}"`, title: r.title, tone, mark: tone === "review" ? "again" : tone === "bad" ? "fail" : tone === "ok" ? "done" : tone === "need" ? "need" : "off",
+        data: `data-open="${esc(r.id)}"`, title: r.title,
         subs: [esc(where(r, dir)), `<span class="tk-tone-${tone}">${esc(`${t("task.qa.round", { n: String(last.n) })} ${t(`task.verdict.${verdict}`)}`)}</span>`, state ? `<span class="tk-tone-${tone}">${esc(state)}</span>` : ""],
         side: `<time title="${esc(clockTime(last.startedAt))}">${esc(ago(last.startedAt))}</time>`,
       });
     };
     return `<div class="tv-page"><div>
       ${sec(t("space.results.reports"), done.length, done.length
-        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, tone: shownState(deps.asTask(r)).tone, mark: shownState(deps.asTask(r)).mark, subs: [esc(where(r, dir)), esc(reportLine(r.report!.summary))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
+        ? ul(done.slice(0, MAX_ROWS).map((r) => line({ data: `data-open="${esc(r.id)}"`, title: r.title, subs: [asks(r), esc(where(r, dir)), esc(reportLine(r.report!.summary))], side: `<time title="${esc(clockTime(r.finishedAt ?? r.updatedAt))}">${esc(ago(r.finishedAt ?? r.updatedAt))}</time>` })))
         : none(t("space.results.none")))}
       </div><div>
       ${sec(t("space.results.reviews"), reviewed.length, reviewed.length ? ul(reviewed.slice(0, MAX_ROWS).map(review)) : none(t("space.results.noReview")))}
@@ -162,8 +163,8 @@ export function mountSpace(deps: SpaceDeps) {
 
   /** The project's name with what is started from it. */
   const head = (dir: string): string => `<header class="pj-head"><div><h1>${esc(deps.projectName(dir))}</h1><small title="${esc(dir)}">${esc(shortPath(dir, 4))}</small></div>
-    <div class="pj-head-do">${([["new", icons.plus(13), "space.new"], ["session", icons.bot(13), "space.session"], ["terminal", icons.terminal(13), "space.terminal"], ["git", icons.gitBranch(13), "space.git"], ["settings", icons.settings(13), "space.settings"]] as const)
-      .map(([what, icon, label]) => `<button type="button" class="tk-btn ghost" data-pj-do="${what}" data-arg="">${icon}${esc(t(label))}</button>`).join("")}</div></header>`;
+    <div class="pj-head-do">${([["new", "space.new"], ["session", "space.session"], ["terminal", "space.terminal"], ["git", "space.git"], ["settings", "space.settings"]] as const)
+      .map(([what, label]) => `<button type="button" class="tk-btn ghost" data-pj-do="${what}" data-arg="">${esc(t(label))}</button>`).join("")}</div></header>`;
 
   const seen = (rows: TaskView[]) => {
     const receipts = rows.filter(x => x.unseen && x.cursor).map(({ id, cursor }) => ({ id, cursor }));

@@ -243,7 +243,7 @@ private fun ProjectBar(every: List<Pair<PcView, ProjectRow>>, now: Pair<PcView, 
             for (x in every.sortedBy { order.indexOf(it.first.pc.id to it.second.dir) }) {
                 val (p, r) = x
                 FilterChip(now?.second?.dir == r.dir && now.first.pc.id == p.pc.id, { pick(x) }, { Text(r.name, maxLines = 1) },
-                    trailingIcon = if (r.need > 0) ({ PillView(Pill(r.need.toString(), "need")) }) else if (r.working > 0) ({ PillView(Pill(r.working.toString(), "work")) }) else null)
+                    trailingIcon = if (r.need > 0) ({ Text(r.need.toString(), color = toneColor("need"), fontWeight = FontWeight.SemiBold) }) else null)
             }
         }
         // What waits in other projects stands on their chips and on the tab below.
@@ -280,25 +280,24 @@ private fun ProjectCard(p: PcView, x: ProjectRow, withPc: Boolean, selected: Boo
 }
 
 @Composable
-private fun StageTitle(stage: String, n: Int) = Row(Modifier.padding(top = 16.dp, bottom = 2.dp).semantics { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+private fun StageTitle(stage: String, n: Int) = Row(Modifier.padding(start = 4.dp, top = 16.dp, bottom = 2.dp).semantics { heading() }, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
     Text(stringResource(when (stage) { "need" -> R.string.group_need; "checks" -> R.string.group_checks; "checking" -> R.string.group_checking; "waiting" -> R.string.group_waiting; else -> R.string.group_live }), style = MaterialTheme.typography.titleSmall, color = if (stage == "need") toneColor("need") else MaterialTheme.colorScheme.onSurface)
-    Text(n.toString(), Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape).padding(horizontal = 8.dp, vertical = 1.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(n.toString(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** One task as a line, as in the window: the shape of its state, its name, the state in words with what is behind it. */
+/** One task as a line, as in the window: its name, and below it the state in words with what is behind it. */
 @Composable
 private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, withProject: Boolean, selected: Boolean, open: () -> Unit) = Surface(
     open, Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
 ) {
     Column {
-    Row(Modifier.padding(4.dp, 10.dp), Arrangement.spacedBy(12.dp)) {
-      Box(Modifier.padding(top = 3.dp)) { MarkView(x.shape, x.status.tone) }
-      Column(Modifier.weight(1f), Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().padding(4.dp, 10.dp)) {
+      Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(x.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         val more = if (x.live.isNotEmpty() && x.waiting == 0) x.live else x.note
         val qa = x.qa
         val qaColor = toneColor(qa?.tone ?: "rest")
-        val stateColor = toneColor(x.status.tone)
+        val stateColor = if (x.status.tone == "ok" || x.status.tone == "rest") MaterialTheme.colorScheme.onSurfaceVariant else toneColor(x.status.tone)
         Text(buildAnnotatedString {
             withStyle(SpanStyle(color = stateColor, fontWeight = FontWeight.SemiBold)) { append(x.status.text) }
             if (qa != null) { append(" · "); withStyle(SpanStyle(color = qaColor)) { append(qa.text) } }
@@ -310,12 +309,11 @@ private fun TaskCard(p: PcView, x: TaskRow, withPc: Boolean, withProject: Boolea
         val wait = if (x.waiting > 0) stringResource(R.string.waiting_n, x.waiting) else ""
         // What tells tasks apart comes first; the end of the line may be cut.
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (fresh.isNotEmpty()) Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.primary, CircleShape))
             Text(listOf(fresh, if (withProject) x.project else "", clock(x.updatedAt), wait, count, files, x.team, if (withPc) p.pc.name else "", x.who).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
     }
-    HorizontalDivider(Modifier.padding(start = 34.dp), color = MaterialTheme.colorScheme.outlineVariant)
+    HorizontalDivider(Modifier.padding(horizontal = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 

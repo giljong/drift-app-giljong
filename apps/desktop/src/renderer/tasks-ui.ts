@@ -6,8 +6,7 @@
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
-import { markHtml } from "./task-mark.js";
-import { bindSend, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
+import { bindSend, fieldRoom, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
 import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
@@ -63,7 +62,7 @@ import { mountProgress } from "./tasks-progress.js";
 import { familyLive, liveLine, planLine, taskName, waitLine, waitView } from "./tasks-flow.js";
 import { envFacts, envHtml, placeLabel, projectEnvProblems } from "./tasks-env.js";
 import { mountSpace } from "./tasks-space.js";
-import { tellApart, alsoRow, folderName, joinOptions, moved, projectMark, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
+import { tellApart, alsoRow, folderName, joinOptions, moved, projectSettingsHtml, readProjectForm, saveProject, type ProjectSource } from "./tasks-projects.js";
 import { projectsOf, START_HOW, waitOf, type StartHow } from "../shared/task-waits.js";
 import { stageOf } from "../shared/task-views.js";
 import type { Live } from "../shared/activity.js";
@@ -294,8 +293,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     <div class="ch-top"><button type="button" class="primary" data-new-chat></button><button type="button" class="ghost" data-overview></button></div>
     <label class="tv-search ch-find">${icons.search(13)}<input type="search" data-find spellcheck="false" /></label>
     <button type="button" class="tk-inbox hidden" data-decisions></button>
+    <div class="ch-bar"><h3 data-projects-title></h3><button type="button" class="icon ghost" data-project-add></button></div>
     <div class="tk-list ch-tree" data-list role="navigation"></div>
-    <div class="ch-tools"><button type="button" class="ghost" data-project-add></button><button type="button" class="ghost" data-archived></button></div>
+    <div class="ch-tools"><button type="button" class="ghost" data-archived></button></div>
     <div class="tk-foot">
       <button type="button" class="ghost" data-memory></button>
       <button type="button" class="ghost" data-usage></button>
@@ -369,7 +369,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     l("[data-team]").textContent = t("task.settings");
     l("[data-new-chat]").innerHTML = `${icons.plus(15)}<span>${esc(t("task.chat.new"))}</span>`;
     l("[data-overview]").innerHTML = `${icons.list(15)}<span>${esc(t("task.chat.overview"))}</span>`;
-    l("[data-project-add]").innerHTML = `${icons.folderPlus(13)}<span>${esc(t("project.add"))}</span>`;
+    l("[data-projects-title]").textContent = t("projects.title");
+    l("[data-project-add]").innerHTML = icons.plus(14);
+    l("[data-project-add]").title = t("project.add");
+    l("[data-project-add]").setAttribute("aria-label", t("project.add"));
     l<HTMLInputElement>("[data-find]").placeholder = t("task.chat.find");
     l<HTMLInputElement>("[data-find]").setAttribute("aria-label", t("task.chat.find"));
     startEl.textContent = t(starting ? "task.input.sending" : "task.new.start");
@@ -409,7 +412,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
 
   const growGoal = (): void => {
-    growField(goalEl, Math.max(160, Math.min(420, Math.round(window.innerHeight * 0.45))));
+    growField(goalEl, fieldRoom(deps.stageHost, 0.45, 140, 420));
   };
   goalEl.addEventListener("input", () => {
     growGoal();
@@ -504,9 +507,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     pop.className = "pj-pop pj-place";
     pop.setAttribute("role", "dialog");
     pop.setAttribute("aria-label", t("space.pick"));
-    const row = (attr: string, icon: string, name: string, small: string, on: boolean): string => `<div class="pj-row"><button type="button" data-pj ${attr} aria-current="${on}">${icon}<span><b>${esc(name)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>${on ? icons.check(13) : ""}</button></div>`;
-    pop.innerHTML = `<div data-pj-list>${list.map((p) => row(`data-place="${esc(p.dir)}"`, projectMark(p.dir, projectName(p.dir)), projectName(p.dir), shortPath(p.dir, 3), p.dir === now)).join("")}</div>
-      ${row("data-place-other", icons.folderPlus(14), t("space.pick.other"), "", false)}${row("data-place-none", icons.plus(14), t("space.pick.none"), "", !now)}`;
+    const row = (attr: string, name: string, small: string, on: boolean): string => `<div class="pj-row"><button type="button" data-pj ${attr} aria-current="${on}"><span><b>${esc(name)}</b>${small ? `<small>${esc(small)}</small>` : ""}</span>${on ? icons.check(13) : ""}</button></div>`;
+    pop.innerHTML = `<div data-pj-list>${list.map((p) => row(`data-place="${esc(p.dir)}"`, projectName(p.dir), shortPath(p.dir, 3), p.dir === now)).join("")}</div>
+      ${row("data-place-other", t("space.pick.other"), "", false)}${row("data-place-none", t("space.pick.none"), "", !now)}`;
     const at = anchor.getBoundingClientRect();
     pop.style.left = `${Math.max(8, Math.min(at.left, window.innerWidth - 340))}px`;
     document.body.append(pop);
@@ -643,8 +646,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const s = shownState(asTask(shown));
     const qa = quiet ? qaShort(root) : null;
     return {
-      x: root, on, status: s.check ? s.text : status, tone: asked ? "need" : s.tone, mark: asked ? "need" : s.mark, at: Math.max(...all.map((x) => x.updatedAt)),
-      line: asked ? decisionLine(asked) : quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : [s.check ? s.text : "", kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing || status].filter(Boolean).join(" · "),
+      x: root, on, status: s.check ? s.text : status, tone: asked ? "need" : s.tone, at: Math.max(...all.map((x) => x.updatedAt)),
+      said: quiet ? (qa && qa.tone !== "ok" ? qa.text : "") : s.check ? s.text : status,
+      line: asked ? decisionLine(asked) : quiet ? "" : [kids.length ? t("task.list.subs", { done: String(p.done), total: String(p.total) }) : "", doing].filter(Boolean).join(" · "),
     };
   }
 
@@ -714,7 +718,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const open = l("[data-decisions]");
     open.classList.toggle("hidden", !decisions.length);
     const away = project ? decisions.filter((d) => !here(d)).length : 0;
-    open.innerHTML = `${icons.alert(15)}<b>${esc(t("task.dec.title"))}</b>${away ? `<small>${esc(t("project.away", { n: String(away) }))}</small>` : ""}<em>${decisions.length}</em>${icons.chevronRight(13)}`;
+    open.innerHTML = `<b>${esc(t("task.dec.title"))}</b>${away ? `<small>${esc(t("project.away", { n: String(away) }))}</small>` : ""}<em>${decisions.length}</em>`;
     deps.onBadge(roots().filter((r) => !r.archived && familyNeedsUser(r)).length);
     views.render();
   }
@@ -1102,7 +1106,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     return `
       <div class="tk-need tk-need-rest" role="status">
         <b>${esc(statusText(asTask(x)))}</b><p>${esc(w.by.length ? w.short : w.line)}</p>
-        ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" ${x.rootId === v.rootId ? "data-peek" : "data-open"}="${esc(v.id)}"><i class="tk-dot tk-${s.tone}"></i><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
+        ${w.by.length ? `<div class="tk-members">${w.by.slice(0, 6).map((o) => { const v = o as TaskView; const s = shownStatus(v); return `<button type="button" class="tk-member" ${x.rootId === v.rootId ? "data-peek" : "data-open"}="${esc(v.id)}"><span class="tk-member-main"><b>${esc(taskName(o))}</b><small>${esc(liveOf(v) || profileLabel(v))}</small></span><span class="tk-member-side"><span class="tk-tone-${s.tone}">${esc(s.text)}</span><small>${esc(taskClock(o))}</small></span></button>`; }).join("")}</div>` : ""}
         ${w.how.length ? `<ul class="tk-how">${w.how.map((h, i) => `<li>${btn(h.id, i ? "ghost" : "primary", h.label)}<span>${esc(h.detail)}</span></li>`).join("")}</ul>` : ""}
         <p class="tk-hint">${esc(w.hint)}${why === "slots" ? ` <button type="button" class="tk-link" data-parallel>${esc(t("task.waitFor.slots.setting", { n: String(settings?.maxParallel ?? "") }))}</button>` : ""}</p>
       </div>`;
@@ -1263,13 +1267,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       r.changed ? `<button type="button" class="ghost tk-btn" data-tab="changes">${esc(t("task.review.see"))}</button>` : "",
     ].join("");
     const some = (list: string[]): string => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ` ${t("task.stand.more", { n: String(list.length - 3) })}` : ""}`;
-    const mark = r.tone === "bad" ? "fail" : r.tone === "need" ? "need" : r.tone === "ok" ? "done" : r.tone === "review" ? (r.ask ? "again" : "live") : x.status === "paused" ? "paused" : "off";
-    return `<div class="tk-checkup"><div class="tk-checkup-say tk-edge-${r.tone}${acts || r.tone === "bad" ? " is-boxed" : ""}"><h3>${markHtml(mark, r.tone)}${esc(r.title)}</h3>
+    return `<div class="tk-checkup"><div class="tk-checkup-say tk-edge-${r.tone}${acts || r.tone === "bad" ? " is-boxed" : ""}"><h3>${esc(r.title)}</h3>
         ${r.defects.length ? `<ul>${r.defects.slice(0, 5).map((k) => `<li>${esc(k)}</li>`).join("")}</ul>` : ""}
         ${r.next ? `<p>${esc(r.next)}</p>` : ""}
         ${files.length ? `<p class="tk-hint">${esc(t("task.review.changed", { list: some(files) }))}</p>` : ""}
         ${acts ? `<div class="tk-actions">${acts}</div>` : ""}</div>
-      <dl>${reviewTiles(asTask(x), r).map((k, i, all) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}">${markHtml(k.mark, k.tone)}<span>${esc(k.text)}</span></dd>${i === all.length - 1 && r.open.length ? `<dd class="tk-checkup-open">${r.open.map((o) => `<p>${esc(plain(o))}</p>`).join("")}</dd>` : ""}</div>`).join("")}</dl>
+      <dl>${reviewTiles(asTask(x), r).map((k, i, all) => `<div><dt>${esc(k.name)}</dt><dd class="tk-tone-${k.tone}"><span>${esc(k.text)}</span></dd>${i === all.length - 1 && r.open.length ? `<dd class="tk-checkup-open">${r.open.map((o) => `<p>${esc(plain(o))}</p>`).join("")}</dd>` : ""}</div>`).join("")}</dl>
       ${currentSteps(asTask(x))}
       ${reviewPending(x) ? "" : conditionHtml(asTask(x), kind => children(x.id).find(c => c.role === `qa-${kind}`)?.id ?? x.id)}</div>`;
   }
@@ -1470,8 +1473,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   /** The first thing under the title: what state it is in. */
   function stateHtml(x: TaskView): string {
-    const s = x.id === x.rootId ? shownState(asTask(x)) : { text: statusText(asTask(x)), tone: statusTone(asTask(x)), mark: undefined, check: false };
-    return `<span class="tk-state tk-tone-${s.tone}">${s.mark ? markHtml(s.mark, s.tone) : ""}<b>${esc(s.text)}</b></span>${s.check && x.status === "paused" ? `<span>${esc(statusText(asTask(x)))}</span>` : ""}`;
+    const s = x.id === x.rootId ? shownState(asTask(x)) : { text: statusText(asTask(x)), tone: statusTone(asTask(x)), check: false };
+    return `<span class="tk-state tk-tone-${s.tone}"><b>${esc(s.text)}</b></span>${s.check && x.status === "paused" ? `<span>${esc(statusText(asTask(x)))}</span>` : ""}`;
   }
 
   /** One AI of the task beside the page: what goes on, what it was asked, gave and got. */
@@ -2181,7 +2184,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const end = bodyEl.classList.contains("is-chat") && bodyEl.scrollHeight - top - bodyEl.clientHeight < 8;
     sayBox.classList.toggle("is-open", sayOpen());
     sayBox.classList.toggle("is-used", saying);
-    growField(sayEl, saying ? Math.max(120, Math.min(360, Math.round(deps.stageHost.clientHeight * 0.4))) : 92);
+    growField(sayEl, saying ? fieldRoom(deps.stageHost, 0.4, 96, 360) : 92);
     bodyEl.scrollTop = end ? bodyEl.scrollHeight : top;
   };
   sayEl.addEventListener("focus", () => { saying = true; growSay(); });
@@ -2320,9 +2323,20 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   // Next to an open drawer the views stay readable instead of running under it.
   const fitViews = (): void => {
     const w = !deps.stageHost.classList.contains("is-wide") && deps.stageHost.classList.contains("open") && !deps.stageHost.classList.contains("hidden") ? deps.stageHost.offsetWidth + 10 : 0;
-    deps.viewStage.style.marginRight = deps.viewBar.style.marginRight = `${w}px`;
+    // Too little left to read: then the drawer lies over them, and they keep their lines.
+    const left = (deps.stageHost.parentElement?.clientWidth ?? 0) - w;
+    deps.viewStage.style.marginRight = deps.viewBar.style.marginRight = `${left < 300 ? 0 : w}px`;
   };
-  new ResizeObserver(fitViews).observe(deps.stageHost);
+  // Another width breaks the lines anew, another height leaves other room: the fields follow the panel.
+  let fitted = "";
+  new ResizeObserver(() => {
+    fitViews();
+    const size = `${deps.stageHost.offsetWidth}x${deps.stageHost.offsetHeight}`;
+    if (size === fitted) return;
+    fitted = size;
+    growSay();
+    growGoal();
+  }).observe(deps.stageHost);
   new MutationObserver(fitViews).observe(deps.stageHost, { attributes: true, attributeFilter: ["class"] });
 
   // ── board cards ───────────────────────────────────────────────────────

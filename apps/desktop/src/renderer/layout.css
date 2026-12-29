@@ -1,0 +1,65 @@
+/* How things share the window. Every dialog and every panel takes its size from here; see docs/workspace/DESIGN.md, 6.
+   1. A dialog never leaves the window: `--dialog-w` and `--dialog-h` are what it would like, the window is what it gets.
+   2. What does not fit scrolls inside. The heading and the buttons at the end stay in view.
+   3. A panel asks for its own width (@container), not for the window's: beside a wide list a wide window is narrow.
+   4. A width the user dragged is a wish. It is kept, and shown as far as there is room. */
+
+:root { --dialog-gap: clamp(8px, 4vmin, 24px); }
+
+/* ── dialogs ── */
+.modal-backdrop,
+.fs-dialog-backdrop,
+.ib-modal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  /* A row as high as the window, not as its content: only then is there a height to be 100% of. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  padding: var(--dialog-gap);
+  background: rgba(6, 8, 12, 0.64);
+  backdrop-filter: blur(6px);
+  container: dialogs / size;
+}
+.modal,
+.fs-dialog,
+.ib-dialog {
+  --pad: 1rem;
+  box-sizing: border-box;
+  width: min(var(--dialog-w, 460px), 100%);
+  max-height: min(var(--dialog-h, 100%), 100%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* The whole dialog scrolls, between its heading and its buttons. (Sticky edges are counted from inside the padding.) */
+.modal:not(.is-framed) > :is(h2, header):first-child,
+.fs-dialog > .fs-dialog-title,
+.modal:not(.is-framed) > .actions,
+.fs-dialog > .fs-dialog-actions {
+  position: sticky;
+  z-index: 2;
+  margin-inline: calc(-1 * var(--pad));
+  padding-inline: var(--pad);
+  background: inherit;
+}
+.modal:not(.is-framed) > :is(h2, header):first-child,
+.fs-dialog > .fs-dialog-title { top: calc(-1 * var(--pad)); margin-block: calc(-1 * var(--pad)) -8px; padding-block: var(--pad) 8px; }
+.modal:not(.is-framed) > .actions,
+.fs-dialog > .fs-dialog-actions { bottom: calc(-1 * var(--pad)); margin-block: -8px calc(-1 * var(--pad)); padding-block: 8px var(--pad); }
+.ib-dialog-head, .ib-dialog-foot { position: sticky; z-index: 2; }
+.ib-dialog-head { top: 0; background: inherit; }
+.ib-dialog-foot { bottom: 0; }
+/* What the keyboard reaches is not left under them. */
+.modal:not(.is-framed), .fs-dialog, .ib-dialog { scroll-padding-block: 56px 64px; }
+/* A frame of its own: heading and buttons stand still and one part inside scrolls. */
+.modal.is-framed { overflow: hidden; }
+/* Too low for a frame: then all of it scrolls. */
+@container dialogs (max-height: 340px) { .modal.is-framed:not(.modal-settings) { overflow-y: auto; } }
+
+/* ── the window: icons, list, what is worked on ── */
+.layout { --side: min(var(--sidebar), clamp(180px, calc(60vw - 360px), 480px)); }
+
+/* ── a panel over the board: what is beside it stays readable, or the panel lies over it (fitViews in tasks-ui.ts) ── */
+.inbox-stage { max-width: max(calc(100% - 330px), min(calc(100% - 20px), 380px)); }
+/* The title bar belongs to the window: what is left of it beside the caption buttons goes to the project first. */
+@media (max-width: 800px) { .strip-metric { display: none; } }

@@ -239,7 +239,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     if (!guideEl) return;
     const last = g.step === STEPS.length - 1;
     const focused = guideEl.contains(document.activeElement);
-    guideEl.innerHTML = `<div class="modal sp-guide" role="dialog" aria-modal="true" aria-label="${esc(t("guide.title"))}" tabindex="-1">
+    guideEl.innerHTML = `<div class="modal is-framed sp-guide" role="dialog" aria-modal="true" aria-label="${esc(t("guide.title"))}" tabindex="-1">
       <div class="sp-guide-head"><h2>${esc(t("guide.title"))}</h2><small>${g.step + 1} / ${STEPS.length}</small></div>
       <div class="sp-guide-body">${guideBody()}</div>
       <div class="actions"><button type="button" class="ghost" data-do="skip">${esc(t("guide.skip"))}</button><span></span>

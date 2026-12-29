@@ -327,7 +327,6 @@
   /* 보드 미니맵·도구 버튼(.board-chrome, 60)보다 위: 창이 열려 있으면 창 안 버튼이 가려지지 않게 */
   z-index: 65;
   width: min(820px, 62%);
-  max-width: calc(100% - 120px);
   flex-direction: column;
   min-height: 0;
   background: #0f1217;
@@ -596,19 +595,10 @@
 
 /* ── 보내기 창 ── */
 .ib-modal {
-  position: fixed;
-  inset: 0;
   z-index: 900;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(5, 6, 9, 0.62);
 }
 .ib-dialog {
-  width: 100%;
-  max-width: 620px;
-  max-height: 100%;
-  overflow-y: auto;
+  --dialog-w: 620px;
   display: flex;
   flex-direction: column;
   border-radius: 16px;

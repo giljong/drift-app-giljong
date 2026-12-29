@@ -132,7 +132,7 @@ it("shows files with the words they came with, and a choice the AI made as its o
 
 describe("projects with their chats", () => {
   const x = (n: number, o: object = {}): TaskView => ({ id: `T${n}`, rootId: `T${n}`, title: `<b>chat ${n}</b>`, status: "done", ...o }) as unknown as TaskView;
-  const chat = (n: number, o: object = {}): Chat => ({ x: x(n, o), tone: "ok", mark: "done", status: "Done", on: false, line: "", at: n });
+  const chat = (n: number, o: object = {}): Chat => ({ x: x(n, o), tone: "ok", status: "Done", on: false, said: "", line: "", at: n });
   const input = (o: Partial<SidebarInput> = {}): SidebarInput => ({
     projects: [{ dir: "/a", roots: [] }] as unknown as SidebarInput["projects"], chats: () => Array.from({ length: 9 }, (_, i) => chat(i + 1)), name: () => "A", current: "/a", open: null, writing: false,
     closed: new Set(), all: new Set(), archived: false, find: "", words: (k) => k.title, ...o });

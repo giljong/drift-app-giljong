@@ -61,7 +61,7 @@ export function openConflictDiff(input: {
   backdrop.setAttribute("role", "dialog");
   backdrop.setAttribute("aria-modal", "true");
   backdrop.innerHTML = `
-    <div class="modal modal-conflict-diff">
+    <div class="modal is-framed modal-conflict-diff">
       <header class="conflict-diff-head">
         <h2 title="${esc(input.file)}">${esc(input.file.split(/[\\/]/).pop() || input.file)}</h2>
         <button type="button" class="ghost conflict-diff-close" aria-label="${esc(t("shortcuts.close"))}">${icons.close(14)}</button>

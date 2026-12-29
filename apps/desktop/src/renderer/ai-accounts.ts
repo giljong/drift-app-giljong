@@ -142,7 +142,6 @@ export function accountPanel(api: TasksBridge, deps: AccountPanelDeps) {
     const running = flow?.key === key && flow.kind !== "connect" ? flow : undefined;
     return `<div class="acc-row" data-key="${esc(key)}">
       <div class="acc-line">
-        <span class="acc-face" aria-hidden="true">${esc([...name][0]?.toUpperCase() ?? "?")}</span>
         <div class="acc-who">${editing === key
           ? `<form class="acc-rename" data-rename><input maxlength="60" data-name aria-label="${say("menu.rename")}" value="${esc(a.label)}" placeholder="${esc(a.email ?? name)}"><button type="submit" class="primary tk-btn">${say("save")}</button>${button("rename-close", say("cancel"))}</form>`
           : `<b title="${esc(name)}">${esc(name)}</b>`}<small data-status aria-live="polite">${detailsHtml(a)}</small></div>

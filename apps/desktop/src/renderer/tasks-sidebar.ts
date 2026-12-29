@@ -3,15 +3,13 @@ import type { TaskView } from "../../electron/tasks/service";
 import type { ProjectView } from "../shared/task-waits.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
-import { markHtml } from "./task-mark.js";
-import { esc, shortPath, type Mark, type Tone } from "./tasks-format.js";
+import { esc, shortPath, type Tone } from "./tasks-format.js";
 import { ago } from "./tasks-format.js";
-import { projectMark } from "./tasks-projects.js";
 
 /** So many chats of a project stand there at first. */
 export const FEW = 6;
 
-export type Chat = { x: TaskView; tone: Tone; mark: Mark; status: string; /** An AI is at it now. */ on: boolean; /** What it waits for or does, when that is worth a line. */ line: string; at: number };
+export type Chat = { x: TaskView; tone: Tone; status: string; /** An AI is at it now. */ on: boolean; /** Its state, when that is worth a word: what is done is not. */ said: string; /** What it waits for or does. */ line: string; at: number };
 export type SidebarInput = {
   projects: ProjectView[];
   chats: (dir: string) => Chat[];
@@ -30,7 +28,7 @@ export type SidebarInput = {
 };
 
 function chatHtml(c: Chat, open: boolean, tag = ""): string {
-  return `<div class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}">${markHtml(c.on && c.mark === "live" ? "live" : c.mark, c.tone, c.status)}<span><b>${esc(c.x.title)}</b>${tag || c.line ? `<small class="tk-tone-${c.tone}">${esc([tag, c.line].filter(Boolean).join(" · "))}</small>` : ""}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
+  return `<div class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}"><span><b>${esc(c.x.title)}</b>${tag || c.said || c.line ? `<small>${[esc(tag), c.said ? `<em class="tk-tone-${c.tone}">${esc(c.said)}</em>` : "", esc(c.line)].filter(Boolean).join(" · ")}</small>` : `<span class="ib-sr">${esc(c.status)}</span>`}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
 }
 
 export function sidebarHtml(s: SidebarInput): string {
@@ -52,7 +50,7 @@ export function sidebarHtml(s: SidebarInput): string {
     const on = kept.filter((c) => c.on).length;
     const name = s.name(p.dir);
     return `<section class="ch-project${s.current === p.dir ? " is-now" : ""}" data-project="${esc(p.dir)}">
-      <div class="ch-head" draggable="true"><button type="button" class="icon ghost" data-fold aria-expanded="${open}" aria-label="${esc(t(open ? "task.chat.fold" : "task.chat.unfold", { name }))}">${open ? icons.chevronDown(12) : icons.chevronRight(12)}</button><button type="button" class="ch-name" data-pick title="${esc(shortPath(p.dir, 5))}">${projectMark(p.dir, name)}<b>${esc(name)}</b>${need ? `<em class="is-need" title="${esc(t("task.view.nNeed", { n: String(need) }))}">${need}</em>` : ""}${on ? `<em class="is-live" title="${esc(t("task.view.nLive", { n: String(on) }))}">${on}</em>` : ""}</button><button type="button" class="icon ghost" data-project-menu aria-haspopup="menu" title="${esc(t("task.chat.projectMenu"))}" aria-label="${esc(`${name}: ${t("task.chat.projectMenu")}`)}">${icons.more(14)}</button><button type="button" class="icon ghost" data-new-in title="${esc(t("task.chat.newIn", { name }))}" aria-label="${esc(t("task.chat.newIn", { name }))}">${icons.plus(14)}</button></div>
+      <div class="ch-head" draggable="true"><button type="button" class="icon ghost" data-fold aria-expanded="${open}" aria-label="${esc(t(open ? "task.chat.fold" : "task.chat.unfold", { name }))}">${open ? icons.chevronDown(12) : icons.chevronRight(12)}</button><button type="button" class="ch-name" data-pick title="${esc(shortPath(p.dir, 5))}"><b>${esc(name)}</b>${/* Open, the chats say it themselves. */ need && !open ? `<em class="is-need" >${esc(t("task.view.nNeed", { n: String(need) }))}</em>` : ""}${on && !open ? `<em>${esc(t("task.view.nLive", { n: String(on) }))}</em>` : ""}</button><button type="button" class="icon ghost" data-project-menu aria-haspopup="menu" title="${esc(t("task.chat.projectMenu"))}" aria-label="${esc(`${name}: ${t("task.chat.projectMenu")}`)}">${icons.more(14)}</button><button type="button" class="icon ghost" data-new-in title="${esc(t("task.chat.newIn", { name }))}" aria-label="${esc(t("task.chat.newIn", { name }))}">${icons.plus(14)}</button></div>
       ${open ? `<div class="ch-list">${first.map((c) => chatHtml(c, isOpen(c))).join("") || `<button type="button" class="ch-first" data-new-in>${esc(t("task.chat.first"))}</button>`}${kept.length > first.length ? `<button type="button" class="ch-more" data-all>${esc(t("task.chat.more", { n: String(kept.length - first.length) }))}</button>` : s.all.has(p.dir) && kept.length > FEW ? `<button type="button" class="ch-more" data-all>${esc(t("task.chat.less"))}</button>` : ""}${s.archived && old.length ? `<h4>${esc(t("task.list.archived"))}</h4>${old.map((c) => chatHtml(c, isOpen(c))).join("")}` : ""}</div>` : ""}
     </section>`;
   }).join("");

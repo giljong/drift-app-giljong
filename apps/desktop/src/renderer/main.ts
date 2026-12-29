@@ -1,6 +1,8 @@
 import { mountCrew, type CrewState } from "./crew";
 import { mascotSvg } from "./agent-mascot";
 import "./styles.css";
+import "./layout.css";
+import { keptWidth, loadWidth, saveWidth } from "./pane-width.js";
 import "./controls.css";
 import { extractEditHunks } from "./claude-conflicts.js";
 import { claudeModelLabel, refreshClaudeModelCatalog } from "./claude-model-catalog.js";
@@ -374,9 +376,9 @@ app.innerHTML = `
           <span class="strip-metric-val" id="strip-cpu-val">—</span>
         </div>
         <div class="strip-metric" id="strip-mem" data-i18n-title="strip.memTitle" title="Free memory (RAM)">
-          <span class="strip-metric-ico warn">${icons.memory(13)}</span>
+          <span class="strip-metric-ico">${icons.memory(13)}</span>
           <span class="strip-metric-label" data-i18n="strip.mem">Mem</span>
-          <span class="strip-bar warn"><span id="strip-mem-bar"></span></span>
+          <span class="strip-bar"><span id="strip-mem-bar"></span></span>
           <span class="strip-metric-val" id="strip-mem-val">—</span>
         </div>
         <div class="strip-metric" id="strip-disk" data-i18n-title="strip.diskTitle" title="Root disk usage">
@@ -757,58 +759,48 @@ app.innerHTML = `
     aria-modal="true"
     aria-labelledby="settings-title"
   >
-    <div class="modal modal-settings">
+    <div class="modal is-framed modal-settings">
       <aside class="settings-side">
         <h2 id="settings-title" data-i18n="settings.title">Settings</h2>
         <nav class="settings-side-nav" aria-label="Settings">
           <button type="button" class="settings-side-item is-active" data-settings-cat="general">
-            <span class="settings-side-ico" aria-hidden="true">${icons.settings(15)}</span>
             <span data-i18n="settings.cat.general">General</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="board">
-            <span class="settings-side-ico" aria-hidden="true">${icons.monitor(15)}</span>
             <span data-i18n="settings.cat.board">Board</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="inbox">
-            <span class="settings-side-ico" aria-hidden="true">${icons.inbox(15)}</span>
             <span>수신함</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="tasks">
-            <span class="settings-side-ico" aria-hidden="true">${icons.bot(15)}</span>
             <span data-i18n="task.set.title">AI team</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="issues">
-            <span class="settings-side-ico" aria-hidden="true">${icons.layers(15)}</span>
             <span data-i18n="ext.set.title">External issues</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="mobile">
-            <span class="settings-side-ico" aria-hidden="true">${icons.phone(15)}</span>
             <span data-i18n="settings.cat.mobile">Phone</span>
           </button>
           ${/* Screen Recording and Accessibility are switches of macOS: on Windows there is nothing to set. */ api.platform === "win32" ? "" : `<button type="button" class="settings-side-item" data-settings-cat="permissions">
-            <span class="settings-side-ico" aria-hidden="true">${icons.shield(15)}</span>
             <span data-i18n="settings.cat.permissions">Permissions</span>
           </button>`}
           <button type="button" class="settings-side-item" data-settings-cat="updates">
-            <span class="settings-side-ico" aria-hidden="true">${icons.refresh(15)}</span>
             <span data-i18n="settings.cat.updates">Updates</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="help">
-            <span class="settings-side-ico" aria-hidden="true">${icons.help(15)}</span>
             <span data-i18n="settings.cat.help">Help &amp; feedback</span>
           </button>
         </nav>
       </aside>
+      <button
+        type="button"
+        class="ghost settings-close"
+        id="btn-settings-close"
+        data-i18n-title="settings.close"
+        title="Close"
+        aria-label="Close"
+      >${icons.close(14)}</button>
       <div class="settings-body">
-        <button
-          type="button"
-          class="ghost settings-close"
-          id="btn-settings-close"
-          data-i18n-title="settings.close"
-          title="Close"
-          aria-label="Close"
-        >${icons.close(14)}</button>
-
         <h3 class="settings-page" id="settings-page"></h3>
         <div class="settings-pane" data-settings-pane="general">
           <div class="form-grid settings-form">
@@ -1062,7 +1054,7 @@ app.innerHTML = `
     aria-modal="true"
     aria-labelledby="shortcuts-title"
   >
-    <div class="modal modal-shortcuts">
+    <div class="modal is-framed modal-shortcuts">
       <header class="shortcuts-head">
         <div class="shortcuts-head-copy">
           <h2 id="shortcuts-title" data-i18n="shortcuts.title">Keyboard shortcuts</h2>
@@ -7710,47 +7702,14 @@ document
   const SIDEBAR_KEY = "drift.sidebarWidth";
   const SIDEBAR_MIN = 200;
   const SIDEBAR_MAX = 480;
+  const navPanel = document.getElementById("nav-panel");
+  // The wish. layout.css shows as much of it as the window has room for.
+  const wish = (px: number): void => layoutEl?.style.setProperty("--sidebar", `${Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_MIN, px))}px`);
+  const stored = loadWidth(SIDEBAR_KEY);
+  if (stored) wish(stored);
 
-  function clamp(n: number, min: number, max: number): number {
-    return Math.min(max, Math.max(min, n));
-  }
-
-  function applyStoredWidths(): void {
-    if (!layoutEl) return;
-    const side = Number(localStorage.getItem(SIDEBAR_KEY));
-    if (Number.isFinite(side) && side > 0) {
-      layoutEl.style.setProperty(
-        "--sidebar",
-        `${clamp(side, SIDEBAR_MIN, SIDEBAR_MAX)}px`
-      );
-    }
-  }
-
-  applyStoredWidths();
-
-  type ColDrag = {
-    kind: "sidebar";
-    startX: number;
-    startWidth: number;
-  } | null;
-  let colDrag: ColDrag = null;
+  let drag: { x: number; from: number; to: number } | null = null;
   let sidebarRefitTimer: number | undefined;
-
-  function currentVarPx(name: "--sidebar", fallback: number): number {
-    if (!layoutEl) return fallback;
-    const raw = getComputedStyle(layoutEl).getPropertyValue(name).trim();
-    const n = Number.parseFloat(raw);
-    return Number.isFinite(n) ? n : fallback;
-  }
-
-  function beginColDrag(handle: HTMLElement, e: MouseEvent): void {
-    e.preventDefault();
-    const startWidth = currentVarPx("--sidebar", 288);
-    colDrag = { kind: "sidebar", startX: e.clientX, startWidth };
-    handle.classList.add("is-active");
-    document.body.classList.add("is-resizing-col");
-  }
-
   function scheduleSidebarRefit(delayMs = 120): void {
     if (sidebarRefitTimer != null) window.clearTimeout(sidebarRefitTimer);
     sidebarRefitTimer = window.setTimeout(() => {
@@ -7760,31 +7719,34 @@ document
   }
 
   splitSidebar?.addEventListener("mousedown", (e) => {
-    if (layoutEl?.classList.contains("nav-collapsed")) return;
-    beginColDrag(splitSidebar, e);
+    if (!navPanel || layoutEl?.classList.contains("nav-collapsed")) return;
+    e.preventDefault();
+    // From what is shown, not from the wish: the edge stays under the pointer.
+    const from = navPanel.offsetWidth;
+    drag = { x: e.clientX, from, to: from };
+    splitSidebar.classList.add("is-active");
+    document.body.classList.add("is-resizing-col");
   });
 
   window.addEventListener("mousemove", (e) => {
-    if (!colDrag || !layoutEl) return;
-    const next = clamp(
-      colDrag.startWidth + (e.clientX - colDrag.startX),
-      SIDEBAR_MIN,
-      SIDEBAR_MAX
-    );
-    layoutEl.style.setProperty("--sidebar", `${next}px`);
+    if (!drag) return;
+    drag.to = drag.from + (e.clientX - drag.x);
+    wish(drag.to);
     // Card chrome can track live; PTY/xterm refit waits until the drag settles.
     scheduleSidebarRefit();
   });
 
   window.addEventListener("mouseup", () => {
-    if (!colDrag || !layoutEl) return;
-    colDrag = null;
+    if (!drag || !navPanel) return;
+    const { from, to } = drag;
+    drag = null;
     splitSidebar?.classList.remove("is-active");
     document.body.classList.remove("is-resizing-col");
-    localStorage.setItem(
-      SIDEBAR_KEY,
-      String(currentVarPx("--sidebar", 288))
-    );
+    const before = loadWidth(SIDEBAR_KEY) || 288;
+    const shown = navPanel.offsetWidth;
+    const kept = to === from ? before : to > shown ? keptWidth(to, shown, before) : shown;
+    wish(kept);
+    if (to !== from) saveWidth(SIDEBAR_KEY, kept);
     scheduleSidebarRefit(0);
   });
 }

@@ -61,7 +61,7 @@ export function mapHtml(root: TaskView, deps: CollabDeps, since = 0): string {
     const rounds = qa ? roundsOf(root, x) : [];
     const kids = x.id === root.id ? all.filter((k) => k.id !== root.id && !isQaRole(k.role) && k.status !== "cancelled") : [];
     return `<button type="button" class="cb-node tk-edge-${s.tone}${on ? " is-on" : ""}${deps.peeked() === x.id ? " is-open" : ""}" data-peek="${esc(x.id)}" data-node="${esc(x.id)}" aria-expanded="${deps.peeked() === x.id}">
-      <span class="cb-top"><i class="tk-dot tk-${s.tone}${on ? " is-on" : ""}"></i><em class="tk-tone-${s.tone}">${esc(s.text)}</em><time>${esc(taskClock(x))}</time></span>
+      <span class="cb-top">${on ? `<i class="tk-dot tk-${s.tone} is-on"></i>` : ""}<em class="tk-tone-${s.tone}">${esc(s.text)}</em><time>${esc(taskClock(x))}</time></span>
       <b>${esc(qa || x.id === root.id ? t(`task.role.${x.role}`) : x.title)}</b>
       <small class="cb-ai">${esc([deps.who(x), kids.length ? t("task.stand.progress", { done: String(kids.filter((k) => k.status === "done").length), total: String(kids.length) }) : ""].filter(Boolean).join(" · "))}</small>
       ${from.length ? `<small class="cb-from">${icons.arrowRight(11)}<span>${esc(t(x.startedAt === undefined ? "task.collab.fromWait" : "task.collab.from", { name: from[0]!, more: from.length > 1 ? ` ${t("task.stand.more", { n: String(from.length - 1) })}` : "" }))}</span></small>` : ""}

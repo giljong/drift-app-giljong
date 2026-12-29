@@ -24,11 +24,9 @@ data class TaskRow(
     val finished: Boolean = false, val archived: Boolean = false, val team: String = "",
     val stage: String = "", val qa: Pill? = null, val files: Int = 0, val live: String = "", val pulse: Long = 0,
     val brief: String = "", val receipt: String = "",
-    /** The shape of its state, and that its review waits for somebody: both as the computer sees it. */
-    val mark: String = "", val check: Boolean = false,
+    /** Its review waits for somebody, as the computer sees it. */
+    val check: Boolean = false,
 ) {
-    /** An older computer names no shape. */
-    val shape: String get() = mark.ifEmpty { when { at == "need" -> "need"; status.tone == "bad" -> "fail"; at == "waiting" -> "wait"; !finished -> "live"; status.tone == "ok" -> "done"; else -> "off" } }
     /** An older computer does not say where a task stands. */
     val at: String get() = stage.ifEmpty { if (waiting > 0) "need" else if (finished) "finished" else "working" }
     fun matches(words: String): Boolean = "$id $title $note $who $team $project".lowercase().let { all -> words.lowercase().split(' ').filter { it.isNotEmpty() }.all { it in all } }
@@ -64,7 +62,7 @@ fun isPrivateNet(address: String): Boolean = Regex("""100\.(6[4-9]|[7-9]\d|1[01]
 @Serializable data class ActionView(val id: String, val label: String = "", val tone: String = "", val confirm: String = "", val hint: String = "")
 @Serializable data class Choice(val id: String, val label: String = "", val hint: String = "")
 @Serializable data class Parent(val id: String, val title: String = "")
-@Serializable data class RowItem(val title: String = "", val sub: String = "", val pill: Pill? = null, val mark: String = "", val side: String = "", val open: String = "")
+@Serializable data class RowItem(val title: String = "", val sub: String = "", val pill: Pill? = null, val side: String = "", val open: String = "")
 @Serializable data class FileItem(val name: String = "", val ref: String = "", val size: Long = 0, val image: Boolean = false)
 
 /** One piece of a section; which fields are set depends on `t`. */

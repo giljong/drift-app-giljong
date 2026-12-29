@@ -11,6 +11,7 @@ import {
   powerMonitor,
   protocol,
   dialog,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -1242,11 +1243,13 @@ function createWindow(): void {
     });
   });
 
+  // On a small display at 150 % or more there are fewer than 960 x 600 points: no window may ask for more than there is.
+  const { workAreaSize: room } = screen.getPrimaryDisplay();
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    minWidth: 960,
-    minHeight: 600,
+    width: Math.min(1280, room.width),
+    height: Math.min(800, room.height),
+    minWidth: Math.min(960, room.width),
+    minHeight: Math.min(600, room.height),
     title: edition.name,
     backgroundColor: chromeBg,
     show: false,
@@ -1289,7 +1292,15 @@ function createWindow(): void {
   // Automations may open cards only after the renderer mounted its listeners.
   automationsRendererReady = false;
   const opened = mainWindow;
+  const fitMinimum = (): void => {
+    if (opened.isDestroyed()) return;
+    const { workAreaSize: now } = screen.getDisplayMatching(opened.getBounds());
+    opened.setMinimumSize(Math.min(960, now.width), Math.min(600, now.height));
+  };
+  mainWindow.on("moved", fitMinimum);
+  screen.on("display-metrics-changed", fitMinimum);
   mainWindow.on("closed", () => {
+    screen.off("display-metrics-changed", fitMinimum);
     // Timers and sessions that end later still look here for a window to tell.
     if (mainWindow === opened) mainWindow = null;
     automationsRendererReady = false;

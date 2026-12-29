@@ -67,28 +67,6 @@ import app.drift.workspace.link.Choice
 fun MainButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, content: @Composable RowScope.() -> Unit) =
     Button(onClick, modifier.heightIn(min = 48.dp), enabled, MaterialTheme.shapes.medium, ButtonDefaults.buttonColors(containerColor = AccentFill, contentColor = Color.White), content = content)
 
-/** The shapes of the desktop's task-mark.ts: a state is told by shape, word and colour together. */
-private val shapes = mapOf(
-    "fail" to "M4 4l8 8M12 4l-8 8", "again" to "M13 8a5 5 0 1 1-1.5-3.6M13 2.2v2.9h-2.9", "paused" to "M5.6 4v8M10.4 4v8",
-    "done" to "M3.4 8.4l3 3 6.2-6.6", "off" to "M4.4 8h7.2",
-).mapValues { PathParser().parsePathString(it.value).toPath() }
-
-@Composable
-fun MarkView(mark: String, tone: String, size: Dp = 18.dp) {
-    val c = toneColor(tone)
-    val hole = MaterialTheme.colorScheme.background
-    Canvas(Modifier.size(size)) {
-        scale(this.size.width / 16f, Offset.Zero) {
-            when (mark) {
-                "need" -> { drawCircle(c, 7f, Offset(8f, 8f)); drawLine(hole, Offset(8f, 4.4f), Offset(8f, 8.6f), 1.9f, StrokeCap.Round); drawCircle(hole, 1.05f, Offset(8f, 11.5f)) }
-                "live" -> drawCircle(c, 3.6f, Offset(8f, 8f))
-                "wait" -> drawCircle(c, 4.2f, Offset(8f, 8f), style = Stroke(1.6f))
-                else -> shapes[mark]?.let { drawPath(it, c, style = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)) }
-            }
-        }
-    }
-}
-
 /** The pages of one thing. All of it stays reachable with one tap, and none of it looks like a button. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

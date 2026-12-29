@@ -39,6 +39,9 @@ export function growField(el: HTMLTextAreaElement, max: number): void {
   el.scrollTop = document.activeElement === el && el.selectionEnd === el.value.length ? el.scrollHeight : at;
 }
 
+/** The most a field may take of the panel it stands in, so that what is read above it stays readable. */
+export const fieldRoom = (panel: HTMLElement, part: number, least: number, most: number): number => Math.max(least, Math.min(most, Math.round(panel.clientHeight * part)));
+
 export function bindSend(form: HTMLFormElement, input: HTMLTextAreaElement, submit: (start: number) => void): void {
   const start = submitStart(form);
   let entered: number | undefined;

@@ -82,7 +82,7 @@ export function createMcpPane(api: McpPaneApi) {
   backdrop.setAttribute("aria-modal", "true");
   backdrop.setAttribute("aria-hidden", "true");
   backdrop.innerHTML = `
-    <div class="modal modal-claude-mcp" role="document">
+    <div class="modal is-framed modal-claude-mcp" role="document">
       <header class="mcp-head">
         <h2></h2>
         <button type="button" class="icon ghost mcp-refresh" data-mcp-refresh>${icons.refresh(14)}</button>
