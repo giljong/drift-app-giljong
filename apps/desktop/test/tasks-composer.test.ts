@@ -46,14 +46,17 @@ async function setup() {
   let finish: (r: unknown) => void = () => {};
   const calls: any[] = [];
   const marked: unknown[][] = [];
+  const kept = new Map<string, string>();
+  /** What the outbox held each time it was put on disk. */
+  const flushed: string[] = [];
   const tasks = {
     state: async () => ({ tasks: [], settings, agents: { codex: true }, signedOut: [], missing: [], hosts: [], accounts: {}, decisions: [], live: {} }),
     onChanged() {}, onLive() {}, onFocus() {},
+    flushStorage: () => flushed.push(kept.get("drift.tasks.outbox") ?? ""),
     create: (p: unknown) => { calls.push(structuredClone(p)); return new Promise((r) => (finish = r)); },
   };
-  const kept = new Map<string, string>();
   vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v) });
-  vi.stubGlobal("window", { cursorTerm: { getPathForFile: (f: { path: string }) => f.path, tasks, issues: { call: async () => ({ connections: [], links: [], pushes: [], sent: [], calls: {}, gh: false }), onChanged() {} }, inbox: { markDelegated: (...p: unknown[]) => marked.push(p) } }, addEventListener() {}, setInterval() {} });
+  vi.stubGlobal("window", { cursorTerm: { getPathForFile: (f: { path: string }) => f.path, tasks, issues: { call: async () => ({ connections: [], links: [], pushes: [], sent: [], calls: {}, gh: false }), onChanged() {} }, inbox: { markDelegated: (...p: unknown[]) => marked.push(p) } }, addEventListener() {}, setInterval() {}, setTimeout: (f: () => void, ms: number) => setTimeout(f, ms) });
   vi.stubGlobal("CSS", { escape: (s: string) => s });
   const all: El[] = [];
   vi.stubGlobal("document", { createElement() { const el = new El(); all.push(el); return el; }, addEventListener() {}, activeElement: null });
@@ -66,7 +69,7 @@ async function setup() {
   const form = composer.querySelector("[data-new]");
   const write = (s: string) => { goal.value = s; goal.fire("input"); };
   return {
-    ui, calls, marked, goal, write,
+    ui, calls, marked, flushed, goal, write,
     send: (s: string) => { write(s); form.fire("submit"); },
     drop: (p: string) => form.fire("drop", { dataTransfer: { files: [{ name: "x.txt", path: p }] } }),
     made: async () => { finish({ ok: true, id: "T1" }); await Promise.resolve(); await Promise.resolve(); },
@@ -94,6 +97,8 @@ it("empties the composer when nothing else was written", async () => {
   const u = await setup();
   u.newIn("/a");
   u.send("start A");
+  // Before anything answers it is on disk: a crash from here on does not lose it.
+  expect(u.flushed.at(-1)).toContain("start A");
   await u.made();
   expect(u.goal.value).toBe("");
 });

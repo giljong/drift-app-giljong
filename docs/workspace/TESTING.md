@@ -140,13 +140,21 @@ scripts/real-ai-test.sh login claude        # 시험용 로그인. 사용자가 
 scripts/real-ai-test.sh run apps/desktop    # 확인을 통과해야 앱이 뜬다
 ```
 
-Playwright에서는 `executablePath`에 이 파일을 준다. 폴더는 `DRIFT_REAL_AI_ROOT`(기본 `~/.drift-real-ai`)이고 시험용 저장소는 그 안의 `project`다. Electron이 다른 곳에 있으면 `DRIFT_ELECTRON`에 경로를 준다.
+Playwright에서는 `executablePath`에 이 파일을 준다. 폴더는 `DRIFT_REAL_AI_ROOT`(기본 `~/.drift-real-ai`)다. 시험용 앱과 AI는 그 안의 `box`에만 쓸 수 있고, 시험용 저장소는 `box/project`다. 규칙과 실행 파일은 쓸 수 없는 `guard`에 매번 새로 만든다. Electron이 다른 곳에 있으면 `DRIFT_ELECTRON`에 경로를 준다.
 
-| 막는 것 | 방법 |
+| 대상 | 규칙 |
 | --- | --- |
-| 다른 앱의 화면 조작, 화면 찍기, 앱 열기, Apple Events | 샌드박스 규칙과 도구 실행 금지 |
-| 사용자의 로그인, 플러그인, MCP 서버 | 시험용 `CODEX_HOME`과 `CLAUDE_CONFIG_DIR`. 실제 폴더와 키체인은 읽지 못한다 |
-| 사용자의 업무 기록과 파일 | 실제 Drift의 기록은 읽지 못하고, 홈과 `/private/tmp`에서는 시험 폴더 밖에 쓰지 못한다 |
-| 이미 떠 있는 Drift, Codex 데몬 | 시작할 때 열려 있던 포트와 시험 폴더 밖의 소켓에 연결하지 못한다 |
+| 다른 앱의 화면 조작, 입력 만들기, 화면 찍기, 앱 열기, Apple Events, 클립보드 | 막는다 |
+| 바깥의 프로그램 끄기 | 막는다. 샌드박스 안의 것만 끌 수 있다 |
+| 쓰기 | `box`만 된다 |
+| 사용자 폴더(`/Users`)와 임시 폴더의 파일 읽기 | `box`, 이 저장소, Claude·Codex·Node·Electron이 설치된 폴더만 된다 |
+| 키체인, 사용자의 로그인, 플러그인, MCP 서버 | 읽지 못한다. 시험용 `CODEX_HOME`과 `CLAUDE_CONFIG_DIR`을 쓴다 |
+| 이미 떠 있는 Drift, Codex 데몬 | 시작할 때 열려 있던 포트와 `box` 밖의 소켓에 연결하지 못한다 |
 
-**한계.** 시험을 시작한 뒤에 다른 앱이 새로 연 포트는 막지 못하므로 시험 중에 Drift를 다시 켜지 않는다. 다른 파일(예: 다른 저장소)은 읽을 수 있다. 인터넷은 AI가 써야 해서 열려 있다. Codex는 자기 샌드박스를 겹쳐 켤 수 없어 끄므로, **Codex의 샌드박스와 그 승인 동작은 이 안에서 시험할 수 없다.**
+**한계**
+
+- 시험을 시작한 뒤에 다른 앱이 새로 연 포트는 막지 못한다. 시험 중에 Drift를 다시 켜지 않는다.
+- 인터넷은 AI가 써야 해서 열려 있다. 파일의 이름과 크기, 실행 중인 프로그램의 목록은 보인다. `/Users` 밖의 시스템 파일(`/opt/homebrew`, `/etc` 등)은 읽을 수 있다.
+- 화면 기록은 권한이 없는 Mac에서만 확인했다. 권한을 준 터미널에서는 `check`의 `화면 기록` 줄을 본다.
+- Codex는 자기 샌드박스를 겹쳐 켤 수 없어 끈다. **Codex의 샌드박스와 그 승인 동작은 이 안에서 시험할 수 없다.**
+- `sandbox-exec`는 Apple이 더는 권하지 않는 도구다. macOS를 올린 뒤에는 `check`를 먼저 돌린다. 막지 못하면 `✗`로 끝난다.

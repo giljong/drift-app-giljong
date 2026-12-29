@@ -697,7 +697,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     // The task shows the text itself; here stands only that it is not safe yet.
     const said = i.seen && i.payload.kind === "say";
     const state = !i.seen ? t(`task.send.${i.state}`) : i.error === NOT_SAVED ? t("task.send.unsaved") : t("task.send.checking");
-    const why = failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : outbox.isLoose(i.id) ? t("task.send.looseShort") : "";
+    const why = [failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : "", outbox.isLoose(i.id) ? t("task.send.looseShort") : ""].filter(Boolean).join(" · ");
     return `<div class="cv-user cv-unsent is-${i.state}">${said ? "" : `<div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div>`}<div class="cv-foot" role="status"><span>${esc([state, why].filter(Boolean).join(" · "))}</span>${failed && i.error !== "no_task" ? button("retry", t("task.act.retry")) : ""}${!i.seen && ((failed && i.error !== NOT_SAVED) || i.state === "waiting") ? button("back", t("task.send.back")) : ""}</div></div>`;
   }
   function renderUnsentNew(): void {
