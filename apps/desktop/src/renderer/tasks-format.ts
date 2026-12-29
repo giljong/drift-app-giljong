@@ -482,7 +482,7 @@ export function optionText(d: Decision, o: DecisionOption): string {
 /** What it is about, in one line: list rows and notifications. */
 export function decisionLine(d: Decision): string {
   if (d.kind === "approval") return d.tool ? `${d.tool.name}: ${d.tool.detail.split("\n")[0]}` : t(`task.reason.${askOf(d.reason)}`);
-  if (d.kind === "question") return d.text.split("\n")[0]!;
+  if (d.kind === "question" || d.kind === "start") return d.text.split("\n")[0]!;
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
   if (d.kind === "result") return t("task.dec.resultLine");
@@ -497,6 +497,7 @@ export function decisionBody(d: Decision): string {
     const [first = "", ...rest] = (d.said ? d.text : whyText(d.text)).split("\n");
     return first === line ? rest.join("\n").trim() : d.said ? d.text : rest.join("\n");
   }
+  if (d.kind === "start") return d.text.split("\n").slice(1).join("\n").trim();
   // What a check says is its own words, unless it could not run: then it is a code.
   if (d.kind === "qa") return d.text.split("\n").map((l) => known(`task.reason.${l.trim()}`) || l).join("\n");
   return d.kind === "question" || d.kind === "origin" || (d.kind === "approval" && d.tool) ? d.text : "";

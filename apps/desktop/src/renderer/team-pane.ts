@@ -14,6 +14,7 @@ import { getLocale, t } from "./i18n.js";
 import { icons } from "./icons.js";
 import { errorText as issueError } from "./issues-format.js";
 import { renderMarkdown } from "./markdown.js";
+import { growField, sends } from "./send-request.js";
 import { clockTime, esc } from "./tasks-format.js";
 import { mountTeamIssues } from "./team-issues.js";
 import { showToast } from "./toast.js";
@@ -41,6 +42,9 @@ export type TeamPane = {
   refreshLinked: () => void;
   relabel: () => void;
 };
+
+/** The most a message being written takes of the height. */
+const TALK_MAX = 200;
 
 export function mountTeamPane(deps: {
   listHost: HTMLElement;
@@ -331,7 +335,7 @@ export function mountTeamPane(deps: {
         ${section(t("team.talk"), said.map((m) => `<div class="tm-said"><div class="tm-said-head"><b>${esc(who(m.actor))}</b><time>${esc(clockTime(m.at))}</time>${m.seq ? "" : `<em>${esc(t("team.unsent"))}</em>`}</div><p>${esc(m.text)}</p></div>`).join(""))}
         <details class="tk-sec" data-d="log"><summary><h3>${esc(t("team.history"))}</h3></summary>${eventsHtml(w, log)}${history?.taskId === x.id ? "" : `<button type="button" class="tk-link" data-do="history">${esc(t("team.wholeHistory"))}</button>`}</details>
       </div>
-      <form class="tk-say" data-form="say"><textarea data-keep="say-${x.id}" rows="2" placeholder="${esc(t("team.sayHint"))}" aria-label="${esc(t("team.sayHint"))}"></textarea><button type="submit" class="primary tk-btn">${esc(t("team.say"))}</button></form>`;
+      <form class="tk-say" data-form="say"><textarea data-keep="say-${x.id}" data-talk rows="2" placeholder="${esc(t("team.sayHint"))}" aria-label="${esc(t("team.sayHint"))}"></textarea><button type="submit" class="primary tk-btn">${esc(t("team.say"))}</button></form>`;
   }
 
   // ── the workspace, the account ────────────────────────────────────────
@@ -349,7 +353,7 @@ export function mountTeamPane(deps: {
           <div class="tk-member"><i class="tk-dot tm-${on.has(m.id) ? "ok" : "rest"}"></i><span class="tk-member-main"><b>${esc(m.name)}${m.id === me() ? ` (${esc(t("team.me"))})` : ""}</b><small>${esc(m.email)}</small></span><small>${esc(online() ? t(on.has(m.id) ? "team.here" : "team.away") : "")}</small><button type="button" class="ghost tk-btn" data-do="remove" data-arg="${esc(m.id)}" ${off}>${esc(t(m.id === me() ? "team.leave" : "team.remove"))}</button></div>`).join("")}</div>
           <div class="tk-actions"><button type="button" class="primary tk-btn" data-do="invite" ${off}>${esc(t("team.invite"))}</button></div>
           ${invitation ? `<p><code class="tm-code">${esc(invitation.code)}</code> <button type="button" class="tk-link" data-do="copy">${esc(t("team.copy"))}</button><br><small class="tk-hint">${esc(t("team.inviteHint", { url: v!.server!.url, time: clockTime(invitation.expiresAt) }))}</small></p>` : ""}`) : ""}
-        ${w ? section(t("team.talkAll"), `${talk.slice(-50).map((m) => `<div class="tm-said"><div class="tm-said-head"><b>${esc(who(m.actor))}</b><time>${esc(clockTime(m.at))}</time>${m.seq ? "" : `<em>${esc(t("team.unsent"))}</em>`}</div><p>${esc(m.text)}</p></div>`).join("")}<form class="tm-row" data-form="say-all"><input data-keep="say-all" placeholder="${esc(t("team.sayHint"))}" aria-label="${esc(t("team.sayHint"))}"/><button type="submit" class="ghost tk-btn">${esc(t("team.say"))}</button></form>`) : ""}
+        ${w ? section(t("team.talkAll"), `${talk.slice(-50).map((m) => `<div class="tm-said"><div class="tm-said-head"><b>${esc(who(m.actor))}</b><time>${esc(clockTime(m.at))}</time>${m.seq ? "" : `<em>${esc(t("team.unsent"))}</em>`}</div><p>${esc(m.text)}</p></div>`).join("")}<form class="tm-row" data-form="say-all"><textarea data-keep="say-all" data-talk rows="1" placeholder="${esc(t("team.sayHint"))}" aria-label="${esc(t("team.sayHint"))}"></textarea><button type="submit" class="ghost tk-btn">${esc(t("team.say"))}</button></form>`) : ""}
         ${w ? section(t("team.projects"), `${w.projects.map((p) => `<div class="tm-row"><span>${esc(p.name)}</span><button type="button" class="ghost tk-btn" data-do="archive" data-arg="${esc(p.id)}" ${off}>${esc(t(p.archived ? "team.restore" : "team.archive"))}</button></div>${outside() && !p.archived ? `<div class="tx-links">${issues.linksHtml(p, off)}</div>` : ""}`).join("")}<form class="tm-row" data-form="project"><input data-keep="project" maxlength="120" placeholder="${esc(t("team.newProject"))}" aria-label="${esc(t("team.newProject"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.add"))}</button></form>`) : ""}
         ${w ? `<details class="tk-sec" data-d="space-log"><summary><h3>${esc(t("team.history"))}</h3></summary>${eventsHtml(w, w.activity.slice(-100).reverse())}</details>` : ""}
         ${section(t("team.spaces"), `<form class="tm-row" data-form="accept"><input data-keep="accept" spellcheck="false" placeholder="${esc(t("team.in.code"))}" aria-label="${esc(t("team.in.code"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.accept"))}</button></form><form class="tm-row" data-form="space"><input data-keep="space" maxlength="80" placeholder="${esc(t("team.newSpace"))}" aria-label="${esc(t("team.newSpace"))}" ${off}/><button type="submit" class="ghost tk-btn" ${off}>${esc(t("team.create"))}</button></form>`)}
@@ -640,10 +644,15 @@ export function mountTeamPane(deps: {
       if (el.dataset.from !== undefined) el.dataset.from = el.value;
       void edit(shown.id, { [name]: name === "assigneeId" || name === "projectId" ? value || null : value });
     });
-    host.addEventListener("input", (e) => issues.typed(e.target as HTMLInputElement));
+    host.addEventListener("input", (e) => {
+      issues.typed(e.target as HTMLInputElement);
+      if ((e.target as HTMLElement).matches("[data-talk]")) growField(e.target as HTMLTextAreaElement, TALK_MAX);
+    });
     host.addEventListener("keydown", (e) => {
       const el = e.target as HTMLElement;
-      if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && el.tagName === "TEXTAREA") el.closest("form")?.requestSubmit();
+      // A message goes with Enter, as everywhere; a result is a text of its own and keeps its lines.
+      if (el.matches("[data-talk]") && sends(e)) { e.preventDefault(); if (!e.repeat) el.closest("form")?.requestSubmit(); }
+      else if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && el.tagName === "TEXTAREA") el.closest("form")?.requestSubmit();
       else if (e.key === "Enter" && el.classList.contains("tm-title")) el.blur();
     });
   }

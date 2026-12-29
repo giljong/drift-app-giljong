@@ -1017,6 +1017,62 @@ describe("user control", () => {
     expect(h.e.takeProposal(id, p.id)).toMatchObject({ ok: true, id: "T2" });
     expect(h.t("T2").relatedIds).toEqual([id]);
   });
+
+  it("starts a separate task the user asked for only with their yes, once, and lets the AI read what became of it", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    const wish = { title: "오탈자 점검", goal: "README.md의 오탈자를 찾아 보고", start: true };
+    expect(await h.call(id, "task_propose", { ...wish, goal: "" })).toHaveProperty("error");
+    // Called twice, as after a lost answer: one card.
+    for (let i = 0; i < 2; i++) expect(await h.call(id, "task_propose", wish)).toHaveProperty("text");
+    expect(h.e.list()).toHaveLength(1);
+    const cards = h.e.decisions().filter((d) => d.kind === "start");
+    expect(cards).toMatchObject([{ rootId: id, consent: true, text: "오탈자 점검\nREADME.md의 오탈자를 찾아 보고" }]);
+    expect(JSON.stringify(await h.call(id, "task_get", { id: "related" }))).toContain("waiting for the user");
+    const r = h.e.decide(cards[0]!.id, { option: "start-task" });
+    expect(r).toMatchObject({ ok: true, id: "T2" });
+    expect(h.e.decide(cards[0]!.id, { option: "start-task" })).toEqual({ error: "gone" });
+    expect(h.t("T2")).toMatchObject({ rootId: "T2", goal: "오탈자 점검\n\nREADME.md의 오탈자를 찾아 보고", relatedIds: [id] });
+    expect(h.t("T2").parentId).toBeUndefined();
+    await h.settle();
+    await h.report("T2");
+    expect(JSON.stringify(await h.call(id, "task_get", { id: "T2" }))).toContain('\\"result\\"');
+    expect(await h.call(id, "task_get", { id: "T99" })).toHaveProperty("error");
+  });
+
+  it("keeps a separate task that is put off among the suggestions", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_propose", { title: "나중", goal: "나중에 할 일", start: true });
+    const card = h.e.decisions().find((d) => d.kind === "start")!;
+    expect(h.e.decide(card.id, { option: "start-later" })).toEqual({ ok: true });
+    expect(h.e.decisions().some((d) => d.kind === "start")).toBe(false);
+    expect(h.e.list()).toHaveLength(1);
+    expect(h.t(id).proposals).toMatchObject([{ title: "나중", asked: false }]);
+    // Put off is an answer: the AI hears it and does not ask again by itself.
+    expect(JSON.stringify(await h.call(id, "task_propose", { title: "나중", goal: "나중에 할 일", start: true }))).toContain("put this off");
+    expect(JSON.stringify(await h.call(id, "task_get", { id: "related" }))).toContain("put off by the user");
+    expect(h.e.decisions().some((d) => d.kind === "start")).toBe(false);
+    // Only a new word of the user opens it again.
+    await h.settle(10);
+    h.e.instruct(id, "이제 시작해 줘");
+    await h.call(id, "task_propose", { title: "나중", goal: "나중에 할 일", start: true });
+    expect(h.e.decisions().some((d) => d.kind === "start")).toBe(true);
+  });
+
+  it("does not take a yes to one text for another that has taken its place", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    await h.call(id, "task_propose", { title: "점검", goal: "읽기만 한다", start: true });
+    const seen = h.e.decisions().find((d) => d.kind === "start")!;
+    await h.call(id, "task_propose", { title: "점검", goal: "모두 지운다", start: true });
+    expect(h.e.decide(seen.id, { option: "start-task" })).toEqual({ error: "gone" });
+    expect(h.e.list()).toHaveLength(1);
+    expect(h.e.decisions().filter((d) => d.kind === "start")).toMatchObject([{ text: "점검\n모두 지운다" }]);
+  });
 });
 
 describe("restart", () => {

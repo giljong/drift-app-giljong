@@ -6,6 +6,7 @@
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
+import { NOT_SAVED, Outbox, readOutbox, type Unsent } from "./outbox.js";
 import { bindSend, fieldRoom, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
@@ -83,6 +84,7 @@ const PROJECT_KEY = "drift.tasks.project";
 /** Per project: the task that was open and the request being written. */
 const ORDER_KEY = "drift.projects.order";
 const PLACE_KEY = "drift.tasks.places";
+const OUTBOX_KEY = "drift.tasks.outbox";
 /** Per project: how the last new chat was done. Whether a chat fills the place of the work. */
 const MODE_KEY = "drift.tasks.mode";
 const WIDE_KEY = "drift.tasks.wide";
@@ -307,6 +309,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   composerEl.className = "nw";
   composerEl.innerHTML = `
     <h2 data-nw-title></h2>
+    <div class="nw-unsent" data-unsent-new></div>
     <form class="tk-new" data-new>
       <div class="tk-new-origin hidden" data-origin></div>
       <textarea rows="4" data-goal spellcheck="false"></textarea>
@@ -375,8 +378,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     l("[data-project-add]").setAttribute("aria-label", t("project.add"));
     l<HTMLInputElement>("[data-find]").placeholder = t("task.chat.find");
     l<HTMLInputElement>("[data-find]").setAttribute("aria-label", t("task.chat.find"));
-    startEl.textContent = t(starting ? "task.input.sending" : "task.new.start");
-    startEl.disabled = starting || !goalEl.value.trim();
+    startEl.textContent = t("task.new.start");
+    startEl.disabled = !goalEl.value.trim();
+    renderUnsentNew();
     startEl.title = t("task.chat.keys");
     leadEl.title = t("task.new.lead");
     leadEl.setAttribute("aria-label", t("task.new.lead"));
@@ -416,12 +420,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   };
   goalEl.addEventListener("input", () => {
     growGoal();
-    startEl.disabled = starting || !goalEl.value.trim();
+    startEl.disabled = !goalEl.value.trim();
   });
   goalEl.addEventListener("keydown", (e) => {
     if (sendsKey(e)) {
       e.preventDefault();
-      if (!e.repeat) void start(false, e.timeStamp);
+      if (!e.repeat) start(e.timeStamp);
     }
   });
   composerEl.addEventListener("change", (e) => {
@@ -448,7 +452,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const newStart = submitStart(newForm);
   newForm.addEventListener("submit", (e) => {
     e.preventDefault();
-    void start(false, newStart(e));
+    start(newStart(e));
   });
 
   /** "-" = the user wants no folder: Drift makes one for the task. */
@@ -550,71 +554,30 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     placePop = null;
   }
 
-  let starting = false;
-  /** The project a draft went along to while its task was being made. */
-  let along: string | null = null;
-  async function start(takeOver = false, started = performance.now()): Promise<void> {
+  /** The composer as it stood when a chat was sent, to be put back if it could not be made. */
+  type Composed = { project: string; criteria: string; files: Array<{ name: string; path: string }>; origin?: TaskOrigin; policy: Partial<TaskPolicy>; worktree: boolean | null; kind: WorkKind | ""; mode: TaskMode | null; picked: TaskMode | null; other: string | null };
+  function start(started = performance.now()): void {
     const goal = goalEl.value.trim();
     const criteria = criteriaEl.value;
     const doneCriteria = criteria.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const message = modeNow() === "chat" && doneCriteria.length
       ? [goal, t("task.sec.done"), ...doneCriteria].join("\n") : goal;
-    if (!goal || starting) return;
+    if (!goal) return;
     const cwd = cwdNow();
-    // The user may go on elsewhere while it is being made.
-    const at = project;
-    const asked = origin;
-    const paths = (list: Array<{ path: string }>): string => list.map((f) => f.path).join("\n");
-    const sent = paths(files);
-    const isSent = (d: { text: string; criteria?: string; files: Array<{ path: string }>; origin?: TaskOrigin }): boolean => (d.criteria ?? "") === criteria && d.text.trim() === goal && d.origin === asked && paths(d.files) === sent;
-    starting = true;
-    along = null;
-    startEl.disabled = true;
-    startEl.textContent = t("task.input.sending");
-    const mark = sendTiming("create", started);
-    mark("ipc");
-    let r: Awaited<ReturnType<typeof api.create>>;
-    try {
-      r = await api.create({ goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), files: files.map((f) => f.path), profileId: leadEl.value || undefined, ...(picker.model ? { model: picker.model } : {}), policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false), ...(takeOver ? { takeOver } : {}) });
-    } catch {
-      showToast(t("task.new.failed"), "error");
-      return;
-    } finally {
-      mark("reply");
-      starting = false;
-      startEl.textContent = t("task.new.start");
-      startEl.disabled = !goalEl.value.trim();
-    }
-    if ("error" in r) {
-      if (r.error === "busy") {
-        if (await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") })) await start(true);
-        return;
-      }
-      showToast(t("task.new.failed"), "error", { detail: r.error === "no_folder" ? t("task.new.noFolder") : r.error === "ai_signed_out" ? t("task.new.signedOut") : r.error.startsWith("attachment_") ? t(`task.new.${r.error}`) : errorLine(r.error) });
-      return;
-    }
-    if (asked?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(asked.entryId, cwd);
-    // Something else is being written by now, in another project or for one: that stays.
-    const now = isSent({ text: goalEl.value, criteria: criteriaEl.value, files, ...(origin ? { origin } : {}) });
-    if (project !== at || !now) {
-      const left = goals.get(at);
-      if (project !== at && left && isSent(left)) goals.delete(at);
-      // Written before a project was chosen, it went along when one was.
-      const there = along === null ? undefined : goals.get(along);
-      if (there && isSent(there)) goals.delete(along!);
-      if (project !== at && project === along && now) {
-        goalEl.value = "";
-        restoreCriteria();
-        files = [];
-        origin = undefined;
-        growGoal();
-      }
-      leavePlace();
-      renderComposer();
-      return;
-    }
+    const input = { goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), profileId: leadEl.value || undefined, ...(picker.model ? { model: picker.model } : {}), policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false) };
+    const back: Composed = { project, criteria, files, ...(origin ? { origin } : {}), policy, worktree, kind, mode, picked, other };
+    // Chats do not wait for each other: each has a lane of its own.
+    const item = outbox.add(`new:${crypto.randomUUID()}`, goal, files.map((f) => f.path), { kind: "new", input, back });
     if (cwd && !project) setFolder(cwd);
     goals.delete(project);
+    clearComposer();
+    leavePlace();
+    renderComposer();
+    const mark = sendTiming("create", started);
+    marks.set(item.id, mark);
+    mark("ipc");
+  }
+  function clearComposer(): void {
     other = null;
     picker.reset();
     files = [];
@@ -626,10 +589,156 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     policy = {};
     worktree = null;
     mode = picked = null;
-    renderComposer();
-    receipts.set(r.id, { requestId: "" });
-    open(r.id, wide);
   }
+
+  // ── what was sent and is not taken over yet (outbox.ts) ───────────────
+
+  type Sent = { kind: "say"; mode: Intent } | { kind: "new"; input: Omit<Parameters<typeof api.create>[0], "files">; back: Composed };
+  const marks = new Map<string, ReturnType<typeof sendTiming>>();
+  /** The user left a team task to whoever has it: what they wrote goes back into the field. */
+  const declined = "declined";
+  const failText = (error: string): string =>
+    error === "no_folder" ? t("task.new.noFolder") : error === "ai_signed_out" ? t("task.new.signedOut") : error.startsWith("attachment_") ? t(`task.new.${error}`)
+      : error === "no_reply" ? t("task.send.noReply") : error === "interrupted" ? t("task.send.interrupted") : error === "save_failed" ? t("task.err.save_failed") : errorLine(error);
+
+  /** Waits no longer than a minute: then it counts as not answered, and the user can go on. The id keeps another try harmless. */
+  const answered = <T,>(call: Promise<T>): Promise<T> => {
+    let timer = 0;
+    return Promise.race([call, new Promise<never>((_ok, no) => { timer = window.setTimeout(() => no(new Error("no reply")), 60_000); })]).finally(() => clearTimeout(timer));
+  };
+  async function sendNew(item: Unsent<Sent>, sent: Extract<Sent, { kind: "new" }>): Promise<{ ok: true } | { error: string }> {
+    const input = { ...sent.input, files: item.files, requestId: item.id };
+    let r = await answered(api.create(input));
+    if ("error" in r && r.error === "busy") {
+      if (!(await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") }))) return { error: declined };
+      r = await answered(api.create({ ...input, takeOver: true }));
+    }
+    marks.get(item.id)?.("reply");
+    if ("error" in r) return r;
+    const { back } = sent;
+    if (back.origin?.kind === "inbox") void window.cursorTerm.inbox.markDelegated(back.origin.entryId, sent.input.cwd ?? "");
+    const id = r.id;
+    outbox.seen(item.lane, () => true);
+    receipts.set(id, { requestId: "" });
+    // The user may be elsewhere by now, or write the next one: that stays.
+    if (view === "new" && project === placeOf(back) && !goalEl.value.trim() && !files.length && !unsentNew().length) open(id, wide);
+    return { ok: true };
+  }
+  async function sendSay(item: Unsent<Sent>, sent: Extract<Sent, { kind: "say" }>): Promise<{ ok: true } | { error: string }> {
+    const x = tasks.get(item.lane);
+    const previous = x && lastInstruction(x)?.id;
+    // What was meant for a running task is an ordinary instruction for one that has ended meanwhile.
+    const mode = x && x.role === "lead" && !isFinished(x.status) ? sent.mode : "auto";
+    const r = await answered(api.instruct(item.lane, item.text, item.files, item.id, { mode }));
+    marks.get(item.id)?.("reply");
+    if ("ok" in r) receipts.set(item.lane, { requestId: item.id, ...(previous ? { previous } : {}) });
+    return r;
+  }
+  let left: Unsent<Sent>[] = [];
+  try {
+    left = readOutbox<Sent>(localStorage.getItem(OUTBOX_KEY));
+  } catch {
+    /* no storage */
+  }
+  const unsaved = new Set<string>();
+  const outbox = new Outbox<Sent>({
+    send: async (item) => {
+      const r = await (item.payload.kind === "new" ? sendNew(item, item.payload) : sendSay(item, item.payload));
+      marks.delete(item.id);
+      if ("ok" in r) unsaved.delete(item.id);
+      else if (r.error === NOT_SAVED) {
+        // It is tried again until it works; said once.
+        if (!unsaved.has(item.id)) showToast(t("task.send.unsaved"), "error", { detail: failText(r.error) });
+        unsaved.add(item.id);
+      } else if (!item.seen) {
+        if (r.error === declined) setTimeout(() => putBack(item.id), 0);
+        else showToast(t(item.payload.kind === "new" ? "task.new.failed" : "task.act.failed"), "error", { detail: failText(r.error) });
+      }
+      return r;
+    },
+    changed: (lane) => {
+      if (lane.startsWith("new:")) return renderUnsentNew();
+      const x = tasks.get(lane);
+      if (x && sel === lane && view === "task" && drawerOpen) {
+        if (tabOf(x) === "chat") chat.paintUnsent(x);
+        renderInstructions(x);
+      }
+    },
+    store: (items) => {
+      try {
+        // What an earlier run left is taken up only when the tasks are known; until then it must not be written over.
+        localStorage.setItem(OUTBOX_KEY, JSON.stringify([...left.filter((l) => !items.some((i) => i.id === l.id)), ...items]));
+      } catch {
+        /* no storage: it is still in memory */
+      }
+    },
+  });
+  /** The task has it: as a message of its own, or in line for later. */
+  const takenOver = (x: TaskView, id: string): boolean => x.instructionIds?.includes(id) || x.activeFollowUp?.requestId === id || x.followUps?.some((f) => f.requestId === id) || false;
+  /** Where a new chat that did not start is shown and goes back to: its project may be gone by now. */
+  const placeOf = (back: Composed): string => (allProjects().some((p) => p.dir === back.project) ? back.project : "");
+  const unsentNew = (): Unsent<Sent>[] => outbox.open().filter((i) => i.payload.kind === "new" && placeOf(i.payload.back) === project);
+
+  function unsentHtml(i: Unsent<Sent>): string {
+    const failed = i.state === "failed";
+    const names = i.files.length ? `<ul class="tk-files">${i.files.map((f) => `<li>${esc(f.split(/[\\/]/).pop()!)}</li>`).join("")}</ul>` : "";
+    const button = (what: string, text: string): string => `<button type="button" class="ghost tk-btn" data-unsent="${esc(i.id)}" data-unsent-do="${what}">${esc(text)}</button>`;
+    return `<div class="cv-user cv-unsent is-${i.state}"><div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div><div class="cv-foot" role="status"><span>${esc(t(`task.send.${i.state}`))}${failed && i.error ? ` · ${esc(failText(i.error))}` : ""}</span>${failed ? button("retry", t("task.act.retry")) : ""}${(failed && i.error !== NOT_SAVED) || i.state === "waiting" ? button("back", t("task.send.back")) : ""}</div></div>`;
+  }
+  function renderUnsentNew(): void {
+    const at = q("[data-unsent-new]");
+    const html = unsentNew().map(unsentHtml).join("");
+    if (at.dataset.was === html) return;
+    at.dataset.was = html;
+    at.innerHTML = html;
+  }
+
+  /** Back into the field it came from, in front of what is written there by now. */
+  function putBack(id: string): void {
+    const item = outbox.take(id);
+    if (!item) return;
+    const join = (now: string): string => [item.text, now].filter((x) => x.trim()).join("\n\n");
+    if (item.payload.kind === "say") {
+      const lane = item.lane;
+      sayFiles.set(lane, [...new Set([...item.files, ...(sayFiles.get(lane) ?? [])])]);
+      drafts.set(lane, join(sel === lane ? sayEl.value : drafts.get(lane) ?? ""));
+      if (item.payload.mode !== "auto") intents.set(lane, item.payload.mode);
+      if (sel !== lane) return;
+      sayEl.value = drafts.get(lane)!;
+      sayEl.focus();
+      growSay();
+      renderDrawer();
+      return;
+    }
+    const { back } = item.payload;
+    const named = [...back.files];
+    const place = placeOf(back);
+    if (project !== place || view !== "new") {
+      const there = goals.get(place);
+      goals.set(place, { text: join(project === place ? goalEl.value : there?.text ?? ""), criteria: [...new Set([back.criteria, project === place ? criteriaEl.value : there?.criteria ?? ""].filter((x) => x.trim()))].join("\n"), files: [...named, ...(there?.files ?? [])], ...(back.origin ? { origin: back.origin } : {}) });
+      if (project !== place) return;
+    }
+    // The settings go with it only where nothing else is being written.
+    if (!goalEl.value.trim() && !files.length) ({ policy, worktree, kind, mode, picked, other } = back);
+    goalEl.value = join(goalEl.value);
+    if (back.criteria) restoreCriteria([...new Set([back.criteria, criteriaEl.value].filter((x) => x.trim()))].join("\n"));
+    files = [...named, ...files.filter((f) => !named.some((n) => n.path === f.path))];
+    origin = back.origin ?? origin;
+    growGoal();
+    renderComposer();
+    goalEl.focus();
+  }
+  deps.stageHost.addEventListener("click", (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("[data-unsent-do]");
+    if (!el) return;
+    e.stopPropagation();
+    const id = el.dataset.unsent!;
+    if (el.dataset.unsentDo === "retry") return outbox.retry(id);
+    const why = outbox.open().find((i) => i.id === id)?.error;
+    // Another try is harmless, but written anew it is another instruction.
+    if (why !== "no_reply" && why !== "interrupted") return putBack(id);
+    void askFsConfirm({ title: t("task.send.back"), body: t("task.send.backUnsure"), okLabel: t("task.send.back"), cancelLabel: t("files.dialogCancel") }).then((yes) => { if (yes) putBack(id); });
+  }, true);
 
   /** A chat as it stands in the list: whoever waits for the user speaks for the whole. */
   function chatRow(root: TaskView): Chat {
@@ -1019,6 +1128,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     resultHtml: (x, r) => resultHtml(x, r),
     verdict: (x) => { const s = x.id === x.rootId ? qaShort(x) : null; return s && !shownState(asTask(x)).check ? tone(s.text, s.tone) : ""; },
     tail: (x) => tailHtml(x),
+    unsent: (x) => outbox.of(x.id).map((i) => [`out:${i.id}`, unsentHtml(i)]),
     onLog: (id, log) => progress.know(id, log),
     redraw: () => { if (view === "task" && drawerOpen) renderDrawer(); },
   });
@@ -1062,7 +1172,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** A redraw would close a list under the user's hand or drop the text they are marking. */
   const held = (): boolean => {
     const marked = window.getSelection();
-    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] input") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
+    return Boolean(document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] textarea") || (marked && !marked.isCollapsed && (bodyEl.contains(marked.anchorNode) || peekEl.contains(marked.anchorNode))));
   };
 
   const memoryView = mountMemoryView(api, () => [...new Set([...(cwdNow() ? [cwdNow()] : []), ...allProjects().map((p) => p.dir)])], projectName);
@@ -1071,6 +1181,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const answers = wireDecisions(bodyEl, api, {
     taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
     onSession: (id) => void act("session", id),
+    onStarted: (id) => open(id, wide),
   });
 
   const peekAnswers = wireDecisions(peekEl, api, {
@@ -1394,7 +1505,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ${section(t("task.sec.workers"), workersHtml(x))}
       ${o?.ext ? section(t("ext.title"), originHtml(x.id, o, issues.view(), Boolean(x.report && x.status === "done"))) : ""}
       ${o && o.kind !== "ext" ? section(t("task.sec.team-origin"), `<p>${esc(o.title)}<br><small>${esc(o.from ? t("task.origin.from", { from: o.from, channel: o.channel }) : o.channel)}</small></p>${o.shared ? `<p class="tk-hint">${esc(t("task.origin.shared", { channel: o.shared.channel, time: when(o.shared.at) }))}</p>` : ""}${x.status === "cancelled" ? "" : `<div class="tk-actions">${x.report && x.status === "done" ? btn("share", o.shared ? "ghost" : "primary") : btn("share", "ghost", t("task.act.shareProgress"))}</div>`}`) : ""}
-      ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
+      ${x.proposals.length ? section(t("task.sec.proposals"), x.proposals.map((p) => `<div class="tk-proposal"><div><b>${esc(p.title)}</b>${p.reason ? `<p>${esc(p.reason)}</p>` : ""}${/* All that its AI will be told, before it is started. */ p.goal ? `<pre class="tk-dec-tool">${esc(p.goal)}</pre>` : ""}</div>${p.taken ? `<small>${esc(t("task.proposal.taken"))}</small>` : `<button type="button" class="ghost tk-btn" data-proposal="${esc(p.id)}">${esc(t("task.proposal.take"))}</button>`}</div>`).join("")) : ""}
       ${isQaRole(x.role) ? "" : section(t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), `<div class="msg-body md">${renderMarkdown(x.goal)}</div>${x.attachments?.length ? `<h4>${esc(t("task.sec.attachments"))}</h4><ul class="tk-files">${x.attachments.map((a) => `<li><button type="button" class="tk-link" data-attached="${esc(a.path)}">${esc(a.name)}</button></li>`).join("")}</ul>` : ""}${x.doneCriteria.length ? `<h4>${esc(t("task.sec.done"))}</h4>${list(x.doneCriteria)}` : ""}${x.addenda.length ? `<h4>${esc(t("task.sec.addenda"))}</h4>${list(x.addenda.map((a) => a.text))}` : ""}`, `goal:${x.id}`, !x.report)}
       ${qs.length ? section(t("task.sec.questions"), qs.map((k) => `<div class="tk-qna"><p>${esc(k.text)}</p><p>${esc(k.answer!)}</p></div>`).join(""), `qs:${x.id}`, false) : ""}
       ${section(
@@ -1444,7 +1555,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (step) el.textContent = stepTimes(step, Date.now());
     }
     if (!x || tabOf(x) !== "info") return;
-    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] input")) renderDrawer(); });
+    void measure(x).then(() => { if (sel === x.id && !held() && !document.activeElement?.matches("[data-handoff], [data-set-project], [data-set-git], [data-out-compare], [data-dec-say] textarea")) renderDrawer(); });
   }, 5000);
 
   const when = dayTime;
@@ -1637,7 +1748,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
 
   /** Files to go with the next message, per task. */
   const sayFiles = new Map<string, string[]>();
-  const sends = new SendRequests();
   const controls = new SendRequests();
   type Intent = "auto" | "now" | "after";
   const intents = new Map<string, Intent>();
@@ -1666,7 +1776,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       intent.dataset.was = choices;
     }
     intent.value = reviewing && intents.get(x.id) === "after" ? "auto" : intents.get(x.id) ?? "auto";
-    const html = lead ? queueHtml(x.activeFollowUp, x.followUps) : "";
+    // Beside the conversation itself they stand here.
+    const unsent = tabOf(x) === "chat" ? "" : outbox.of(x.id).map(unsentHtml).join("");
+    const html = unsent + (lead ? queueHtml(x.activeFollowUp, x.followUps) : "");
     if (queue.dataset.task !== x.id || drawnQueue !== html) {
       drawnQueue = html;
       queue.innerHTML = html;
@@ -1684,18 +1796,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else intents.set(sel, intent.value as Intent);
   });
   function showSending(id: string): void {
-    const busy = sends.busy(id) || controls.busy(id);
-    intent.disabled = busy;
+    const busy = controls.busy(id);
     for (const button of queue.querySelectorAll("button")) button.disabled = busy;
-    const button = d<HTMLButtonElement>("[data-say-send]");
-    button.disabled = busy;
-    button.textContent = t(busy ? "task.input.sending" : "task.input.send");
-    sayEl.readOnly = busy;
-    d<HTMLButtonElement>("[data-say-attach]").disabled = busy;
+    d("[data-say-send]").textContent = t("task.input.send");
   }
   async function control(id: string, options: InstructionOptions, text: string, started: number): Promise<boolean> {
     const x = tasks.get(id);
-    if (!x || x.archived || isQaRole(x.role) || sends.busy(id) || sel !== id) return false;
+    if (!x || x.archived || isQaRole(x.role) || sel !== id) return false;
     const requestId = controls.begin(id, text, [], options);
     if (!requestId) return false;
     showSending(id);
@@ -1782,9 +1889,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
   d("[data-say-attach]").addEventListener("click", () => {
     const id = sel;
-    if (!id || sends.busy(id)) return;
+    if (!id) return;
     void api.pickFiles().then((list) => {
-      if (sends.busy(id)) return;
       sayFiles.set(id, list.map((f) => f.path));
       if (list.length) showToast(t("task.new.attached", { n: String(list.length) }), "ok", { detail: list.map((f) => f.name).join(", ") });
       renderDrawer();
@@ -2010,7 +2116,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (left && !project && !(left.origin && folder && folder !== "-" && folder !== dir) && !goals.has(dir)) {
       goals.set(dir, left);
       goals.delete(project);
-      if (starting) along = dir;
     }
     goalEl.value = goals.get(dir)?.text ?? "";
     restoreCriteria(goals.get(dir)?.criteria);
@@ -2117,7 +2222,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     else if (el.dataset.open) open(el.dataset.open);
     else if (el.dataset.web && sel) void web(el.dataset.web, sel, el.dataset.port);
     else if (el.dataset.act && sel) void act(el.dataset.act, el.dataset.for ?? sel);
-    else if (el.dataset.retryConditions && el.dataset.retryConditions === sel && !sends.busy(sel)) {
+    else if (el.dataset.retryConditions && el.dataset.retryConditions === sel) {
       const root = tasks.get(sel);
       const request = root && retryConditions(asTask(root), getLocale() === "ko");
       if (request) {
@@ -2218,44 +2323,25 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     growSay();
   });
-  bindSend(d<HTMLFormElement>("[data-say]"), sayEl, async started => {
+  bindSend(d<HTMLFormElement>("[data-say]"), sayEl, started => {
     const text = sayEl.value.trim();
     const id = sel;
-    if (!id) return;
-    const x = tasks.get(id);
-    if (!x || isQaRole(x.role) || x.archived || controls.busy(id)) return;
-    const options: InstructionOptions = { mode: x.role === "lead" && !isFinished(x.status) ? intents.get(id) ?? "auto" : "auto" };
+    const x = id ? tasks.get(id) : undefined;
+    if (!id || !x || isQaRole(x.role) || x.archived) return;
     const extra = sayFiles.get(id) ?? [];
-    const requestId = sends.begin(id, text, extra, options);
-    if (!requestId) return;
-    showSending(id);
+    if (!text && !extra.length) return;
+    const mode = x.role === "lead" && !isFinished(x.status) ? intents.get(id) ?? "auto" : "auto";
+    intents.delete(id);
+    drafts.delete(id);
+    sayFiles.delete(id);
+    sayEl.value = "";
+    const item = outbox.add(id, text, extra, { kind: "say", mode });
     const mark = sendTiming("instruct", started);
-    let success = false;
-    try {
-      mark("ipc");
-      const r = await api.instruct(id, text, extra, requestId, options);
-      mark("reply");
-      if ("error" in r) {
-        showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
-        return;
-      }
-      success = true;
-      receipts.set(id, { requestId, previous: lastInstruction(x)?.id });
-      intents.delete(id);
-      drafts.delete(id);
-      sayFiles.delete(id);
-      if (sel === id) {
-        sayEl.value = "";
-        growSay();
-        bodyEl.scrollTop = bodyEl.scrollHeight;
-        renderDrawer();
-      }
-    } catch {
-      showToast(t("task.act.failed"), "error");
-    } finally {
-      sends.finish(id, success);
-      if (sel === id) showSending(id);
-    }
+    marks.set(item.id, mark);
+    mark("ipc");
+    growSay();
+    if (tabOf(x) === "chat") bodyEl.scrollTop = bodyEl.scrollHeight;
+    if (extra.length) renderDrawer();
   });
   window.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !drawerOpen || deps.stageHost.classList.contains("hidden")) return;
@@ -2271,6 +2357,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const viewAnswers = wireDecisions(deps.viewStage, api, {
     taskOf: (id) => decisions.find((d) => d.id === id)?.taskId,
     onSession: (id) => void act("session", id),
+    onStarted: (id) => open(id, wide),
   });
   const views = mountTaskViews({
     bar: deps.viewBar,
@@ -2444,7 +2531,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (project && drawerOpen && view === "task" && was && is && tasks.get(sel ?? "")?.rootId === r.id && projectOf(was) === project && projectOf(is) !== project) left = projectOf(is);
       const before = tasks.get(r.id)?.status;
       for (const id of family(r.id).map((x) => x.id)) if (!r.tasks.some((x) => x.id === id)) tasks.delete(id);
-      for (const x of r.tasks) tasks.set(x.id, x);
+      for (const x of r.tasks) {
+        tasks.set(x.id, x);
+        outbox.seen(x.id, (id) => takenOver(x, id));
+        if (x.requestId) for (const i of outbox.open()) if (i.id === x.requestId) outbox.seen(i.lane, () => true);
+      }
       ensureCards(r.id);
       for (const x of r.tasks) deps.board.refreshTask(x.id, cardTitle(x));
       const root = tasks.get(r.id);
@@ -2484,7 +2575,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const writing = document.activeElement?.closest<HTMLElement>("[data-dec-say]") ? document.activeElement.closest<HTMLElement>("[data-decision]")?.dataset.decision : undefined;
     renderDrawer();
     if (writing) {
-      const field = bodyEl.querySelector<HTMLInputElement>(`[data-decision="${CSS.escape(writing)}"] [data-dec-say] input`);
+      const field = bodyEl.querySelector<HTMLTextAreaElement>(`[data-decision="${CSS.escape(writing)}"] [data-dec-say] textarea`);
       field?.focus();
       field?.setSelectionRange(field.value.length, field.value.length);
     }
@@ -2583,6 +2674,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       arrived = true;
       const before = lastIn(project);
       if (before && !sel) open(before);
+      const earlier = left;
+      left = [];
+      outbox.resume(earlier, (i) => i.payload.kind === "new" ? [...tasks.values()].some((x) => x.requestId === i.id) : takenOver(tasks.get(i.lane) ?? ({} as TaskView), i.id),
+        (i) => i.payload.kind === "new" || tasks.has(i.lane));
+      const stuck = outbox.open().filter((i) => i.state === "failed");
+      if (stuck.length) showToast(t("task.send.left", { n: String(stuck.length) }), "info", { detail: stuck.map((i) => i.text.split("\n")[0]!.slice(0, 80)).join("\n") });
     }
     renderList();
     for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));

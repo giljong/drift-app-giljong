@@ -38,6 +38,8 @@ export type ChatDeps = {
   verdict: (x: TaskView) => string;
   /** What stands below the conversation: what goes on now, and what waits for the user. */
   tail: (x: TaskView) => string;
+  /** Sent and not in the conversation yet, by key. */
+  unsent: (x: TaskView) => Array<[string, string]>;
   /** What was read of a session is of use elsewhere, too. */
   onLog: (id: string, log: ActivityLog) => void;
   redraw: () => void;
@@ -126,6 +128,7 @@ export function mountChat(deps: ChatDeps) {
     if (!known) rows.push(["wait", `<p class="tk-hint">${esc(t("task.flow.loading"))}</p>`]);
     const none = known && known.source === "none" && x.session === "working" ? t("task.flow.noRecord") : known?.source === "calls" ? t("task.flow.callsOnly") : "";
     if (none) rows.push(["none", `<p class="tk-hint">${esc(none)}</p>`]);
+    rows.push(...deps.unsent(x));
     const tail = deps.tail(x);
     if (tail) rows.push(["tail", tail]);
     // Keyed: what is the same keeps its element, and with it what the user marked or opened.
@@ -157,6 +160,32 @@ export function mountChat(deps: ChatDeps) {
     else if (fresh || near) host.scrollTop = host.scrollHeight;
   }
 
+  /** Only what is on its way: a message shows without the whole conversation being drawn again. */
+  function paintUnsent(x: TaskView): void {
+    const box = deps.host.querySelector<HTMLElement>(":scope > .cv");
+    if (!box || shownFor !== x.id) return;
+    const near = deps.host.scrollHeight - deps.host.scrollTop - deps.host.clientHeight < 90;
+    const rows = deps.unsent(x);
+    const els = new Map([...box.children].map((el) => [(el as HTMLElement).dataset.cv!, el as HTMLElement]));
+    for (const [key, el] of els) if (key.startsWith("out:") && !rows.some(([k]) => k === key)) {
+      el.remove();
+      drawn.delete(key);
+    }
+    const tail = els.get("tail") ?? null;
+    for (const [key, html] of rows) {
+      if (drawn.get(key) === html) continue;
+      const made = document.createElement("div");
+      made.dataset.cv = key;
+      made.className = "cv-item";
+      made.innerHTML = html;
+      const old = els.get(key);
+      if (old) old.replaceWith(made);
+      else box.insertBefore(made, tail);
+      drawn.set(key, html);
+    }
+    if (near) deps.host.scrollTop = deps.host.scrollHeight;
+  }
+
   async function load(id: string): Promise<void> {
     const r = await deps.api.activity(id).catch(() => null);
     if (!r) return;
@@ -185,7 +214,7 @@ export function mountChat(deps: ChatDeps) {
     void copyText(el.dataset.cvCopy === "md" || !seen ? md : readable(seen)).then(copied);
   });
 
-  return { paint, load };
+  return { paint, paintUnsent, load };
 }
 
 /** The text as it reads, without buttons and labels that stand in it, and with what is folded. */

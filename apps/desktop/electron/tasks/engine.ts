@@ -353,6 +353,8 @@ export type CreateInput = {
   attachments?: TaskAttachment[];
   /** Only taken over: nothing starts, and nothing is spent, until the user says so. */
   hold?: boolean;
+  /** Which sending of the user's this is: the same one again makes no second task. */
+  requestId?: string;
 };
 
 export type Result<T = object> = ({ ok: true } & T) | { error: string };
@@ -2577,7 +2579,11 @@ export function createTaskEngine(deps: EngineDeps) {
     if (!t) return { error: "This session is no longer attached to a Drift task." };
     const a = untangled((args && typeof args === "object" ? args : {}) as Record<string, unknown>);
     if (t.status === "cancelled") return { error: "The user cancelled this task. Stop working on it." };
-    if (name === "task_get") return { text: isQaRole(t.role) ? t.goal : startPrompt(t) };
+    if (name === "task_get") {
+      if (a.id === undefined || a.id === "" || a.id === t.id) return { text: isQaRole(t.role) ? t.goal : startPrompt(t) };
+      if (isQaRole(t.role)) return { error: "Reviewers read only their own brief." };
+      return relatedTask(rootOf(t), a.id);
+    }
     if (t.status === "paused") return { error: "The user paused this task. End your turn; they will tell you when to go on." };
     // A call proves the session is alive, whatever its last signal was.
     // Unless a message is still on its way to it: then this belongs to what it did before.
@@ -2834,12 +2840,43 @@ export function createTaskEngine(deps: EngineDeps) {
       const title = cleanText(a.title, 120);
       if (!title) return { error: "title is required" };
       const root = rootOf(t);
-      if (root.proposals.filter((p) => !p.taken).length >= 10) return { error: "Enough proposals for this task." };
-      root.proposals.push({ id: deps.newId(), title, reason: cleanText(a.reason, 600), at: now() });
+      const goal = cleanText(a.goal, MAX_ASK);
+      const asked = a.start === true;
+      if (asked && t.id !== root.id) return { error: "Only the lead passes on the user's wish for a separate task. Leave start out to suggest it." };
+      if (asked && !goal) return { error: "goal is required with start: the new task's AI sees nothing of this conversation." };
+      const shown = "The user sees a card with a Start button in this conversation. Only their click starts the task, so do not say that it has started, do not start it another way and do not do the work here.";
+      // Called twice, or suggested before: one card, not two.
+      const same = root.proposals.find((p) => !p.taken && normGoal(p.title) === normGoal(title));
+      if (same) {
+        if (!asked) return { text: "Already noted for the user. Do not work on it." };
+        if (same.laterAt !== undefined && same.laterAt >= (root.askedAt ?? 0)) return { text: "The user has put this off. It stays among the suggestions, where they can start it. Do not ask again unless they do." };
+        if (!same.asked || same.goal !== goal) {
+          // Another text is another question: a yes to what stood there before must not count for it.
+          Object.assign(same, { id: deps.newId(), asked: true, goal, at: now() });
+          delete same.laterAt;
+          log(root, "proposal", title);
+          deps.notify(root, "needsUser");
+        }
+        return { text: shown };
+      }
+      if (root.proposals.filter((p) => !p.taken && (!asked || p.asked)).length >= 10) return { error: "Enough proposals for this task." };
+      root.proposals.push({ id: deps.newId(), title, reason: cleanText(a.reason, 600), at: now(), ...(goal ? { goal } : {}), ...(asked ? { asked } : {}) });
       log(root, "proposal", title);
-      return { text: "Noted for the user. Do not work on it." };
+      if (asked) deps.notify(root, "needsUser");
+      return { text: asked ? shown : "Noted for the user. Do not work on it." };
     }
     return { error: `Unknown tool ${name}` };
+  }
+
+  /** What became of a task that was started from this one, or that this one was started from. No others: they are not this AI's business. */
+  function relatedTask(root: Task, id: unknown): { text: string } | { error: string } {
+    const near = root.relatedIds.flatMap((x) => get(x) ?? []).filter((x) => x.id === x.rootId);
+    const waits = root.proposals.filter((p) => (p.asked || p.laterAt !== undefined) && !p.taken).map((p) => ({ title: p.title, status: p.asked ? "waiting for the user to press Start" : "put off by the user" }));
+    const brief = (x: Task) => ({ id: x.id, title: x.title, status: x.status, ...(x.waitingFor ? { waiting_for: x.waitingFor } : {}) });
+    if (id === "related") return { text: JSON.stringify([...near.map(brief), ...waits]) };
+    const one = near.find((x) => x.id === id);
+    if (!one) return { error: `Only tasks related to this one can be read. Here: ${near.map((x) => `${x.id} ${x.title}`).join("; ") || "none"}` };
+    return { text: JSON.stringify({ ...brief(one), result: one.report ?? (one.mode === "chat" ? "A conversation: its answer stands in that task, there is no report." : "No result yet.") }) };
   }
 
   function userQuestion(t: Task, a: Record<string, unknown>, text: string): TaskQuestion | { error: string } {
@@ -3007,7 +3044,7 @@ export function createTaskEngine(deps: EngineDeps) {
    * The user's answer to a card, from any device. The card must still be open
    * and offer that option: a second answer, or one to an old card, does nothing.
    */
-  function decide(id: string, input: DecisionInputs, by = "user"): Result {
+  function decide(id: string, input: DecisionInputs, by = "user"): Result | Result<{ id: string }> {
     const d = decisions().find((x) => x.id === id);
     if (!d) return { error: "gone" };
     const t = get(d.taskId)!;
@@ -3032,6 +3069,19 @@ export function createTaskEngine(deps: EngineDeps) {
       return answerQuestion(t, q, [label, text].filter(Boolean).join("\n"), by);
     }
     if (option === "session") return { error: "terminal_only" };
+    if (d.kind === "start") {
+      const p = t.proposals.find((x) => id === `${t.id}:start:${x.id}`)!;
+      if (option === "start-task") {
+        const r = takeProposal(t.id, p.id);
+        if ("ok" in r) log(t, "decided", `${by}|start|start-task`);
+        return r;
+      }
+      // It stays among the suggestions, where it can still be started.
+      p.asked = false;
+      p.laterAt = now();
+      log(t, "decided", `${by}|start|start-later`);
+      return { ok: true };
+    }
     log(t, "decided", `${by}|${d.kind}|${option ?? text.slice(0, 120)}`);
     if (option === undefined) return instruct(t.id, text);
     if (option.startsWith("handoff:")) return handoff(t.id, option.slice(8));
@@ -3180,6 +3230,7 @@ export function createTaskEngine(deps: EngineDeps) {
         ...(mode ? { mode } : {}),
         ...(files.length ? { attachments: files } : {}),
         uid: deps.newId(),
+        ...(input.requestId ? { requestId: input.requestId } : {}),
         role: "lead",
         title: cleanText(input.title, 80) || titleFromGoal(goal),
         goal,
@@ -3247,6 +3298,8 @@ export function createTaskEngine(deps: EngineDeps) {
     const text = [next.text, ...(next.files ?? []).map(f => "Attached: " + f.path)].filter(Boolean).join("\n");
     t.addenda.push({ at: now(), text });
     if (t.addenda.length > MAX_ADDENDA) t.addenda.shift();
+    // The user said it when they wrote it, not when its turn came.
+    if (next.source !== "plan") rootOf(t).askedAt = Math.max(rootOf(t).askedAt ?? 0, next.at);
     move(t, "running", "follow_up");
     log(t, "follow:started", next.id);
     post(t, next.source === "plan" ? "drift" : "user", "instruction", next.source === "plan"
@@ -3818,7 +3871,7 @@ export function createTaskEngine(deps: EngineDeps) {
     const p = root?.proposals.find((x) => x.id === proposalId);
     if (!root || !p || p.taken) return { error: "not_found" };
     const r = create({
-      goal: p.reason ? `${p.title}\n\n${p.reason}` : p.title,
+      goal: p.goal ? `${p.title}\n\n${p.goal}` : p.reason ? `${p.title}\n\n${p.reason}` : p.title,
       cwd: root.projectDir,
       project: projectOf(root),
       ...(root.projectSet ? { projectSet: true as const } : {}),
@@ -3828,6 +3881,7 @@ export function createTaskEngine(deps: EngineDeps) {
     });
     if ("ok" in r) {
       p.taken = true;
+      p.startedAs = r.id;
       root.relatedIds.push(r.id);
       touch(root);
     }

@@ -25,7 +25,7 @@ beforeEach(async () => {
   servers = keys.map((k) => createServer((q, r) => { k.push(String(q.headers.authorization)); r.writeHead(500).end("{}"); }));
   await Promise.all(servers.map((s) => new Promise<void>((r) => s.listen(0, "127.0.0.1", r))));
   const s = createTaskService({
-    dataDir: () => dir, agentInstalled: () => false, team: { noteTasks: () => undefined }, hosts: () => [], shellEnv: () => ({}), send: () => true,
+    dataDir: () => dir, workFolder: () => dir, agentInstalled: () => false, team: { noteTasks: () => undefined }, hosts: () => [], shellEnv: () => ({}), send: () => true,
     secrets: { ready: async () => undefined, available: async () => true, has: (n: string) => secrets.has(n), get: (n: string) => secrets.get(n) ?? "", set: async (n: string, v: string) => { const no = stuck[n] ?? stuck[`${n}=${v}`]; if (no === "throws") throw Object.assign(new Error("full"), { code: "ENOSPC" }); if (no) return false; if (v) secrets.set(n, v); else secrets.delete(n); return true; } },
   } as never);
   const on = new Map<string, (e: unknown, p: unknown) => unknown>();
@@ -95,4 +95,23 @@ it("keeps the key of a connection whose removal cannot be written, and drops bot
   await expect(call("tasks:connection-remove", "demo")).rejects.toThrow();
   expect(secrets.get("ai-demo")).toBe("first-key");
   expect(existsSync(dir)).toBe(true);
+});
+
+it("says that a task has arrived only when it is on disk, and makes it once however often it is asked for", async () => {
+  const file = path.join(dir, "tasks/state.json");
+  const make = (requestId: string, goal: string) => call("tasks:create", { goal, requestId, hold: true }) as Promise<{ ok?: true; id?: string; error?: string }>;
+  const kept = (): string[] => (JSON.parse(readFileSync(file, "utf8")) as { tasks: Array<{ goal: string }> }).tasks.map((x) => x.goal);
+  const first = await make("r-1", "하나");
+  expect(first).toMatchObject({ ok: true });
+  expect(kept()).toEqual(["하나"]);
+  // Nothing can be written there now.
+  rmSync(file);
+  mkdirSync(path.join(file, "x"), { recursive: true });
+  expect(await make("r-2", "둘")).toEqual({ error: "save_failed" });
+  rmSync(file, { recursive: true });
+  const [again, twice] = await Promise.all([make("r-2", "둘"), make("r-2", "둘")]);
+  expect(again).toMatchObject({ ok: true });
+  expect(twice.id).toBe(again.id);
+  expect(kept()).toEqual(["하나", "둘"]);
+  expect(await make("r-1", "하나")).toMatchObject({ id: first.id });
 });

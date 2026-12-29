@@ -11,14 +11,20 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.drift.workspace.link.Alert
 import app.drift.workspace.link.Conn
+import app.drift.workspace.link.LinkError
 import app.drift.workspace.link.Pc
 import app.drift.workspace.link.PcLink
 import app.drift.workspace.link.PcState
 import app.drift.workspace.team.Team
+import app.drift.workspace.ui.Instruction
+import app.drift.workspace.ui.OutgoingBoxes
+import app.drift.workspace.ui.errorText
+import app.drift.workspace.ui.uploadAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +36,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import java.io.File
 
 data class PcView(val pc: Pc, val state: PcState, val link: PcLink)
 
@@ -41,6 +49,13 @@ class DriftApp : Application(), DefaultLifecycleObserver {
     lateinit var notices: Notices
     lateinit var team: Team
     val updates by lazy { Updates(this, scope) }
+    val outgoing by lazy {
+        OutgoingBoxes(getSharedPreferences("outgoing", MODE_PRIVATE), MainScope(), { getString(R.string.send_interrupted) }, { e -> (e as? LinkError)?.said?.ifEmpty { null } ?: getString(errorText(e)) }, { e -> (e as? LinkError)?.code in setOf("no_answer", "unknown_result", "save_failed") }) { pc, task, x ->
+            val link = _links.value.find { it.pc.id == pc } ?: throw LinkError("unknown_device")
+            link.command("instruct", mapOf("id" to JsonPrimitive(task), "text" to JsonPrimitive(x.text), "files" to link.uploadAll(x.files.map(::File)),
+                "requestId" to JsonPrimitive(x.id), "options" to Instruction(x.mode).options()))
+        }
+    }
     private val _saved = MutableStateFlow(Saved())
     val saved: StateFlow<Saved> = _saved
     private val _links = MutableStateFlow<List<PcLink>>(emptyList())
@@ -139,6 +154,7 @@ class DriftApp : Application(), DefaultLifecycleObserver {
         _links.value = _links.value.filter { it.pc.id != id }
         save { s -> s.copy(pcs = s.pcs.filter { it.id != id }) }
         store.forget(id)
+        outgoing.forget(id)
         notices.clear(id)
     }
 

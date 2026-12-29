@@ -94,6 +94,8 @@ export type TaskDetail = {
   instructionReview?: boolean;
   followUps?: ReturnType<typeof phoneInstruction>[];
   activeFollowUp?: ReturnType<typeof phoneInstruction>;
+  /** Which of the instructions a phone asked about the task has. */
+  arrived?: string[];
   reviewStart: number;
   instructionState?: string;
   retryConditions?: string;
@@ -129,8 +131,9 @@ export function decisionView(d: Decision): DecisionView {
     id: d.id, kind: d.kind, taskId: d.taskId, rootId: d.rootId, title: decisionTitle(d), task: d.taskTitle, at: d.at,
     // A question and a command are shown whole; their first line again would only repeat it.
     line: d.kind === "question" || d.tool?.detail ? "" : plain(decisionLine(d)),
-    text: decisionBody(d),
-    code: d.tool?.detail ?? "",
+    text: d.kind === "start" ? "" : decisionBody(d),
+    // Shown as it is, without Markdown: a command, and what another AI will be told.
+    code: d.kind === "start" ? decisionBody(d) : d.tool?.detail ?? "",
     risks: (d.tool?.risks ?? []).map((r) => t(`task.dec.risk.${r}`)).join(" · "),
     facts,
     consent: d.consent && d.kind === "question" ? t("task.dec.consent") : "",
@@ -142,7 +145,7 @@ export function decisionView(d: Decision): DecisionView {
 }
 
 /** Not words but what the phone sends back or opens: these have to stay as they are. */
-const REFS = new Set(["id", "ref", "open", "task", "taskId", "rootId", "dir", "folder", "path", "t", "kind", "tone", "files", "channel"]);
+const REFS = new Set(["id", "ref", "arrived", "open", "task", "taskId", "rootId", "dir", "folder", "path", "t", "kind", "tone", "files", "channel"]);
 /** Words of the user and of the AIs may hold a password, too; the phone gets them without. */
 function safe<T>(v: T, key = ""): T {
   if (typeof v === "string") return (REFS.has(key) ? v : maskSecrets(v)) as T;
@@ -514,7 +517,8 @@ export function createView(raw: () => TasksState) {
     decisions: (s: TasksState): DecisionView[] => safe(s.decisions.map(decisionView)),
     profiles,
 
-    detail(id: string, shareText: (id: string) => string, issue: (x: TaskView) => Block[] = () => []): TaskDetail | null {
+    /** `sent`: instructions of the asking phone whose answer it never got. It hears of these only, and of no other ids. */
+    detail(id: string, shareText: (id: string) => string, issue: (x: TaskView) => Block[] = () => [], sent: string[] = []): TaskDetail | null {
       const s = state();
       const x = s.tasks.find((k) => k.id === id);
       const root = x && s.tasks.find((k) => k.id === x.rootId);
@@ -631,7 +635,7 @@ export function createView(raw: () => TasksState) {
           ...(o.kind === "team" && r && x.status === "done" ? [{ t: "share", text: shareText(x.id), files: (last?.files ?? []).map((f) => f.path), channel: o.channel, again: Boolean(o.shared) } as Block] : []),
           ...issue(x),
         ]);
-      add("proposals", t("task.sec.proposals"), x.proposals.map((p): Block => ({ t: "propose", id: p.id, title: p.title, text: p.reason, taken: Boolean(p.taken) })));
+      add("proposals", t("task.sec.proposals"), x.proposals.map((p): Block => ({ t: "propose", id: p.id, title: p.title, text: [p.reason, p.goal].filter(Boolean).join("\n\n"), taken: Boolean(p.taken) })));
       if (!qa)
         add("goal", t(isRoot ? "task.sec.goal" : "task.sec.subgoal"), [
           ...(x.goal ? [{ t: "md", text: x.goal } as Block] : []),
@@ -665,6 +669,7 @@ export function createView(raw: () => TasksState) {
         who: [isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         reviewStart: root.qa.at(-1)?.startedAt ?? 0,
+        arrived: sent.filter((s) => [...(x.instructionIds ?? []), ...(x.followUps ?? []).map((f) => f.requestId), x.activeFollowUp?.requestId].some((r) => r?.endsWith(`:${s}`))),
         ...(isRoot && x.role === "lead" ? {
           instructionState,
           instructionReview: x.status === "checking",

@@ -137,6 +137,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val place = "task/${p.pc.id}/$id"
     val sending = remember(place) { instructionSends.getOrPut(place) { InstructionSend() } }
+    val box = (c.applicationContext as app.drift.workspace.DriftApp).outgoing.of(p.pc.id, id)
     var x by remember(p.pc.id, id) { mutableStateOf(seen[place].takeIf { p.state.conn != Conn.Removed }) }
     var failed by remember(p.pc.id, id) { mutableStateOf<Throwable?>(null) }
     var tries by remember { mutableIntStateOf(0) }
@@ -147,7 +148,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     var displayedReceipt by remember(place, mark, p.state.conn) { mutableStateOf("") }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tries) {
         if (p.state.conn == Conn.Online) try {
-            x = p.link.task(id).also { seen[place] = it; titles[place] = it.title }
+            x = p.link.task(id, box.failedIds()).also { seen[place] = it; titles[place] = it.title; box.arrived(it.arrived.toSet()) }
             displayedReceipt = mark.first?.receipt.orEmpty()
             failed = null
         } catch (e: java.io.IOException) { failed = e }
@@ -223,11 +224,17 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     val look: (String) -> Unit = { if (it == id) peek = "" else peek = it }
     // Read again with everything an AI of it does: the row's `pulse` moves then. Nothing is asked for in between.
     var flow by remember(place, d.reviewStart) { mutableStateOf(seenFlow[place].takeIf { d.reviewStart == 0L }) }
+    LaunchedEffect(box.settled) { if (box.settled > 0) tries++ }
     LaunchedEffect(p.pc.id, id, mark, p.state.conn, tab, tries, d.reviewStart) {
         if (tab != "chat" || p.state.conn != Conn.Online) return@LaunchedEffect
         if (flow != null) delay(600)
-        try { flow = p.link.log(id).also { seenFlow[place] = it } } catch (_: java.io.IOException) { }
+        val there = box.acceptedIds()
+        try { flow = p.link.log(id).also { seenFlow[place] = it }; box.shown(there) } catch (_: java.io.IOException) { }
     }
+    /** On its way back into the field it was written in. */
+    var back by remember(place) { mutableStateOf<Outgoing?>(null) }
+    var unsure by remember(place) { mutableStateOf<Outgoing?>(null) }
+    fun takeBack(o: Outgoing) { if (o.unsure) unsure = o else box.take(o.id)?.let { back = it } }
     val again = d.actions.find { it.id == d.review?.action }
     val now: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -356,6 +363,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
               val at = rememberLazyListState()
               LazyColumn(Modifier.fillMaxSize(), at, reverseLayout = true, contentPadding = PaddingValues(16.dp, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item("now") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { reviewCard(); now() } }
+                items(box.items.asReversed(), { "o-${it.id}" }) { Unsent(it, box, if (d.say.isNotEmpty() && p.pc.level == "full") ::takeBack else null) }
                 items(d.decisions.reversed(), { "d-${it.id}" }) { DecisionCard(p, it, below = it === asked, openTask = null) }
                 val chat = flow?.chat
                 if (flow == null) item("loading") { if (online) Loading() }
@@ -402,12 +410,9 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             }
         })
         if (d.say.isNotEmpty() && p.pc.level == "full") {
-            SayBar("say/${p.pc.id}/$id", d.say, online, above = mode, gate = sending, action = action) { text, files, request ->
-                p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text),
-                    "files" to p.link.uploadAll(files), "requestId" to JsonPrimitive(request), "options" to action.options()))
-                if (selection != null) say(if (ko) "PC 접수 완료" else "Accepted by PC")
-                tries++
-            }
+            // Beside the conversation nothing else shows that something did not get there.
+            if (tab != "chat") for (o in box.items.filter { it.state == SendState.Failed }) Box(Modifier.padding(horizontal = 12.dp)) { Unsent(o, box, ::takeBack) }
+            SayBar("say/${p.pc.id}/$id", d.say, online, above = mode, box = box, back = back, taken = { back = null }, action = action) { _, _, _ -> }
         }
     }
     if (naming) {
@@ -416,6 +421,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
             confirmButton = { TextButton({ naming = false; run("edit", "title" to JsonPrimitive(title.trim())) }, enabled = title.isNotBlank()) { Text(stringResource(R.string.save)) } }, dismissButton = { TextButton({ naming = false }) { Text(stringResource(R.string.cancel)) } })
     }
     if (peek.isNotEmpty()) PeekSheet(p, peek, snap.rows.find { it.id == root }?.let { listOf(it.updatedAt, it.pulse).hashCode().toLong() } ?: 0, { peek = "" }, look) { val to = peek; peek = ""; open("task/${p.pc.id}/$to") }
+    unsure?.let { o -> Confirm(stringResource(R.string.send_back), stringResource(R.string.send_back_unsure), stringResource(R.string.send_back), false, { unsure = null }) { box.take(o.id)?.let { back = it } } }
     ask?.let { a -> Confirm(a.label, a.confirm, a.label, a.tone == "danger", { ask = null }) { act(a) } }
     sharing?.let { b -> ShareDialog(b, { sharing = null }) { text, files -> run("share", "text" to JsonPrimitive(text), "files" to JsonArray(files.map(::JsonPrimitive))) } }
 }
@@ -452,6 +458,22 @@ private val PEEK = setOf("stand", "result", "qa", "goal", "moves", "questions")
 /** What belongs to working together: who does what, what went between them, and the reviews. */
 private val TEAM = setOf("team", "collab", "qa")
 private fun Section.inReview() = id == "checks" || id.startsWith("qa-") || id == "automatic" || id == "recheck-pending"
+
+/** Sent here, and not in the conversation yet. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Unsent(x: Outgoing, box: OutgoingBox, /** Null where nothing can be written: there it would have no place to go. */ back: ((Outgoing) -> Unit)?) = Column(Modifier.fillMaxWidth().padding(start = 40.dp), horizontalAlignment = Alignment.End) {
+    val failed = x.state == SendState.Failed
+    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (failed) 1f else 0.6f), border = if (failed) BorderStroke(1.dp, MaterialTheme.colorScheme.error) else null) {
+        Column(Modifier.padding(14.dp, 10.dp)) { if (x.text.isNotBlank()) Markdown(x.text); for (f in x.files) Hint(File(f).name) }
+    }
+    val state = stringResource(when (x.state) { SendState.Waiting -> R.string.send_waiting; SendState.Sending -> R.string.sending; SendState.Accepted -> R.string.send_accepted; SendState.Failed -> R.string.send_failed })
+    Text(listOf(state, x.error).filter { it.isNotEmpty() }.joinToString(" · "), color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    if (failed || x.state == SendState.Waiting) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (failed) LineButton({ box.retry(x.id) }) { Text(stringResource(R.string.retry)) }
+        if (back != null) LineButton({ back(x) }) { Text(stringResource(R.string.send_back)) }
+    }
+}
 
 /** One piece of the conversation. Text is selected with a long press; the button takes all of it. */
 @Composable
@@ -506,13 +528,19 @@ fun Picker(label: String, items: List<Pair<String, String>>, enabled: Boolean = 
 
 /** The text stays until it has arrived. */
 @Composable
-fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, gate: InstructionSend? = null, action: Instruction = Instruction(), send: suspend (String, List<File>, String) -> Unit) {
+fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, above: (@Composable () -> Unit)? = null, /** With it the field is free again at once. */ box: OutgoingBox? = null, back: Outgoing? = null, taken: () -> Unit = {}, action: Instruction = Instruction(), send: suspend (String, List<File>, String) -> Unit) {
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
     var text by rememberSaveable(key) { mutableStateOf(unsent[key]?.first.orEmpty()) }
     var files by remember(key) { mutableStateOf(unsent[key]?.second.orEmpty()) }
     if (key.startsWith("say/")) KeepUnsent(key) { text to files }
-    val sending = gate ?: remember(key) { InstructionSend() }
+    val sending = remember(key) { InstructionSend() }
+    LaunchedEffect(back) {
+        if (back == null) return@LaunchedEffect
+        text = listOf(back.text, text).filter { it.isNotBlank() }.joinToString("\n\n")
+        files = back.files.map(::File) + files
+        taken()
+    }
     // One line until it is written in; then as high as the text, up to a part of the screen, so that what it is about stays in view.
     var used by remember(key) { mutableStateOf(false) }
     val most = (LocalConfiguration.current.screenHeightDp * 0.3f).coerceIn(110f, 300f).dp
@@ -534,6 +562,13 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
         if (!online) return
         val words = text.trim()
         val extra = files
+        if (box != null) {
+            if (!box.add(words, extra, action.mode)) return
+            unsent.remove(key)
+            text = ""
+            files = emptyList()
+            return
+        }
         val request = sending.begin(words, extra, action) ?: return
         var sent = false
         scope.attempt(c, {

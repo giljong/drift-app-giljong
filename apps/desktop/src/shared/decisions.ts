@@ -28,6 +28,8 @@ export type DecisionKind =
   | "stuck"
   /** The team's request behind the task changed. */
   | "origin"
+  /** The user asked an AI for a separate task: it starts only with their yes. */
+  | "start"
   /** Another task works in the same folder. */;
 
 export type DecisionOption = {
@@ -155,6 +157,19 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
         at: change.at,
         text: change.kind === "changed" ? change.text : change.kind === "taken" ? change.by : "",
         options: change.kind === "changed" ? [opt("origin-tell", { recommended: true }), opt("origin-seen")] : [...(isFinished(t.status) ? [] : [opt("cancel", { tone: "danger" })]), opt("origin-seen")],
+      });
+    }
+
+    for (const p of t.proposals ?? []) {
+      if (!p.asked || p.taken) continue;
+      add({
+        id: `${t.id}:start:${p.id}`,
+        kind: "start",
+        reason: "start",
+        at: p.at,
+        text: [p.title, p.goal || p.reason].filter(Boolean).join("\n"),
+        options: [opt("start-task", { tone: "primary" }), opt("start-later")],
+        consent: true,
       });
     }
 

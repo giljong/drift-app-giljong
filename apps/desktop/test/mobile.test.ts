@@ -420,6 +420,7 @@ describe("new work and project notes from a phone", () => {
       dataDir: () => dir, secrets: { ready: async () => undefined, has: (n: string) => keys.has(n), get: (n: string) => keys.get(n) ?? "", set: async (n: string, v: string) => { keys.set(n, v); return true; } } as never,
       tasks: {
         state: () => state,
+        onDisk: async (r: unknown) => r, done: async (r: unknown) => r,
         begin: async (input: Record<string, unknown>) => { began.push(input); return { ok: true, id: "T-1" }; },
         memory: { list: (d: string) => notes.filter((n) => n.dir === d).map((n) => ({ id: "n", kind: "rule", text: n.text, at: 1, from: "user" })), add: (d: string, _k: unknown, text: string) => { notes.push({ dir: d, text }); return { ok: true }; }, edit: () => [] },
       } as unknown as MobileDeps["tasks"],
@@ -451,6 +452,10 @@ describe("new work and project notes from a phone", () => {
     expect(JSON.stringify(heard.events)).toContain("…/shop");
     expect(JSON.stringify(heard.events)).not.toMatch(/secretco|hunter2/);
     heard.close();
+    // A phone that may only answer starts no task by answering.
+    await ask("mobile:level", { id: service.view().devices[0]!.id, level: "answer" });
+    expect(await cmd("decide", { id: "T1:start:p", option: "start-task" })).toMatchObject({ error: "level" });
+    await ask("mobile:level", { id: service.view().devices[0]!.id, level: "full" });
     await ask("mobile:folder", { remove: opened });
     expect((await call("GET", `/memory?folder=${encodeURIComponent(opened)}`, { token })).body).toEqual({ error: "no_folder" });
   });

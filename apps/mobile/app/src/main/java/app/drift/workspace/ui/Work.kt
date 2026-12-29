@@ -345,16 +345,18 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it ar
     val draft = "say/${p.pc.id}/decision-${d.id}"
     var words by rememberSaveable(d.id) { mutableStateOf(unsent[draft]?.first.orEmpty()) }
     KeepUnsent(draft) { words to emptyList() }
-    val may = p.state.conn == Conn.Online && p.pc.level != "view" && !busy
+    // To start a task needs what a new task needs; the other answers do not.
+    val may = p.state.conn == Conn.Online && p.pc.level != "view" && (d.kind != "start" || p.pc.level == "full") && !busy
     fun answer(option: String?) {
         if (!may || p.link.state.value.snapshot.decisions.none { it.id == d.id }) return
         busy = true
         scope.attempt(c, { busy = false }) {
-            p.link.command("decide", buildMap {
+            val r = p.link.command("decide", buildMap {
                 put("id", JsonPrimitive(d.id))
                 if (option != null) put("option", JsonPrimitive(option))
                 if (words.isNotBlank()) put("text", JsonPrimitive(words.trim()))
             })
+            if (r["unsaved"] != null) say(c.getString(R.string.not_saved_yet))
             words = ""
         }
     }
@@ -391,7 +393,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it ar
             if (words.isNotBlank() && d.kind != "approval") MainButton({ answer(null) }, enabled = may) { Text(stringResource(R.string.send)) }
         }
         if (d.note.isNotEmpty()) Hint(d.note)
-        if (p.state.conn != Conn.Online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level == "view") Hint(stringResource(R.string.err_level))
+        if (p.state.conn != Conn.Online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level == "view" || (d.kind == "start" && p.pc.level != "full")) Hint(stringResource(R.string.err_level))
     }
 }
 

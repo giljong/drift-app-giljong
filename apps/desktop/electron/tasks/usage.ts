@@ -134,6 +134,31 @@ function codexFilesOf(s: TaskSession): string[] {
 }
 
 const HEAD_BYTES = 1024 * 1024;
+const FIRST_LINE_BYTES = 64 * 1024;
+
+type LogMeta = { id: string; cwd: string; at: number };
+/** The first line of a log never changes once it is written: read once, however often a session is looked for. */
+const metas = new Map<string, LogMeta>();
+function metaOf(file: string): LogMeta {
+  const known = metas.get(file);
+  if (known) return known;
+  let head = readHead(file, FIRST_LINE_BYTES);
+  if (!head.includes("\n")) head = readHead(file, HEAD_BYTES);
+  // Throws while the line is still being written: it is read again next time.
+  const p = rec(rec(JSON.parse(head.slice(0, head.indexOf("\n")))).payload);
+  const meta = { id: typeof p.id === "string" ? p.id : "", cwd: String(p.cwd ?? ""), at: Date.parse(String(p.timestamp ?? "")) };
+  metas.set(file, meta);
+  return meta;
+}
+function readHead(file: string, bytes: number): string {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(bytes);
+    return buf.toString("utf8", 0, readSync(fd, buf, 0, bytes, 0));
+  } finally {
+    closeSync(fd);
+  }
+}
 const CLOCK_SLACK_MS = 2000;
 
 /** Other sessions this one could be taken for. */
@@ -171,19 +196,12 @@ export function findCodexSession(s: TaskSession, cwd: string, taskId: string, ot
   };
   const chats: Array<{ id: string; at: number }> = [];
   const since = Math.min(s.startedAt, ...rivals) - CLOCK_SLACK_MS;
-  const buf = Buffer.alloc(HEAD_BYTES);
   for (const file of codexLogsNear(s)) {
     try {
-      const fd = openSync(file, "r");
-      let head: string;
-      try {
-        head = buf.toString("utf8", 0, readSync(fd, buf, 0, HEAD_BYTES, 0));
-      } finally {
-        closeSync(fd);
-      }
-      const meta = rec(rec(JSON.parse(head.slice(0, head.indexOf("\n")))).payload);
-      const at = Date.parse(String(meta.timestamp ?? ""));
-      if (!(at >= since) || typeof meta.id !== "string" || path.relative(String(meta.cwd ?? ""), cwd) !== "") continue;
+      // Looked for every few seconds while a session has not told its id: only what may be it is read in full.
+      const { at, ...meta } = metaOf(file);
+      if (!(at >= since) || !meta.id || path.relative(meta.cwd, cwd) !== "") continue;
+      const head = readHead(file, HEAD_BYTES);
       if (at >= s.startedAt - CLOCK_SLACK_MS && briefed.some((x) => head.includes(x))) return meta.id;
       if (s.first && !taken.has(meta.id) && isChat(head)) chats.push({ id: meta.id, at });
     } catch {

@@ -92,6 +92,8 @@ data class TaskDetail(
     val instructionModes: List<Choice> = emptyList(), val reviewStart: Long = 0,
     val instructionState: String = "",
     val instructionReview: Boolean? = null,
+    /** Which of the instructions this phone asked about the task has. */
+    val arrived: List<String> = emptyList(),
     val id: String, val rootId: String = "", val parent: Parent? = null, val title: String = "", val status: Pill = Pill(), val who: String = "",
     val session: String = "", val workedMs: Long = 0, val workingSince: Long = 0, val updatedAt: Long = 0,
     val say: String = "", val need: String = "", val actions: List<ActionView> = emptyList(), val decisions: List<Decision> = emptyList(),

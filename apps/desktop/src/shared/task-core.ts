@@ -441,7 +441,17 @@ export type TaskHandoff = {
   workStartedAt?: number;
 };
 
-export type TaskProposal = { id: string; title: string; reason: string; at: number; taken?: boolean };
+export type TaskProposal = {
+  id: string; title: string; reason: string; at: number; taken?: boolean;
+  /** What the new task's AI is told, where the title and the reason do not say it. */
+  goal?: string;
+  /** The user asked for it to be started: a card asks them, until they have answered. */
+  asked?: boolean;
+  /** When the user put it off. The AI does not bring it up again by itself. */
+  laterAt?: number;
+  /** The task it became. */
+  startedAs?: string;
+};
 
 /** Where a team task came from (inbox entry) and what was shared back. */
 /** What people call the AI behind a session. */
@@ -506,6 +516,8 @@ export type Task = {
   uncertainInstructions?: string[];
   instructionIds?: string[];
   id: string;
+  /** Root only: the sending that made it (see CreateInput). */
+  requestId?: string;
   /** Root only: the same everywhere, unlike `id`, which counts up per computer. */
   uid?: string;
   rootId: string;
@@ -1483,7 +1495,7 @@ const SEVERITY_RULE =
 
 const COMMON_RULES = [
   "A command may have to wait for the user's permission, and that costs more time than anything else. Write files with your file tools, never through the shell; run checks as short single commands, and put test code in a file instead of on the command line.",
-  "Stay inside this goal. Found something unrelated worth doing? Call task_propose; do not do it.",
+  "Stay inside this goal. Found something unrelated worth doing? Call task_propose; do not do it. Only when the user asked for a separate task: task_propose with start: true.",
   "Stop servers and other background processes you started before you report.",
   "Report only what you really did and saw. List anything you could not check under `unverified`.",
 ];

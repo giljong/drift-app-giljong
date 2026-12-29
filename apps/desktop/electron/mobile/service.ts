@@ -3,7 +3,7 @@ import type { IpcMain } from "electron";
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
-import { isOwnNetwork, PHONE_ACTIONS, type AlertKind, type Command, type MobileView, type PhoneAction } from "../../src/shared/mobile";
+import { isOwnNetwork, mayDo, PHONE_ACTIONS, type AlertKind, type Command, type Level, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import { askOf, isPermission, type Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
 import { AUTO_PROFILE, homeOf, projectOf, isFinished, settingsFor, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
@@ -56,7 +56,7 @@ export function ownAddresses(list = networkInterfaces()): string[] {
     .slice(0, 6);
 }
 
-const DECISION_ALERT: Record<Decision["kind"], AlertKind> = { question: "question", approval: "approval", qa: "qa", result: "needsUser", account: "limit", stuck: "needsUser", origin: "origin" };
+const DECISION_ALERT: Record<Decision["kind"], AlertKind> = { question: "question", approval: "approval", qa: "qa", result: "needsUser", account: "limit", stuck: "needsUser", origin: "origin", start: "needsUser" };
 /** A permission, a question, or a session that needs a look: told apart, as the user can choose which to hear of. */
 const alertOf = (d: Decision): AlertKind => (d.kind !== "approval" || d.tool || isPermission(askOf(d.reason)) ? DECISION_ALERT[d.kind] : d.reason === "question" ? "question" : "needsUser");
 const str = (v: unknown, max = 20_000): string => (typeof v === "string" ? v.slice(0, max) : "");
@@ -128,7 +128,7 @@ export function createMobileService(deps: MobileDeps) {
   }
 
   const run = async (...a: Parameters<typeof work>): Promise<Reply> => said(await work(...a));
-  async function work(cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
+  async function work(cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
     setLocale(deps.locale());
     const id = str(args.id, 80);
     const files = from.uploads(args.files);
@@ -143,7 +143,9 @@ export function createMobileService(deps: MobileDeps) {
       }
       case "decide":
         if (args.option === ONLY_HERE || args.option === "session") return { error: "unknown_option" };
-        return deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply;
+        // A new task is not an answer: it needs what `create` needs.
+        if (args.option === "start-task" && !mayDo(from.level ?? "view", "create")) return { error: "level" };
+        return deps.tasks.done(deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply);
       case "pause": return ((await deps.tasks.act("pause", id)) ?? { ok: true }) as Reply;
       case "act": {
         const action = str(args.action, 20) as PhoneAction;
@@ -155,7 +157,8 @@ export function createMobileService(deps: MobileDeps) {
         const slow = new Promise<Reply>((r) => { timer = setTimeout(() => r({ ok: true, pending: true, later: did.then(said, () => ({ error: "failed" })) }), deps.patience ?? 10_000); });
         return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
-      case "instruct": return deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160), args.options as import("../../src/shared/task-core").InstructionOptions | undefined) as Reply;
+      // The phone lets go of what it sent with the answer: from there on it must be safe on this computer.
+      case "instruct": return deps.tasks.onDisk(deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160), args.options as import("../../src/shared/task-core").InstructionOptions | undefined) as Reply);
       case "edit": {
         const title = str(args.title, 200);
         return deps.tasks.edit(id, title ? { title } : { mode: str(args.mode, 20) });
@@ -202,10 +205,10 @@ export function createMobileService(deps: MobileDeps) {
         const own = str(args.goal, Infinity).trim();
         if (tooLong(own)) return { error: "too_long" };
         const goal = [req?.goal, own].filter(Boolean).join("\n\n");
-        return deps.tasks.begin(
-          { goal, ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true },
+        return deps.tasks.onDisk(deps.tasks.begin(
+          { goal, ...(str(args.requestId, 160) ? { requestId: str(args.requestId, 160) } : {}), ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true },
           files!, args.takeOver === true
-        );
+        ));
       }
     }
   }
@@ -255,9 +258,12 @@ export function createMobileService(deps: MobileDeps) {
       return shownFiles(treeOf(id)).has(ref) ? deps.tasks.file(id, ref) : null;
     },
     read: {
-      task: (q) => {
+      task: async (q) => {
+        // "It has arrived" makes a phone let go of it: true only once it is on disk.
+        const sent = (q.get("sent") ?? "").split(",").filter((s) => /^[0-9a-f-]{36}$/.test(s)).slice(0, 20);
+        const safe = !sent.length || !("error" in (await deps.tasks.onDisk({ ok: true })));
         setLocale(deps.locale());
-        return view.detail(q.get("id") ?? "", deps.tasks.shareText, issues.origin) ?? { error: "not_found" };
+        return view.detail(q.get("id") ?? "", deps.tasks.shareText, issues.origin, safe ? sent : []) ?? { error: "not_found" };
       },
       issues: (q) => { setLocale(deps.locale()); return issues.list(q); },
       issue: (q) => { setLocale(deps.locale()); return issues.one(q); },

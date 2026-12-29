@@ -79,8 +79,8 @@ function call(method, route, body) {
   });
 }
 const TOOLS = [
-  { name: "list_sessions", description: "List other Claude sessions on the Drift board.", inputSchema: { type: "object", properties: {} } },
-  { name: "send_to_session", description: "Send a message into another Claude session on the Drift board.", inputSchema: { type: "object", properties: { session: { type: "string" }, message: { type: "string" }, wait_for_reply: { type: "boolean" } }, required: ["session", "message"] } },
+  { name: "list_sessions", description: "Other open Claude sessions on the Drift board: name, folder and what each is doing. Use it to find the name for send_to_session. Tasks of the personal workspace are not in it.", inputSchema: { type: "object", properties: {} } },
+  { name: "send_to_session", description: "Give a further instruction or a message to another OPEN Claude session on the Drift board. It is submitted there at once, without asking the user. The other session sees nothing of this conversation, so write message self-contained. For work that needs a session of its own use session_create.", inputSchema: { type: "object", properties: { session: { type: "string", description: "Name from list_sessions" }, message: { type: "string" }, wait_for_reply: { type: "boolean", description: "Wait for its answer and get it as the result" } }, required: ["session", "message"] } },
   { name: "session_create", description: "Open a NEW Claude session card on the Drift board, beside this one and linked to it, in a folder under the user's home (a missing folder is created only if the user agrees). Use it when the user wants work handed to a separate project or session. prompt is put in the new session's input box but NOT sent: the user reads it and presses Enter. The new session cannot see this conversation, so write prompt self-contained: goal, decisions already made, files to read first. Returns the session name to use with send_to_session. At most 3 per session.", inputSchema: { type: "object", properties: {
     cwd: { type: "string", description: "Folder for the new session, absolute or starting with ~ (must be inside the home folder)" },
     title: { type: "string", description: "Card title (default: folder name)" },
@@ -150,7 +150,7 @@ const text = (t, isError) => ({ content: [{ type: "text", text: t }], ...(isErro
 async function handle(msg) {
   const { id, method, params } = msg;
   if (id === undefined) return;
-  if (method === "initialize") return reply(id, { protocolVersion: params?.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "drift", version: "0.1.0" } });
+  if (method === "initialize") return reply(id, { protocolVersion: params?.protocolVersion || "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "drift", version: "0.1.0" }, instructions: "Tools of Drift, the app this session runs in. Work for a separate, independent session: session_create (the user sends its first message). Words for a session that is open: list_sessions, then send_to_session. Never operate Drift's own window through desktop or screen tools; what no tool here offers (starting a task of the personal workspace, handing this conversation to another AI) the user does in Drift: say so." });
   if (method === "tools/list") return reply(id, { tools: TOOLS });
   if (method === "tools/call") {
     const args = params?.arguments || {};

@@ -62,6 +62,15 @@ it("지시 번호와 버전 및 첨부 개수만 전달하고 가려진 본문 �
   expect(detail().instructionModes).toEqual([]);
 });
 
+it("응답을 잃은 휴대폰에는 스스로 물은 지시가 도착했는지만 알린다", () => {
+  const { view, task } = fixture();
+  const [mine, waits, never] = ["1", "2", "3"].map((n) => `${n.repeat(8)}-0000-4000-8000-000000000000`) as [string, string, string];
+  Object.assign(task, { instructionIds: [`phone:${mine}`, "other-phone:4"] });
+  task.followUps![0]!.requestId = `phone:${waits}`;
+  expect(view.detail("T1", () => "", undefined, [mine, waits, never])!.arrived).toEqual([mine, waits]);
+  expect(view.detail("T1", () => "")!.arrived).toEqual([]);
+});
+
 it("현재 회차를 먼저 열고 자동 검사 시간과 생략 사유를 독립 검수와 구분한다", () => {
   const { detail, task } = fixture();
   const rounds = () => detail().sections.filter(s => s.id.startsWith("qa-"));

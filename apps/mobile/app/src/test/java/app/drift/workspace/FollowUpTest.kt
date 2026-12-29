@@ -3,6 +3,9 @@ package app.drift.workspace
 import app.drift.workspace.link.*
 import app.drift.workspace.ui.Instruction
 import app.drift.workspace.ui.InstructionSend
+import app.drift.workspace.ui.Outgoing
+import app.drift.workspace.ui.OutgoingBox
+import app.drift.workspace.ui.SendState
 import app.drift.workspace.ui.timingChoices
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -82,5 +85,60 @@ class FollowUpTest {
         assertEquals("gone", (error as LinkError).code)
         assertEquals(1, asked)
         assertEquals(2, reconnects)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun 보낸지시는바로보이고순서대로가며실패는같은번호로만다시간다() = runTest {
+        val kept = mutableListOf<List<Outgoing>>()
+        val sent = mutableListOf<String>()
+        var broken = false
+        val box = OutgoingBox(this, emptyList(), { kept += it }, { it.message.orEmpty() }) { delay(100); if (broken) throw LinkError("no_answer"); sent += it.id }
+        fun states() = box.items.map { it.text to it.state }
+        assertEquals(false, box.add(" ", emptyList(), "auto"))
+        box.add("하나", emptyList(), "auto"); box.add("둘", listOf(File("첨부")), "after")
+        // Written down before anything has gone out.
+        assertEquals(listOf("하나", "둘"), kept.last().map { it.text })
+        testScheduler.advanceTimeBy(50)
+        assertEquals(listOf("하나" to SendState.Sending, "둘" to SendState.Waiting), states())
+        assertNull(box.take(box.items[0].id))
+        testScheduler.advanceTimeBy(60)
+        assertEquals(listOf("하나" to SendState.Accepted, "둘" to SendState.Sending), states())
+        testScheduler.advanceTimeBy(100)
+        broken = true
+        box.add("셋", emptyList(), "auto")
+        box.shown(box.acceptedIds())
+        testScheduler.advanceUntilIdle()
+        val failed = box.items.single()
+        assertEquals(listOf("셋" to SendState.Failed), states())
+        box.add("넷", emptyList(), "auto")
+        testScheduler.advanceUntilIdle()
+        assertEquals(SendState.Waiting, box.items.last().state)
+        broken = false
+        box.retry(failed.id); box.retry(failed.id)
+        testScheduler.advanceUntilIdle()
+        assertEquals(4, sent.size)
+        assertEquals(failed.id, sent[2])
+        assertEquals(4, sent.distinct().size)
+        assertEquals(emptyList<Outgoing>(), kept.last())
+        broken = true
+        box.add("다섯", emptyList(), "auto")
+        testScheduler.advanceUntilIdle()
+        assertEquals("다섯", box.take(box.items.last().id)?.text)
+        assertEquals(emptyList<Outgoing>(), kept.last())
+        // Only the answer was lost: the task has it, and what stands behind it goes on.
+        box.add("여섯", emptyList(), "auto"); box.add("일곱", emptyList(), "auto")
+        testScheduler.advanceUntilIdle()
+        broken = false
+        box.arrived(setOf(box.items.first { it.state == SendState.Failed }.id))
+        testScheduler.advanceUntilIdle()
+        assertEquals(5, sent.size)
+        assertEquals(emptyList<Outgoing>(), kept.last())
+        // The computer is removed while something is on its way: its words are not written down again.
+        broken = true
+        box.add("여덟", emptyList(), "auto")
+        box.close()
+        val before = kept.size
+        testScheduler.advanceUntilIdle()
+        assertEquals(before, kept.size)
     }
 }

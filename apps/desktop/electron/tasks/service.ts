@@ -10,7 +10,7 @@ import { cleanPreview } from "../../src/shared/preview";
 import { devServers } from "./dev-servers";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, writeFileSync } from "node:fs";
-import { readFile, realpath } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
 import {
@@ -72,7 +72,7 @@ import { buildTaskLaunch, geminiTaskSettings, type TaskLaunch } from "./launch";
 import { claudeErrorKind, claudeLimitReset, codexTurnEnd, sessionTail } from "./session-log";
 import { createActivity } from "./activity";
 import type { ActivityLog, Live } from "../../src/shared/activity";
-import { handleRpc, toolsFor, type ToolResult } from "./tools";
+import { handleRpc, instructionsFor, toolsFor, type ToolResult } from "./tools";
 import { toolCall, toolCallRef } from "./tool-call";
 import { createUsageReader, findCodexSession, type TaskUsage } from "./usage";
 
@@ -349,15 +349,71 @@ export function createTaskService(deps: Deps) {
     return { ok: true as const };
   }
   let saveTimer: NodeJS.Timeout | null = null;
+  /** Counts the writes of the state, so that a slow one never lands on top of a later one. */
+  let writes = 0;
+  let writing: Promise<boolean> | null = null;
+  /** The ordinary way: a slow disk or a virus scanner must not hold up the window. */
+  function saveSoon(): Promise<boolean> {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = null;
+    const what = pending;
+    if (!what) return Promise.resolve(true);
+    if (writing) {
+      saveTimer = setTimeout(() => void saveSoon(), 300);
+      return writing;
+    }
+    return (writing = write(what).finally(() => { writing = null; }));
+  }
+  /** Until what was just changed is on disk. Only then may the one who sent it be told that it has arrived. */
+  async function onDisk<T extends object>(answer: T | Promise<T>): Promise<T | { error: string }> {
+    const r = await answer;
+    await Promise.resolve(); // the engine hands its state over at the end of the turn
+    // One that is under way began before the change.
+    if (writing) await writing;
+    if (pending && !(await (writing ?? saveSoon())) && pending && !("error" in r)) return { error: "save_failed" };
+    return r;
+  }
+  /** For what is done once and cannot be asked again: the answer stands, and says when it is not on disk yet. */
+  async function done<T extends object>(answer: T | Promise<T>): Promise<T & { unsaved?: true }> {
+    const r = await answer;
+    return !("error" in r) && "error" in (await onDisk(r)) ? { ...r, unsaved: true } : r;
+  }
+  async function write(what: EngineState): Promise<boolean> {
+    const n = ++writes;
+    const file = stateFile();
+    const tmp = `${file}.${process.pid}.${n}.tmp`;
+    try {
+      const text = measured("save", () => JSON.stringify(what));
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(tmp, text, "utf8");
+      // Without a pause between the look and the move: `flushSave` may have written something newer meanwhile.
+      if (n !== writes) {
+        await rm(tmp, { force: true });
+        return true;
+      }
+      renameSync(tmp, file);
+      if (pending === what) pending = null;
+      return true;
+    } catch (err) {
+      console.error("[tasks] state could not be saved", codeOf(err));
+      await rm(tmp, { force: true }).catch(() => {});
+      saveTimer ??= setTimeout(() => void saveSoon(), 5000);
+      return false;
+    }
+  }
+  /** At once, for what must be on disk before anything else happens. */
   function flushSave(): void {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
     if (!pending) return;
     try {
       measured("save", () => writeJson(stateFile(), pending));
+      // Only now: one that is under way must not give way to a write that failed.
+      writes++;
       pending = null;
     } catch (err) {
       console.error("[tasks] state could not be saved", codeOf(err));
+      saveTimer ??= setTimeout(() => void saveSoon(), 5000);
     }
   }
 
@@ -434,7 +490,7 @@ export function createTaskService(deps: Deps) {
     },
     save: (s) => {
       pending = s;
-      saveTimer ??= setTimeout(flushSave, 300);
+      saveTimer ??= setTimeout(() => void saveSoon(), 300);
     },
     changed: (rootIds) => {
       for (const id of rootIds) for (const t of engine.family(id)) activity.noteTask(t.id);
@@ -1133,8 +1189,7 @@ export function createTaskService(deps: Deps) {
   /** One MCP message of a task session. Null = nothing to answer. */
   function rpc(token: string, msg: Record<string, unknown>): Promise<object | null> {
     const t = engine.taskByToken(token);
-    return handleRpc(msg, {
-      tools: t ? toolsFor(t.role, {
+    const tools = t ? toolsFor(t.role, {
         delegation: t.policy.delegation === "auto",
         docs: (rootOf(t).kind ?? "dev") !== "dev" || Boolean(rootOf(t).attachments?.length),
         memory: settings.memory,
@@ -1142,7 +1197,10 @@ export function createTaskService(deps: Deps) {
         server: Boolean(envOf(t)?.dev) && !t.sessions.at(-1)?.remote,
         checks: (rootOf(t).kind ?? "dev") === "dev" && !t.sessions.at(-1)?.remote,
         external: deps.external?.offers(t.id) ?? false,
-      }) : null,
+      }) : null;
+    return handleRpc(msg, {
+      tools,
+      ...(t && tools ? { instructions: instructionsFor(t.role, tools) } : {}),
       onMeta: (meta) => {
         // Codex names its session here; its hooks need a trust step first.
         const turn = meta["x-codex-turn-metadata"] as { session_id?: unknown } | undefined;
@@ -1327,8 +1385,22 @@ export function createTaskService(deps: Deps) {
   }
   void noteMains();
 
+  /** The same request again, because its answer was lost or the app was closed: the task it made, not a second one. */
+  const beginning = new Map<string, ReturnType<typeof makeTask>>();
+  function begin(input: Parameters<typeof makeTask>[0], incoming: IncomingFile[], takeOver: boolean): ReturnType<typeof makeTask> {
+    const id = input.requestId;
+    if (id === undefined) return makeTask(input, incoming, takeOver);
+    if (typeof id !== "string" || !/^[\w:-]{1,160}$/.test(id)) return Promise.resolve({ error: "bad_request" });
+    const made = engine.list().find((t) => t.requestId === id);
+    if (made) return Promise.resolve({ ok: true, id: made.id, already: true });
+    const on = beginning.get(id);
+    if (on) return on;
+    const p = makeTask(input, incoming, takeOver).finally(() => beginning.delete(id));
+    beginning.set(id, p);
+    return p;
+  }
   /** A new task; one made from a team task first tells the team who takes it. */
-  async function begin(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string } | { error: string; by?: string }> {
+  async function makeTask(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string; /** Made by an earlier try of the same request, as it was sent then. */ already?: true } | { error: string; by?: string }> {
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
     const chosen = settings.profiles.find((p) => p.id === wanted);
     const folder = typeof input.cwd === "string" && input.cwd.trim() ? path.resolve(input.cwd.trim()) : "";
@@ -1504,10 +1576,10 @@ export function createTaskService(deps: Deps) {
     const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
     ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
       const { files: list, takeOver, ...rest } = input ?? {};
-      return begin(rest, paths(list), takeOver === true);
+      return onDisk(begin(rest, paths(list), takeOver === true));
     });
     ipc.handle("tasks:decide", (_e, p: { id: string; option?: string; text?: string }) =>
-      engine.decide(String(p?.id ?? ""), { ...(p?.option === undefined ? {} : { option: String(p.option) }), ...(p?.text ? { text: String(p.text) } : {}) })
+      done(engine.decide(String(p?.id ?? ""), { ...(p?.option === undefined ? {} : { option: String(p.option) }), ...(p?.text ? { text: String(p.text) } : {}) }))
     );
     ipc.handle("tasks:pick-files", async () =>
       (await deps.pickFiles()).map((p) => ({ name: path.basename(p), path: p, size: statSync(p).size }))
@@ -1537,7 +1609,7 @@ export function createTaskService(deps: Deps) {
       return notes.list(String(p.dir));
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions }) => instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options)));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {
       const t = engine.get(String(id));
@@ -1596,6 +1668,8 @@ export function createTaskService(deps: Deps) {
     state,
     begin,
     instruct,
+    onDisk,
+    done,
     act,
     edit,
     share,

@@ -4,6 +4,7 @@ import { attachDrawerResize } from "./drawer-resize.js";
 import "./inbox.css";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
+import { growField, sends } from "./send-request.js";
 import { showToast } from "./toast.js";
 import { copyText } from "./clipboard.js";
 import { INBOX_DND_TYPE } from "./board-pane.js";
@@ -655,17 +656,21 @@ export function mountInboxPane(opts: {
     const ta = stageEl.querySelector("[data-qa-text]") as HTMLTextAreaElement;
     const sendBtn = stageEl.querySelector("[data-qa-send]") as HTMLButtonElement;
     (stageEl.querySelector("[data-qa-ch]") as HTMLSelectElement).onchange = (ev) => { qaCh = (ev.target as HTMLSelectElement).value as Channel; paintHint(); };
-    ta.oninput = () => { qaDraft = ta.value; sendBtn.disabled = !canAsk || !qaDraft.trim() || qaSending; };
-    ta.onkeydown = (ev) => { if (ev.key === "Enter" && (ev.metaKey || ev.ctrlKey)) { ev.preventDefault(); (stageEl.querySelector("[data-qa-form]") as HTMLFormElement).requestSubmit(); } };
+    if (qaDraft) growField(ta, 220);
+    ta.oninput = () => { qaDraft = ta.value; growField(ta, 220); sendBtn.disabled = !canAsk || !qaDraft.trim() || qaSending; };
+    ta.onkeydown = (ev) => { if (sends(ev)) { ev.preventDefault(); if (!ev.repeat) (stageEl.querySelector("[data-qa-form]") as HTMLFormElement).requestSubmit(); } };
     (stageEl.querySelector("[data-qa-form]") as HTMLFormElement).onsubmit = async (ev) => {
       ev.preventDefault();
       if (!qaDraft.trim() || qaSending) return;
       qaSending = true;
       sendBtn.disabled = true;
-      const r = await api.ask(qaCh, qaDraft.trim());
+      // The field is free for the next question at once; what did not get there comes back in front of it.
+      const asked = qaDraft.trim();
+      qaDraft = ta.value = "";
+      growField(ta, 220);
+      const r = await api.ask(qaCh, asked).catch((e: unknown) => ({ error: String((e as Error)?.message ?? e) }));
       qaSending = false;
-      if ("error" in r) { showToast("질문을 보내지 못했습니다", "error", { detail: r.error }); renderQaStage(); return; }
-      qaDraft = "";
+      if ("error" in r) { qaDraft = [asked, qaDraft].filter((x) => x.trim()).join("\n\n"); showToast("질문을 보내지 못했습니다", "error", { detail: r.error }); renderQaStage(); return; }
       if (r.id) qaSel = r.id;
       showToast(`${qaCh} 채널에 물었습니다`, "ok", { detail: r.result });
       renderList();

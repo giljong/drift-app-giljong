@@ -17,6 +17,14 @@
     <string name="go_back">돌아가기</string>
     <string name="send">보내기</string>
     <string name="sending">보내는 중…</string>
+    <string name="send_waiting">전송 대기</string>
+    <string name="send_accepted">PC 접수 완료</string>
+    <string name="send_failed">전송 실패</string>
+    <string name="send_back">입력창으로</string>
+    <string name="send_back_unsure">PC에 이미 전달됐을 수 있습니다. 입력창에서 다시 보내면 두 번째 지시로 들어갑니다. ‘다시 시도’는 한 번만 전달됩니다.</string>
+    <string name="send_interrupted">보내는 중에 앱이 종료됐습니다. 다시 시도해도 두 번 전달되지 않습니다.</string>
+    <string name="already_begun">처음 보낸 내용으로 이미 시작됐습니다. 그 뒤에 바꾼 설정과 파일은 반영되지 않았습니다.</string>
+    <string name="not_saved_yet">처리했지만 PC에 아직 저장되지 않았습니다. PC의 여유 공간을 확인하세요.</string>
     <string name="retry">다시 시도</string>
     <string name="next">다음</string>
     <string name="add">추가</string>

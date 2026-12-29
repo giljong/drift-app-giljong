@@ -92,6 +92,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     val given = team != null || uid.isNotEmpty()
     val text = if (!given) draft.text else words
     fun type(s: String) { if (!given) draft.text = s else words = s }
+    // The same words for the same place again, because the answer was lost: the computer makes no second task of it.
+    val request = rememberSaveable(text, folder, pcId) { java.util.UUID.randomUUID().toString() }
     var busy by remember { mutableStateOf(false) }
     var takeOver by remember { mutableStateOf(false) }
     val online = p.state.conn == Conn.Online
@@ -102,6 +104,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         scope.attempt(c, { busy = false }) {
             val args = buildMap<String, JsonElement> {
                 put("goal", JsonPrimitive(text.trim()))
+                put("requestId", JsonPrimitive(request))
                 folderNow?.let { put("folder", JsonPrimitive(it.path)) }
                 profileNow?.let { put("profileId", JsonPrimitive(it.id)) }
                 if (chosen.isNotEmpty()) put("options", JsonObject(chosen.mapValues { JsonPrimitive(it.value) }))
@@ -113,6 +116,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             try {
                 val r = p.link.command(if (uid.isEmpty()) "create" else "issue", args)
                 app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = if (modes.isEmpty()) it.lastMode else chosen["mode"].orEmpty().ifEmpty { "-" }) }
+                // The answer to the first try was lost; what was changed since is not in it.
+                if (r["already"] != null) say(c.getString(R.string.already_begun))
                 draft.files = emptyList()
                 chosen.keys.filter { it != "mode" }.forEach(chosen::remove)
                 type("")

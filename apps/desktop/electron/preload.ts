@@ -1061,7 +1061,7 @@ export type TasksBridge = {
   act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
   instruct: (id: string, text: string, files?: string[], requestId?: string, options?: import("../src/shared/task-core").InstructionOptions) => Promise<{ ok: true } | { error: string }>;
   /** Answer a decision card. Fails with "gone" when it was already settled. */
-  decide: (id: string, input: DecisionInputs) => Promise<{ ok: true } | { error: string }>;
+  decide: (id: string, input: DecisionInputs) => Promise<{ ok: true; id?: string; /** Done, but not on disk yet. */ unsaved?: true } | { error: string }>;
   pickFiles: () => Promise<Array<{ name: string; path: string; size: number }>>;
   /** Open a deliverable with the computer's own program, or save a copy elsewhere. */
   openOutput: (id: string, file: string) => Promise<boolean>;

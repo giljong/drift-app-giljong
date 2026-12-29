@@ -93,3 +93,27 @@ it("저장 실패는 전송 성공으로 처리하지 않으며 같은 번호로
   expect(h.t(id).followUps).toHaveLength(1);
   h.e.dispose();
 });
+
+it("검수 뒤에 실행된 사용자의 말은 미룬 독립 업무를 다시 묻게 한다", async () => {
+  const h = world({ settings });
+  const id = await h.start("결제 로직 수정");
+  await h.work(id);
+  const ask = () => h.call(id, "task_propose", { title: "점검", goal: "읽기만 한다", start: true });
+  const card = () => h.e.decisions().find((d) => d.kind === "start");
+  await ask();
+  h.e.decide(card()!.id, { option: "start-later" });
+  h.w.tree.files["src/pay.ts"] = "2";
+  await h.report(id);
+  await h.endTurn(id);
+  await ask();
+  expect(card()).toBeUndefined();
+  await h.settle(10);
+  h.e.instruct(id, "이제 독립 업무로 시작해 줘", false, [], "go");
+  const q = id + ".Q1";
+  await h.work(q);
+  await h.pass(q);
+  expect(h.t(id).activeFollowUp).toBeDefined();
+  await ask();
+  expect(card()).toBeDefined();
+  h.e.dispose();
+});

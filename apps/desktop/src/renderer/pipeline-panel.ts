@@ -5,6 +5,7 @@
  * file was written after the last prompt — then the user approves or sends
  * feedback, which goes straight into that session.
  */
+import { growField, sends } from "./send-request.js";
 import type { DesktopApi } from "../../electron/preload";
 import type {
   PipelineRun,
@@ -307,10 +308,11 @@ export function createPipelinePanel(deps: PipelinePanelDeps) {
         }),
         send
       );
+      ta.addEventListener("input", () => growField(ta, 240));
       ta.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        if (sends(e)) {
           e.preventDefault();
-          send.click();
+          if (!e.repeat) send.click();
         }
         if (e.key === "Escape") {
           composer = null;

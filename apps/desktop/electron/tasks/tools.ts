@@ -15,12 +15,13 @@ const obj = (properties: Schema, required: string[] = []): Schema => ({ type: "o
 
 const TASK_GET: ToolDef = {
   name: "task_get",
-  description: "Read your task brief again (only if you lost it).",
-  inputSchema: obj({}),
+  description:
+    "Without id: your own task brief again, only if you lost it. With id: status and result of a task that was started from this one through task_propose; \"related\" lists them. Your subtasks are in task_children, not here. Reads only.",
+  inputSchema: obj({ id: str('Task id, or "related" for the list') }),
 };
 const TASK_REPORT: ToolDef = {
   name: "task_report",
-  description: "Finish your task with its result. Call once, when everything is done.",
+  description: "Finish your own task with its result. Call once, when everything is done. The user reads it in this task, and Drift then checks the work. It is not for progress and not for answers in a plain conversation.",
   inputSchema: obj(
     {
       outcome: { type: "string", enum: ["done", "blocked", "failed"] },
@@ -36,7 +37,7 @@ const TASK_REPORT: ToolDef = {
 };
 const TASK_CHILDREN: ToolDef = {
   name: "task_children",
-  description: "Inspect your direct subtasks and their reports. Pause or resume your own pauses, or cancel optional duplicate work. Changes stay on disk.",
+  description: "The subtasks you made with task_delegate: list gives their status and results, with id the full report. Also pause them, resume your own pauses, or cancel optional duplicate work; changes stay on disk. No polling: Drift wakes you with the results.",
   inputSchema: obj({
     action: { type: "string", enum: ["list", "pause", "resume", "cancel"] },
     id: str("Direct subtask id for changes"),
@@ -46,7 +47,7 @@ const TASK_CHILDREN: ToolDef = {
 
 const TASK_DELEGATE: ToolDef = {
   name: "task_delegate",
-  description: "Give parts of the task to other AI sessions. Send all parts in one call, then end your turn.",
+  description: "Give parts of THIS task to other AI sessions, also of another AI (agent or profile). They start at once without asking the user and their results come back to you, so use it only for parts whose result you need. Send all parts in one call, then end your turn. Work that stands on its own is no subtask: task_propose.",
   inputSchema: obj(
     {
       tasks: {
@@ -76,7 +77,7 @@ const TASK_DELEGATE: ToolDef = {
 };
 const TASK_ASK: ToolDef = {
   name: "task_ask",
-  description: "Ask a question you cannot settle yourself, then end your turn. The answer arrives as a message.",
+  description: "Ask the user (a card with your options), the lead or another AI of this task what you cannot settle yourself, then end your turn. The answer arrives as a message. Also the only way to get the user's consent.",
   inputSchema: obj(
     {
       to: str('"user", "lead" or a task id'),
@@ -93,7 +94,7 @@ const TASK_ASK: ToolDef = {
 };
 const TASK_MESSAGE: ToolDef = {
   name: "task_message",
-  description: "Send a message to another AI of this task (an answer, a hand-over, a request for rework).",
+  description: "Send words to another AI of THIS task: a further instruction, an answer, what it needs to go on. A finished subtask takes up its work again, with what it knew. It cannot reach other tasks of the user.",
   inputSchema: obj({ to: str('"lead" or a task id'), text: str() }, ["to", "text"]),
 };
 const MEMORY_SAVE: ToolDef = {
@@ -124,8 +125,17 @@ const PROJECT_CHECKS: ToolDef = {
 };
 const TASK_PROPOSE: ToolDef = {
   name: "task_propose",
-  description: "Suggest separate work for later. The user decides; do not start it.",
-  inputSchema: obj({ title: str(), reason: str() }, ["title"]),
+  description:
+    "A separate, independent task, outside this one. The user asked for one to be started (\"독립 업무로 시작해 줘\", \"start a separate task\"): start: true, with a self-contained goal. Drift shows the user a card with a Start button and starts it with its own AI session once they press it; its result stays in that task (task_get with its id). Your own idea for later: leave start out, it is only noted. Never do the work here, and never start it through the screen or a shell.",
+  inputSchema: obj(
+    {
+      title: str("Short, in the user's language"),
+      reason: str("Why it is worth doing"),
+      goal: str("With start: the whole instruction, with paths and limits the user named. Its AI sees nothing else"),
+      start: { type: "boolean", description: "Only when the user asked for it to be started" },
+    },
+    ["title"]
+  ),
 };
 const DEV_SERVER: ToolDef = {
   name: "dev_server",
@@ -204,6 +214,26 @@ export function toolsFor(role: TaskRole, o: { delegation: boolean; docs?: boolea
   return delegation ? [TASK_DELEGATE, TASK_CHILDREN, ...lead, TASK_MESSAGE] : lead;
 }
 
+/**
+ * What the CLIs tell their model about this server. A plain conversation gets no brief of Drift's, so this is where it
+ * learns what the tools are for, and what is not to be had: an AI that found nothing went on to operate Drift's window.
+ */
+export function instructionsFor(role: TaskRole, tools: readonly ToolDef[]): string {
+  const has = (x: ToolDef): boolean => tools.some((k) => k.name === x.name);
+  return [
+    "You run inside Drift, an app in which one person works with several AI sessions. These tools are the only way to use Drift from here. Never operate Drift's own window (computer use, browser, scripts) and never look for its functions in a shell or its files.",
+    ...(isQaRole(role)
+      ? ["You review independently: finish with qa_report."]
+      : [
+          "- The user wants a separate or independent task started: task_propose with start: true. They confirm it with one click.",
+          ...(has(TASK_DELEGATE) ? ["- A part of this task for another AI, whose result you need: task_delegate. Status and results: task_children. More words for it: task_message."] : []),
+          "- What became of a task started from here: task_get with its id.",
+          "- A choice or consent of the user: task_ask.",
+          "Not possible from here: reading, instructing, pausing or resuming the user's other tasks, giving this conversation to another AI or account, changing settings. Say so and that the user does it in Drift; do not look for a way around.",
+        ]),
+  ].join("\n");
+}
+
 export type ToolResult = { text?: string; image?: { data: string; mimeType: string }; error?: string };
 
 type Rpc = { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
@@ -216,6 +246,7 @@ export async function handleRpc(
   msg: Rpc,
   ctx: {
     tools: ToolDef[] | null;
+    instructions?: string;
     call: (name: string, args: unknown) => Promise<ToolResult>;
     onMeta?: (meta: Record<string, unknown>) => void;
   }
@@ -228,6 +259,7 @@ export async function handleRpc(
       protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
       capabilities: { tools: {} },
       serverInfo: { name: "drift_tasks", version: "1.0.0" },
+      ...(ctx.instructions ? { instructions: ctx.instructions } : {}),
     });
   }
   if (msg.method === "ping") return reply({});

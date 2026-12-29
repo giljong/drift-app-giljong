@@ -247,7 +247,8 @@ class PcLink(
     private suspend inline fun <reified T> get(path: String, vararg q: Pair<String, String>): T =
         send(http, path, q.toMap()) { json.decodeFromString<T>(it.body.string()) }
 
-    suspend fun task(id: String): TaskDetail = get("task", "id" to id)
+    /** `sent`: instructions that got no answer; the task says which of them it has. */
+    suspend fun task(id: String, sent: List<String> = emptyList()): TaskDetail = if (sent.isEmpty()) get("task", "id" to id) else get("task", "id" to id, "sent" to sent.takeLast(20).joinToString(","))
     suspend fun log(id: String): Flow = get("log", "id" to id)
     suspend fun changes(id: String): Changes = get("changes", "id" to id)
     suspend fun diff(id: String, path: String): Diff = get("diff", "id" to id, "path" to path)

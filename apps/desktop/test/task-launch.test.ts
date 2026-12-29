@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTaskLaunch, claudePathRule, codexState, geminiTaskSettings } from "../electron/tasks/launch";
-import { handleRpc, toolsFor } from "../electron/tasks/tools";
+import { handleRpc, instructionsFor, toolsFor } from "../electron/tasks/tools";
 import { normalizeSettings, TASK_AGENTS } from "../src/shared/task-core";
 import type { Connection } from "../src/shared/connections";
 
@@ -99,6 +99,13 @@ describe("task tools", () => {
     expect((await rpc("tools/call", { name: "task_report" })).result.content[0]!.text).toBe("ran task_report");
     expect((await rpc("tools/call", { name: "task_delegate" })).result.isError).toBe(true);
     expect((await rpc("tools/call", { name: "task_report" }, null)).result.isError).toBe(true);
+    // What a session is told about the tools names only those it has.
+    const told = (r: Parameters<typeof toolsFor>[0], delegation: boolean) => instructionsFor(r, toolsFor(r, { delegation }));
+    expect(told("lead", true)).toContain("task_delegate");
+    expect(told("lead", false)).not.toContain("task_delegate");
+    expect(told("qa-func", true)).not.toContain("task_propose");
+    const hello = await handleRpc({ id: 1, method: "initialize", params: {} }, { tools: [], instructions: told("lead", true), call }) as { result: { instructions?: string } };
+    expect(hello.result.instructions).toContain("task_propose with start: true");
     expect(await handleRpc({ method: "notifications/initialized" }, { tools: null, call })).toBeNull();
   });
 });

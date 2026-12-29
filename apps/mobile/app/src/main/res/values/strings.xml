@@ -18,6 +18,14 @@
     <string name="go_back">Go back</string>
     <string name="send">Send</string>
     <string name="sending">Sending…</string>
+    <string name="send_waiting">Waiting to be sent</string>
+    <string name="send_accepted">Accepted by PC</string>
+    <string name="send_failed">Not sent</string>
+    <string name="send_back">Back to the field</string>
+    <string name="send_back_unsure">The computer may have this already. Sent again from the field, it arrives as a second instruction. Try again sends it only once.</string>
+    <string name="send_interrupted">The app was closed on the way. Trying again does not send it twice.</string>
+    <string name="already_begun">The first try had already started it. What you changed since is not part of it.</string>
+    <string name="not_saved_yet">Done, but the computer could not save it yet. Check its free space.</string>
     <string name="retry">Try again</string>
     <string name="next">Next</string>
     <string name="add">Add</string>

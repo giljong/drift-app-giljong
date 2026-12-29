@@ -50,7 +50,7 @@ export type LinkDeps = {
   file: (q: URLSearchParams) => string | null;
   /** What a new connection starts with; later only the differences are sent. */
   snapshot: () => Snapshot;
-  run: (cmd: Command, args: Record<string, unknown>, from: { device: string; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
+  run: (cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
   /** An answer with its reason in words, and only with reasons that may be told. */
   said?: (r: Reply) => Reply;
   /** The web page the user connected to a task. */
@@ -347,7 +347,7 @@ export function createLink(deps: LinkDeps) {
       delete saved.done[key];
       throw err;
     }
-    const work = deps.run(cmd, args, { device: d.name, uploads: uploads(d) }).catch((err: unknown): Reply => {
+    const work = deps.run(cmd, args, { device: d.name, level: d.level, uploads: uploads(d) }).catch((err: unknown): Reply => {
       // Its words may name folders of this computer.
       console.error("[mobile] command failed", cmd, err instanceof Error ? err.name : typeof err);
       return { error: "failed" };
