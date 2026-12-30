@@ -20,6 +20,7 @@ import type { TaskNotice } from "../tasks/engine";
 import { createTaskService, type TaskService } from "../tasks/service";
 import { createSessionOpener } from "../tasks/sessions";
 import { createTerminals, type TerminalNews } from "../tasks/terminals";
+import { touchesKeys } from "./key-file";
 
 type Handler = (e: unknown, ...args: unknown[]) => unknown;
 
@@ -121,6 +122,7 @@ export function createHostCore(deps: {
     docs: noDocs,
     secrets: noSecrets,
     workFolder: () => deps.workFolder,
+    notHere: (folder) => touchesKeys(deps.dataDir, folder),
     pickFiles: async () => [],
     saveCopy: async () => false,
     openFile: async () => false,

@@ -87,6 +87,7 @@ fun connText(p: PcView): String = when (p.state.conn) {
     Conn.Offline -> if (p.state.since > 0) stringResource(R.string.conn_offline_since, clock(p.state.since)) else stringResource(R.string.conn_offline)
     Conn.Removed -> stringResource(R.string.conn_removed)
     Conn.Outdated -> stringResource(R.string.conn_outdated)
+    Conn.OtherKey -> stringResource(R.string.conn_other_key)
 }
 
 @Composable

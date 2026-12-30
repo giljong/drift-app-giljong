@@ -162,6 +162,8 @@ type Deps = {
   secrets: SecretStore;
   /** Where tasks without a folder keep their files. */
   workFolder: () => string;
+  /** Whether a folder is none a task may work in: a host keeps its keys there. */
+  notHere?: (folder: string) => boolean;
   pickFiles: () => Promise<string[]>;
   saveCopy: (file: string) => Promise<boolean>;
   openFile: (file: string) => Promise<boolean>;
@@ -1342,6 +1344,7 @@ export function createTaskService(deps: Deps) {
     if (tooLong(input.goal, input.origin ? MAX_TEAM_ASK : MAX_ASK)) return { error: "too_long" };
     let cwd = typeof input.cwd === "string" ? input.cwd.trim() : "";
     if (cwd && (!existsSync(cwd) || !statSync(cwd).isDirectory())) return { error: "no_folder" };
+    if (cwd && deps.notHere?.(cwd)) return { error: "own_folder" };
     const attachments = files.attach(incoming);
     if ("error" in attachments) return attachments;
     const made = cwd ? "" : (cwd = newWorkFolder(String(input.goal)));

@@ -2,20 +2,13 @@
  * The phones of the user, straight at this host: the same link as on a computer with a window (electron/mobile), but on
  * one private address only. A host may stand on the internet; there not even the port is to be seen.
  */
-import type { SecretStore } from "../secret-store";
 import { createMobileService, ownAddresses, type MobileChange } from "../mobile/service";
 import type { Task } from "../../src/shared/task-core";
 import type { TaskNotice } from "../tasks/engine";
 import type { HostCore } from "./core";
 import type { HostExtras } from "./server";
+import { createKeyFiles, type KeyFiles } from "./key-file";
 import { isWsl } from "./system";
-
-/**
- * The link needs a certificate with a key that stays, and a computer without a window has no key store of its system.
- * Whether a file only this user can read is good enough is for the user of Drift to decide, and is not decided. Until
- * then nothing is written, and the link says why it stays off.
- */
-export const noKeyStore: SecretStore = { ready: async () => undefined, available: async () => false, has: () => false, get: () => "", set: async () => false };
 
 /** A Linux in Windows has a network of its own that no phone reaches, except by its own VPN. */
 export const phoneAddresses = (): string[] => ownAddresses().filter((a) => !isWsl() || a.startsWith("100."));
@@ -28,12 +21,12 @@ export function hostPhone(deps: {
   locale: () => "ko" | "en";
   /** Tells whoever has its settings open. */
   changed: (view: unknown) => void;
-  secrets?: SecretStore;
+  keys?: KeyFiles;
   addresses?: () => string[];
 }) {
   const link = createMobileService({
     dataDir: () => deps.dataDir,
-    secrets: deps.secrets ?? noKeyStore,
+    secrets: deps.keys ?? createKeyFiles(deps.dataDir),
     tasks: deps.core.service.client,
     hostName: deps.name,
     appVersion: deps.app,

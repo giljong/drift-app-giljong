@@ -163,7 +163,7 @@ data class ReportDraft(
 data class Alert(val n: Long, val at: Long = 0, val kind: String = "", val taskId: String = "", val title: String = "", val text: String = "", val folder: String = "")
 
 @Serializable data class Hello(val v: Int = 0, val name: String = "", val app: String = "", val level: String = "view", val addresses: List<String> = emptyList(), val alertN: Long = 0, val now: Long = 0,
-    /** Its list of requests it has taken over; "" from an older computer. */ val ledger: String = "")
+    /** Its list of requests it has taken over; "" from an older computer. */ val ledger: String = "", /** Which computer this is, whatever key it has. */ val id: String = "")
 
 /** What the phone last knew about a computer. Kept, so that it can be read without a connection. */
 @Serializable
@@ -211,4 +211,9 @@ data class Pc(
     val muted: Set<String> = emptySet(),
     /** Its list of requests, and its clock when it was last heard. */
     val ledger: String = "", val hostSeen: Long = 0,
-)
+    /** The computer's own name for itself; stays when its key is another one. "": not told yet. */
+    val host: String = "",
+) {
+    /** The entry this one takes the place of: the same computer, added again. */
+    fun replaces(old: Pc): Boolean = old.pin == pin || (host.isNotEmpty() && old.host == host)
+}

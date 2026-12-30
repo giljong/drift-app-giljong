@@ -107,8 +107,20 @@ class LinkTest {
 
     @Test fun anotherCertificateIsNeverTalkedTo() = runBlocking {
         val l = link(pc(p = base64Url(sha256(byteArrayOf(1)))))
-        l.wait(Conn.Offline)
+        l.wait(Conn.OtherKey)
         assertTrue("no request, so no token, got through", seen.isEmpty())
+    }
+
+    @Test fun theSameComputerWithANewKeyTakesThePlaceOfTheOld() = runBlocking {
+        events = { sse(HELLO.replace("\"alertN\":7", "\"alertN\":7,\"id\":\"h-1\""), STATE) }
+        val l = link()
+        l.wait(Conn.Online)
+        assertEquals("an entry of an earlier version learns whose it is", "h-1", l.pc.host)
+        val code = app.drift.workspace.link.PairingLink.parse("drift://pair?v=1&a=127.0.0.1:47830&p=${"k".repeat(43)}&c=${"c".repeat(22)}&n=Desk&i=h-1")!!
+        val again = Pc("2", "Desk", code.addresses, code.pin, "x.y", host = code.host)
+        assertTrue(again.replaces(l.pc))
+        assertTrue("another computer stays", !again.copy(host = "h-2").replaces(l.pc))
+        assertTrue("and so does one that was never told a name", !again.copy(host = "").replaces(l.pc.copy(host = "")))
     }
 
     @Test fun aRemovedPhoneStops() = runBlocking {

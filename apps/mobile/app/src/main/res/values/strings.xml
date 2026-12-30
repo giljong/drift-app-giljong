@@ -50,6 +50,7 @@
     <string name="conn_offline_since">Not connected. As of %1$s</string>
     <string name="conn_removed">This phone was disconnected on the computer. Add it again to go on.</string>
     <string name="conn_outdated">The versions of the app and of Drift on the computer do not match. Update the older one.</string>
+    <string name="conn_other_key">What answered has another key than when this phone was added, so nothing was sent to it. If you made a new key on that computer, add it again with its QR code. If not, it may be another computer.</string>
     <string name="no_tasks">No tasks</string>
     <string name="group_live">In progress</string>
     <string name="group_done">Finished</string>
@@ -95,6 +96,7 @@
     <string name="pair_network">Phone and computer have to be in the same network, or both in a VPN such as Tailscale.</string>
     <string name="not_a_code">This is not a current Drift code.</string>
     <string name="pair_found">Connect to %1$s?</string>
+    <string name="pair_replaces">This takes the place of %1$s, which is already on this phone. Instructions that have not been sent to it are removed with it, so look at them first.</string>
     <string name="connect">Connect</string>
     <string name="pair_wait">Allow this phone on %1$s</string>
     <string name="pair_wait_sub">The computer shows the same number.</string>

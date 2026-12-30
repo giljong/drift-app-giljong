@@ -115,6 +115,8 @@ fun PairScreen(app: DriftApp, given: String, done: () -> Unit) {
             at != null -> {
                 Text(stringResource(R.string.pair_found, at.name), style = MaterialTheme.typography.titleMedium)
                 Hint(at.addresses.joinToString(", "))
+                // By its key or by the name it gives itself; that name is no proof, so the user decides.
+                app.saved.value.pcs.find { it.pin == at.pin || (at.host.isNotEmpty() && it.host == at.host) }?.let { Text(stringResource(R.string.pair_replaces, it.name)) }
                 MainButton({ problem = null; pairing = Pairing(at, app.phoneName()) }) { Text(stringResource(R.string.connect)) }
                 TextButton({ link = null }) { Text(stringResource(R.string.cancel)) }
             }

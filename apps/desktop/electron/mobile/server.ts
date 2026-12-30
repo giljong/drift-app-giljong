@@ -6,7 +6,7 @@
  * - A phone gets in only after the user says yes on this computer, and then has a token of its own.
  * - It can send the commands in COMMANDS and nothing else, each with an id that runs only once.
  */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, randomUUID, timingSafeEqual, X509Certificate } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer, type Server } from "node:https";
@@ -35,7 +35,7 @@ const REMEMBER_MS = KEEP_MS;
 const PREVIEW_AS: Command = "instruct";
 
 type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
-type Saved = { on: boolean; port: number; address?: string; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
+type Saved = { /** Of this link; no secret. */ id: string; on: boolean; port: number; address?: string; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
 export type Reply = Record<string, unknown> | { error: string };
 /** Which request of the user's this is, the same for every try. */
 export type PhoneRequest = { requestId: string; stamp?: RequestStamp };
@@ -43,7 +43,8 @@ export type Upload = { name: string; path: string };
 
 export type LinkDeps = {
   dir: () => string;
-  secrets: Pick<SecretStore, "ready" | "has" | "get" | "set">;
+  /** `trouble`: a reason not to use the key that is there. */
+  secrets: Pick<SecretStore, "ready" | "has" | "get" | "set"> & { trouble?: () => MobileView["problem"] };
   hostName: string;
   appVersion: string;
   addresses: () => string[];
@@ -86,12 +87,14 @@ export function instructionRequestId(device: string, commandId: string, requestI
   return typeof logical === "string" && /^[\w-]{16,64}$/.test(logical) ? `${device}:${logical}` : undefined;
 }
 
+const fits = (key: string, cert: string): boolean => { try { return new X509Certificate(cert).checkPrivateKey(createPrivateKey(key)); } catch { return false; } };
+
 export function createLink(deps: LinkDeps) {
   const now = deps.now ?? Date.now;
   const pingMs = deps.pingMs ?? PING_MS;
   const file = (): string => path.join(deps.dir(), "link.json");
   const uploadDir = (): string => path.join(deps.dir(), "uploads");
-  const saved: Saved = { on: false, port: 0, background: true, awake: false, devices: [], folders: [], log: [], alerts: [], alertN: 0, done: {} };
+  const saved: Saved = { id: randomUUID(), on: false, port: 0, background: true, awake: false, devices: [], folders: [], log: [], alerts: [], alertN: 0, done: {} };
   try {
     Object.assign(saved, JSON.parse(readFileSync(file(), "utf8")));
   } catch { /* first use */ }
@@ -111,6 +114,8 @@ export function createLink(deps: LinkDeps) {
   let server: Server | null = null;
   let problem: MobileView["problem"] = "";
   let pin = "";
+  /** Goes up with each new key: what was begun with the one before is given up. */
+  let keyNumber = 0;
   /** Where it listens. */
   let at = "";
   let looking: NodeJS.Timeout | null = null;
@@ -158,7 +163,7 @@ export function createLink(deps: LinkDeps) {
     on: saved.on, running: Boolean(server?.listening), problem, port: saved.port, addresses: deps.addresses(), background: saved.background, awake: saved.awake, folders: saved.folders,
     devices: saved.devices.map(({ hash: _hash, ...d }) => ({ ...d, online: isOnline(d.id) })),
     pairing: pairing && pairing.until > now()
-      ? { until: pairing.until, link: pairingLink({ addresses: deps.addresses().map((a) => `${a}:${saved.port}`), pin, code: pairing.code, name: deps.hostName }) }
+      ? { until: pairing.until, link: pairingLink({ addresses: deps.addresses().map((a) => `${a}:${saved.port}`), pin, code: pairing.code, name: deps.hostName, id: saved.id }) }
       : null,
     ask: ask ? { id: ask.id, name: ask.name, check: ask.check } : null,
     log: saved.log.slice(-60).reverse(),
@@ -247,7 +252,7 @@ export function createLink(deps: LinkDeps) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     const s = { device: d.id, res, rows: new Map<string, string>(), rest: new Map<string, string>(), ...(q.has("here") ? { heard: now() } : {}) };
     streams.add(s);
-    res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now(), ...deps.ledger?.() })}\n\n`);
+    res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, id: saved.id, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now(), ...deps.ledger?.() })}\n\n`);
     deliver(s, deps.snapshot());
     // -1: the phone has just been added, old news is not news to it.
     const after = Number(q.get("after") ?? -1);
@@ -417,7 +422,8 @@ export function createLink(deps: LinkDeps) {
       if (!mayDo(d.level, PREVIEW_AS)) return send(res, 403, { error: "level" });
       const task = clean(url.searchParams.get("id"), 80);
       if (url.searchParams.has("still")) return send(res, 200, { open: preview.isOpen(d.id, task) });
-      const r = await preview.open(d.id, task, await certificate(), saved.port + 20);
+      const c = await certificate();
+      const r = await preview.open(d.id, task, "problem" in c ? null : c, saved.port + 20);
       note(d.name, "preview", task, !("error" in r));
       return send(res, "error" in r ? 404 : 200, r);
     }
@@ -451,18 +457,49 @@ export function createLink(deps: LinkDeps) {
     note(d.name, "removed", "", true);
   }
 
-  async function certificate(): Promise<{ key: string; cert: string } | null> {
+  const certFile = (): string => path.join(deps.dir(), "cert.pem");
+  type Certificate = { key: string; cert: string } | { problem: MobileView["problem"] };
+  let making: Promise<Certificate> | null = null;
+  /** One at a time: two that find nothing would each make one, and the key of the first stay beside the certificate of the second. */
+  const certificate = (): Promise<Certificate> => (making ??= oneOf().finally(() => { making = null; }));
+  async function oneOf(): Promise<Certificate> {
     await deps.secrets.ready();
-    const certFile = path.join(deps.dir(), "cert.pem");
+    const problem = deps.secrets.trouble?.();
+    if (problem) return { problem };
     const key = deps.secrets.get("mobile-key");
-    if (key && existsSync(certFile)) return { key, cert: readFileSync(certFile, "utf8") };
+    const cert = existsSync(certFile()) ? readFileSync(certFile(), "utf8") : "";
+    if (key && fits(key, cert)) return { key, cert };
     // There, but the system does not let us read it: a new one would lock out every paired phone.
-    if (existsSync(certFile) && deps.secrets.has("mobile-key")) return null;
+    if (cert && !key && deps.secrets.has("mobile-key")) return { problem: "secrets" };
+    // Phones know this computer by it. They would take one with another key for a stranger, so the user is asked first (`rekey`).
+    if (saved.devices.length) return { problem: "key_lost" };
     const made = makeCertificate();
-    if (!(await deps.secrets.set("mobile-key", made.key))) return null;
+    if (!(await deps.secrets.set("mobile-key", made.key))) return { problem: deps.secrets.trouble?.() || "secrets" };
     mkdirSync(deps.dir(), { recursive: true });
-    writeFileSync(certFile, made.cert);
+    writeFileSync(`${certFile()}.tmp`, made.cert);
+    renameSync(`${certFile()}.tmp`, certFile());
     return made;
+  }
+
+  /** The key is gone, or somebody may know it. What phones were given under it ends here: each is added again with a new code and the user's yes. */
+  async function rekey(): Promise<void> {
+    await making?.catch(() => undefined);
+    await deps.secrets.ready();
+    const no = deps.secrets.trouble?.();
+    keyNumber++;
+    stop();
+    // No new one could be kept: the phones stay on the list until it can.
+    if (no && no !== "key_open") { problem = no; return deps.changed(); }
+    // The key first. If this is cut off in between, the next start finds phones without a key and asks again.
+    if (!(await deps.secrets.set("mobile-key", ""))) { problem = "secrets"; return deps.changed(); }
+    rmSync(certFile(), { force: true });
+    const { devices, done } = saved;
+    Object.assign(saved, { devices: [], done: {} });
+    try { save(); } catch (err) { Object.assign(saved, { devices, done }); throw err; }
+    rmSync(uploadDir(), { recursive: true, force: true });
+    note(deps.hostName, "rekeyed", "", true);
+    if (saved.on) await start();
+    deps.changed();
   }
 
   /** An address may come later: the VPN starts after this program does. */
@@ -484,12 +521,13 @@ export function createLink(deps: LinkDeps) {
   async function start(): Promise<void> {
     if (server) return;
     if (deps.only && !deps.only(saved.address ?? "")) return noAddress();
+    const number = keyNumber;
     const c = await certificate();
     // Turned off, or started by another call, while the system asked the user for the key.
-    if (server || !saved.on) return;
+    if (server || !saved.on || number !== keyNumber) return;
     at = deps.only ? deps.only(saved.address ?? "") : "0.0.0.0";
     if (!at) return noAddress();
-    if (!c) { problem = "secrets"; return deps.changed(); }
+    if ("problem" in c) { problem = c.problem; return deps.changed(); }
     pin = fingerprint(c.cert);
     const s = createServer({ ...c, minVersion: "TLSv1.2" }, (req, res) => {
       handle(req, res).catch((err: unknown) => {
@@ -555,7 +593,7 @@ export function createLink(deps: LinkDeps) {
   }
 
   return {
-    view, push, remove,
+    view, push, remove, rekey,
     settings: (): Pick<Saved, "on" | "background" | "awake" | "folders" | "address"> => saved,
     start: (): Promise<void> => (saved.on ? start() : Promise.resolve()),
     async set(p: { on?: boolean; background?: boolean; awake?: boolean; folders?: string[]; address?: string }): Promise<void> {

@@ -12,12 +12,11 @@ import { bareReason, decisionTitle, errorWords } from "../../src/renderer/tasks-
 import { MEMORY_KINDS } from "../../src/shared/memory";
 import { modeOf, TASK_MODES, type TaskMode } from "../../src/shared/task-mode";
 import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
-import type { SecretStore } from "../secret-store";
 import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
 import type { IssuesService } from "../issues/service";
 import { createPhoneIssues } from "./issues";
-import { createLink, type PhoneRequest, type Reply, type Upload } from "./server";
+import { createLink, type LinkDeps, type PhoneRequest, type Reply, type Upload } from "./server";
 import { createView, familyReceipt, forPhone, ONLY_HERE, titleForPhone } from "./view";
 
 /** The phone's app has its own words for these. */
@@ -32,7 +31,7 @@ export type MobileDeps = {
   dataDir: () => string;
   /** How long a phone waits for a server to start before it hears "still starting". */
   patience?: number;
-  secrets: SecretStore;
+  secrets: LinkDeps["secrets"];
   tasks: TaskService["client"];
   hostName: string;
   /** On a computer that may be reachable from the internet: its private addresses. It listens on one of them, a VPN first, and otherwise not at all. */
@@ -53,7 +52,7 @@ export type MobileDeps = {
 export type MobileChange =
   | { what: "set"; on?: boolean; background?: boolean; awake?: boolean; address?: string }
   | { what: "folder"; remove?: string; add?: string }
-  | { what: "pair" | "pair-end" }
+  | { what: "pair" | "pair-end" | "rekey" }
   | { what: "answer"; id: string; level: string | null }
   | { what: "level"; id: string; level: string }
   | { what: "remove"; id: string };
@@ -348,6 +347,7 @@ export function createMobileService(deps: MobileDeps) {
         break;
       case "level": link.setLevel(String(p.id), p.level); break;
       case "remove": link.remove(String(p.id)); break;
+      case "rekey": await link.rekey(); break;
     }
     return seen();
   }
@@ -393,6 +393,7 @@ export function createMobileService(deps: MobileDeps) {
       on("answer", "answer");
       on("level", "level");
       on("remove", "remove", (id) => ({ id }));
+      on("rekey", "rekey");
     },
   };
 }

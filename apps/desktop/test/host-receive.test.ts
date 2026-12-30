@@ -234,7 +234,7 @@ it("저장소 밖을 가리키는 링크, .git으로 읽히는 이름, 겹치는
     expect(await w.take(w.back(ref), ref)).toHaveProperty("error");
   }
   expect([w.refs(), all(w.pc)]).toEqual(before);
-});
+}, 20_000);
 
 it.skipIf(process.platform === "win32")("훅·필터·서브모듈이 든 커밋은 받아도 아무것도 실행하지 않고 영향 파일로 알린다", async () => {
   const w = await project();

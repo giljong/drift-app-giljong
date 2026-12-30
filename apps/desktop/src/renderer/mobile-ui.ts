@@ -58,6 +58,7 @@ export function mountMobile(host: HTMLElement, api: MobileBridge, openExternal: 
       <section><p class="tk-hint">${esc(away ? t("mb.away.sub", { name: away() }) : t("mb.sub"))}</p>
         ${check("data-on", x.on, t("mb.on"), t(away ? "mb.away.hint" : "mb.on.hint"))}
         ${x.problem ? `<p class="sp-note">${esc(t(away && x.problem === "secrets" ? "mb.away.secrets" : `mb.problem.${x.problem}`, { port: String(x.port) }))}</p>` : ""}
+        ${x.problem === "key_lost" || x.problem === "key_open" ? `<div class="sp-actions"><button type="button" class="primary tk-btn" data-do="rekey">${esc(t("mb.rekey"))}</button></div>` : ""}
         ${x.only ? onlyHtml(x.only) : ""}
       </section>
       ${asked ? `<section class="sp-note" role="alertdialog" aria-label="${esc(t("mb.ask", { name: asked.name }))}"><b>${esc(t("mb.ask", { name: asked.name }))}</b><span class="mb-check">${esc(asked.check)}</span><p>${esc(t("mb.ask.sub"))}</p>
@@ -74,6 +75,7 @@ export function mountMobile(host: HTMLElement, api: MobileBridge, openExternal: 
         <p class="tk-hint">${esc(t("mb.folders.hint"))}</p><div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="folder">${icons.folderPlus(13)} ${esc(t("mb.folders.add"))}</button></div>
       </section>
       ${away ? "" : `<section>${check("data-background", x.background, t("mb.background"), t(/Mac/i.test(navigator.platform) ? "mb.background.hint.mac" : "mb.background.hint"))}${check("data-awake", x.awake, t("mb.awake"))}</section>`}` : ""}
+      ${away && x.running ? `<section><h3>${esc(t("mb.key"))}</h3><p class="tk-hint">${esc(t("mb.key.hint"))}</p><div class="sp-actions"><button type="button" class="ghost tk-btn" data-do="rekey">${esc(t("mb.rekey"))}</button></div></section>` : ""}
       ${x.log.length ? `<details><summary><b>${esc(t("mb.log"))}</b></summary><ul class="sp-list">${x.log.map((l) => `<li class="sp-row"><b>${esc(what(l.what))}${l.task ? ` ${esc(l.task.split(":")[0]!)}` : ""}</b><small>${esc(l.device)} · ${esc(clockTime(l.at))}${l.ok || l.what === "refused" ? "" : ` · ${esc(t("mb.log.failed"))}`}</small></li>`).join("")}</ul></details>` : ""}`;
     window.clearTimeout(timer);
     // A code past its time goes from the screen by itself.
@@ -109,6 +111,10 @@ export function mountMobile(host: HTMLElement, api: MobileBridge, openExternal: 
       case "copy": return void navigator.clipboard.writeText(v.pairing?.link ?? "").then(() => showToast(t("mb.copied"), "ok"));
       case "allow": return void (ask && api.answer(ask.id, host.querySelector<HTMLSelectElement>("[data-ask-level]")!.value as Level).then(take));
       case "deny": return void (ask && api.answer(ask.id, null).then(take));
+      case "rekey": {
+        const n = v.devices.length;
+        return void askFsConfirm({ title: t("mb.rekey"), body: t(n ? "mb.rekey.confirm" : "mb.rekey.none", { n: String(n) }), okLabel: t("mb.rekey"), cancelLabel: t("mb.cancel"), danger: true }).then((yes) => { if (yes) void api.rekey().then(take); });
+      }
       case "remove": {
         const d = v.devices.find((x) => x.id === el.closest<HTMLElement>("[data-device]")?.dataset.device);
         if (d) void askFsConfirm({ title: t("mb.remove"), body: t("mb.remove.confirm", { name: d.name }), okLabel: t("mb.remove"), cancelLabel: t("mb.cancel"), danger: true }).then((yes) => { if (yes) void api.remove(d.id).then(take); });

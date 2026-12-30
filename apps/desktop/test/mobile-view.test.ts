@@ -280,6 +280,6 @@ describe("new work and project notes from a phone", () => {
 });
 
 it("puts everything a phone needs into the QR code", () => {
-  const u = new URL(pairingLink({ addresses: ["192.168.0.2:47830", "100.64.1.2:47830"], pin: "p-_", code: "c", name: "내 PC & 1" }));
-  expect([u.protocol, u.host, u.searchParams.get("a"), u.searchParams.get("p"), u.searchParams.get("n")]).toEqual(["drift:", "pair", "192.168.0.2:47830,100.64.1.2:47830", "p-_", "내 PC & 1"]);
+  const u = new URL(pairingLink({ addresses: ["192.168.0.2:47830", "100.64.1.2:47830"], pin: "p-_", code: "c", name: "내 PC & 1", id: "h-1" }));
+  expect([u.protocol, u.host, u.searchParams.get("a"), u.searchParams.get("p"), u.searchParams.get("n"), u.searchParams.get("i")]).toEqual(["drift:", "pair", "192.168.0.2:47830,100.64.1.2:47830", "p-_", "내 PC & 1", "h-1"]);
 });

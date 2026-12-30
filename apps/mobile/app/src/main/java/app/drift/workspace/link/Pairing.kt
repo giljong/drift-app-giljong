@@ -21,7 +21,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /** What the QR code on the computer says. */
-data class PairingLink(val addresses: List<String>, val pin: String, val code: String, val name: String) {
+data class PairingLink(val addresses: List<String>, val pin: String, val code: String, val name: String, val host: String = "") {
     companion object {
         /** null: not a code of Drift. */
         fun parse(raw: String): PairingLink? {
@@ -33,7 +33,7 @@ data class PairingLink(val addresses: List<String>, val pin: String, val code: S
             val pin = q["p"].orEmpty()
             val code = q["c"].orEmpty()
             if (addresses.isEmpty() || pin.length != 43 || code.length < 16) return null
-            return PairingLink(addresses, pin, code, q["n"].orEmpty().take(60))
+            return PairingLink(addresses, pin, code, q["n"].orEmpty().take(60), q["i"].orEmpty().take(64))
         }
     }
 }
@@ -56,7 +56,7 @@ class Pairing(private val link: PairingLink, private val phone: String, private 
                     val token = r?.get("token")?.jsonPrimitive?.contentOrNull ?: throw LinkError(r?.get("error")?.jsonPrimitive?.contentOrNull ?: "http_${res.code}")
                     return@withContext Pc(
                         id = UUID.randomUUID().toString(), name = r["name"]?.jsonPrimitive?.contentOrNull ?: link.name,
-                        addresses = (listOf(a) + link.addresses).distinct(), pin = link.pin, token = token, level = r["level"]?.jsonPrimitive?.contentOrNull ?: "view",
+                        addresses = (listOf(a) + link.addresses).distinct(), pin = link.pin, token = token, level = r["level"]?.jsonPrimitive?.contentOrNull ?: "view", host = link.host,
                     )
                 }
             } catch (e: LinkError) {

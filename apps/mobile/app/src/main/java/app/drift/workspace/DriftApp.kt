@@ -137,7 +137,7 @@ class DriftApp : Application(), DefaultLifecycleObserver {
 
     fun add(pc: Pc) {
         // The same computer again: its old entry has an old token.
-        val old = _saved.value.pcs.filter { it.pin == pc.pin }
+        val old = _saved.value.pcs.filter(pc::replaces)
         old.forEach { forget(it.id) }
         save { it.copy(pcs = it.pcs + pc) }
         _links.value += linkTo(pc)
@@ -167,10 +167,10 @@ class DriftApp : Application(), DefaultLifecycleObserver {
         for (p in list) when (p.state.conn) {
             Conn.Online -> if (lost.remove(p.pc.id)) notices.back(p.pc)
             Conn.Removed -> if (lost.add(p.pc.id)) { notices.clear(p.pc.id); notices.lost(p.pc, removed = true) }
-            Conn.Offline -> if (p.pc.id !in lost && p.state.snapshot.rows.any { !it.finished } && p.state.since > 0) scope.launch {
+            Conn.Offline, Conn.OtherKey -> if (p.pc.id !in lost && p.state.snapshot.rows.any { !it.finished } && p.state.since > 0) scope.launch {
                 delay(5 * 60_000)
                 val now = pcs.value.find { it.pc.id == p.pc.id } ?: return@launch
-                if (now.state.conn == Conn.Offline && System.currentTimeMillis() - now.state.since >= 5 * 60_000 && lost.add(p.pc.id) && !visible && "connection" !in _saved.value.settings.off) notices.lost(p.pc, removed = false)
+                if (now.state.conn in setOf(Conn.Offline, Conn.OtherKey) && System.currentTimeMillis() - now.state.since >= 5 * 60_000 && lost.add(p.pc.id) && !visible && "connection" !in _saved.value.settings.off) notices.lost(p.pc, removed = false)
             }
             else -> Unit
         }

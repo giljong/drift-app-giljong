@@ -47,10 +47,10 @@ export function isOwnNetwork(address: string): boolean {
 /** An address of a private network such as Tailscale: it works wherever both devices are. */
 export const isPrivateNet = (address: string): boolean => /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(address);
 
-export type PairingInfo = { addresses: string[]; pin: string; code: string; name: string };
+export type PairingInfo = { addresses: string[]; pin: string; code: string; name: string; /** Stays when the key is another one: the phone sees that it knows this computer. */ id: string };
 /** The QR code. A link, so that scanning it with the camera app opens Drift as well. */
 export const pairingLink = (p: PairingInfo): string =>
-  `drift://pair?v=${LINK_PROTOCOL}&a=${encodeURIComponent(p.addresses.join(","))}&p=${p.pin}&c=${p.code}&n=${encodeURIComponent(p.name)}`;
+  `drift://pair?v=${LINK_PROTOCOL}&a=${encodeURIComponent(p.addresses.join(","))}&p=${p.pin}&c=${p.code}&n=${encodeURIComponent(p.name)}&i=${p.id}`;
 
 export type MobileDevice = { id: string; name: string; level: Level; pairedAt: number; lastSeen: number; online: boolean };
 export type MobileAsk = { id: string; name: string; check: string };
@@ -59,7 +59,8 @@ export type MobileView = {
   on: boolean;
   /** Listening. `problem`: why not. */
   running: boolean;
-  problem: "" | "port" | "secrets" | "failed" | "address";
+  /** `key_lost`: the phones know a key that is gone. `key_open`: others could have read it. `key_place`: no key may lie where this program keeps its files. `key_folder`: the folder for it is not its own. */
+  problem: "" | "port" | "secrets" | "failed" | "address" | "key_lost" | "key_open" | "key_place" | "key_folder";
   port: number;
   addresses: string[];
   /** A computer that may be reachable from the internet: it listens on one private address only. "" = the one of the VPN. */

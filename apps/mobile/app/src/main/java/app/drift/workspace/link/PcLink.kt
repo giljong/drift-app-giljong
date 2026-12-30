@@ -47,7 +47,8 @@ class LinkError(val code: String, val said: String = "", val renew: Boolean = fa
 @Serializable
 data class Stamp(val createdAt: Long, val hostSeen: Long, val ledger: String, /** The user has just said again that they want it. */ val confirmed: Boolean = false)
 
-enum class Conn { Connecting, Online, Offline, /** The computer does not know this phone any more. */ Removed, /** One of the two apps is too old. */ Outdated }
+enum class Conn { Connecting, Online, Offline, /** The computer does not know this phone any more. */ Removed, /** One of the two apps is too old. */ Outdated,
+    /** What answers has another key than the one from the QR code. Nothing was sent to it. */ OtherKey }
 
 data class PcState(val conn: Conn = Conn.Connecting, val snapshot: Snapshot = Snapshot(), val since: Long = 0)
 
@@ -59,7 +60,7 @@ internal class Incoming {
         if (h.v != PROTOCOL) throw LinkError("version")
         fresh = true
         return pc.copy(level = h.level, addresses = (h.addresses + pc.addresses).distinct().take(12),
-            ledger = h.ledger, hostSeen = h.now,
+            ledger = h.ledger, hostSeen = h.now, host = h.id.ifEmpty { pc.host },
             alertN = if (pc.alertN < 0 || pc.alertN > h.alertN) h.alertN else pc.alertN)
     }
 
@@ -160,6 +161,7 @@ class PcLink(
         while (true) {
             currentCoroutineContext().ensureActive()
             var reached = false
+            var other = false
             for (a in addresses()) {
                 try {
                     listen(a) { reached = true }
@@ -171,14 +173,15 @@ class PcLink(
                         return
                     }
                     if (e.code == "version") return end(Conn.Outdated)
-                } catch (_: IOException) {
+                } catch (e: IOException) {
+                    if (otherKey(e)) other = true
                 } catch (_: IllegalArgumentException) {
                     // Not what the computer says: something is wrong on the way, so try again.
                 }
                 currentCoroutineContext().ensureActive()
                 if (reached) break
             }
-            if (_state.value.conn == Conn.Online || !reached) _state.update { it.copy(conn = if (reached) Conn.Connecting else Conn.Offline) }
+            if (_state.value.conn == Conn.Online || !reached) _state.update { it.copy(conn = if (reached) Conn.Connecting else if (other) Conn.OtherKey else Conn.Offline) }
             wait = if (reached) 1 else (wait * 2).coerceIn(2, if (hurried()) 5 else 60)
             withTimeoutOrNull(wait * 1000L) { wake.receive() }
         }

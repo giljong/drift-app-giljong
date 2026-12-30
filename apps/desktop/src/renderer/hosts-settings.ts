@@ -202,6 +202,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
       answer: (phone, level) => act("answer", { id: phone, level }),
       setLevel: (phone, level) => act("level", { id: phone, level }),
       remove: (phone) => act("remove", { id: phone }),
+      rekey: () => act("rekey"),
       onChanged: (cb) => api.onEvent((e) => { if (e.id === id && e.channel === "host:mobile-changed") cb(took(e.payload as MobileView)); }),
     };
   }

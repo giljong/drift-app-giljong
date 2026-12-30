@@ -1198,6 +1198,8 @@ export type MobileBridge = {
   answer: (id: string, level: Level | null) => Promise<MobileView>;
   setLevel: (id: string, level: Level) => Promise<MobileView>;
   remove: (id: string) => Promise<MobileView>;
+  /** Another key; every phone has to be added again. */
+  rekey: () => Promise<MobileView>;
   onChanged: (cb: (v: MobileView) => void) => () => void;
 };
 
@@ -1940,6 +1942,7 @@ const api: DesktopApi = {
     answer: (id, level) => ipcRenderer.invoke("mobile:answer", { id, level }),
     setLevel: (id, level) => ipcRenderer.invoke("mobile:level", { id, level }),
     remove: (id) => ipcRenderer.invoke("mobile:remove", id),
+    rekey: () => ipcRenderer.invoke("mobile:rekey"),
     onChanged: (cb) => {
       const h = (_e: unknown, v: MobileView) => cb(v);
       ipcRenderer.on("mobile:changed", h);

@@ -16,7 +16,7 @@ const MAX_HEAD = 16 * 1024 * 1024;
 const PIECE = 1024 * 1024;
 
 /** Made again by whoever needs it, or not to be handed on without being asked for by name. */
-const SKIP = new Set(["node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".gradle", ".next", ".turbo", ".cache", ".DS_Store", "Thumbs.db"]);
+const SKIP = new Set(["node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".gradle", ".next", ".turbo", ".cache", ".drift-host", ".DS_Store", "Thumbs.db"]);
 const SECRET_RE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|credentials(\.json)?)$/i;
 const TEMPLATE_RE = /^\.env\.(example|sample|template)$/i;
 export const isSecretName = (file: string): boolean => { const name = file.slice(file.lastIndexOf("/") + 1); return SECRET_RE.test(name) && !TEMPLATE_RE.test(name); };
