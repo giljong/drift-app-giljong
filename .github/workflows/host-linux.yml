@@ -29,7 +29,7 @@ jobs:
       # git-policy.test.ts opens a login shell of zsh. Ubuntu's zshrc asks a question, and waits, when a folder with
       # completions can be written by others, as on this image.
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+          sudo apt-get update -qq && sudo apt-get install -y -qq zsh openssh-server
           zsh -c 'autoload -Uz compaudit; compaudit' || true
           sudo chmod -R go-w /usr/local/share /usr/share/zsh
       - run: npm ci

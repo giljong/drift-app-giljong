@@ -21,6 +21,7 @@ import { lockFolder, openRun } from "./folder";
 import { createHostServer, type HostServer } from "./server";
 import { checkSystem, isRoot, staysOn, systemctl, UNIT, unitFile, unitText } from "./system";
 import { hostFiles } from "./files";
+import { hostProjects } from "./projects";
 
 const VERSION = process.env.DRIFT_HOST_VERSION ?? "0.0.0";
 /** Kept apart so that a supervisor does not try again. */
@@ -47,9 +48,10 @@ async function serve(): Promise<void> {
   let stays = await staysOn(Boolean(process.env.DRIFT_HOST_UNIT));
 
   let server: HostServer | null = null;
+  const workFolder = path.join(os.homedir(), "drift");
   const core = createHostCore({
     dataDir,
-    workFolder: path.join(os.homedir(), "drift"),
+    workFolder,
     locale: () => (/^ko/i.test(process.env.LC_ALL || process.env.LANG || "ko") ? "ko" : "en"),
     send: (channel, payload) => server?.send(channel, payload),
     terminal: (n) => server?.terminal(n),
@@ -74,6 +76,7 @@ async function serve(): Promise<void> {
     hello: () => ({ app: VERSION, host: { id: run.id, name: os.hostname().slice(0, 60), run: run.run }, stays, ...(run.before ? { before: run.before } : {}) }),
     extras: {
       ...files.channels,
+      ...hostProjects({ dataDir, workFolder, core, transfers: files.transfers }),
       "host:check": async () => ({ ...(await checkSystem(dataDir)), tools: await aiTools(core.findTool, localShellEnv), stays: (stays = await staysOn(Boolean(process.env.DRIFT_HOST_UNIT))) }),
     },
     shutdown: () => stop(),

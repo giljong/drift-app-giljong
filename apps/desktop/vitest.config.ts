@@ -21,6 +21,7 @@ const PROCESS_TESTS = [
   "test/host-core.test.ts",
   "test/host-process.test.ts",
   "test/host-receive.test.ts",
+  "test/host-ssh.test.ts",
   "test/next-step-host.test.ts",
   "test/place.test.ts",
   "test/place-edges.test.ts",
