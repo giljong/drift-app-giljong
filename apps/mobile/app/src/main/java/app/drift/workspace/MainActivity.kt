@@ -129,6 +129,9 @@ class MainActivity : FragmentActivity() {
         locked = app.saved.value.settings.lock
         state?.getStringArrayList("stack")?.let { stack.clear(); stack.addAll(it) }
         draft.text = state?.getString("draft").orEmpty()
+        draft.next = state?.getString("draft.next").orEmpty()
+        draft.restoreAttempt(state?.getString("draft.attempt"))
+        draft.preparing = state?.getBoolean("draft.preparing") == true
         if (state == null) arrive(intent)
         setContent { DriftTheme { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { if (locked) Locked() else Shell() } } }
     }
@@ -136,6 +139,9 @@ class MainActivity : FragmentActivity() {
         super.onSaveInstanceState(out)
         out.putStringArrayList("stack", ArrayList(stack))
         out.putString("draft", draft.text)
+        out.putString("draft.next", draft.next)
+        out.putString("draft.attempt", draft.saveAttempt())
+        out.putBoolean("draft.preparing", draft.preparing)
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); arrive(intent) }
 
@@ -283,7 +289,10 @@ class MainActivity : FragmentActivity() {
             "settings" -> SettingsScreen(app, pcs, open)
             "licenses" -> LicensesScreen()
             "pair" -> key(pairLink) { PairScreen(app, pairLink) { go("tasks") } }
-            "new" -> { val s = p.getOrNull(1).orEmpty(); val team by app.team.state.collectAsStateWithLifecycle(); NewTask(app, pcs, draft, s, team.spaces.find { it.id == s }?.tasks?.find { it.id == p.getOrNull(2) }, { go("tasks"); go(it) }, open) }
+            "new" -> { val s = p.getOrNull(1).orEmpty(); val team by app.team.state.collectAsStateWithLifecycle(); NewTask(app, pcs, draft, s, team.spaces.find { it.id == s }?.tasks?.find { it.id == p.getOrNull(2) }, {
+                // The outgoing screen can still receive its reply during the back animation.
+                if (stack.lastOrNull() == at) { go("tasks"); go(it) }
+            }, open) }
             else -> if (pc == null) Hint(stringResource(R.string.pc_gone), Modifier.padding(16.dp))
             // It has given this phone up: whatever page was open, what it had read goes with it.
             else if (pc.state.conn == Conn.Removed) Column(Modifier.padding(16.dp, 4.dp)) { StaleNote(pc) }

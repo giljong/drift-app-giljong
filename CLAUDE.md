@@ -14,7 +14,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 | `docs/workspace/` | 인수인계(`HANDOVER.md`), 테스트 기준(`TESTING.md`), 설계·검증 기록(`PROGRESS.md`), 베타 배포(`BETA.md`). 직접 고친다 |
 | `packages/core`, `packages/host-local`, `packages/host-ssh` | `@drift/*` npm 워크스페이스 패키지 (TS 소스를 직접 import) |
 | `docs-src/` → `docs/guide/` | VitePress 가이드 원본 → 빌드 결과. `docs-src/`만 고치고 `cd docs-src && npm install && npm run build`로 다시 만든다 |
-| `tools/docs-capture/` | 가이드 스크린샷 캡처 (Puppeteer, 별도 패키지) |
+| `tools/docs-capture/` | 시험용 Electron 화면과 가이드 스크린샷(Puppeteer 별도 패키지)이 모의 데이터를 공유한다 |
 | `scripts/` | `release.mjs`, `fetch-agent-desktop.mjs`, `fetch-win-openssh.mjs`, `patch-electron-name.mjs`, `after-sign-mac.cjs`, `verify.sh`, `real-ai-test.sh`(실제 AI 시험의 격리) |
 | `.github/workflows/release-windows.yml` | Windows 릴리스 CI (태그 `v*` / 수동 실행) |
 
@@ -24,7 +24,7 @@ Drift — 보드 위에 터미널·SSH·Claude Code·PDF 카드를 펼치는 Ele
 
 - **Goal** — 이번 작업이 끝내야 할 한 가지.
 - **Non-goals** — 이번에 건드리지 않을 것.
-- **DoD** — 실행할 검증 명령과 기대 결과(예: `./scripts/verify.sh` 통과).
+- **DoD** — 실행할 검증 명령과 기대 결과(예를 들어 `npm run verify` 통과).
 
 범위가 달라지면 코드보다 명세를 먼저 갱신한다. 없는 명령·파일명을 지어내지 말고 `package.json`과 실제 파일에서 확인한다.
 
@@ -35,12 +35,20 @@ npm install          # 의존성 설치 (postinstall에서 node-pty 재빌드)
 npm run typecheck    # 모든 워크스페이스 tsc --noEmit
 npm test             # 데스크톱과 서버의 vitest run. 서버는 임시 PostgreSQL을 띄운다. 없으면 건너뛰고 미검증이라고 알린다
 npm run build        # vite build → apps/desktop/dist(무시), dist-electron(추적)
-./scripts/verify.sh  # typecheck → test → build (--fast: build 생략)
+npm run verify      # typecheck → test → build (빌드 생략은 npm run verify -- --fast)
+npm run test:tasks  # 업무 엔진과 MCP, 실제 AI 호출 없음
+npm run test:ui     # 시험용 Electron 렌더러와 PNG·접근성 트리
 ```
 
-- `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다 (`verify.sh`는 실행 전 깨끗했던 경우 원복한다).
+- `apps/desktop/dist-electron/*.js`는 저장소에 커밋된 빌드 산출물이다. 기능 변경 diff와 섞지 않는다. `verify.mjs`는 `apps/desktop/out/verify`에 따로 빌드한다.
 - `npm run release`, `release:*`, `dist:*`는 검증 명령이 아니다.
 - 테스트를 쓰거나 고치거나 리뷰하기 전에 [docs/workspace/TESTING.md](docs/workspace/TESTING.md)를 읽는다. 고치는 중에는 `npm run test:related -w @drift/desktop -- <파일>`로 관련 테스트만, main 병합 전에는 전체를 돌린다. 부분 통과를 전체 통과라고 쓰지 않는다.
+
+## 크로스플랫폼 개발
+
+제품과 검수 도구 모두 기존 공통 구현부터 찾는다. 다음으로 Node.js와 Electron, Docker 등 공통 기술을 검토하고 OS 차이가 남는 부분만 나눈다. 업무 규칙·상태·MCP·측정·시험 데이터와 정리 절차는 공유한다. 새 공통 스크립트는 TS나 JS를 우선한다. 인증 저장소, 시스템 권한, 터미널, 설치·업데이트·서명, 보안 격리는 필요한 OS에서 확인한다.
+
+자체 UI 검수는 직접 만든 시험 창 참조만 사용한다. 실행 중인 Drift 검색·접속, 화면 전체 제어, 인증정보 복사, 이름으로 일괄 종료를 금한다. AI의 업무 조작은 공식 업무 MCP로 한정한다. [검증 환경 선택과 실제 AI 격리](docs/workspace/TESTING.md#9-실제-ai로-시험할-때의-격리)를 따른다.
 
 ## 검증·재시도 루프
 
@@ -55,7 +63,7 @@ npm run build        # vite build → apps/desktop/dist(무시), dist-electron(�
 - 비밀번호 차단 우회 금지: `screen-ai.ts`의 `screen_type` 비밀번호 유사 문자열 거부와 `desktop-ai.ts`의 보안 필드(sensitive ref) 입력 거부를 건드리지 않는다. 비밀번호를 읽거나 대신 입력하지 않는다.
 - `docs/guide/`를 직접 수정하지 않는다. 원본은 `docs-src/`이고 빌드 결과만 커밋한다.
 - 승인 없이 릴리스·배포·버전 범프(`release.mjs`, `release:*`, `dist:*`, `package.json`의 `version`), 강제 푸시(`git push --force`), 파일·브랜치·태그 삭제, PR 머지를 하지 않는다.
-- 실제 AI(Claude Code, Codex 등)를 부르는 시험용 앱은 `scripts/real-ai-test.sh`로만 띄운다. 프롬프트로 금지하거나 도구를 끄는 것은 격리가 아니다. 이유와 절차는 `docs/workspace/TESTING.md` 9절에 있다.
+- 실제 AI를 부르는 macOS 시험 앱은 `scripts/real-ai-test.sh`의 검사를 통과해야 한다. Windows·Linux는 별도 격리 환경이 필요하다. 프롬프트나 도구 설정만 믿고 실제 AI를 호스트에서 실행하지 않는다.
 - 비밀(SSH 비밀번호, `.env`, 토큰)을 커밋하거나 로그에 출력하지 않는다. `scripts/release.mjs`는 작업 트리에 커밋되지 않은 변경이 없고 HEAD가 `origin/main`에 포함될 때만 실행된다.
 
 ## 분업형 handoff 4칸

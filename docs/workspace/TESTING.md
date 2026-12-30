@@ -86,7 +86,7 @@
 | Git, CLI, 프로세스, 원격 사본을 고쳤을 때 | 프로세스 묶음 | `npm run test:process -w @drift/desktop` |
 | 결함을 고친 뒤 | 그 결함의 테스트와 이어진 테스트 | `test:related` |
 | `src/shared`, `engine`, `main`, 설정, 의존성을 바꿨을 때 | 전체 | `npm run typecheck`, `npm test` |
-| main 병합이나 배포 전 | 전체와 빌드 | `./scripts/verify.sh` |
+| main 병합이나 배포 전 | 전체와 빌드 | `npm run verify` |
 | 협업 서버나 `electron/team`을 바꿨을 때 | 임시 PostgreSQL로 서버 통합 검사 | `npm run test -w @drift/server` |
 | 휴대폰 앱 | Android 단위 테스트 | `apps/mobile`에서 `./gradlew testDebugUnitTest` |
 
@@ -127,10 +127,18 @@
 ### 지킬 것
 
 1. 되도록 가짜 CLI로 시험한다. 실제 AI는 AI의 판단(도구를 찾는지, 설명을 이해하는지)을 볼 때만 쓴다.
-2. 실제 AI를 쓰는 시험용 앱은 `scripts/real-ai-test.sh run`으로만 띄운다. 앱과 그 자식 프로세스 모두에 macOS 샌드박스가 걸린다.
+2. macOS에서 실제 AI를 쓰는 시험용 앱은 `scripts/real-ai-test.sh run`으로만 띄운다. 앱과 그 자식 프로세스 모두에 macOS 샌드박스가 걸린다.
 3. `✗`가 하나라도 나오면 시험하지 않는다. 규칙을 풀거나 확인을 지워서 통과시키지 않는다.
 4. 화면 조작 도구 자체를 시험해야 하면 이 방법으로는 할 수 없다. 따로 만든 macOS 계정이나 가상 머신에서 한다. Windows와 Linux에서 실제 AI를 쓰는 시험도 같다.
-5. 끝나면 사용자의 Drift에 새 업무가 없는지, 저장소에 바뀐 파일이 없는지 읽기만 해서 확인한다. 무언가를 건드렸으면 바로 멈추고 사용자에게 알린다. 스스로 되돌리지 않는다.
+5. 시험용 계정·저장소·프로필·MCP 주소와 세션이 독립적인지 시작 전에 확인한다. 끝나면 시험 쪽 기록과 변경만 확인한다. 사용자 Drift를 찾거나 조회하지 않는다. 침범 징후가 있으면 바로 멈추고 알린다. 스스로 되돌리지 않는다.
+
+### 화면 없는 업무 시험
+
+일반 검사는 루트에서 `npm run test:tasks`를 쓴다. Vitest의 `world`로 세션과 저장소를 모의하고 실제 엔진을 쓴다. 위임은 `toolsFor` → `handleRpc` → 엔진으로 전달한다. 독립 업무 승인, 질문, 중복 방지 등은 엔진 테스트가 담당한다. 이 결과로 실제 CLI의 도구 선택이나 네트워크 전송을 판정하지 않는다.
+
+실제 모델 판단이 필요하면 사용자가 시험 계정으로 직접 로그인한 격리 환경에서만 진행한다. 시험 프로젝트의 총괄 세션에 해당 업무의 MCP만 연결한다. `task_propose(start:true)`를 두 번 요청해 승인 카드 하나와 승인 전 미실행을 확인하고 사용자가 한 번 승인한다. `task_delegate`로 다른 시험 프로필에 하위 업무를 맡기고 `task_children`과 `task_get`으로 상태와 결과를 확인한다. `task_ask` 응답 뒤 재개와 하위 세션의 위임 거부도 확인한다. 시험 쪽 이벤트로 요청 수, 실행 수와 담당자를 대조한다. 화면·브라우저 도구로 대체하지 않는다.
+
+Docker는 현재 서버와 임시 PostgreSQL에 사용한다. `npm run test -w @drift/server`로 확인한다. 실제 AI용 독립 실행기는 없다. CLI만 컨테이너에 두고 호스트 앱에 연결하지 않는다. 향후 시험 엔진·MCP와 CLI를 같은 격리망에 둘 때도 호스트 홈, Docker 소켓, 실제 인증·제어 포트, 디스플레이를 공유하지 않는다. 시험용 저장소와 로그인만 쓰고 호스트 접근 차단을 검증하기 전에는 실행하지 않는다.
 
 ### 쓰는 법
 
@@ -160,3 +168,17 @@ Playwright에서는 `executablePath`에 이 파일을 준다. 폴더는 `DRIFT_R
 - 화면 기록은 권한이 없는 Mac에서만 확인했다. 권한을 준 터미널에서는 `check`의 `화면 기록` 줄을 본다.
 - Codex는 자기 샌드박스를 겹쳐 켤 수 없어 끈다. **Codex의 샌드박스와 그 승인 동작은 이 안에서 시험할 수 없다.**
 - `sandbox-exec`는 Apple이 더는 권하지 않는 도구다. macOS를 올린 뒤에는 `check`를 먼저 돌린다. 막지 못하면 `✗`로 끝난다.
+
+## 10. 공통 UI 검증과 UX 검수
+
+첫 전송 변경은 기존 `tasks-composer`와 `outbox` 검사를 우선한다. `npm run test:ui`는 SSH 화면 뒤에 개인 탭의 직접 채팅·빠른 작업·자동 협업·정밀 검수를 실행한다. 생성 응답과 업무 알림의 순서를 바꾸고, 실패 후 같은 번호로 재시도하며, 준비 중 후속 입력과 다른 화면으로 이동을 확인한다. `preparing.png`와 `conversation.png`는 모의 응답을 사용한 실제 렌더러다. cursor 로그는 Chromium이 요청한 커서이며 OS가 그린 포인터 자체는 포함하지 않는다.
+
+OS별 도구를 만들기 전에 기존 공통 구현과 Node.js·Electron·Docker로 가능한 범위를 확인한다. Windows, macOS, Linux에서 Node 22 이상과 루트 의존성을 준비한다. Linux의 Electron에는 그래픽 세션이 필요하다. `npm run verify`는 검사 순서와 DB 미검증 처리를 공유하고 빌드는 `apps/desktop/out/verify`로 보낸다. 기존 Bash 진입점도 같은 JS를 실행한다.
+
+**자동 검사**는 루트에서 `npm run test:ui`를 실행한다. Vite가 실제 렌더러를 임시 폴더에 만들고 Electron이 숨은 시험 창 하나를 연다. 보드 → SSH 추가 → 이름 입력 → 900×720 → Escape로 닫기를 검증한다. 연결이나 저장은 하지 않는다. 창의 DOM, 접근성 트리와 입력은 직접 생성한 webContents에만 보낸다. 프로필과 홈은 매번 새로 만들고 종료 후 제거한다. 제어 포트·실제 preload·제품 IPC·업무 MCP·AI CLI를 열지 않는다. 네트워크 요청과 새 창을 차단한다. 신뢰하는 소스의 렌더러용이며 임의 코드나 실제 AI를 가두는 보안 경계로 쓰지 않는다.
+
+**UX 검수**는 출력된 `out/ui-*/`에서 start, form, closed 순으로 PNG와 같은 이름의 접근성 JSON, console.log를 함께 본다. 첫 행동이 눈에 띄는지, 이름과 역할이 맞는지, 작은 창에서 제목·필수 필드·취소와 저장이 가려지지 않는지, 닫은 뒤 맥락이 유지되는지 확인한다. 결함에는 OS·창 크기·재현 절차·기대와 실제·근거 파일을 적는다. 다른 흐름은 `tools/docs-capture/window.cjs`의 동작과 `fixture.js`의 가상 데이터만 조정한다. 픽셀 일치나 모든 디자인 변경을 자동 검사로 고정하지 않는다.
+
+가이드 전용 장면은 `tools/docs-capture`의 별도 의존성과 Chrome을 준비하고 그 폴더에서 `node capture.mjs board`를 실행한다. Chrome 경로는 필요할 때만 `CHROME_PATH`로 준다. 직접 띄운 Vite 주소를 사용하고 종료한다. 실제 앱의 메인 프로세스, OS 인증 저장소·권한, 설치·업데이트·네이티브 창은 대상 OS의 독립 환경에서 따로 검증한다.
+
+Android는 `apps/mobile`에서 Windows는 `.\gradlew.bat testDebugUnitTest assembleDebug`, 나머지는 `./gradlew testDebugUnitTest assembleDebug`를 쓴다. 시험 AVD의 일련번호를 확인하고 `adb -s <시험번호> install -r app/build/outputs/apk/debug/app-debug.apk`로 그 에뮬레이터에만 설치한다. 시험 계정에서 사용자 흐름을 확인하고 직접 시작한 AVD만 종료한다. 현재 androidTest 소스는 없다.

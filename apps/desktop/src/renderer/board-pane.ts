@@ -4013,7 +4013,7 @@ export function createBoardPane(
         : status === "waiting"
           ? t("claude.status.waiting")
           : status === "done"
-            ? t("claude.status.done")
+            ? t(card.id.startsWith("task-") ? "claude.status.turnEnded" : "claude.status.done")
             : status === "error"
               ? t("claude.status.error")
               : "";

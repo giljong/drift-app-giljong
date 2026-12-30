@@ -184,7 +184,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   let signedOut: string[] = [];
   let decisions: Decision[] = [];
   let sel: string | null = null;
-  let view: "task" | "new" | "usage" | "decisions" | "memory" | "project" | "issue" = "task";
+  let view: "task" | "new" | "starting" | "usage" | "decisions" | "memory" | "project" | "issue" = "task";
   /** The chat fills the middle. Otherwise it stands beside the board or the views. */
   let wide = true;
   let mode: TaskMode | null = null;
@@ -573,6 +573,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     clearComposer();
     leavePlace();
     renderComposer();
+    beginChat(item);
     const mark = sendTiming("create", started);
     marks.set(item.id, mark);
     mark("ipc");
@@ -608,8 +609,6 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   };
   async function sendNew(item: Unsent<Sent>, sent: Extract<Sent, { kind: "new" }>): Promise<{ ok: true } | { error: string }> {
     const input = { ...sent.input, files: item.files, requestId: item.id };
-    /** Only asked whether it is safe: the user has seen it start. */
-    const known = item.seen;
     let r = await answered(api.create(input));
     if ("error" in r && r.error === "busy") {
       if (!(await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") }))) return { error: declined };
@@ -622,8 +621,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const id = r.id;
     outbox.seen(item.lane, () => true);
     receipts.set(id, { requestId: "" });
-    // The user may be elsewhere by now, or write the next one: that stays.
-    if (!known && view === "new" && project === placeOf(back) && !goalEl.value.trim() && !files.length && !unsentNew().length) open(id, wide);
+    if (tasks.has(id)) connectChat(item.id, id);
     return { ok: true };
   }
   async function sendSay(item: Unsent<Sent>, sent: Extract<Sent, { kind: "say" }>): Promise<{ ok: true } | { error: string }> {
@@ -655,7 +653,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         unsaved.add(item.id);
       } else if (!item.seen) {
         if (r.error === declined) setTimeout(() => putBack(item.id), 0);
-        else showToast(t(item.payload.kind === "new" ? "task.new.failed" : "task.act.failed"), "error", { detail: failText(r.error) });
+        else if (!drawerOpen || view !== "starting" || starting?.id !== item.id) showToast(t(item.payload.kind === "new" ? "task.new.failed" : "task.act.failed"), "error", { detail: failText(r.error) });
       }
       return r;
     },
@@ -700,7 +698,44 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const why = [failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : "", outbox.isLoose(i.id) ? t("task.send.looseShort") : ""].filter(Boolean).join(" · ");
     return `<div class="cv-user cv-unsent is-${i.state}">${said ? "" : `<div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div>`}<div class="cv-foot" role="status"><span>${esc([state, why].filter(Boolean).join(" · "))}</span>${failed && i.error !== "no_task" ? button("retry", t("task.act.retry")) : ""}${!i.seen && ((failed && i.error !== NOT_SAVED) || i.state === "waiting") ? button("back", t("task.send.back")) : ""}</div></div>`;
   }
+  // The IPC receipt and the task snapshot can arrive in either order.
+  let starting: Unsent<Sent> | undefined;
+  const first = document.createElement("div");
+  first.className = "tk-starting";
+  first.innerHTML = '<div data-first></div><textarea rows="2" data-next></textarea>';
+  const nextText = first.querySelector<HTMLTextAreaElement>("[data-next]")!;
+  nextText.addEventListener("input", () => {
+    if (starting) drafts.set(`new:${starting.id}`, nextText.value);
+  });
+  function beginChat(item: Unsent<Sent>): void {
+    starting = item;
+    nextText.value = drafts.get(`new:${item.id}`) ?? "";
+    nextText.placeholder = t("task.input.instruct");
+    nextText.setAttribute("aria-label", nextText.placeholder);
+    showView("starting");
+    nextText.focus();
+  }
+  function connectChat(request: string, id: string): void {
+    const key = `new:${request}`;
+    const text = drafts.get(key);
+    if (text) drafts.set(id, text);
+    drafts.delete(key);
+    if (view !== "starting" || !drawerOpen || starting?.id !== request) return;
+    if (!active) {
+      openIn.set(project, id);
+      close();
+      return;
+    }
+    const focus = document.activeElement === nextText;
+    starting = undefined;
+    open(id, wide);
+    if (focus && active) sayEl.focus();
+  }
   function renderUnsentNew(): void {
+    if (view === "starting" && starting) {
+      d("[data-head] h2").textContent = t(starting.state === "failed" ? "task.new.failed" : "task.send.preparing");
+      first.querySelector<HTMLElement>("[data-first]")!.innerHTML = unsentHtml(starting);
+    }
     const at = q("[data-unsent-new]");
     const html = unsentNew().map(unsentHtml).join("");
     if (at.dataset.was === html) return;
@@ -712,7 +747,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   function putBack(id: string): void {
     const item = outbox.take(id);
     if (!item) return;
-    const join = (now: string): string => [item.text, now].filter((x) => x.trim()).join("\n\n");
+    const nextDraft = drafts.get(`new:${id}`);
+    drafts.delete(`new:${id}`);
+    if (view === "starting" && drawerOpen && starting?.id === id) write();
+    const join = (now: string): string => [item.text, nextDraft ?? "", now].filter((x) => x.trim()).join("\n\n");
     if (item.payload.kind === "say" && item.lane.startsWith("new:")) {
       goalEl.value = join(goalEl.value);
       files = [...files, ...item.files.filter((p) => !files.some((f) => f.path === p)).map((p) => ({ name: p.split(/[\\/]/).pop()!, path: p }))];
@@ -756,7 +794,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!el) return;
     e.stopPropagation();
     const id = el.dataset.unsent!;
-    if (el.dataset.unsentDo === "retry") return outbox.retry(id);
+    if (el.dataset.unsentDo === "retry") {
+      const item = outbox.open().find(i => i.id === id);
+      if (view === "new" && item?.payload.kind === "new" && !item.seen) beginChat(item);
+      return outbox.retry(id);
+    }
     const why = outbox.open().find((i) => i.id === id)?.error;
     // Another try is harmless, but written anew it is another instruction.
     if (why !== NO_REPLY && why !== "interrupted") return putBack(id);
@@ -1082,7 +1124,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   issues.setLinked((uid) => roots().find((r) => r.origin?.ext?.uid === uid && r.status !== "cancelled" && !r.archived)?.id ?? "");
   issues.onView(() => { if (view === "task" && drawerOpen && sel && tasks.get(sel)?.origin?.ext && !held()) renderDrawer(); });
 
-  function showView(next: "new" | "usage" | "decisions" | "memory" | "project" | "issue"): void {
+  function showView(next: "new" | "starting" | "usage" | "decisions" | "memory" | "project" | "issue"): void {
     view = next;
     drawerOpen = true;
     deps.onOpenDrawer();
@@ -1689,7 +1731,11 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       deps.stageHost.classList.toggle("is-new", view === "new");
       bodyEl.classList.toggle("is-form", view === "usage" || view === "project" || view === "decisions" || view === "memory");
       d("[data-head]").innerHTML = `<div class="tk-head-row"><h2>${esc(view === "project" ? t("project.settingsOf", { name: projectName(setupOf) }) : view === "issue" ? issues.title() : view === "new" ? "" : t(view === "usage" ? "task.use.title" : view === "memory" ? "task.mem.title" : "task.dec.title"))}</h2><button type="button" class="icon ghost" data-close title="${esc(t("task.close"))}" aria-label="${esc(t("task.close"))}">${icons.close(14)}</button></div>`;
-      if (view === "new") {
+      if (view === "starting" && starting) {
+        if (first.parentElement !== bodyEl) bodyEl.replaceChildren(first);
+        renderUnsentNew();
+      } else if (view === "new") {
+        renderUnsentNew();
         if (composerEl.parentElement !== bodyEl) bodyEl.replaceChildren(composerEl);
       } else if (view === "issue") {
         if (issues.detail.parentElement !== bodyEl) bodyEl.replaceChildren(issues.detail);
@@ -2122,7 +2168,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (goalEl.value.trim() || criteriaEl.value.trim() || files.length) goals.set(project, { text: goalEl.value, criteria: criteriaEl.value, files, ...(origin ? { origin } : {}) });
     else goals.delete(project);
     try {
-      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), criteria: Object.fromEntries([...goals].map(([dir, g]) => [dir, g.criteria ?? ''])), goals: Object.fromEntries([...goals].filter(([, g]) => g.text || g.criteria).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id))).slice(-50).map(([id, text]) => [id, text])) }));
+      localStorage.setItem(PLACE_KEY, JSON.stringify({ open: Object.fromEntries([...openIn].filter(([, id]) => id)), criteria: Object.fromEntries([...goals].map(([dir, g]) => [dir, g.criteria ?? ''])), goals: Object.fromEntries([...goals].filter(([, g]) => g.text || g.criteria).map(([dir, g]) => [dir, g.text])), says: Object.fromEntries([...drafts].filter(([id, text]) => text.trim() && (!arrived || tasks.has(id) || id.startsWith("new:"))).slice(-50).map(([id, text]) => [id, text])) }));
     } catch {
       /* no storage */
     }
@@ -2161,7 +2207,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!keepOpen) {
       const before = lastIn(dir);
       if (before) open(before);
-      else if (view === "task" || view === "project" || view === "issue") close();
+      else if (view === "task" || view === "starting" || view === "project" || view === "issue") close();
       else renderDrawer(true);
     }
     renderComposer();
@@ -2579,6 +2625,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     owners = null;
     usageView.invalidate();
+    for (const root of p.roots) {
+      for (const x of root.tasks) if (x.requestId && x.id === x.rootId) connectChat(x.requestId, x.id);
+    }
     renderList();
     if (left) {
       if (sel) openIn.set(left, sel);
@@ -2684,6 +2733,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     for (const x of s.tasks) {
       tasks.set(x.id, x);
       known.add(x.id);
+      if (x.requestId && x.id === x.rootId) connectChat(x.requestId, x.id);
     }
     owners = null;
     if (!goalEl.value && !criteriaEl.value && !files.length) {
@@ -2696,7 +2746,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!arrived) {
       arrived = true;
       const before = lastIn(project);
-      if (before && !sel) open(before);
+      if (before && !sel && !drawerOpen) open(before);
       // The task may never have reached the disk, or be deleted: the words stay with the user.
       const earlier = left.map((i): Unsent<Sent> => i.payload.kind === "new" || i.state === "accepted" || tasks.has(i.lane) ? i : { ...i, lane: `new:${i.id}`, state: "failed", error: "no_task", seen: false });
       left = [];

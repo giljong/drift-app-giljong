@@ -2,6 +2,7 @@ package app.drift.workspace
 
 import app.drift.workspace.link.*
 import app.drift.workspace.ui.Instruction
+import app.drift.workspace.ui.Draft
 import app.drift.workspace.ui.InstructionSend
 import app.drift.workspace.ui.Outgoing
 import app.drift.workspace.ui.OutgoingBox
@@ -16,6 +17,41 @@ import java.io.File
 import java.io.IOException
 
 class FollowUpTest {
+    @Test fun 첫전송을다시열면번호가같고원문을수정해도후속글은남는다() {
+        val draft = Draft().apply { text = "첫 글" }
+        val missing = File("absent-${java.util.UUID.randomUUID()}.txt")
+        draft.files = listOf(missing)
+        val id = draft.begin("pc", "/p", "ai", mapOf("mode" to "quick"))
+        draft.next = "후속 글"
+        val restored = Draft().apply {
+            text = draft.text
+            next = draft.next
+            restoreAttempt(draft.saveAttempt())
+        }
+        assertEquals("quick", restored.pending?.options?.get("mode"))
+        assertEquals(listOf(missing), restored.files)
+        assertEquals(listOf(missing), restored.missingFiles())
+        val target = restored.pending!!
+        val profiles = listOf(Profile("ai"), Profile("other"))
+        assertTrue(target.available(profiles, listOf(Folder("/p"))))
+        assertFalse(target.available(profiles, listOf(Folder("/other"))))
+        assertFalse(target.available(listOf(Profile("ai", ready = false), Profile("other")), listOf(Folder("/p"))))
+        restored.files = emptyList()
+        assertEquals(id, restored.begin("pc", "/p", "ai", emptyMap()))
+        val switched = draft.begin("other-pc", "/p", "ai", mapOf("mode" to "quick"))
+        assertNotEquals(id, switched)
+        assertEquals("other-pc", draft.pending?.pc)
+        assertEquals("후속 글", draft.next)
+        restored.preparing = false
+        restored.text += " 수정"
+        val edited = restored.begin("pc", "/p", "ai", emptyMap())
+        assertNotEquals(id, edited)
+        assertEquals("", restored.finish(id))
+        assertEquals("후속 글", restored.finish(edited))
+        assertNull(restored.pending)
+        assertEquals("", restored.next)
+    }
+
     @Test fun 검수중에는예약과중단을구분하고일반단계와이전피시의선택을보존한다() {
         val modes = listOf(Choice("auto"), Choice("after"), Choice("now"))
         val task = TaskDetail(id = "T1", instructionModes = modes)

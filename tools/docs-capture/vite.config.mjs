@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, normalizePath } from "vite";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -8,9 +8,9 @@ export default defineConfig({
   root: desktop,
   base: "./",
   resolve: { alias: { "@drift/core": pk("core"), "@drift/host-local": pk("host-local"), "@drift/host-ssh": pk("host-ssh") } },
-  server: { port: 5199, fs: { strict: false } },
+  server: { host: "127.0.0.1", port: 0, fs: { allow: [desktop, here, path.resolve(desktop, "../../packages"), path.resolve(desktop, "../../node_modules")] } },
   plugins: [{
     name: "inject-stub",
-    transformIndexHtml: () => [{ tag: "script", attrs: { src: "/@fs" + path.resolve(here, "stub.js") }, injectTo: "head-prepend" }],
+    transformIndexHtml: () => [{ tag: "script", attrs: { src: "/@fs/" + normalizePath(path.resolve(here, "stub.js")) }, injectTo: "head-prepend" }],
   }],
 });

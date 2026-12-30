@@ -18,6 +18,10 @@
     <string name="go_back">Go back</string>
     <string name="send">Send</string>
     <string name="sending">Sending…</string>
+    <string name="chat_preparing">Preparing conversation…</string>
+    <string name="chat_next">Write your next message</string>
+    <string name="chat_missing_files">Remove and reattach these unreadable files in the editor: %1$s</string>
+    <string name="chat_missing_target">The selected computer, AI or folder is unavailable. Choose again in the editor.</string>
     <string name="send_waiting">Waiting to be sent</string>
     <string name="send_accepted">Accepted by PC</string>
     <string name="send_failed">Not sent</string>

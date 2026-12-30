@@ -92,7 +92,7 @@ export function mountChat(deps: ChatDeps) {
         sources.set(i.key, reportText(isQaRole(x.role) ? deps.nameOf(x.id) : x.title, i.report));
         const head = `<b>${esc(t(i.earlier ? "task.chat.earlier" : x.id !== x.rootId ? "task.chat.partReport" : x.status === "done" ? "task.chat.final" : "task.chat.report"))}</b>${i.earlier ? "" : deps.verdict(x)}`;
         const body = `<div data-cv-text>${deps.resultHtml(x, i.report)}</div>`;
-        return i.earlier ? `<details class="cv-report is-earlier"><summary>${head}<span>${esc(reportLine(i.report.summary).slice(0, 100))}</span></summary>${body}<div class="cv-foot">${copyButtons("report")}${time}</div></details>` : `<section class="cv-report"><header>${head}${time}</header>${body}<div class="cv-foot">${copyButtons("report")}</div></section>`;
+        return i.earlier ? `<details class="cv-report is-earlier"><summary>${head}<span>${esc(reportLine(i.report.summary))}</span></summary>${body}<div class="cv-foot">${copyButtons("report")}${time}</div></details>` : `<section class="cv-report"><header>${head}${time}</header>${body}<div class="cv-foot">${copyButtons("report")}</div></section>`;
       }
     }
   }

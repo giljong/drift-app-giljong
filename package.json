@@ -9,12 +9,14 @@
     "packages/*"
   ],
   "scripts": {
+    "test:ui": "node tools/docs-capture/electron.mjs",
+    "test:tasks": "npm run test -w @drift/desktop -- task-launch.test.ts task-engine.test.ts task-follow-ups.test.ts task-children.test.ts",
     "dev": "npm run dev -w @drift/desktop",
     "build": "npm run build -w @drift/desktop",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test -w @drift/desktop && npm run test -w @drift/server",
     "build:server": "npm run build -w @drift/server",
-    "verify": "bash scripts/verify.sh",
+    "verify": "node scripts/verify.mjs",
     "rebuild:native": "npm run rebuild:native -w @drift/desktop",
     "dist:mac": "npm run dist:mac -w @drift/desktop",
     "release:mac": "npm run release:mac -w @drift/desktop",

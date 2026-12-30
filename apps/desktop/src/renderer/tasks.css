@@ -1122,6 +1122,9 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .cv-unsent.is-failed .cv-foot > span { color: var(--danger); }
 .nw-unsent { display: grid; gap: 8px; max-height: 40vh; overflow-y: auto; }
 .nw-unsent:empty { display: none; }
+.tk-starting { display: flex; flex-direction: column; gap: 16px; height: 100%; max-width: 800px; margin: auto; }
+.tk-starting [data-first] { flex: 1; overflow: auto; }
+.tk-starting textarea { width: 100%; flex-shrink: 0; padding: 12px; border-radius: 12px; resize: vertical; }
 .cv-copy { display: inline-flex; gap: 2px; }
 .cv-copy button { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; border: 0; background: none; color: var(--text-2); font-size: var(--fs-cap); font-weight: 500; }
 .cv-copy button:hover { background: var(--hover); color: var(--text); }

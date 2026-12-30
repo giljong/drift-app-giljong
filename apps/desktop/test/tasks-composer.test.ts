@@ -70,6 +70,7 @@ async function setup() {
   const write = (s: string) => { goal.value = s; goal.fire("input"); };
   return {
     ui, calls, marked, flushed, goal, write,
+    first: () => all.find(e => e.children.has("[data-next]"))!.querySelector("[data-first]").innerHTML,
     send: (s: string) => { write(s); form.fire("submit"); },
     drop: (p: string) => form.fire("drop", { dataTransfer: { files: [{ name: "x.txt", path: p }] } }),
     made: async () => { finish({ ok: true, id: "T1" }); await Promise.resolve(); await Promise.resolve(); },
@@ -93,12 +94,13 @@ it("keeps what is written while another task is being made, also with no project
   expect(u.goal.value).toBe("request B with more details");
 });
 
-it("empties the composer when nothing else was written", async () => {
+it("전송과 동시에 첫 메시지를 대화에 표시하고 원래 입력창을 비운다", async () => {
   const u = await setup();
   u.newIn("/a");
   u.send("start A");
   // Before anything answers it is on disk: a crash from here on does not lose it.
   expect(u.flushed.at(-1)).toContain("start A");
+  expect(u.first()).toContain("start A");
   await u.made();
   expect(u.goal.value).toBe("");
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { world } from "./helpers/engine-world";
-import { toolsFor } from "../electron/tasks/tools";
+import { handleRpc, toolsFor } from "../electron/tasks/tools";
 beforeEach(() => { vi.useFakeTimers(); });
 afterEach(() => { vi.useRealTimers(); });
 
@@ -10,7 +10,14 @@ async function team(extra = {}, finish = false) {
   await h.work(id);
   const child = id + ".1";
   const part = { goal:"작업", done_criteria:["검증"], scope:["src"], ...extra };
-  expect(await h.call(id,"task_delegate",{tasks:[part],finish})).toHaveProperty("text");
+  const reply = await handleRpc({
+    id: 1, method: "tools/call", params: { name: "task_delegate", arguments: { tasks: [part], finish } },
+  }, {
+    tools: toolsFor("lead", { delegation: true }),
+    call: (name, args) => h.call(id, name, args),
+  });
+  expect(reply).toMatchObject({ result: { content: [{ type: "text" }] } });
+  expect(reply).not.toHaveProperty("result.isError", true);
   const manage = (action:string, reason = "", target = child) => h.call(id,"task_children",{action,id:target,reason});
   return {h,id,child,manage};
 }

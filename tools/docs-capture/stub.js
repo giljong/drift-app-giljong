@@ -2,6 +2,7 @@
 const listeners = {};
 window.__emit = (name, payload) => (listeners[name] || []).forEach((cb) => cb(payload));
 const scene = window.__scene || {};
+const demoPdf = new URL("demo.pdf", document.currentScript?.src || location.href);
 
 const t = (title, tabId, x, y, w, h, z, extra = {}) => ({ id: "card-" + tabId, kind: "terminal", tabId, minimized: false, title, x, y, w, h, z, ...extra });
 const defaultBoard = {
@@ -58,7 +59,7 @@ const data = {
   listTabDir: (_t, p) => ({ path: p || "~", home: "/home/deploy", entries: [
     { name: "app", path: "/home/deploy/app", kind: "dir" }, { name: "logs", path: "/home/deploy/logs", kind: "dir" } ] }),
   getTabCwd: () => "/Users/demo/proj/web-app",
-  readPdf: async () => { const r = await fetch(scene.pdfUrl || "/@fs/Users/dongwook/Github/side/drift-app/tools/docs-capture/demo.pdf"); return { data: new Uint8Array(await r.arrayBuffer()) }; },
+  readPdf: async () => { const r = await fetch(scene.pdfUrl || demoPdf); return { data: new Uint8Array(await r.arrayBuffer()) }; },
   readGitGraph: () => scene.gitGraph || { error: "none" },
   readGitPrs: () => scene.gitPrs || null,
   readGitPeek: () => null,

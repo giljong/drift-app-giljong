@@ -51,6 +51,8 @@ import app.drift.workspace.DriftApp
 import app.drift.workspace.PcView
 import app.drift.workspace.R
 import app.drift.workspace.link.NewOption
+import app.drift.workspace.link.Profile
+import app.drift.workspace.link.Folder
 import app.drift.workspace.link.Choice
 import app.drift.workspace.link.Conn
 import app.drift.workspace.link.LinkError
@@ -60,9 +62,56 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import app.drift.workspace.link.json
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 
 /** A new task, kept while the user looks something up elsewhere. Text and files of other apps land here, too. */
-class Draft { var text by mutableStateOf(""); var files by mutableStateOf(emptyList<File>()) }
+class Draft {
+    var text by mutableStateOf("")
+    var files by mutableStateOf(emptyList<File>())
+    var next by mutableStateOf("")
+    var preparing by mutableStateOf(false)
+
+    @Serializable
+    data class Attempt(val pc: String, val folder: String, val goal: String, val profile: String,
+                       val options: Map<String, String>, val attachments: List<String> = emptyList(),
+                       val id: String = java.util.UUID.randomUUID().toString()) {
+        fun available(profiles: List<Profile>, folders: List<Folder>) =
+            (profile.isEmpty() || profiles.any { it.id == profile && it.ready }) &&
+                (folder.isEmpty() || folders.any { it.path == folder })
+    }
+    var pending by mutableStateOf<Attempt?>(null)
+        private set
+
+    fun begin(pc: String, folder: String, profile: String, options: Map<String, String>): String {
+        val old = pending
+        val goal = text.trim()
+        val paths = files.map { it.path }
+        val attempt = if (old != null && old.pc == pc && old.folder == folder && old.goal == goal)
+            old.copy(profile = profile, options = options.toMap(), attachments = paths)
+            else Attempt(pc, folder, goal, profile, options.toMap(), paths)
+        pending = attempt
+        preparing = true
+        return attempt.id
+    }
+
+    fun missingFiles(selected: List<File> = files) = selected.filterNot { it.isFile && it.canRead() }
+    fun saveAttempt() = pending?.let {
+        json.encodeToString(if (preparing) it else it.copy(attachments = files.map(File::getPath)))
+    }
+    fun restoreAttempt(raw: String?) {
+        pending = raw?.let { runCatching { json.decodeFromString<Attempt>(it) }.getOrNull() }
+        files = pending?.attachments.orEmpty().map(::File)
+    }
+
+    fun finish(id: String): String {
+        if (pending?.id != id) return ""
+        pending = null
+        preparing = false
+        return next.also { next = "" }
+    }
+}
 
 private val CHOSEN = listSaver<SnapshotStateMap<String, String>, String>({ m -> m.flatMap { listOf(it.key, it.value) } }, { l -> mutableStateMapOf(*l.chunked(2).map { it[0] to it[1] }.toTypedArray()) })
 
@@ -73,61 +122,116 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     if (pcs.isEmpty()) return NoPc(open)
     val c = LocalContext.current
     val scope = rememberCoroutineScope()
+    val given = team != null || uid.isNotEmpty()
+    val prior = if (given) null else draft.pending
     // In a project a new task is for that project.
     val last = remember { app.saved.value.settings.let { if (it.projectDir.isEmpty()) it else it.copy(lastPc = it.projectPc, lastFolder = it.projectDir) } }
-    var pcId by rememberSaveable { mutableStateOf(pcs.find { it.pc.id == last.lastPc && it.state.conn == Conn.Online }?.pc?.id ?: pcs.firstOrNull { it.state.conn == Conn.Online }?.pc?.id ?: pcs.first().pc.id) }
+    var pcId by rememberSaveable { mutableStateOf(prior?.pc ?: pcs.find { it.pc.id == last.lastPc && it.state.conn == Conn.Online }?.pc?.id ?: pcs.firstOrNull { it.state.conn == Conn.Online }?.pc?.id ?: pcs.first().pc.id) }
     val p = pcs.find { it.pc.id == pcId } ?: pcs.first()
+    val missingPc = pcId != p.pc.id
     val snap = p.state.snapshot
     val issue = if (uid.isEmpty()) null else rememberIssue(p, uid).x
     var comments by rememberSaveable { mutableStateOf(true) }
     var attach by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    var folder by rememberSaveable(pcId, issue?.dir) { mutableStateOf(issue?.dir?.ifEmpty { null } ?: last.lastFolder) }
-    var profile by rememberSaveable(pcId) { mutableStateOf(last.lastProfile) }
+    val previous = prior?.takeIf { it.pc == pcId }
+    var folder by rememberSaveable(pcId, issue?.dir) { mutableStateOf(previous?.folder ?: issue?.dir?.ifEmpty { null } ?: last.lastFolder) }
+    var profile by rememberSaveable(pcId) { mutableStateOf(previous?.profile ?: last.lastProfile) }
     val folderNow = snap.folders.find { it.path == folder }
-    val profileNow = snap.profiles.find { it.id == profile && it.ready } ?: snap.profiles.find { it.id == snap.defaultProfile && it.ready } ?: snap.profiles.find { it.ready }
+    val profileNow = snap.profiles.find { it.id == profile && it.ready }
+        ?: if (previous != null) null else snap.profiles.find { it.id == snap.defaultProfile && it.ready } ?: snap.profiles.find { it.ready }
     val modes = snap.options.find { it.id == "mode" }?.choices.orEmpty()
     // The way of working stays as it was chosen last.
-    val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf<String, String>().also { m -> last.lastMode.ifEmpty { "chat" }.let { k -> if (modes.any { it.id == k }) m["mode"] = k } } }
+    val chosen = rememberSaveable(pcId, saver = CHOSEN) { mutableStateMapOf<String, String>().also { m ->
+        if (previous != null) m.putAll(previous.options)
+        else last.lastMode.ifEmpty { "chat" }.let { k -> if (modes.any { it.id == k }) m["mode"] = k }
+    } }
     var words by rememberSaveable { mutableStateOf("") }
-    val given = team != null || uid.isNotEmpty()
     val text = if (!given) draft.text else words
     fun type(s: String) { if (!given) draft.text = s else words = s }
     // The same words for the same place again, because the answer was lost: the computer makes no second task of it.
-    val request = rememberSaveable(text, folder, pcId) { java.util.UUID.randomUUID().toString() }
+    val givenRequest = if (given) rememberSaveable(text, folder, pcId) { java.util.UUID.randomUUID().toString() } else null
     var busy by remember { mutableStateOf(false) }
     var takeOver by remember { mutableStateOf(false) }
     val online = p.state.conn == Conn.Online
     val tight = cramped()
+    val retry = prior?.takeIf { draft.preparing }
+    val attachments = retry?.attachments?.map(::File) ?: draft.files
+    val missing = draft.missingFiles(attachments)
+    val unavailable = missingPc || (previous != null &&
+        !(retry ?: previous.copy(folder = folder, profile = profile)).available(snap.profiles, snap.folders))
+    val warning = when {
+        missing.isNotEmpty() -> stringResource(R.string.chat_missing_files, missing.joinToString { it.name })
+        unavailable -> stringResource(R.string.chat_missing_target)
+        else -> null
+    }
 
     fun start(over: Boolean) {
+        if (busy || warning != null) return
+        val destination = retry?.folder ?: folderNow?.path.orEmpty()
+        val agent = retry?.profile ?: profileNow?.id.orEmpty()
+        val options = retry?.options ?: chosen.toMap()
+        if (!given) {
+            folder = destination
+            profile = agent
+        }
+        val request = givenRequest ?: retry?.id ?: draft.begin(pcId, destination, agent, options)
         busy = true
         scope.attempt(c, { busy = false }) {
             val args = buildMap<String, JsonElement> {
-                put("goal", JsonPrimitive(text.trim()))
+                put("goal", JsonPrimitive(retry?.goal ?: text.trim()))
                 put("requestId", JsonPrimitive(request))
-                folderNow?.let { put("folder", JsonPrimitive(it.path)) }
-                profileNow?.let { put("profileId", JsonPrimitive(it.id)) }
-                if (chosen.isNotEmpty()) put("options", JsonObject(chosen.mapValues { JsonPrimitive(it.value) }))
-                put("files", p.link.uploadAll(draft.files))
+                if (destination.isNotEmpty()) put("folder", JsonPrimitive(destination))
+                if (agent.isNotEmpty()) put("profileId", JsonPrimitive(agent))
+                if (options.isNotEmpty()) put("options", JsonObject(options.mapValues { JsonPrimitive(it.value) }))
+                put("files", p.link.uploadAll(attachments))
                 if (team != null) put("team", JsonObject(mapOf("workspaceId" to JsonPrimitive(space), "taskId" to JsonPrimitive(team.id), "userId" to JsonPrimitive(app.saved.value.team?.user?.id.orEmpty()))))
                 if (over) put("takeOver", JsonPrimitive(true))
                 if (uid.isNotEmpty()) { put("uid", JsonPrimitive(uid)); put("start", JsonPrimitive(true)); put("comments", JsonPrimitive(comments)); put("attach", JsonArray(attach.map(::JsonPrimitive))) }
             }
             try {
                 val r = p.link.command(if (uid.isEmpty()) "create" else "issue", args)
+                val id = (r["id"] as JsonPrimitive).content
+                if (!given && draft.pending?.id != request) return@attempt
                 app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = if (modes.isEmpty()) it.lastMode else chosen["mode"].orEmpty().ifEmpty { "-" }) }
                 // The answer to the first try was lost; what was changed since is not in it.
                 if (r["already"] != null) say(c.getString(R.string.already_begun))
-                draft.files = emptyList()
+                if (given || draft.text == text) {
+                    draft.files = emptyList()
+                    type("")
+                }
                 chosen.keys.filter { it != "mode" }.forEach(chosen::remove)
-                type("")
-                done("task/${p.pc.id}/${(r["id"] as JsonPrimitive).content}")
+                val nextMessage = if (given) "" else draft.finish(request)
+                if (nextMessage.isNotBlank()) {
+                    val key = "say/${p.pc.id}/$id"
+                    val old = unsent[key]
+                    unsent[key] = joinText(old?.first.orEmpty(), nextMessage) to old?.second.orEmpty()
+                }
+                done("task/${p.pc.id}/$id")
             } catch (e: LinkError) {
                 if (e.code == "busy" && team != null && !over) takeOver = true else throw e
             }
         }
     }
 
+    if (!given && draft.preparing && prior != null) {
+        Column(Modifier.fillMaxSize().imePadding().navigationBarsPadding().padding(16.dp), Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.End) {
+                Panel { Text(prior.goal); prior.attachments.forEach { Text(File(it).name) } }
+                Hint(listOf(prior.profile, prior.folder).filter { it.isNotBlank() }.joinToString(" · "))
+                if (warning != null) Hint(warning)
+                Hint(stringResource(if (busy) R.string.chat_preparing else R.string.send_interrupted))
+            }
+            if (!busy) {
+                MainButton({ start(false) }, enabled = online && p.pc.level == "full" && warning == null) { Text(stringResource(R.string.retry)) }
+                androidx.compose.material3.TextButton({
+                    draft.files = attachments
+                    draft.preparing = false
+                }) { Text(stringResource(R.string.send_back)) }
+            }
+            InputBox(draft.next, { draft.next = it }, stringResource(R.string.chat_next), 1, 120.dp) {}
+        }
+        return
+    }
     // What starts it stays in reach of the thumb, however long the page above is.
     // The box is the first thing left when the keyboard takes the room: the page goes back to its start with it, or the line being written is cut.
     val page = rememberScrollState()
@@ -146,9 +250,14 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
         // Where, what, by whom, then what rarely changes: names and choices are those of the computer.
         if (!tight) Group {
             val none = stringResource(R.string.new_folder_none)
-            PickRow(stringResource(R.string.new_folder), folderNow?.name ?: none, listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, folderNow?.path.orEmpty(), R.drawable.ic_folder, paths = true) { folder = it }
-            // With one computer there is nothing to choose.
-            if (pcs.size > 1) { Line(); PickRow(stringResource(R.string.new_pc), "${p.pc.name}${if (online) "" else " (${stringResource(R.string.conn_offline)})"}", pcs.map { Choice(it.pc.id, it.pc.name) }, p.pc.id, R.drawable.ic_pc) { pcId = it } }
+            PickRow(stringResource(R.string.new_folder), folderNow?.name ?: previous?.let { folder.takeIf(String::isNotEmpty) } ?: none, listOf(Choice("", none)) + snap.folders.map { Choice(it.path, it.name, it.path) }, folder, R.drawable.ic_folder, paths = true) { folder = it }
+            // A removed destination must be replaced explicitly, even with one PC left.
+            if (pcs.size > 1 || missingPc) {
+                Line()
+                val label = if (missingPc) stringResource(R.string.pc_gone)
+                    else if (online) p.pc.name else "${p.pc.name} (${stringResource(R.string.conn_offline)})"
+                PickRow(stringResource(R.string.new_pc), label, pcs.map { Choice(it.pc.id, it.pc.name) }, pcId, R.drawable.ic_pc) { pcId = it }
+            }
         }
         val hint = stringResource(if (!given) R.string.new_goal else if (team == null) R.string.issue_note else R.string.new_more)
         InputBox(text, ::type, hint, if (tight) 1 else if (given) 3 else 5, if (tight) 88.dp else 380.dp) {
@@ -156,8 +265,9 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             Row(verticalAlignment = Alignment.CenterVertically) { AttachButton { uris -> scope.attempt(c) { draft.files += takeIn(c, uris) } }; MicButton { type(joinText(text, it)) } }
         }
         if (draft.files.isNotEmpty()) Hint(stringResource(R.string.attach_sub))
+        if (prior != null) InputBox(draft.next, { draft.next = it }, stringResource(R.string.chat_next), 1, 120.dp) {}
         Group {
-            PickRow(stringResource(R.string.new_ai), profileNow?.label ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }, profileNow?.id, R.drawable.ic_ai) { profile = it }
+            PickRow(stringResource(R.string.new_ai), profileNow?.label ?: previous?.let { profile.takeIf(String::isNotEmpty) } ?: stringResource(R.string.new_ai_default), snap.profiles.filter { it.ready }.map { Choice(it.id, it.label) }, profileNow?.id, R.drawable.ic_ai) { profile = it }
             val mode = modes.find { it.id == (chosen["mode"] ?: "") }
             if (modes.isNotEmpty()) { Line(); PickRow(snap.options.first { it.id == "mode" }.label, mode?.label.orEmpty(), modes, chosen["mode"].orEmpty(), R.drawable.ic_mode) { if (it != (chosen["mode"] ?: "")) chosen.remove("qa"); chosen["mode"] = it } }
         }
@@ -186,7 +296,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     }
     if (!tight) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
         if (!online) Hint(stringResource(R.string.needs_connection)) else if (p.pc.level != "full") Hint(stringResource(R.string.err_level)) else if (!given && text.isBlank()) Hint(stringResource(R.string.new_first))
-        MainButton({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { if (!busy) Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Text(stringResource(if (busy) R.string.sending else R.string.start), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleSmall) }
+        if (warning != null) Hint(warning)
+        MainButton({ start(false) }, Modifier.fillMaxWidth().heightIn(min = 52.dp), enabled = warning == null && online && !busy && p.pc.level == "full" && (text.isNotBlank() || team != null || issue?.title?.isNotEmpty() == true)) { if (!busy) Icon(Icons.Default.PlayArrow, null, Modifier.size(20.dp)); Text(stringResource(if (busy) R.string.sending else R.string.start), Modifier.padding(start = 6.dp), style = MaterialTheme.typography.titleSmall) }
     }
     }
     if (takeOver) Confirm(stringResource(R.string.err_busy), stringResource(R.string.takeover_sub), stringResource(R.string.takeover), onNo = { takeOver = false }) { start(true) }
