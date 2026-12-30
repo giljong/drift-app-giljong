@@ -133,8 +133,11 @@ describe.skipIf(process.platform === "win32")("Desktop 없이 호스트에 붙�
     expect(await act("rekey")).toMatchObject({ running: false, problem: "key_folder", devices: [{ name: "Phone" }] });
     // What lies behind the link is not touched.
     expect(existsSync(path.join(elsewhere, "mobile-key.key"))).toBe(true);
+    // Nor are the phones lost when the link leads nowhere for now, as with a disk that is not mounted.
+    renameSync(elsewhere, `${elsewhere}-off`);
+    expect(await act("rekey")).toMatchObject({ running: false, problem: "key_folder", devices: [{ name: "Phone" }] });
     rmSync(folder);
-    renameSync(elsewhere, folder);
+    renameSync(`${elsewhere}-off`, folder);
     expect(await on()).toMatchObject({ running: true, devices: [{ name: "Phone" }] });
 
     // The list of phones cannot be written: as far as it comes when the host is killed in the middle.

@@ -51,6 +51,8 @@ export function createKeyFiles(dataDir: string, o: { temporary?: string[]; upTo?
     }
     return true;
   }
+  /** A link counts, also one that leads nowhere for now. */
+  const there = (): boolean => !!lstatSync(dir, { throwIfNoEntry: false });
   /** Of this account and closed to all others. */
   function closedFolder(): boolean {
     const judge = (): { mine: boolean; closed: boolean } => { const s = lstatSync(dir); return { mine: s.isDirectory() && s.uid === me, closed: (s.mode & 0o777) === 0o700 }; };
@@ -108,7 +110,7 @@ export function createKeyFiles(dataDir: string, o: { temporary?: string[]; upTo?
       open.clear();
       trouble = "";
       if (!goodPlace()) { trouble = "key_place"; return; }
-      if (!existsSync(dir)) return;
+      if (!there()) return;
       try {
         if (!closedFolder()) { trouble = "key_folder"; return; }
         for (const f of readdirSync(dir)) if (f.startsWith(".new-")) rmSync(path.join(dir, f), { force: true }); else if (f.endsWith(".key")) read(path.join(dir, f));
@@ -126,7 +128,7 @@ export function createKeyFiles(dataDir: string, o: { temporary?: string[]; upTo?
       try {
         if (!value) {
           // Behind a link lies something that is not ours to remove.
-          if (existsSync(dir) && !closedFolder()) return false;
+          if (there() && !closedFolder()) return false;
           open.delete(at);
           rmSync(at, { force: true });
           return true;

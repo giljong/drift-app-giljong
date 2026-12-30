@@ -482,7 +482,9 @@ export function createLink(deps: LinkDeps) {
   }
 
   /** The key is gone, or somebody may know it. What phones were given under it ends here: each is added again with a new code and the user's yes. */
-  async function rekey(): Promise<void> {
+  let rekeying: Promise<void> | null = null;
+  const rekey = (): Promise<void> => (rekeying ??= newKey().finally(() => { rekeying = null; }));
+  async function newKey(): Promise<void> {
     await making?.catch(() => undefined);
     await deps.secrets.ready();
     const no = deps.secrets.trouble?.();
