@@ -3,6 +3,7 @@ import { tasksEn, tasksKo } from "./tasks-i18n.js";
 import { teamEn, teamKo } from "./team-i18n.js";
 import { issuesEn, issuesKo } from "./issues-i18n.js";
 import { supportEn, supportKo } from "./support-i18n.js";
+import { hostsEn, hostsKo } from "./hosts-i18n.js";
 import { mobileEn, mobileKo } from "./mobile-i18n.js";
 
 export type AppLocale = "ko" | "en";
@@ -14,6 +15,7 @@ const en: Dict = {
   ...teamEn,
   ...issuesEn,
   ...supportEn,
+  ...hostsEn,
   ...mobileEn,
   "brand.name": "Drift",
   "brand.sub": "Shell + agent",
@@ -1161,6 +1163,7 @@ const ko: Dict = {
   ...teamKo,
   ...issuesKo,
   ...supportKo,
+  ...hostsKo,
   ...mobileKo,
   "brand.name": "Drift",
   "brand.sub": "셸 + 에이전트",

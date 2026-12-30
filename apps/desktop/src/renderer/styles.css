@@ -1824,6 +1824,7 @@ body.is-resizing-col {
 .fs-dialog-body {
   margin: 0;
   white-space: pre-line;
+  overflow-wrap: anywhere;
   color: var(--text-2);
   font-size: 14px;
   line-height: 1.45;

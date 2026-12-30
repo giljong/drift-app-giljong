@@ -66,7 +66,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(SSHD))("SSH로 연�
   }
   const make = (): HostsService => createHostsService({
     dir: () => path.join(dir, "hosts"), sessions: () => [session], me: { id: "me", name: "노트북" }, app: "0.0.1", packages: () => [path.join(dir, "pack")],
-    send: (channel, payload) => events.push({ channel, payload }), pickFiles: async () => [path.join(dir, "note.txt")], pickPackage: async () => null, saveCopy: async () => true, openFile: async () => true, reveal: () => undefined, notice: () => undefined,
+    send: (channel, payload) => events.push({ channel, payload }), pickFiles: async () => [path.join(dir, "note.txt")], pickPackage: async () => null, saveCopy: async () => true, openFile: async () => true, reveal: () => undefined, showWeb: async () => undefined, notice: () => undefined,
     ssh: { first: ["-F", "/dev/null", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes"] }, waits: [100],
   });
   const of = (): ReturnType<HostsService["view"]>[number] => hosts.view()[0]!;

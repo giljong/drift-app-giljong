@@ -124,11 +124,15 @@ export type TasksUi = {
   settings: () => TaskSettings | null;
   relabel: () => void;
   ready: Promise<void>;
+  /** The other computer is back: what it says now counts, and what waited for it goes out. */
+  reload: () => Promise<void>;
   /** After the board is restored: drop cards of archived or unknown tasks. */
   tidyBoard: (cards: Array<{ id: string; taskId: string }>) => void;
 };
 
 export type TasksUiDeps = {
+  /** The tasks of another computer (hosts-ui.ts): asked for over there, kept apart here, and without what needs this one. */
+  remote?: { api: import("../../electron/preload").TasksBridge; store: Pick<Storage, "getItem" | "setItem">; bring: (files: Array<{ name: string; path: string }>) => Promise<Array<{ name: string; path: string }>>; /** Brings what a task made to this computer. */ receive: (taskId: string) => void };
   listHost: HTMLElement;
   stageHost: HTMLElement;
   viewBar: HTMLElement;
@@ -172,7 +176,10 @@ export type TasksUiDeps = {
 };
 
 export function mountTasksUi(deps: TasksUiDeps): TasksUi {
-  const api = window.cursorTerm.tasks;
+  const api = deps.remote?.api ?? window.cursorTerm.tasks;
+  const localStorage = deps.remote?.store ?? globalThis.localStorage;
+  /** On this computer only: its board and its Git window. */
+  const only = <T,>(items: T[]): T[] => (deps.remote ? items.filter((i) => !["board", "git"].includes(String((i as { id?: string }).id))) : items);
   const tasks = new Map<string, TaskView>();
   let settings: TaskSettings | null = null;
   let agents: TasksState["agents"] = { claude: true, codex: true, gemini: true, cursor: true, opencode: true, acp: true };
@@ -481,7 +488,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (!e.dataTransfer?.files.length) return;
     e.preventDefault();
     e.stopPropagation();
-    addFiles([...e.dataTransfer.files].map((f) => ({ name: f.name, path: window.cursorTerm.getPathForFile(f) })));
+    const dropped = [...e.dataTransfer.files].map((f) => ({ name: f.name, path: window.cursorTerm.getPathForFile(f) }));
+    if (deps.remote) void deps.remote.bring(dropped).then(addFiles);
+    else addFiles(dropped);
   });
 
   async function pickFolder(): Promise<string | null> {
@@ -1080,9 +1089,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
 
   async function projectMenu(dir: string, at: HTMLElement): Promise<void> {
-    const what = await askMenu(at, [
+    const what = await askMenu(at, only<MenuItem>([
       { id: "new", label: t("task.chat.new") }, { id: "terminal", label: t("task.chat.terminal") }, { id: "git", label: t("task.act.git") }, "-", { id: "settings", label: t("project.settings") },
-    ]);
+    ]));
     if (!what) return;
     if (what === "new") return write(dir);
     if (dir !== project) pickProject(dir, true);
@@ -1102,6 +1111,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const items: MenuItem[] = [
       { id: "rename", label: t("task.chat.rename") },
       { id: "board", label: t("task.act.board") },
+      ...(deps.remote ? [{ id: "receive", label: t("hosts.receive") }] : []),
       ...((x.kind ?? "dev") === "dev" && x.git !== false ? [{ id: "git", label: t("task.act.git") }] : []),
       ...(canCheck ? [{ id: "recheck", label: t("task.act.recheck") }] : []),
       ...(x.grants?.length ? [{ id: "grants", label: t("task.chat.clearGrants") }] : []),
@@ -1109,8 +1119,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       ...(ended ? [{ id: x.archived ? "unarchive" : "archive", label: t(`task.act.${x.archived ? "unarchive" : "archive"}`) }] : [{ id: "cancel", label: t("task.act.cancel"), danger: true }]),
       { id: "delete", label: t("task.chat.delete"), danger: true, ...(ended && family(id).every((k) => isFinished(k.status) && k.session !== "working") ? {} : { off: t("task.err.not_finished") }) },
     ];
-    const what = await askMenu(at, items);
+    const what = await askMenu(at, only(items));
     if (!what) return;
+    if (what === "receive") return deps.remote?.receive(id);
     if (what === "rename") {
       const title = await askFsText({ title: t("task.chat.rename"), initial: x.title, okLabel: t("task.save"), cancelLabel: t("files.dialogCancel") });
       if (title !== null && title.trim() !== x.title) say(await api.edit(id, { title }));
@@ -1667,7 +1678,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           ${x.sessions.length ? btn("session") : ""}
           ${x.hold ? "" : handoffSelect(x)}
           ${x.status === "cancelled" ? btn("retry") : ""}
-          ${isRoot ? `<button type="button" class="ghost tk-btn" data-menu aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(t("task.chat.menu"))}">${icons.more(14)}</button>` : `${btn("board")}${isFinished(x.status) ? "" : btn("cancel", "danger")}`}
+          ${isRoot && deps.remote ? `<button type="button" class="ghost tk-btn" data-receive>${icons.importConfig(13)} ${esc(t("hosts.receive"))}</button>` : ""}${isRoot ? `<button type="button" class="ghost tk-btn" data-menu aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(t("task.chat.menu"))}">${icons.more(14)}</button>` : `${deps.remote ? "" : btn("board")}${isFinished(x.status) ? "" : btn("cancel", "danger")}`}
         </span>
       </div>
       ${recoveryHtml(x)}
@@ -2294,6 +2305,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button");
     if (!el) return;
     if (el.matches("[data-close]")) close();
+    else if (el.matches("[data-receive]")) { if (sel) deps.remote?.receive(sel); }
     else if (el.matches("[data-wide]")) {
       wide = !wide;
       renderDrawer();
@@ -2461,6 +2473,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     onStarted: (id) => open(id, wide),
   });
   const views = mountTaskViews({
+    ...(deps.remote ? { only: ["home", "work", "results"] as const, store: localStorage } : {}),
     bar: deps.viewBar,
     stage: deps.viewStage,
     board: deps.boardStage,
@@ -2515,7 +2528,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       goalEl.setSelectionRange(goal.length, goal.length);
     },
   });
-  const side = mountProjectSide({ api, roots, family, settings: () => settings, tokens: (dir) => usageView.tokensOfProject(dir), redraw: () => views.render() });
+  const side = mountProjectSide({ api, roots, family, settings: () => settings, tokens: (dir) => usageView.tokensOfProject(dir), ...(deps.remote ? { git: async () => ({ repo: false }) as import("../../electron/git-changes").GitChanges } : {}), redraw: () => views.render() });
   // Next to an open drawer the views stay readable instead of running under it.
   const fitViews = (): void => {
     const w = !deps.stageHost.classList.contains("is-wide") && deps.stageHost.classList.contains("open") && !deps.stageHost.classList.contains("hidden") ? deps.stageHost.offsetWidth + 10 : 0;
@@ -2751,7 +2764,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   });
   renderComposer();
   renderList();
-  const ready = api.state().then((s) => {
+  const read = (): Promise<void> => api.state().then((s) => {
     services = s.services;
     settings = s.settings;
     agents = s.agents;
@@ -2763,6 +2776,10 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     heardHost(s.requests);
     live.clear();
     for (const [id, l] of Object.entries(s.live)) live.set(id, l);
+    // Read again after a time without contact: what is not in it is gone.
+    const still = new Set(s.tasks.map((x) => x.id));
+    for (const id of [...tasks.keys()]) if (!still.has(id)) tasks.delete(id);
+    const was = project;
     if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], ownProjects(s.settings.projects)).some((p) => p.dir === project)) project = "";
     for (const x of s.tasks) {
       tasks.set(x.id, x);
@@ -2770,13 +2787,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (x.requestId && x.id === x.rootId) connectChat(x.requestId, x.id);
     }
     owners = null;
-    if (!goalEl.value && !criteriaEl.value && !files.length) {
+    if (!arrived && !goalEl.value && !criteriaEl.value && !files.length) {
       goalEl.value = goals.get(project)?.text ?? "";
       restoreCriteria(goals.get(project)?.criteria);
       growGoal();
     }
     renderComposer();
-    views.projectChanged();
+    if (!arrived || project !== was) views.projectChanged();
     if (!arrived) {
       arrived = true;
       const before = lastIn(project);
@@ -2790,9 +2807,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       if (stuck.length) showToast(t("task.send.left", { n: String(stuck.length) }), "info", { detail: stuck.map((i) => i.text.split("\n")[0]!.slice(0, 80)).join("\n") });
     }
     renderList();
-    for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));
+    for (const x of tasks.values()) {
+      deps.board.refreshTask(x.id, cardTitle(x));
+      outbox.seen(x.id, (id) => takenOver(x, id));
+    }
     deps.onChange();
   });
+  // Of a computer that has never answered nothing is known yet: `reload` is called when it does.
+  const ready = deps.remote ? read().catch(() => undefined) : read();
 
   /** Session card → project, worked out again after every change. */
   let owners: { cards: Map<string, string>; entries: Map<string, string>; dirs: Array<[string, string]> } | null = null;
@@ -2854,7 +2876,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
         views.render();
         // What the general limits allow this task is said there.
         if (drawerOpen && view === "task" && sel && tasks.has(sel) && tabOf(tasks.get(sel)!) !== "chat" && !held()) renderDrawer();
-      });
+      }).catch((err: unknown) => { if (!deps.remote) throw err; });
     },
     open,
     close,
@@ -2903,6 +2925,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       for (const x of tasks.values()) deps.board.refreshTask(x.id, cardTitle(x));
     },
     ready,
+    async reload() {
+      await read();
+      if (sel && !tasks.has(sel)) close();
+      else if (!held()) renderDrawer();
+      views.render();
+      outbox.wake();
+    },
     tidyBoard(cards) {
       for (const c of cards) {
         const x = tasks.get(c.taskId);

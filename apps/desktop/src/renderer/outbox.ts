@@ -41,6 +41,8 @@ const KEEP_MS = 5000;
 export const NOT_SAVED = "save_failed";
 /** No answer came. Whether it arrived, and whether it is on disk, is not known. */
 export const NO_REPLY = "no_reply";
+/** The computer with the tasks could not be reached, so nothing was sent. */
+export const OFFLINE = "host_offline";
 const AGAIN_MS = 6000;
 /** From here on it is said that something the task shows already is not safe yet. */
 const LATE_MS = 1500;
@@ -103,6 +105,10 @@ export class Outbox<P> {
       delete item.confirmed;
     } else item.confirmed = true;
     this.send(item);
+  }
+  /** The computer with the tasks can be reached again. What was not taken only for that goes out as it was written: how old it is, is judged there. */
+  wake(): void {
+    for (const i of this.items.filter((x) => x.state === "failed" && (x.error === OFFLINE || x.error === NO_REPLY))) this.send(i);
   }
   private send(item: Unsent<P>): void {
     item.state = "waiting";

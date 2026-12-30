@@ -90,6 +90,7 @@ import { mountRailLayout, type RailController, type RailNavId, type WorkMode } f
 import { mountTaskSettings } from "./tasks-settings.js";
 import { mountTeamPane, type TeamPane } from "./team-pane.js";
 import { mountSupport, type SupportUi } from "./support-ui.js";
+import { mountHosts, type HostsUi } from "./hosts-ui.js";
 import { mountMobile, type MobileUi } from "./mobile-ui.js";
 import { mountTasksUi, type TasksUi } from "./tasks-ui.js";
 import { mountIssuesSettings } from "./issues-settings.js";
@@ -643,7 +644,7 @@ app.innerHTML = `
 
         <section class="nav-view hidden" data-view="team" id="team-list-host"></section>
         <section class="nav-view hidden" data-view="inbox" id="inbox-list-host"></section>
-        <section class="nav-view hidden" data-view="tasks" id="tasks-list-host"></section>
+        <section class="nav-view hidden" data-view="tasks"><div class="ho-bar hidden" id="tasks-env"></div><div class="tk-env" id="tasks-list-host"></div></section>
 
         <section class="nav-view hidden" data-view="meetings">
           <div class="sidebar-tools">
@@ -777,6 +778,9 @@ app.innerHTML = `
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="issues">
             <span data-i18n="ext.set.title">External issues</span>
+          </button>
+          <button type="button" class="settings-side-item" data-settings-cat="hosts">
+            <span data-i18n="settings.cat.hosts">Other computers</span>
           </button>
           <button type="button" class="settings-side-item" data-settings-cat="mobile">
             <span data-i18n="settings.cat.mobile">Phone</span>
@@ -1000,6 +1004,7 @@ app.innerHTML = `
         <div class="settings-pane hidden" data-settings-pane="inbox" id="settings-inbox"></div>
         <div class="settings-pane hidden" data-settings-pane="tasks" id="settings-tasks"></div>
         <div class="settings-pane hidden" data-settings-pane="issues" id="settings-issues"></div>
+        <div class="settings-pane hidden sp-help" data-settings-pane="hosts" id="settings-hosts"></div>
         <div class="settings-pane hidden sp-help" data-settings-pane="mobile" id="settings-mobile"></div>
         <div class="settings-pane hidden sp-help" data-settings-pane="help" id="settings-help"></div>
 
@@ -1502,6 +1507,7 @@ function applyUiLocale(): void {
   teamPane?.relabel();
   supportUi?.relabel();
   mobileUi?.show();
+  hostsUi?.relabel();
   showProjects();
 }
 
@@ -4730,7 +4736,7 @@ function refitTerminals(opts?: { force?: boolean }): void {
   }
 }
 
-type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "issues" | "mobile" | "permissions" | "updates" | "help";
+type SettingsCategory = "general" | "board" | "inbox" | "tasks" | "issues" | "hosts" | "mobile" | "permissions" | "updates" | "help";
 
 let activeNav: NavId = "sessions";
 let workMode: WorkMode = "team";
@@ -4742,6 +4748,7 @@ let issuesSettings: ReturnType<typeof mountIssuesSettings> | null = null;
 let teamPane: TeamPane | null = null;
 let supportUi: SupportUi | null = null;
 let mobileUi: MobileUi | null = null;
+let hostsUi: HostsUi | null = null;
 const modeCounts: Record<WorkMode, Record<string, number>> = { team: {}, personal: {} };
 let taskSettings: ReturnType<typeof mountTaskSettings> | null = null;
 let settingsModalOpen = false;
@@ -4801,6 +4808,7 @@ function setSettingsCategory(cat: SettingsCategory): void {
   if (cat === "tasks") void taskSettings?.show();
   if (cat === "issues") issuesSettings?.show();
   if (cat === "help") supportUi?.showHelp();
+  if (cat === "hosts") void hostsUi?.settings.show();
   if (cat === "mobile") mobileUi?.show();
 }
 
@@ -4904,6 +4912,8 @@ document.querySelectorAll<HTMLButtonElement>("[data-mode-btn]").forEach((b) => {
 });
 
 // 개인 AI 작업실: 왼쪽 업무 목록 + 보드 업무 카드 + 오른쪽 상세 (tasks-ui.ts)
+let localNeed = 0;
+let hostsNeed = 0;
 tasksUi = mountTasksUi({
   listHost: document.getElementById("tasks-list-host")!,
   stageHost: document.getElementById("task-stage")!,
@@ -4911,10 +4921,12 @@ tasksUi = mountTasksUi({
   viewStage: document.getElementById("task-view-stage")!,
   boardStage: els.boardStage,
   onBadge: (n) => {
-    rail?.setBadge("tasks", n);
+    rail?.setBadge("tasks", n + hostsNeed);
+    localNeed = n;
     setModeBadge("personal", n);
   },
   show: () => {
+    hostsUi?.here();
     if (workMode !== "personal") setWorkMode("personal");
     if (activeNav !== "tasks") setNav("tasks");
   },
@@ -4990,7 +5002,7 @@ tasksUi = mountTasksUi({
     ...(codexUsage?.windows ?? []).map((w) => ({ label: "Codex", left: 100 - w.usedPercent })),
   ],
 });
-const projectsNow = () => (workMode === "team" ? teamPane?.projects() : tasksUi?.projects()) ?? null;
+const projectsNow = () => (workMode === "team" ? teamPane?.projects() : (hostsUi?.current() ?? tasksUi)?.projects()) ?? null;
 projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, projectsNow);
 // Of your own projects the list on the left shows more, chats included.
 projectDock = mountProjectDock(document.getElementById("project-dock")!, () => (workMode === "team" ? projectsNow() : null));
@@ -5002,7 +5014,40 @@ window.addEventListener("keydown", (e) => {
   projectSwitch?.toggle();
 }, true);
 
-taskSettings = mountTaskSettings(document.getElementById("settings-tasks")!, api.tasks, () => tasksUi?.setActive(true));
+taskSettings = mountTaskSettings(document.getElementById("settings-tasks")!, api.tasks, () => { if (!hostsUi?.current()) tasksUi?.setActive(true); });
+
+// 다른 컴퓨터에서 실행하는 업무: 같은 업무 화면을 그 컴퓨터에 연결해 보여 준다 (hosts-ui.ts)
+hostsUi = mountHosts({
+  api: api.hosts,
+  bar: document.getElementById("tasks-env")!,
+  listHost: document.getElementById("tasks-list-host")!,
+  stageHost: document.getElementById("task-stage")!,
+  viewStage: document.getElementById("task-view-stage")!,
+  boardStage: els.boardStage,
+  settingsHost: document.getElementById("settings-hosts")!,
+  local: () => tasksUi,
+  show: () => {
+    if (workMode !== "personal") setWorkMode("personal");
+    if (activeNav !== "tasks") setNav("tasks");
+  },
+  openSettings: () => openSettingsModal("hosts"),
+  sessions: () => api.getSessions(),
+  openTerminal: (at) => {
+    if (settingsModalOpen) closeSettingsModal();
+    setNav("sessions");
+    if ("sessionId" in at) void openSsh(at.sessionId);
+    else void openLocal({ title: at.distro }).then((tabId) => { if (tabId) void api.writeTerminal(tabId, `wsl.exe -d "${at.distro.replace(/["`$]/g, "")}"\r`); });
+  },
+  pickFolder: (title) => api.pickDirectory({ title }),
+  openExternal: (url) => void api.openExternal(url),
+  onNeed: (n) => {
+    hostsNeed = n;
+    rail?.setBadge("tasks", localNeed + n);
+    setModeBadge("personal", n, "hosts");
+  },
+  onChange: showProjects,
+  look: () => createTermTheme() ?? {},
+});
 issuesSettings = mountIssuesSettings(document.getElementById("settings-issues")!, api.issues, {
   projects: () => (tasksUi?.projects().rows() ?? []).map((p) => ({ dir: p.id, name: p.name })),
   pickFolder: () => api.pickDirectory({ title: t("claude.pickCwd") }),
@@ -5444,7 +5489,8 @@ function setNav(id: NavId): void {
   // A chat of the personal mode does not lie over the team's board; it is there again in its own mode.
   document.getElementById("task-stage")?.classList.toggle("hidden", meetings || inbox || team || (workMode === "team" && id !== "tasks"));
   teamPane?.setActive(team);
-  tasksUi?.setActive(id === "tasks");
+  if (hostsUi) hostsUi.setActive(id === "tasks");
+  else tasksUi?.setActive(id === "tasks");
   // 수신함은 보드 위 창으로 뜬다. 보드는 그대로 둔다.
   els.boardStage.classList.toggle("hidden", meetings);
   els.meetingStage.classList.toggle("hidden", !meetings);

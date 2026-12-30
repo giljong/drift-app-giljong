@@ -20,7 +20,8 @@ import { showToast } from "./toast.js";
 import { loadModels, modelsOf } from "./ai-models.js";
 import { codexModels } from "./codex-model.js";
 
-export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void) {
+/** `away`: of another computer. Accounts and keys are set up over there, so there is no page for them. */
+export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: () => void, away = false) {
   let s: TaskSettings | null = null;
   /** What `s` was made from: only the difference is written. */
   let stored: TaskSettings | null = null;
@@ -182,7 +183,9 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       if (panel.el.parentElement !== host) host.replaceChildren(panel.el);
       return panel.show(s, accounts, installed);
     }
-    const head = (title: string): string => `<button type="button" class="acc-back" data-page="accounts">${icons.chevronRight(14)}<span>${esc(t("acc.back"))}</span></button><h3 class="acc-page-title">${esc(title)}</h3>`;
+    const head = (title: string): string => away
+      ? `<div class="ib-seg ib-seg-inline" role="tablist">${(["policy", "advanced"] as const).map((k) => `<button type="button" role="tab" aria-selected="${k === page}" class="${k === page ? "on" : ""}" data-page="${k}">${esc(t(`acc.page.${k}`))}</button>`).join("")}</div>`
+      : `<button type="button" class="acc-back" data-page="accounts">${icons.chevronRight(14)}<span>${esc(t("acc.back"))}</span></button><h3 class="acc-page-title">${esc(title)}</h3>`;
     host.innerHTML = page === "policy" ? `
       <div class="tk-settings acc-sub">
         ${head(t("acc.page.policy"))}
@@ -210,8 +213,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           ${sel("handoff", [...HANDOFF_MODES])}
           ${s.profiles.slice(0, Math.min(3, s.profiles.length - 1)).map((_p, i) => `<label class="tk-field"><span>${esc(t("task.set.substitute", { n: String(i + 1) }))}</span><select data-to="${i}">${options([["", t("task.set.none")], ...profiles], s!.handoffTo[i] ?? "")}</select></label>`).join("")}
         </div>
-        <h4>${esc(t("task.ai.title"))}</h4>
-        <div data-services></div>
+        ${away ? "" : `<h4>${esc(t("task.ai.title"))}</h4>
+        <div data-services></div>`}
         <h4>${esc(t("task.set.profiles"))}</h4>
         <p class="tk-hint">${esc(t("task.set.profilesHint"))}</p>
         ${s.profiles.map(profileHtml).join("")}
@@ -224,15 +227,15 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
           <label class="tk-field"><span>${esc(t("task.set.default"))}</span><select data-default>${options([auto, ...profiles], s.defaultProfileId)}</select></label>
           ${TASK_ROLES.map((r) => `<label class="tk-field"><span>${esc(t(`task.role.${r}`))}</span><select data-role="${r}">${options([["", t("task.set.useDefault")], auto, ...profiles], s!.roles[r] ?? "")}</select></label>`).join("")}
         </div>
-        <h4>${esc(t("acc.adv.folder"))}</h4>
+        ${away ? "" : `<h4>${esc(t("acc.adv.folder"))}</h4>
         <p class="tk-hint">${esc(t("acc.adv.folder.hint"))}</p>
         <form class="acc-folder" data-folder-form>
           <label class="tk-field"><span>${esc(t("task.set.agent"))}</span><select data-folder-agent>${options([["claude", agentName("claude")], ["codex", agentName("codex")]], "claude")}</select></label>
           <label class="tk-field tk-grow"><span>${esc(t("acc.adv.folder.path"))}</span><input data-folder-path maxlength="500" spellcheck="false" required /></label>
           <button type="submit" class="ghost tk-btn">${esc(t("acc.adv.folder.add"))}</button>
-        </form>
+        </form>`}
       </div>`;
-    if (page === "policy") return;
+    if (page === "policy" || away) return;
     host.querySelector("[data-services]")!.append(servicesEl);
     connections.show({ settings: s, services });
   }
@@ -329,7 +332,7 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
   host.addEventListener("click", (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button");
     if (!el || !s) return;
-    if (el.dataset.page) return open("accounts");
+    if (el.dataset.page) return open(el.dataset.page as typeof page);
     if (el.matches("[data-add]")) {
       const id = `p-${Date.now().toString(36)}`;
       s = { ...s, profiles: [...s.profiles, { id, label: `Claude Code ${s.profiles.filter((p) => p.agent === "claude").length + 1}`, agent: "claude", ...preferredHome(s, "claude"), runtime: { kind: "local" } }] };
@@ -363,7 +366,8 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
     async show(policy?: string): Promise<void> {
       // What the installed tools offer; the fields work without it.
       const before = modelLists();
-      void loadModels().then(() => { if (modelLists() !== before) render(); });
+      // What this computer offers says nothing about another one.
+      if (!away) void loadModels().then(() => { if (modelLists() !== before) render(); });
       const st = await api.state();
       // On its way to being saved: shown again it must not be the state before.
       s = s && stored ? mergeSettings(st.settings, stored, s) : st.settings;
@@ -373,10 +377,10 @@ export function mountTaskSettings(host: HTMLElement, api: TasksBridge, onSaved: 
       services = st.services;
       missing = st.missing;
       hosts = st.hosts;
-      page = !policy ? "accounts" : policy === "handoff" ? "advanced" : "policy";
+      page = !policy ? (away ? "policy" : "accounts") : policy === "handoff" ? "advanced" : "policy";
       if (!policy) panel.home();
       render();
-      void panel.refresh();
+      if (!away) void panel.refresh();
       const wanted = policy && host.querySelector<HTMLElement>(`[data-policy="${policy}"], [data-${policy}]`);
       if (wanted) {
         wanted.scrollIntoView({ block: "center" });

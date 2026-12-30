@@ -1043,6 +1043,7 @@ export type DesktopApi = {
   subagent: SubagentBridge;
   verify: VerifyBridge;
   tasks: TasksBridge;
+  hosts: HostsBridge;
   team: TeamBridge;
   issues: IssuesBridge;
   support: SupportBridge;
@@ -1114,6 +1115,43 @@ export type TasksBridge = {
   sessions: () => Promise<TaskOpenRequest[]>;
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
+};
+
+/** Other computers that do the work (electron/hosts/service.ts). */
+type HostsApi = import("./hosts/service").HostsService;
+export type HostsBridge = {
+  view: () => Promise<import("./hosts/service").HostView[]>;
+  onChanged: (cb: (v: import("./hosts/service").HostView[]) => void) => () => void;
+  /** What a host says by itself. `host:fresh`: it is there again, and what is known of it is out of date. */
+  onEvent: (cb: (e: { id: string; channel: string; payload: unknown }) => void) => () => void;
+  onInstalling: (cb: (p: { id: string; share: number }) => void) => () => void;
+  /** Its tasks, asked for like those of this computer. */
+  tasks: (id: string) => TasksBridge;
+  /** Fails with the code of what went wrong. */
+  call: (id: string, channel: string, ...args: unknown[]) => Promise<any>;
+  distros: () => Promise<string[]>;
+  fingerprint: (sessionId: string) => ReturnType<HostsApi["fingerprint"]>;
+  add: (o: { kind: "ssh" | "wsl"; sessionId?: string; distro?: string; fingerprint?: string }) => ReturnType<HostsApi["add"]>;
+  trust: (id: string, sha256: string) => ReturnType<HostsApi["trustAgain"]>;
+  probe: (id: string) => ReturnType<HostsApi["probe"]>;
+  /** `pick`: with a package the user chooses. */
+  install: (id: string, pick?: boolean) => ReturnType<HostsApi["install"]>;
+  back: (id: string) => Promise<boolean>;
+  removeProgram: (id: string) => Promise<boolean>;
+  rename: (id: string, name: string) => Promise<void>;
+  forget: (id: string) => Promise<void>;
+  connect: (id: string) => Promise<void>;
+  disconnect: (id: string) => Promise<void>;
+  planSend: (local: string) => ReturnType<HostsApi["planSend"]>;
+  sendProject: (id: string, o: { local: string; changes: boolean }) => ReturnType<HostsApi["sendProject"]>;
+  /** `into`: the folder here, when it is not known where the project came from. */
+  receive: (id: string, taskId: string, into?: string) => ReturnType<HostsApi["receive"]>;
+  /** null: none of them. */
+  takeFiles: (key: string, only: string[] | null) => Promise<ReturnType<HostsApi["takeFiles"]>>;
+  /** Files of this computer for a task over there. */
+  bring: (id: string, files: string[]) => Promise<{ files: Array<{ name: string; path: string }> } | { error: string }>;
+  /** Shows a web page a task over there serves, in a window of its own. */
+  openWeb: (id: string, url: string) => Promise<{ ok: true } | { error: string; detail?: string }>;
 };
 
 /** Guide, state of this computer, outside connections, feedback (electron/support/service.ts). */
@@ -1279,6 +1317,90 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 }
+
+type Heard = (payload: never) => void;
+/** The tasks of this computer, or of another one (`hosts.tasks`): the same questions, asked somewhere else. */
+const tasksOver = (ask: (channel: string, ...args: unknown[]) => Promise<any>, on: (channel: string, cb: Heard) => () => void): TasksBridge => ({
+  state: () => ask("tasks:state"),
+  create: (input) => ask("tasks:create", input),
+  act: (action, id, asked) => ask("tasks:act", { ...asked, action, id }),
+  instruct: (id, text, files, requestId, options, stamp) => ask("tasks:instruct", { id, text, files, requestId, options, stamp }),
+  flushStorage: () => ipcRenderer.send("tasks:flush-storage"),
+  decide: (id, input) => ask("tasks:decide", { id, ...input }),
+  pickFiles: () => ask("tasks:pick-files"),
+  openOutput: (id, file) => ask("tasks:open-output", { id, file }),
+  saveOutput: (id, file) => ask("tasks:save-output", { id, file }),
+  versionText: (id, n, name) => ask("tasks:version-text", { id, n, name }),
+  memory: (dir) => ask("tasks:memory", dir),
+  editMemory: (dir, id, change) => ask("tasks:memory-edit", { dir, id, change }),
+  handoff: (id, profileId, asked) => ask("tasks:handoff", { ...asked, id, profileId }),
+  setPreview: (id, url) => ask("tasks:preview", { id, url }),
+  devServers: (id) => ask("tasks:servers", id),
+  serverLog: (id) => ask("tasks:server-log", id),
+  resources: () => ask("tasks:resources"),
+  checkAgent: (id) => ask("tasks:check-agent", id),
+  takeProposal: (id, proposalId) => ask("tasks:take-proposal", { id, proposalId }),
+  setProject: (id, project) => ask("tasks:set-project", { id, project }),
+  edit: (id, change) => ask("tasks:edit", { id, change }),
+  remove: (id) => ask("tasks:remove", id),
+  saveSettings: (settings, base) => ask("tasks:settings", settings, base),
+  aiAccount: (input) => ask("tasks:ai-account", input),
+  onLoginProgress: (cb) => on("tasks:login-progress", cb as Heard),
+  listProviderModels: (connection, key) => ask("tasks:provider-models", { connection, key }),
+  saveConnection: (connection, key) => ask("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
+  removeConnection: (id) => ask("tasks:connection-remove", id),
+  changes: (id) => ask("tasks:changes", id),
+  changeDiff: (id, file) => ask("tasks:change-diff", { id, file }),
+  activity: (id) => ask("tasks:activity", id),
+  onLive: (cb) => on("tasks:live", cb as Heard),
+  usage: () => ask("tasks:usage"),
+  evidence: (id, file) => ask("tasks:evidence", { id, file }),
+  reveal: (id, file) => ask("tasks:reveal", { id, file }),
+  sharePreview: (id) => ask("tasks:share-preview", id),
+  share: (input) => ask("tasks:share", input),
+  onChanged: (cb) => on("tasks:changed", cb as Heard),
+  onOpen: (cb) => on("tasks:open", cb as Heard),
+  sessions: () => ask("tasks:sessions"),
+  onFocus: (cb) => on("tasks:focus", cb as Heard),
+});
+
+/** Answers of these say themselves that something did not work; the others have to fail. */
+const SAYS_WHY = new Set(["create", "act", "instruct", "decide", "handoff", "preview", "take-proposal", "set-project", "edit", "remove", "changes", "change-diff", "evidence", "connection-save"].map((x) => `tasks:${x}`));
+const SAYS_NO = new Set(["tasks:open-output", "tasks:save-output", "tasks:reveal"]);
+const callHost = async (id: string, channel: string, ...args: unknown[]): Promise<any> => {
+  const r = (await ipcRenderer.invoke("hosts:call", id, channel, args)) as { value?: unknown; error?: string };
+  if (r.error === undefined) return r.value;
+  if (SAYS_NO.has(channel)) return false;
+  // Whether it arrived is not known: for what goes through the outbox that is no answer at all, and it asks again.
+  if (SAYS_WHY.has(channel) && !(r.error === "answer_lost" && /^tasks:(create|instruct)$/.test(channel))) return { error: r.error };
+  throw new Error(r.error);
+};
+const hostsBridge: HostsBridge = {
+  view: () => ipcRenderer.invoke("hosts:view"),
+  onChanged: (cb) => subscribe("hosts:changed", cb),
+  onEvent: (cb) => subscribe("hosts:event", cb),
+  onInstalling: (cb) => subscribe("hosts:installing", cb),
+  tasks: (id) => tasksOver((channel, ...args) => callHost(id, channel, ...args), (channel, cb) => subscribe<{ id: string; channel: string; payload: never }>("hosts:event", (e) => { if (e.id === id && e.channel === channel) cb(e.payload); })),
+  call: callHost,
+  distros: () => ipcRenderer.invoke("hosts:distros"),
+  fingerprint: (sessionId) => ipcRenderer.invoke("hosts:fingerprint", sessionId),
+  add: (o) => ipcRenderer.invoke("hosts:add", o),
+  trust: (id, sha256) => ipcRenderer.invoke("hosts:trust", id, sha256),
+  probe: (id) => ipcRenderer.invoke("hosts:probe", id),
+  install: (id, pick) => ipcRenderer.invoke("hosts:install", id, pick === true),
+  back: (id) => ipcRenderer.invoke("hosts:back", id),
+  removeProgram: (id) => ipcRenderer.invoke("hosts:remove-program", id),
+  rename: (id, name) => ipcRenderer.invoke("hosts:rename", id, name),
+  forget: (id) => ipcRenderer.invoke("hosts:forget", id),
+  connect: (id) => ipcRenderer.invoke("hosts:connect", id),
+  disconnect: (id) => ipcRenderer.invoke("hosts:disconnect", id),
+  planSend: (local) => ipcRenderer.invoke("hosts:plan-send", local),
+  sendProject: (id, o) => ipcRenderer.invoke("hosts:send-project", id, o),
+  receive: (id, taskId, into) => ipcRenderer.invoke("hosts:receive", id, taskId, into),
+  takeFiles: (key, only) => ipcRenderer.invoke("hosts:take-files", key, only),
+  bring: (id, files) => ipcRenderer.invoke("hosts:bring", id, files),
+  openWeb: (id, url) => ipcRenderer.invoke("hosts:open", id, url),
+};
 
 const api: DesktopApi = {
   platform: process.platform,
@@ -1788,49 +1910,8 @@ const api: DesktopApi = {
     turnStart: (input) => ipcRenderer.invoke("verify:turn-start", input),
     run: (input) => ipcRenderer.invoke("verify:run", input),
   },
-  tasks: {
-    state: () => ipcRenderer.invoke("tasks:state"),
-    create: (input) => ipcRenderer.invoke("tasks:create", input),
-    act: (action, id, asked) => ipcRenderer.invoke("tasks:act", { ...asked, action, id }),
-    instruct: (id, text, files, requestId, options, stamp) => ipcRenderer.invoke("tasks:instruct", { id, text, files, requestId, options, stamp }),
-    flushStorage: () => ipcRenderer.send("tasks:flush-storage"),
-    decide: (id, input) => ipcRenderer.invoke("tasks:decide", { id, ...input }),
-    pickFiles: () => ipcRenderer.invoke("tasks:pick-files"),
-    openOutput: (id, file) => ipcRenderer.invoke("tasks:open-output", { id, file }),
-    saveOutput: (id, file) => ipcRenderer.invoke("tasks:save-output", { id, file }),
-    versionText: (id, n, name) => ipcRenderer.invoke("tasks:version-text", { id, n, name }),
-    memory: (dir) => ipcRenderer.invoke("tasks:memory", dir),
-    editMemory: (dir, id, change) => ipcRenderer.invoke("tasks:memory-edit", { dir, id, change }),
-    handoff: (id, profileId, asked) => ipcRenderer.invoke("tasks:handoff", { ...asked, id, profileId }),
-    setPreview: (id, url) => ipcRenderer.invoke("tasks:preview", { id, url }),
-    devServers: (id) => ipcRenderer.invoke("tasks:servers", id),
-    serverLog: (id) => ipcRenderer.invoke("tasks:server-log", id),
-    resources: () => ipcRenderer.invoke("tasks:resources"),
-    checkAgent: (id) => ipcRenderer.invoke("tasks:check-agent", id),
-    takeProposal: (id, proposalId) => ipcRenderer.invoke("tasks:take-proposal", { id, proposalId }),
-    setProject: (id, project) => ipcRenderer.invoke("tasks:set-project", { id, project }),
-    edit: (id, change) => ipcRenderer.invoke("tasks:edit", { id, change }),
-    remove: (id) => ipcRenderer.invoke("tasks:remove", id),
-    saveSettings: (settings, base) => ipcRenderer.invoke("tasks:settings", settings, base),
-    aiAccount: (input) => ipcRenderer.invoke("tasks:ai-account", input),
-    onLoginProgress: (cb) => subscribe("tasks:login-progress", cb),
-    listProviderModels: (connection, key) => ipcRenderer.invoke("tasks:provider-models", { connection, key }),
-    saveConnection: (connection, key) => ipcRenderer.invoke("tasks:connection-save", { connection, ...(key === undefined ? {} : { key }) }),
-    removeConnection: (id) => ipcRenderer.invoke("tasks:connection-remove", id),
-    changes: (id) => ipcRenderer.invoke("tasks:changes", id),
-    changeDiff: (id, file) => ipcRenderer.invoke("tasks:change-diff", { id, file }),
-    activity: (id) => ipcRenderer.invoke("tasks:activity", id),
-    onLive: (cb) => subscribe("tasks:live", cb),
-    usage: () => ipcRenderer.invoke("tasks:usage"),
-    evidence: (id, file) => ipcRenderer.invoke("tasks:evidence", { id, file }),
-    reveal: (id, file) => ipcRenderer.invoke("tasks:reveal", { id, file }),
-    sharePreview: (id) => ipcRenderer.invoke("tasks:share-preview", id),
-    share: (input) => ipcRenderer.invoke("tasks:share", input),
-    onChanged: (cb) => subscribe("tasks:changed", cb),
-    onOpen: (cb) => subscribe("tasks:open", cb),
-    sessions: () => ipcRenderer.invoke("tasks:sessions"),
-    onFocus: (cb) => subscribe("tasks:focus", cb),
-  },
+  tasks: tasksOver((channel, ...args) => ipcRenderer.invoke(channel, ...args), subscribe),
+  hosts: hostsBridge,
   issues: {
     call: (name, ...args) => ipcRenderer.invoke("issues:call", name, args),
     onChanged: (cb) => subscribe("issues:changed", cb),

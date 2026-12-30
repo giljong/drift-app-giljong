@@ -16,6 +16,8 @@ export function mountProjectSide(deps: {
   family: (rootId: string) => TaskView[];
   settings: () => TaskSettings | null;
   tokens: (dir: string) => Promise<number | null>;
+  /** Not for folders of another computer: here they are other folders, or none. */
+  git?: (dir: string) => Promise<GitChanges>;
   redraw: () => void;
 }) {
   type Known = { at: number; git: GitChanges | null; notes: MemoryNote[]; tokens: number | null };
@@ -27,7 +29,7 @@ export function mountProjectSide(deps: {
     if (old && Date.now() - old.at < AGAIN_MS) return;
     known.set(dir, { git: null, notes: [], tokens: null, ...old, at: Date.now() });
     const [git, notes, tokens] = await Promise.all([
-      window.cursorTerm.readGitChanges({ repo: dir }).catch(() => ({ repo: false }) as GitChanges),
+      (deps.git ?? ((d) => window.cursorTerm.readGitChanges({ repo: d })))(dir).catch(() => ({ repo: false }) as GitChanges),
       deps.api.memory(dir).catch(() => []),
       deps.tokens(dir).catch(() => null),
     ]);

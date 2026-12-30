@@ -1122,6 +1122,7 @@ body .xterm .xterm-viewport { background-color: transparent; }
 .cv-bubble { max-width: 86%; padding: 10px 14px; border-radius: 14px; background: var(--elevated); overflow-wrap: anywhere; }
 .cv-bubble > :last-child { margin-bottom: 0; }
 .cv-foot { display: flex; align-items: center; gap: 8px; min-height: 24px; margin-top: 4px; color: var(--text-3); font-size: var(--fs-cap); }
+.cv-foot button { flex: none; white-space: nowrap; }
 .cv-foot time { color: var(--text-3); }
 /* sent, and not taken over yet */
 .cv-unsent.is-waiting .cv-bubble, .cv-unsent.is-sending .cv-bubble { opacity: .7; }

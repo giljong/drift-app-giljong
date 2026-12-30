@@ -46,6 +46,20 @@ describe("outbox", () => {
     expect(h.calls.map((c) => c.item.text)).toEqual(["하나", "다른 업무", "둘"]);
   });
 
+  it("once the computer with the tasks is back, sends what did not go out, as it was written and under its id", async () => {
+    const h = world(() => ({ hostSeen: 5, ledger: "L" }));
+    const item = h.box.add("T1", "하나", [], {});
+    h.box.add("T2", "거절됨", [], {});
+    h.calls[0]!.answer({ error: "host_offline" });
+    h.calls[1]!.answer({ error: "no_task" });
+    await h.settle();
+    h.box.wake();
+    expect(h.calls.map((c) => c.item.text)).toEqual(["하나", "거절됨", "하나"]);
+    // Nobody has said that they still want it: whether it is too old is judged there.
+    expect(h.calls[2]!.item).toMatchObject({ id: item.id, at: item.at, seenHost: { hostSeen: 5, ledger: "L" } });
+    expect(h.calls[2]!.item.confirmed).toBeUndefined();
+  });
+
   it("does not take what the task shows for saved: it asks again until the service says so, then goes on", async () => {
     // Whichever comes first: the task with the message, or the lost answer.
     for (const early of [true, false]) {

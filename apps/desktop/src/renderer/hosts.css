@@ -1,0 +1,48 @@
+/* ── tasks on other computers (hosts-ui.ts) ── */
+.tk-env { container: list / inline-size; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.tk-env.hidden { display: none; }
+.ho-bar { display: grid; flex: none; gap: 8px; padding: 10px; border-bottom: 1px solid var(--line); }
+.ho-bar.hidden { display: none; }
+.ho-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ho-pick select { flex: 1; min-width: 0; height: 30px; padding-block: 0; font-size: var(--fs-ui); }
+.ho-pick .icon { flex: none; width: 26px; padding-inline: 0; }
+.ho-bar .sp-actions button { height: auto; min-height: 30px; }
+.ho-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
+.ho-dot.is-on { background: var(--ok); }
+.ho-dot.is-lost { background: var(--warn); }
+.ho-bar .sp-note p { margin: 0; }
+/* What is known of a computer that does not answer is out of date: it does not look like news. */
+.is-away:not(.task-stage) > * { opacity: 0.62; }
+.is-away .tk-say { opacity: 1; }
+
+.ho-host { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.ho-host .sp-row > b { font-size: var(--fs-head); }
+.ho-host .sp-row > small { flex: 1; }
+.ho-command { display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.ho-command code { min-width: 0; padding: 4px 8px; overflow-x: auto; border-radius: 6px; background: rgba(0, 0, 0, 0.25); font-size: var(--fs-cap); white-space: nowrap; }
+.ho-add { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.ho-add .tk-field { flex: 1; min-width: 200px; }
+.ho-tune { margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; }
+
+.ho-sheet { --dialog-w: 560px; grid-template-rows: auto minmax(0, 1fr) auto; }
+.ho-sheet-body { display: grid; gap: 10px; align-content: start; min-height: 0; overflow-y: auto; font-size: var(--fs-ui); line-height: 1.5; }
+.ho-sheet-body p { margin: 0; white-space: pre-line; }
+.ho-sheet-body ul { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
+.ho-names ul { max-height: 160px; margin-top: 6px; overflow-y: auto; color: var(--text-2); font-size: var(--fs-cap); }
+.ho-names summary { cursor: pointer; }
+.ho-files, .ho-folders { display: grid; gap: 2px; padding: 0 !important; list-style: none; }
+.ho-files li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.ho-files .tk-check span { overflow-wrap: anywhere; }
+.ho-files .tk-pill { flex: none; }
+.ho-folders button { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; text-align: left; overflow-wrap: anywhere; }
+.ho-path { display: flex; align-items: center; gap: 8px; }
+.ho-path code { min-width: 0; overflow-wrap: anywhere; }
+
+.ho-term { --dialog-w: 980px; grid-template-rows: auto auto minmax(0, 1fr); height: min(680px, 100%); }
+.ho-term header { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ho-term header b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ho-term header small { flex: 1; color: var(--text-2); font-size: var(--fs-cap); }
+.ho-term .sp-note { margin: 0; }
+.ho-term .sp-note.hidden { display: none; }
+.ho-term-view { min-height: 0; grid-row: 3; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #0c0e12; }
+.ho-term.is-mine .ho-term-view { overflow: hidden; border-color: var(--accent); }

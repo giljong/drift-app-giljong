@@ -49,6 +49,7 @@ window.__scene = { settings: { locale: localStorage.getItem("ui-lang") ?? "ko" }
   }),
   "tasks.decide": (id, input) => new Promise(resolve => { window.decided.push(input); window.answer = resolve; }),
   "tasks.memory": () => [],
+  "tasks.sessions": () => [],
   "tasks.act": (action, id) => { window.acted = action + " " + id; return { ok: true }; },
   "support.state": () => ({ guide: false }),
   "tasks.state": () => ({

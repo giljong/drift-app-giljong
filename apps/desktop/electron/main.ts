@@ -34,6 +34,7 @@ import {
   copyFile,
 } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import { getCACertificates } from "node:tls";
 import {
@@ -191,6 +192,8 @@ import { registerHandoffIpc } from "./handoff";
 import { registerSubagentIpc } from "./subagent-ipc";
 import { registerVerifyIpc } from "./verify-runner";
 import { endAllAcp } from "./tasks/acp";
+import { createHostsService, type HostsService } from "./hosts/service";
+import { createHostWeb } from "./hosts/web-window";
 import { createTaskService, type TaskService } from "./tasks/service";
 import { createTeamService, type TeamService } from "./team/service";
 import { registerTeamIpc } from "./team/ipc";
@@ -254,6 +257,7 @@ let claudeHost: ClaudeHost | null = null;
 let inboxService: InboxService | null = null;
 /** Personal AI workspace (electron/tasks). */
 let taskService: TaskService | null = null;
+let hostsService: HostsService | null = null;
 let teamService: TeamService | null = null;
 let issuesService: IssuesService | null = null;
 let mobileService: MobileService | null = null;
@@ -4251,6 +4255,39 @@ app.whenReady().then(async () => {
     openFile: async (file) => (await shell.openPath(file)) === "",
   });
   taskService.registerIpc(ipcMain);
+  // Other computers that do the work. Nothing is reached before the user has added one.
+  const hostWeb = createHostWeb();
+  hostsService = createHostsService({
+    dir: () => path.join(dataDir(), "hosts"),
+    sessions: () => sessionStore.list(),
+    me: { id: createHash("sha256").update(`${os.hostname()}\n${dataDir()}`).digest("hex").slice(0, 16), name: os.hostname().slice(0, 60) },
+    app: app.getVersion(),
+    packages: () => [app.isPackaged ? path.join(process.resourcesPath, "host") : path.join(__dirname, "../out/host")],
+    send: (channel, payload) => {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+    },
+    pickFiles: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile", "multiSelections"] });
+      return r.canceled ? [] : r.filePaths;
+    },
+    pickPackage: async () => {
+      const r = await dialog.showOpenDialog(mainWindow!, { properties: ["openFile"], filters: [{ name: "drift-host", extensions: ["gz"] }] });
+      return r.canceled ? null : (r.filePaths[0] ?? null);
+    },
+    saveCopy: async (file) => {
+      const r = await dialog.showSaveDialog(mainWindow!, { defaultPath: path.join(app.getPath("downloads"), path.basename(file)) });
+      if (r.canceled || !r.filePath) return false;
+      await copyFile(file, r.filePath);
+      return true;
+    },
+    openFile: async (file) => (await shell.openPath(file)) === "",
+    reveal: (file) => shell.showItemInFolder(file),
+    showWeb: hostWeb.show,
+    notice: (host, n) => notifyTask({ win: mainWindow, locale: appSettings.locale, taskId: n.taskId, title: `${host.name} · ${n.title}`, kind: n.kind, host: host.id }),
+  });
+  hostsService.registerIpc(ipcMain);
+  hostsService.start();
+  powerMonitor.on("resume", () => hostsService?.wake());
   issuesService = createIssuesService({
     dir: () => path.join(dataDir(), "issues"),
     secrets,
@@ -4413,6 +4450,7 @@ app.on("before-quit", (e) => {
 
 app.on("will-quit", () => {
   mobileService?.dispose();
+  hostsService?.dispose();
   issuesService?.dispose();
   taskService?.dispose();
   endAllAcp();

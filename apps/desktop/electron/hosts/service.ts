@@ -48,10 +48,14 @@ export type HostsDeps = {
   saveCopy: (file: string) => Promise<boolean>;
   openFile: (file: string) => Promise<boolean>;
   reveal: (file: string) => void;
+  /** A page of a server over there, apart from the pages and sign-ins of this computer. */
+  showWeb: (host: { id: string; name: string }, url: string) => Promise<void>;
   notice: (host: { id: string; name: string }, n: { taskId: string; title: string; kind: string }) => void;
   ssh?: SshSetup;
   waits?: number[];
 };
+
+const codeOf = (err: unknown): string => (err instanceof Error && /^[a-z_]+$/.test(err.message) ? err.message : "failed");
 
 export function createHostsService(deps: HostsDeps) {
   const reach = createReach(deps.ssh);
@@ -239,6 +243,25 @@ export function createHostsService(deps: HostsDeps) {
     return true;
   }
 
+  /** Dropped onto a task of the host: it goes there first. */
+  async function bring(id: string, files: string[]): Promise<{ files: Array<{ name: string; path: string }> } | { error: string }> {
+    const h = find(id);
+    if (!h) return { error: "not_found" };
+    const link = linkOf(h);
+    const out: Array<{ name: string; path: string }> = [];
+    try {
+      for (const f of files.slice(0, 20)) {
+        if (!statSync(f).isFile()) return { error: "not_a_file" };
+        const r = await upload(link, f);
+        if ("error" in r) return r;
+        out.push({ name: path.basename(f), path: r.path });
+      }
+      return { files: out };
+    } catch (err) {
+      return { error: codeOf(err) };
+    }
+  }
+
   async function call(id: string, channel: string, args: unknown[]): Promise<unknown> {
     const h = find(id);
     if (!h) throw new Error("not_found");
@@ -304,7 +327,7 @@ export function createHostsService(deps: HostsDeps) {
       tell();
       return { ok: true, dir: r.dir };
     } catch (err) {
-      return { error: err instanceof Error && /^[a-z_]+$/.test(err.message) ? err.message : "failed" };
+      return { error: codeOf(err) };
     } finally {
       rmSync(path.dirname(at), { recursive: true, force: true });
     }
@@ -346,7 +369,7 @@ export function createHostsService(deps: HostsDeps) {
       staged.set(key, { host: id, into: local, dir, head: r.head, base });
       return { ok: true, kind: "folder", staged: key, into: local, ...compare(local, r.head, base), left: (offer.left ?? []).map(String).slice(0, 50) };
     } catch (err) {
-      return { error: err instanceof Error && /^[a-z_]+$/.test(err.message) ? err.message : "failed" };
+      return { error: codeOf(err) };
     } finally {
       rmSync(path.dirname(at), { recursive: true, force: true });
     }
@@ -452,6 +475,7 @@ export function createHostsService(deps: HostsDeps) {
   const api = {
     view,
     call,
+    bring,
     connect,
     disconnect,
     planSend,
@@ -550,12 +574,20 @@ export function createHostsService(deps: HostsDeps) {
     ipc.handle("hosts:forget", (_e, id) => api.forget(s(id)));
     ipc.handle("hosts:connect", (_e, id) => connect(s(id)));
     ipc.handle("hosts:disconnect", (_e, id) => disconnect(s(id)));
-    ipc.handle("hosts:call", (_e, id, channel, args) => call(s(id), s(channel), Array.isArray(args) ? args : []));
+    // Electron would wrap the message of an error in words of its own.
+    ipc.handle("hosts:call", (_e, id, channel, args) => call(s(id), s(channel), Array.isArray(args) ? args : []).then((value) => ({ value }), (err: unknown) => ({ error: err instanceof Error ? err.message : "failed" })));
+    ipc.handle("hosts:bring", (_e, id, files) => bring(s(id), Array.isArray(files) ? files.map(s) : []));
     ipc.handle("hosts:plan-send", (_e, local) => planSend(s(local)));
     ipc.handle("hosts:send-project", (_e, id, o) => sendProject(s(id), { local: s((o as { local?: unknown })?.local), changes: (o as { changes?: unknown })?.changes === true }));
     ipc.handle("hosts:receive", (_e, id, taskId, into) => receive(s(id), s(taskId), into ? s(into) : undefined));
     ipc.handle("hosts:take-files", (_e, key, only) => takeFiles(s(key), Array.isArray(only) ? only.map(s) : null));
-    ipc.handle("hosts:open", (_e, id, url) => api.open(s(id), s(url)));
+    ipc.handle("hosts:open", async (_e, id, url) => {
+      const r = await api.open(s(id), s(url));
+      if ("error" in r) return r;
+      const h = find(s(id))!;
+      await deps.showWeb({ id: h.id, name: h.name }, r.url);
+      return { ok: true };
+    });
   }
   return { ...api, registerIpc };
 }

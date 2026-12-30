@@ -31,13 +31,17 @@ export function notifyTask(input: {
   locale: Locale;
   taskId: string;
   title: string;
-  kind: keyof (typeof TASK_BODY)["ko"];
+  /** One that another computer sends may be of a version this one does not know. */
+  kind: string;
+  /** The computer that does it, when it is not this one. */
+  host?: string;
 }): void {
   const { win } = input;
+  if (!Object.hasOwn(TASK_BODY.ko, input.kind)) return;
   if (!win || win.isDestroyed() || win.isFocused() || !Notification.isSupported()) return;
   const n = new Notification({
     title: input.title,
-    body: TASK_BODY[input.locale][input.kind],
+    body: TASK_BODY[input.locale][input.kind as keyof (typeof TASK_BODY)["ko"]],
     silent: input.kind === "done" || input.kind === "answered",
   });
   n.on("click", () => {
@@ -45,7 +49,8 @@ export function notifyTask(input: {
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
-    win.webContents.send("tasks:focus", input.taskId);
+    if (input.host) win.webContents.send("hosts:event", { id: input.host, channel: "tasks:focus", payload: input.taskId });
+    else win.webContents.send("tasks:focus", input.taskId);
   });
   n.show();
 }

@@ -36,6 +36,9 @@ const HOUR = 3_600_000;
 const RANGES = [6, 24, 72, 168];
 
 export type TaskViewsDeps = {
+  /** Where another computer's tasks are shown, only what there is of it; and its choices are kept apart. */
+  only?: readonly ViewId[];
+  store?: Pick<Storage, "getItem" | "setItem">;
   bar: HTMLElement;
   stage: HTMLElement;
   /** The free board below: out of reach while something covers it. */
@@ -77,6 +80,8 @@ export type TaskViews = { setActive: (on: boolean) => void; show: (v: ViewId) =>
 const compact = (n: number): string => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 
 export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
+  const localStorage = deps.store ?? window.localStorage;
+  const own = deps.only ?? VIEWS;
   let view: ViewId = "home";
   let layout: LayoutId = "stages";
   let active = false;
@@ -95,7 +100,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   let shownFor = "";
   function take(dir: string): void {
     const l = looks.get(dir);
-    view = l?.view ?? "home";
+    view = l && own.includes(l.view) ? l.view : "home";
     layout = l?.layout ?? "stages";
     hours = l?.hours ?? 24;
     Object.assign(filter, { project: dir, ended: l?.ended ?? false, text: "" });
@@ -391,7 +396,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
   // ── drawing ─────────────────────────────────────────────────────────────
 
   function renderBar(): void {
-    b("[data-tabs]").innerHTML = VIEWS.map((v) => `<button type="button" role="tab" aria-selected="${v === view}" class="${v === view ? "on" : ""}" data-view="${v}">${esc(t(`space.tab.${v}`))}</button>`).join("");
+    b("[data-tabs]").innerHTML = own.map((v) => `<button type="button" role="tab" aria-selected="${v === view}" class="${v === view ? "on" : ""}" data-view="${v}">${esc(t(`space.tab.${v}`))}</button>`).join("");
     const forms = b("[data-layouts]");
     forms.classList.toggle("hidden", view !== "work");
     forms.setAttribute("aria-label", t("task.view.layout"));
@@ -458,6 +463,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     b(`[data-layout="${v}"]`).focus();
   }
   function show(v: ViewId): void {
+    if (!own.includes(v)) return;
     view = v;
     keep();
     deps.stage.scrollTop = 0;
@@ -480,7 +486,7 @@ export function mountTaskViews(deps: TaskViewsDeps): TaskViews {
     }
     if (!step || !(e.target as HTMLElement).matches("[data-view]")) return;
     e.preventDefault();
-    show(VIEWS[(VIEWS.indexOf(view) + step + VIEWS.length) % VIEWS.length]!);
+    show(own[(own.indexOf(view) + step + own.length) % own.length]!);
     b(`[data-view="${view}"]`).focus();
   });
   deps.bar.addEventListener("input", (e) => {
