@@ -16,7 +16,7 @@ function keepOld(file: string, to: string): void {
     copyFileSync(file, `${to}.part`);
     renameSync(`${to}.part`, to);
   } catch (err) {
-    rmSync(`${to}.part`, { force: true });
+    try { rmSync(`${to}.part`, { force: true }); } catch { /* a scanner may hold it */ }
     console.error("[tasks] no copy for the earlier version could be kept", err);
   }
 }

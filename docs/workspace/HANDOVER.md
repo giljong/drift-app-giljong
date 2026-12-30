@@ -6,6 +6,8 @@
 > - **호스트 프로그램 파일**은 `node scripts/build-host.mjs --package <폴더>`로 그 시스템용을 만든다. Linux용은 GitHub Actions `Linux host`의 산출물에 있다. Desktop 설치 파일에는 넣지 않았다(릴리스 설정 변경은 승인 필요).
 > - **미검증.** 실제 AI, Windows 전체, WSL2 연결(F17), 절전(F18), 실제 재부팅(F10의 일부), arm64 Linux, Android 실제 기기와 모바일 데이터. 0B 실험은 비용 승인 전에는 하지 않는다. `wsl --shutdown`은 쓰지 않는다.
 > - **지킬 것.** 새 요청 경로는 `tasks/requests.ts`를 지난다. 호스트가 받는 채널은 `src/shared/host-protocol.ts`의 목록에만 더한다. `electron/hosts`나 `electron/host`에 오류 코드를 더하면 두 언어의 문구도 더한다(`test/hosts-words.test.ts`가 검사). 업무 세션은 창 없이 열리므로 렌더러에서 세션을 만들지 않는다.
+> - **독립 검수 결과.** 두 차례에서 17건이 나와 모두 고쳤다. 첫 번째 14건은 검수자가 다시 확인했다. 내용과 시험은 [REMOTE-EXECUTION.md의 검수에서 고친 것](REMOTE-EXECUTION.md#검수에서-고친-것)에 있다.
+> - **검사(macOS, 2026-12-30).** 타입 검사 통과. 데스크톱 단위 1,341개 통과, 4개 건너뜀. 프로세스 294개, 서버 27개, Android 단위 38개 통과. 화면 시험, 검증 빌드, Android 디버그 빌드 통과. Linux는 GitHub Actions `Linux host`에서 통과했다.
 > - **Android 시험**은 JDK 17이 필요하다. 이 Mac의 기본은 22라서 `JAVA_HOME`을 17로 지정해야 한다.
 > - **눈에 띈 것(고치지 않음).** Git이 아닌 폴더의 가벼운 업무는 검수를 건너뛰며 `변경한 파일이 없다`고 말한다(`src/shared/qa-plan.ts`). 건너뛰는 규칙은 의도한 것이고 문구만 맞지 않다.
 

@@ -238,6 +238,8 @@ describe.skipIf(process.platform === "win32" || !existsSync(SSHD))("SSH로 연�
     server.kill();
     await new Promise((ok) => server.once("close", ok));
     await sshd(path.join(dir, "other"));
+    // What a broken program over there sent before is not taken for tasks: the list of computers still opens.
+    writeFileSync(path.join(dir, "hosts", id, "seen.json"), JSON.stringify({ tasks: [null] }));
     hosts = make();
     hosts.start();
     await expect.poll(() => of().error, wait).toBe("host_key_changed");

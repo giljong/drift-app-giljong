@@ -137,11 +137,11 @@ it("이전 형식의 사본을 남기지 못해도 업무를 그대로 열고 �
   const file = path.join(dir, "tasks/state.json");
   const { format: _, ...old } = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
   writeFileSync(file, JSON.stringify(old));
-  // Nothing can be written to that name.
-  mkdirSync(path.join(dir, "tasks/state.json.format-0/x"), { recursive: true });
+  // Nothing can be written to that name, and what was begun cannot be taken away either.
+  mkdirSync(path.join(dir, "tasks/state.json.format-0.part/x"), { recursive: true });
   const b = app(dir, []);
   expect((await stateOf(b)).tasks.map((t) => t.goal)).toEqual(["있던 업무"]);
-  expect(readdirSync(path.join(dir, "tasks")).filter((f) => /broken|part/.test(f))).toEqual([]);
+  expect(readdirSync(path.join(dir, "tasks")).filter((f) => /broken/.test(f))).toEqual([]);
 });
 
 it("이전 형식의 파일은 사본을 남기고 올리고, 나중 버전이 쓴 파일은 바꾸지 않고 아무것도 시작하지 않는다", async () => {

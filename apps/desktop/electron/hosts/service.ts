@@ -92,23 +92,24 @@ export function createHostsService(deps: HostsDeps) {
 
   // ── what was last seen ────────────────────────────────────────────────
 
+  const tasksOnly = (l: unknown): boolean => Array.isArray(l) && l.every((t) => t && typeof t === "object" && typeof t.id === "string" && typeof t.rootId === "string");
   function stateOf(id: string): TasksState | null {
     if (!states.has(id)) {
-      try { states.set(id, JSON.parse(readFileSync(own(id, "seen.json"), "utf8")) as TasksState); } catch { states.set(id, null); }
+      try { const s = JSON.parse(readFileSync(own(id, "seen.json"), "utf8")) as TasksState; states.set(id, tasksOnly(s?.tasks) ? s : null); } catch { states.set(id, null); }
     }
     return states.get(id)!;
   }
   const writing = new Map<string, NodeJS.Timeout>();
   function seen(id: string, s: TasksState): void {
     // It comes from another computer: what has another shape is not taken up.
-    if (!Array.isArray(s?.tasks)) return;
+    if (!tasksOnly(s?.tasks)) return;
     states.set(id, s);
     if (writing.has(id)) return;
     writing.set(id, setTimeout(() => { writing.delete(id); if (find(id) && states.get(id)) try { write(own(id, "seen.json"), JSON.stringify(states.get(id))); } catch { /* only a copy */ } }, 2000));
   }
   function noteChange(id: string, c: TasksChange): void {
     const s = stateOf(id);
-    if (!s || !Array.isArray(c?.roots) || !c.roots.every((r) => r && Array.isArray(r.tasks))) return;
+    if (!s || !Array.isArray(c?.roots) || !c.roots.every((r) => r && tasksOnly(r.tasks))) return;
     const gone = new Set(c.roots.map((r) => r.id));
     seen(id, { ...s, ...c, tasks: [...s.tasks.filter((t) => !gone.has(t.rootId)), ...c.roots.flatMap((r) => r.tasks)], ...{ roots: undefined } } as TasksState);
   }

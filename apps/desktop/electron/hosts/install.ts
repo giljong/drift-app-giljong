@@ -164,6 +164,8 @@ export function createInstaller(reach: Reach) {
         const said = /^(damaged|bad_package|not_possible)$/m.exec(r.out)?.[1] as InstallError | undefined;
         return { error: said ?? (r.code === 255 ? "unreachable" : "failed"), detail: r.err.trim().slice(-400) };
       }
+      // Another computer that is connected may have started the earlier version again in the meantime.
+      await stop(way);
       // Where systemd looks after the user's programs it starts this one too. Without it the host starts at the first connection.
       if (there.systemd) await reach.run(way, own("service install"));
       return { ok: true, version: pack.version };
@@ -174,6 +176,7 @@ export function createInstaller(reach: Reach) {
       if (stopped) return stopped;
       const r = await reach.run(way, BACK);
       if (!/^installed$/m.test(r.out)) return { error: r.code === 255 ? "unreachable" : "failed", detail: r.err.trim().slice(-400) };
+      await stop(way);
       if ((await this.probe(way) as Probe).systemd) await reach.run(way, own("service install"));
       return { ok: true };
     },
