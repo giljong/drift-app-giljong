@@ -21,6 +21,7 @@ import { lockFolder, openRun } from "./folder";
 import { createHostServer, type HostServer } from "./server";
 import { checkSystem, isRoot, staysOn, systemctl, UNIT, unitFile, unitText } from "./system";
 import { hostFiles } from "./files";
+import { hostPhone, type HostPhone } from "./phone";
 import { hostProjects } from "./projects";
 
 const VERSION = process.env.DRIFT_HOST_VERSION ?? "0.0.0";
@@ -48,21 +49,26 @@ async function serve(): Promise<void> {
   let stays = await staysOn(Boolean(process.env.DRIFT_HOST_UNIT));
 
   let server: HostServer | null = null;
+  let phone: HostPhone | null = null;
+  const locale = (): "ko" | "en" => (/^ko/i.test(process.env.LC_ALL || process.env.LANG || "ko") ? "ko" : "en");
+  const name = os.hostname().slice(0, 60);
   const workFolder = path.join(os.homedir(), "drift");
   const core = createHostCore({
     dataDir,
     workFolder,
-    locale: () => (/^ko/i.test(process.env.LC_ALL || process.env.LANG || "ko") ? "ko" : "en"),
-    send: (channel, payload) => server?.send(channel, payload),
+    locale,
+    send: (channel, payload) => { server?.send(channel, payload); phone?.news(channel); },
     terminal: (n) => server?.terminal(n),
-    notify: (task, kind) => server?.event("host:notice", { taskId: task.id, title: task.title, kind }),
+    notify: (task, kind) => { server?.event("host:notice", { taskId: task.id, title: task.title, kind }); phone?.notice(task, kind); },
   });
+  phone = hostPhone({ dataDir, core, name, app: VERSION, locale, changed: (view) => server?.event("host:mobile-changed", view) });
   const files = hostFiles({ dataDir, core });
   let over = false;
   const stop = (code = 0): void => {
     if (over) return;
     over = true;
     files.dispose();
+    phone?.dispose();
     core.dispose();
     run.stop();
     lock.release();
@@ -73,9 +79,10 @@ async function serve(): Promise<void> {
   };
   server = createHostServer({
     core,
-    hello: () => ({ app: VERSION, host: { id: run.id, name: os.hostname().slice(0, 60), run: run.run }, stays, ...(run.before ? { before: run.before } : {}) }),
+    hello: () => ({ app: VERSION, host: { id: run.id, name, run: run.run }, stays, ...(run.before ? { before: run.before } : {}) }),
     extras: {
       ...files.channels,
+      ...phone.channels,
       ...hostProjects({ dataDir, workFolder, core, transfers: files.transfers }),
       "host:check": async () => ({ ...(await checkSystem(dataDir)), tools: await aiTools(core.findTool, localShellEnv), stays: (stays = await staysOn(Boolean(process.env.DRIFT_HOST_UNIT))) }),
     },
@@ -102,6 +109,7 @@ async function serve(): Promise<void> {
   rmSync(socketPath, { force: true });
   await new Promise<void>((resolve, reject) => { listener.once("error", reject); listener.listen(socketPath, resolve); });
   chmodSync(socketPath, 0o600);
+  void phone.start();
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(s, () => stop());
   console.log(`drift-host ${VERSION} ${run.run}${run.before ? ` after ${run.before.ended}` : ""}`);
 }

@@ -1188,7 +1188,7 @@ export type SupportBridge = {
 /** The user's phones (electron/mobile/service.ts). */
 export type MobileBridge = {
   state: () => Promise<MobileView>;
-  set: (p: { on?: boolean; background?: boolean; awake?: boolean }) => Promise<MobileView>;
+  set: (p: { on?: boolean; background?: boolean; awake?: boolean; address?: string }) => Promise<MobileView>;
   /** Opens the folder dialog; phones may then start work there. */
   addFolder: () => Promise<MobileView>;
   removeFolder: (dir: string) => Promise<MobileView>;

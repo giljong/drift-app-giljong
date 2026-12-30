@@ -19,6 +19,7 @@ const PROCESS_TESTS = [
   "test/git-changes.test.ts",
   "test/git-policy.test.ts",
   "test/host-core.test.ts",
+  "test/host-phone.test.ts",
   "test/host-process.test.ts",
   "test/host-receive.test.ts",
   "test/host-ssh.test.ts",

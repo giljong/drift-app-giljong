@@ -35,7 +35,7 @@ const REMEMBER_MS = KEEP_MS;
 const PREVIEW_AS: Command = "instruct";
 
 type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
-type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
+type Saved = { on: boolean; port: number; address?: string; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
 export type Reply = Record<string, unknown> | { error: string };
 /** Which request of the user's this is, the same for every try. */
 export type PhoneRequest = { requestId: string; stamp?: RequestStamp };
@@ -47,6 +47,8 @@ export type LinkDeps = {
   hostName: string;
   appVersion: string;
   addresses: () => string[];
+  /** Listens on this address and no other; "" = there is none, so it does not listen. Without it: on all of them. */
+  only?: (chosen: string) => string;
   changed: () => void;
   /** Reads: name → answer. */
   read: Record<string, (q: URLSearchParams) => Promise<Reply> | Reply>;
@@ -109,6 +111,9 @@ export function createLink(deps: LinkDeps) {
   let server: Server | null = null;
   let problem: MobileView["problem"] = "";
   let pin = "";
+  /** Where it listens. */
+  let at = "";
+  let looking: NodeJS.Timeout | null = null;
   let pairing: { code: string; until: number; tries: number } | null = null;
   let ask: { id: string; name: string; check: string; answer: (level: Level | null) => void } | null = null;
   const streams = new Set<{ device: string; res: ServerResponse; rows: Map<string, string>; rest: Map<string, string>; /** When it last answered; missing: an app that does not say. */ heard?: number }>();
@@ -141,6 +146,7 @@ export function createLink(deps: LinkDeps) {
     url: deps.preview,
     allowed: (id) => { const d = saved.devices.find((x) => x.id === id); return Boolean(d && mayDo(d.level, PREVIEW_AS)); },
     now,
+    address: () => at,
   });
 
   // ── state for the settings page ───────────────────────────────────────
@@ -386,28 +392,28 @@ export function createLink(deps: LinkDeps) {
     if (!isOwnNetwork(address) || req.headers.origin) return void req.socket.destroy();
     if (isOut(address)) return send(res, 429, { error: "too_many_tries" });
     const url = new URL(req.url ?? "/", "https://drift");
-    const at = `${req.method} ${url.pathname}`;
-    if (at === "POST /pair") return pair(req, res, address);
+    const what = `${req.method} ${url.pathname}`;
+    if (what === "POST /pair") return pair(req, res, address);
     const d = deviceOf(req);
     if (!d) {
       strike(address);
       return send(res, 401, { error: "unknown_device" });
     }
     d.lastSeen = now();
-    if (at === "GET /here") {
+    if (what === "GET /here") {
       const was = isOnline(d.id);
       for (const s of streams) if (s.device === d.id && s.heard !== undefined) s.heard = now();
       if (!was) deps.changed();
       return send(res, 200, { ok: true, ...deps.ledger?.() });
     }
-    if (at === "GET /events") return events(req, res, d, url.searchParams);
-    if (at === "POST /cmd") return command(req, res, d);
-    if (at === "POST /upload") return mayDo(d.level, "instruct") ? upload(req, res, d, url.searchParams) : send(res, 403, { error: "level" });
-    if (at === "POST /leave") {
+    if (what === "GET /events") return events(req, res, d, url.searchParams);
+    if (what === "POST /cmd") return command(req, res, d);
+    if (what === "POST /upload") return mayDo(d.level, "instruct") ? upload(req, res, d, url.searchParams) : send(res, 403, { error: "level" });
+    if (what === "POST /leave") {
       send(res, 200, { ok: true });
       return remove(d.id);
     }
-    if (at === "GET /preview") {
+    if (what === "GET /preview") {
       if (!mayDo(d.level, PREVIEW_AS)) return send(res, 403, { error: "level" });
       const task = clean(url.searchParams.get("id"), 80);
       if (url.searchParams.has("still")) return send(res, 200, { open: preview.isOpen(d.id, task) });
@@ -415,7 +421,7 @@ export function createLink(deps: LinkDeps) {
       note(d.name, "preview", task, !("error" in r));
       return send(res, "error" in r ? 404 : 200, r);
     }
-    if (at === "GET /file") {
+    if (what === "GET /file") {
       const f = deps.file(url.searchParams);
       if (!f || !statSync(f).isFile()) return send(res, 404, { error: "not_found" });
       res.writeHead(200, { "content-type": "application/octet-stream", "content-length": statSync(f).size, "cache-control": "no-store" });
@@ -459,18 +465,30 @@ export function createLink(deps: LinkDeps) {
     return made;
   }
 
+  /** An address may come later: the VPN starts after this program does. */
+  function noAddress(): void {
+    const told = problem === "address";
+    problem = "address";
+    looking ??= setTimeout(() => { looking = null; if (saved.on) void start(); }, pingMs);
+    looking.unref?.();
+    if (!told) deps.changed();
+  }
+
   const listen = (s: Server, port: number): Promise<string> =>
     new Promise((resolve) => {
       const bad = (err: NodeJS.ErrnoException): void => resolve(err.code ?? "failed");
       s.once("error", bad);
-      s.listen(port, "0.0.0.0", () => { s.off("error", bad); resolve(""); });
+      s.listen(port, at, () => { s.off("error", bad); resolve(""); });
     });
 
   async function start(): Promise<void> {
     if (server) return;
+    if (deps.only && !deps.only(saved.address ?? "")) return noAddress();
     const c = await certificate();
     // Turned off, or started by another call, while the system asked the user for the key.
     if (server || !saved.on) return;
+    at = deps.only ? deps.only(saved.address ?? "") : "0.0.0.0";
+    if (!at) return noAddress();
     if (!c) { problem = "secrets"; return deps.changed(); }
     pin = fingerprint(c.cert);
     const s = createServer({ ...c, minVersion: "TLSv1.2" }, (req, res) => {
@@ -495,6 +513,8 @@ export function createLink(deps: LinkDeps) {
       if (failed !== "EADDRINUSE" && failed !== "EACCES") break;
     }
     if (server !== s) return void s.close(); // turned off meanwhile
+    // It went away just now.
+    if (failed === "EADDRNOTAVAIL" && deps.only) { server = null; return noAddress(); }
     problem = !failed ? "" : failed === "EADDRINUSE" || failed === "EACCES" ? "port" : "failed";
     if (failed) server = null;
     else {
@@ -506,6 +526,7 @@ export function createLink(deps: LinkDeps) {
         // Out of reach without a goodbye: the settings page says so, the connection stays for when it is back.
         const on = onlineNow();
         if (on !== toldOnline) { toldOnline = on; deps.changed(); }
+        if (deps.only && deps.only(saved.address ?? "") !== at) { stop(); return void start(); }
         const now = deps.addresses().join();
         if (now === known) return;
         known = now;
@@ -525,6 +546,8 @@ export function createLink(deps: LinkDeps) {
     preview.stop();
     if (ping) clearInterval(ping);
     ping = null;
+    if (looking) clearTimeout(looking);
+    looking = null;
     server?.close();
     server?.closeAllConnections();
     server = null;
@@ -533,14 +556,17 @@ export function createLink(deps: LinkDeps) {
 
   return {
     view, push, remove,
-    settings: (): Pick<Saved, "on" | "background" | "awake" | "folders"> => saved,
+    settings: (): Pick<Saved, "on" | "background" | "awake" | "folders" | "address"> => saved,
     start: (): Promise<void> => (saved.on ? start() : Promise.resolve()),
-    async set(p: { on?: boolean; background?: boolean; awake?: boolean; folders?: string[] }): Promise<void> {
+    async set(p: { on?: boolean; background?: boolean; awake?: boolean; folders?: string[]; address?: string }): Promise<void> {
       if (typeof p.background === "boolean") saved.background = p.background;
       if (typeof p.awake === "boolean") saved.awake = p.awake;
       if (p.folders) saved.folders = [...new Set(p.folders)].slice(0, 50);
       if (typeof p.on === "boolean") saved.on = p.on;
+      const moved = typeof p.address === "string" && p.address !== (saved.address ?? "");
+      if (moved) saved.address = p.address;
       save();
+      if (moved && saved.on) { stop(); await start(); }
       if (p.on === true) await start();
       if (p.on === false) stop();
       deps.changed();

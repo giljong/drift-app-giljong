@@ -59,9 +59,11 @@ export type MobileView = {
   on: boolean;
   /** Listening. `problem`: why not. */
   running: boolean;
-  problem: "" | "port" | "secrets" | "failed";
+  problem: "" | "port" | "secrets" | "failed" | "address";
   port: number;
   addresses: string[];
+  /** A computer that may be reachable from the internet: it listens on one private address only. "" = the one of the VPN. */
+  only?: { chosen: string; from: string[] };
   /** Keep working when the window is closed. */
   background: boolean;
   /** Keep the computer awake while tasks run. */

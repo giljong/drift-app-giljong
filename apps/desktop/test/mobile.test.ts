@@ -139,6 +139,25 @@ describe("a private network turned on later", () => {
   });
 });
 
+describe("a computer that listens on one address only", () => {
+  it("closes when that address goes, and is back with it", async () => {
+    let at = "127.0.0.1";
+    link.dispose();
+    link = make({ only: () => at, addresses: () => [at].filter(Boolean), pingMs: 20 });
+    await link.start();
+    const token = await pair();
+    const s = await listen(token);
+    at = "";
+    await until(s.closed);
+    await until(() => link.view().problem === "address");
+    expect(link.view()).toMatchObject({ on: true, running: false });
+    await expect(call("GET", "/here", { token })).rejects.toThrow();
+    at = "127.0.0.1";
+    await until(() => link.view().running);
+    expect((await call("GET", "/here", { token })).status).toBe(200);
+  });
+});
+
 describe("certificate", () => {
   it("stays the same after a restart, and its key is only in the protected storage", async () => {
     link.beginPairing();

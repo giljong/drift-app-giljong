@@ -20,7 +20,7 @@ import {
   couldNotRun,
   fixableOf,
 } from "../../src/shared/task-core";
-import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../../src/shared/task-standing";
+import { crewOf, pressedFor, reviewNow, roundState, runsOf, standingOf, tookOver } from "../../src/shared/task-standing";
 import { maskSecrets } from "../../src/shared/task-handoff";
 import { localServer } from "../../src/shared/preview";
 import { stageOf, type Stage } from "../../src/shared/task-views";
@@ -99,6 +99,8 @@ export type TaskDetail = {
   activeFollowUp?: ReturnType<typeof phoneInstruction>;
   /** Which of the instructions a phone asked about the task has. */
   arrived?: string[];
+  /** How it stood for these actions when the phone read it. Sent back with them (`seen`): what has changed since is not decided by an old screen. */
+  stand: Record<string, string>;
   reviewStart: number;
   instructionState?: string;
   retryConditions?: string;
@@ -676,6 +678,7 @@ export function createView(raw: () => TasksState) {
         who: [isRoot && x.mode ? t(`task.mode.${x.mode}`) : t(`task.role.${x.role}`), profile(s, x), x.model ?? ""].filter(Boolean).join(" · "), session: sessionText(asTask(x)),
         workedMs: x.activeMs, workingSince: x.workingSince ?? 0, updatedAt: x.updatedAt,
         reviewStart: root.qa.at(-1)?.startedAt ?? 0,
+        stand: Object.fromEntries(["pause", "cancel", "accept"].map((a) => [a, pressedFor(a, asTask(x), asTask(root)) ?? ""])),
         arrived: sent.filter((s) => [...(x.instructionIds ?? []), ...(x.followUps ?? []).map((f) => f.requestId), x.activeFollowUp?.requestId].some((r) => r?.endsWith(`:${s}`))),
         ...(isRoot && x.role === "lead" ? {
           instructionState,

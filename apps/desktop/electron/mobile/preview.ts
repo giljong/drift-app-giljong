@@ -29,6 +29,8 @@ export type PreviewDeps = {
   /** The address the user connected to the task. */
   url: (task: string) => string | undefined;
   allowed: (device: string) => boolean;
+  /** Where the link itself listens: nowhere else either. */
+  address?: () => string;
   now?: () => number;
 };
 
@@ -149,7 +151,7 @@ export function createPreview(deps: PreviewDeps) {
     new Promise((resolve) => {
       const bad = (): void => resolve(false);
       s.once("error", bad);
-      s.listen(p, "0.0.0.0", () => { s.off("error", bad); resolve(true); });
+      s.listen(p, deps.address?.() || "0.0.0.0", () => { s.off("error", bad); resolve(true); });
     });
 
   /** Listens from the first time a phone wants to see a page. */

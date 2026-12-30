@@ -54,7 +54,7 @@ export function mountHosts(deps: HostsUiDeps) {
   try { chosen = localStorage.getItem(CHOSEN) ?? ""; } catch { /* no storage */ }
 
   const settings = mountHostSettings(deps.settingsHost, {
-    api, sessions: deps.sessions, openTerminal: deps.openTerminal,
+    api, sessions: deps.sessions, openTerminal: deps.openTerminal, openExternal: deps.openExternal,
     reloaded: (id) => { const p = places.get(id); if (p && id === chosen && active) p.ui.setActive(true); },
   });
   const find = (id: string): HostView | undefined => all.find((h) => h.id === id);

@@ -22,7 +22,8 @@
 .ho-command code { min-width: 0; padding: 4px 8px; overflow-x: auto; border-radius: 6px; background: rgba(0, 0, 0, 0.25); font-size: var(--fs-cap); white-space: nowrap; }
 .ho-add { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .ho-add .tk-field { flex: 1; min-width: 200px; }
-.ho-tune { margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; }
+.ho-part:empty { margin: 0 !important; padding: 0 !important; border: 0 !important; }
+.ho-part { margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 11px; }
 
 .ho-sheet { --dialog-w: 560px; grid-template-rows: auto minmax(0, 1fr) auto; }
 .ho-sheet-body { display: grid; gap: 10px; align-content: start; min-height: 0; overflow-y: auto; font-size: var(--fs-ui); line-height: 1.5; }

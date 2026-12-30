@@ -1,12 +1,15 @@
 /** Settings › Other computers: which there are, what is installed there, and how work is done there. */
 import type { SavedSession } from "@drift/core";
-import type { HostsBridge } from "../../electron/preload";
+import type { HostsBridge, MobileBridge } from "../../electron/preload";
 import type { HostView } from "../../electron/hosts/service";
+import type { MobileView } from "../shared/mobile.js";
 import type { AiTool } from "../shared/support.js";
 import { askFsConfirm, askFsText } from "./files-tree.js";
 import { bytes, hostError } from "./hosts-format.js";
+import { pickHostFolder } from "./hosts-transfer.js";
 import { t } from "./i18n.js";
 import { icons } from "./icons.js";
+import { mountMobile } from "./mobile-ui.js";
 import { askMenu, type MenuItem } from "./tasks-sidebar.js";
 import { mountTaskSettings } from "./tasks-settings.js";
 import { agentName, dayTime, esc } from "./tasks-format.js";
@@ -17,6 +20,7 @@ export type HostSettingsDeps = {
   api: HostsBridge;
   sessions: () => Promise<SavedSession[]>;
   openTerminal: (at: { sessionId: string } | { distro: string }) => void;
+  openExternal: (url: string) => void;
   /** How work is done there was changed. */
   reloaded: (id: string) => void;
 };
@@ -32,8 +36,9 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
   const wanting = new Map<string, string>();
   /** What is under way there, in words. */
   const busy = new Map<string, string>();
-  /** The one whose way of working is open. Its form stays when the list is drawn again. */
-  let tuned: { id: string; el: HTMLElement; show: (policy?: string) => Promise<void> } | null = null;
+  /** What is open below one of them: how work is done there, or its phones. It stays when the list is drawn again. */
+  type Part = "work" | "phone";
+  let open: { id: string; part: Part; el: HTMLElement; show: (policy?: string) => Promise<void>; close?: () => void } | null = null;
   const seen = (): boolean => host.offsetParent !== null;
   const b = (what: string, label: string, cls = "ghost", extra = ""): string => `<button type="button" class="${cls} tk-btn" data-do="${what}"${extra}>${label}</button>`;
 
@@ -56,7 +61,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
     else if (h.update === "host") acts.push(b("install", esc(known ? t("hosts.updateTo", { version: known.app }) : t("hosts.updateNow")), "primary"));
     if (h.is === "off" || h.is === "lost") acts.push(b("connect", esc(t(h.is === "off" ? "hosts.connect" : "hosts.again"))));
     acts.push(b("check", esc(t("hosts.check"))));
-    if (h.is === "on" && h.level === "all") acts.push(b("tune", esc(t("hosts.settings")), "ghost", ` aria-expanded="${tuned?.id === h.id}"`));
+    if (h.is === "on" && h.level === "all") for (const [part, label] of [["work", "hosts.settings"], ["phone", "hosts.phone"]] as const) acts.push(b(part, esc(t(label)), "ghost", ` aria-expanded="${open?.id === h.id && open.part === part}"`));
     acts.push(b("terminal", esc(t("hosts.terminal"))), `<button type="button" class="icon ghost" data-do="more" aria-haspopup="menu" title="${esc(t("hosts.more"))}" aria-label="${esc(t("hosts.more"))}">${icons.more(14)}</button>`);
     const ai = tools.get(h.id);
     return `<section class="ho-host" data-host="${esc(h.id)}">
@@ -68,7 +73,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
         ${known.todo.map((x) => `<p>${esc(t(`hosts.todo.${x.what}`))}</p><p class="ho-command"><code>${esc(x.command)}</code><button type="button" class="ghost tk-btn" data-do="copy" data-text="${esc(x.command)}">${icons.copy(12)} ${esc(t("hosts.copy"))}</button></p>`).join("")}</div>` : ""}
       ${ai ? `<h4>${esc(t("hosts.ai"))}</h4><ul class="sp-list">${ai.map((x) => `<li class="sp-row"><b>${esc(agentName(x.agent))}</b><small>${esc(!x.installed ? t("hosts.ai.missing") : [x.version, t(`hosts.ai.${x.login === "in" || x.login === "out" ? x.login : "unknown"}`)].filter(Boolean).join(" · "))}</small></li>`).join("")}</ul><p class="tk-hint">${esc(t("hosts.ai.hint"))}</p>` : ""}
       ${now ? `<p class="tk-hint" role="status">${icons.loading(12)} <span data-busy>${esc(now)}</span></p>` : `<div class="sp-actions">${acts.join("")}</div>`}
-      <div data-tune></div>
+      <div data-part></div>
     </section>`;
   }
 
@@ -87,10 +92,10 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
       <section><h3>${esc(t("hosts.add"))}</h3>
         ${free.length || wsl.length ? `<form class="ho-add" data-add><label class="tk-field"><span>${esc(t("hosts.add.session"))}</span><select data-pick required><option value="">${esc(t("hosts.add.pick"))}</option>${free.map((s) => `<option value="ssh:${esc(s.id)}">${esc(`${s.name || s.host} (${s.user}@${s.host})`)}</option>`).join("")}${wsl.length ? `<optgroup label="${esc(t("hosts.add.wsl"))}">${wsl.map((d) => `<option value="wsl:${esc(d)}">${esc(d)}</option>`).join("")}</optgroup>` : ""}</select></label><button type="submit" class="tk-btn primary"${adding ? " disabled" : ""}>${esc(t(adding ? "hosts.checking" : "hosts.add.go"))}</button></form>` : `<p class="tk-hint">${esc(t("hosts.add.noSession"))}</p>`}
       </section>`;
-    if (tuned) {
-      const at = host.querySelector(`[data-host="${CSS.escape(tuned.id)}"] [data-tune]`);
-      if (at) at.replaceWith(tuned.el);
-      else tuned = null;
+    if (open) {
+      const at = host.querySelector(`[data-host="${CSS.escape(open.id)}"] [data-part]`);
+      if (at) at.replaceWith(open.el);
+      else shut();
     }
     host.closest(".settings-body")?.scrollTo({ top });
   }
@@ -174,16 +179,43 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
         if (await sure("forget")) { probes.delete(h.id); tools.delete(h.id); await api.forget(h.id); }
     }
   }
-  function tune(id: string, policy?: string, keep = false): void {
-    if (tuned?.id === id && !keep) tuned = null;
-    else if (tuned?.id !== id) {
+  function shut(): void {
+    open?.close?.();
+    open = null;
+  }
+  /** The phones of that computer, asked for over the connection to it. */
+  function phonesOf(id: string): MobileBridge {
+    let last: MobileView | null = null;
+    const took = (v: MobileView): MobileView => (last = v);
+    const act = (what: string, more: object = {}): Promise<MobileView> => api.call(id, "host:mobile-act", { ...more, what }).then(took, (err: Error) => {
+      showToast(hostError(err.message), "error");
+      if (last) return last;
+      throw err;
+    });
+    return {
+      state: () => api.call(id, "host:mobile").then(took),
+      set: (p) => act("set", p),
+      addFolder: async () => { const add = await pickHostFolder(api, { id, name: all.find((h) => h.id === id)?.name ?? "" }); return add || !last ? act("folder", { add }) : last; },
+      removeFolder: (remove) => act("folder", { remove }),
+      pair: () => act("pair"),
+      endPairing: () => act("pair-end"),
+      answer: (phone, level) => act("answer", { id: phone, level }),
+      setLevel: (phone, level) => act("level", { id: phone, level }),
+      remove: (phone) => act("remove", { id: phone }),
+      onChanged: (cb) => api.onEvent((e) => { if (e.id === id && e.channel === "host:mobile-changed") cb(took(e.payload as MobileView)); }),
+    };
+  }
+  function show(id: string, part: Part, policy?: string, keep = false): void {
+    const same = open?.id === id && open.part === part;
+    if (!same || !keep) shut();
+    if (!same) {
       const el = document.createElement("div");
-      el.className = "ho-tune";
-      el.dataset.tune = "";
-      tuned = { id, el, show: mountTaskSettings(el, api.tasks(id), () => deps.reloaded(id), true).show };
+      el.className = "ho-part";
+      el.dataset.part = "";
+      open = { id, part, el, ...(part === "work" ? { show: mountTaskSettings(el, api.tasks(id), () => deps.reloaded(id), true).show } : mountMobile(el, phonesOf(id), deps.openExternal, () => all.find((h) => h.id === id)?.name ?? "")) };
     }
     paint();
-    if (tuned) void tuned.show(policy).then(paint, (err: Error) => showToast(hostError(err.message), "error"));
+    if (open) void open.show(policy).then(paint, (err: Error) => showToast(hostError(err.message), "error"));
   }
 
   host.addEventListener("submit", (e) => {
@@ -206,7 +238,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
       case "check": return void check(h.id);
       case "install": return void install(h);
       case "package": return void install(h, true);
-      case "tune": return tune(h.id);
+      case "work": case "phone": return show(h.id, el.dataset.do as Part);
       case "terminal": return h.kind === "wsl" ? deps.openTerminal({ distro: h.address }) : h.sessionId ? deps.openTerminal({ sessionId: h.sessionId }) : undefined;
       case "copy": return void navigator.clipboard.writeText(el.dataset.text!).then(() => showToast(t("hosts.copied"), "ok"));
       case "trust": return void (h.sessionId && trusted(h.sessionId, h.address, true).then(async (sha) => { if (!sha) return; const r = await api.trust(h.id, sha); if ("error" in r) showToast(hostError(r.error), "error"); }));
@@ -228,7 +260,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
       paint();
     },
     /** Opens how work is done there, at one of its settings. */
-    tune: (id: string, policy?: string): void => tune(id, policy, true),
+    tune: (id: string, policy?: string): void => show(id, "work", policy, true),
     relabel: paint,
   };
 }

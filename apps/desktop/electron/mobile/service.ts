@@ -3,7 +3,7 @@ import type { IpcMain } from "electron";
 import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import path from "node:path";
-import { isOwnNetwork, mayDo, PHONE_ACTIONS, type AlertKind, type Command, type Level, type MobileView, type PhoneAction } from "../../src/shared/mobile";
+import { isOwnNetwork, isPrivateNet, mayDo, PHONE_ACTIONS, type AlertKind, type Command, type Level, type MobileView, type PhoneAction } from "../../src/shared/mobile";
 import { askOf, isPermission, type Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
 import { AUTO_PROFILE, homeOf, projectOf, isFinished, settingsFor, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
@@ -35,6 +35,8 @@ export type MobileDeps = {
   secrets: SecretStore;
   tasks: TaskService["client"];
   hostName: string;
+  /** On a computer that may be reachable from the internet: its private addresses. It listens on one of them, a VPN first, and otherwise not at all. */
+  only?: () => string[];
   appVersion: string;
   locale: () => "ko" | "en";
   changed: (v: MobileView) => void;
@@ -48,6 +50,14 @@ export type MobileDeps = {
   issues?: () => IssuesService | null;
 };
 
+export type MobileChange =
+  | { what: "set"; on?: boolean; background?: boolean; awake?: boolean; address?: string }
+  | { what: "folder"; remove?: string; add?: string }
+  | { what: "pair" | "pair-end" }
+  | { what: "answer"; id: string; level: string | null }
+  | { what: "level"; id: string; level: string }
+  | { what: "remove"; id: string };
+
 /** Real networks first, then VPN, then the adapters of virtual machines. */
 export function ownAddresses(list = networkInterfaces()): string[] {
   const rank = (name: string, a: string): number => (/vEthernet|virtual|vmware|docker|wsl|hyper-v|^br-|^veth/i.test(name) ? 3 : a.startsWith("100.") ? 1 : a.startsWith("169.254.") ? 4 : 0);
@@ -58,6 +68,9 @@ export function ownAddresses(list = networkInterfaces()): string[] {
     .map((x) => x.a)
     .slice(0, 6);
 }
+
+/** Where such a computer listens: where the user said, else on the VPN, else nowhere. */
+export const whereOnly = (own: string[], chosen: string): string => (own.includes(chosen) ? chosen : (own.find(isPrivateNet) ?? ""));
 
 const DECISION_ALERT: Record<Decision["kind"], AlertKind> = { question: "question", approval: "approval", qa: "qa", result: "needsUser", account: "limit", stuck: "needsUser", origin: "origin", start: "needsUser" };
 /** A permission, a question, or a session that needs a look: told apart, as the user can choose which to hear of. */
@@ -228,9 +241,10 @@ export function createMobileService(deps: MobileDeps) {
     secrets: deps.secrets,
     hostName: deps.hostName,
     appVersion: deps.appVersion,
-    addresses: ownAddresses,
+    addresses: () => (deps.only ? [whereOnly(deps.only(), link.settings().address ?? "")].filter(Boolean) : ownAddresses()),
+    ...(deps.only ? { only: (chosen: string) => whereOnly(deps.only!(), chosen) } : {}),
     ledger: () => { const { ledger, now } = deps.tasks.requests.view(); return { ledger, now }; },
-    changed: () => deps.changed(link.view()),
+    changed: () => deps.changed(seen()),
     snapshot: () => {
       setLocale(deps.locale());
       const s = forPhone(deps.tasks.state());
@@ -314,10 +328,34 @@ export function createMobileService(deps: MobileDeps) {
   }
 
   const apply = (): void => deps.settings(link.settings());
+  const seen = (): MobileView => ({ ...link.view(), ...(deps.only ? { only: { chosen: link.settings().address ?? "", from: deps.only() } } : {}) });
+  /** What the settings page can do. */
+  async function change(p: MobileChange): Promise<MobileView> {
+    switch (p?.what) {
+      case "set": await link.set({ on: p.on, background: p.background, awake: p.awake, ...(deps.only ? { address: p.address } : {}) }); apply(); break;
+      case "folder": {
+        const now = link.settings().folders;
+        const add = p.remove ? null : (p.add ?? (await deps.pickFolder()));
+        await link.set({ folders: p.remove ? now.filter((f) => f !== p.remove) : add ? [...now, add] : now });
+        link.push();
+        break;
+      }
+      case "pair": link.beginPairing(); break;
+      case "pair-end": link.endPairing(); break;
+      case "answer":
+        link.answer(String(p.id), p.level);
+        await new Promise((r) => setImmediate(r)); // the phone is on the list by then
+        break;
+      case "level": link.setLevel(String(p.id), p.level); break;
+      case "remove": link.remove(String(p.id)); break;
+    }
+    return seen();
+  }
   return {
+    change,
     start: async (): Promise<void> => { apply(); await link.start(); },
     dispose: link.dispose,
-    view: link.view,
+    view: seen,
     /** Something about the tasks changed. */
     tasksChanged(): void {
       if (!link.settings().on) return;
@@ -346,24 +384,15 @@ export function createMobileService(deps: MobileDeps) {
       alert(x, kind, t(`phone.alert.${kind === "done" && x.statusReason === "answered" ? "answered" : kind}`), x.id !== x.rootId);
     },
     registerIpc(ipc: Pick<IpcMain, "handle">): void {
-      ipc.handle("mobile:state", () => link.view());
-      ipc.handle("mobile:set", async (_e, p: { on?: boolean; background?: boolean; awake?: boolean }) => { await link.set(p ?? {}); apply(); return link.view(); });
-      ipc.handle("mobile:folder", async (_e, p: { remove?: string }) => {
-        const now = link.settings().folders;
-        const add = p?.remove ? null : await deps.pickFolder();
-        await link.set({ folders: p?.remove ? now.filter((f) => f !== p.remove) : add ? [...now, add] : now });
-        link.push();
-        return link.view();
-      });
-      ipc.handle("mobile:pair", () => { link.beginPairing(); return link.view(); });
-      ipc.handle("mobile:pair-end", () => { link.endPairing(); return link.view(); });
-      ipc.handle("mobile:answer", async (_e, p: { id: string; level: string | null }) => {
-        link.answer(p.id, p.level);
-        await new Promise((r) => setImmediate(r)); // the phone is on the list by then
-        return link.view();
-      });
-      ipc.handle("mobile:level", (_e, p: { id: string; level: string }) => { link.setLevel(p.id, p.level); return link.view(); });
-      ipc.handle("mobile:remove", (_e, id: string) => { link.remove(id); return link.view(); });
+      const on = (channel: string, what: MobileChange["what"], as: (p: any) => object = (p) => p ?? {}): void => ipc.handle(`mobile:${channel}`, (_e, p: unknown) => change({ ...as(p), what } as MobileChange));
+      ipc.handle("mobile:state", seen);
+      on("set", "set");
+      on("folder", "folder", (p) => ({ remove: p?.remove }));
+      on("pair", "pair");
+      on("pair-end", "pair-end");
+      on("answer", "answer");
+      on("level", "level");
+      on("remove", "remove", (id) => ({ id }));
     },
   };
 }
