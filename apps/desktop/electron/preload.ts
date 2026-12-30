@@ -1110,8 +1110,9 @@ export type TasksBridge = {
   sharePreview: (id: string) => Promise<string>;
   share: (input: { id: string; channel: string; name: string; text: string; files?: string[] }) => Promise<{ ok: true } | { error: string }>;
   onChanged: (cb: (p: TasksChange) => void) => () => void;
+/** What is open already, for a window that comes later. */
+  sessions: () => Promise<TaskOpenRequest[]>;
   onOpen: (cb: (req: TaskOpenRequest) => void) => () => void;
-  opened: (reqId: string, error?: string) => void;
   onFocus: (cb: (taskId: string) => void) => () => void;
 };
 
@@ -1827,7 +1828,7 @@ const api: DesktopApi = {
     share: (input) => ipcRenderer.invoke("tasks:share", input),
     onChanged: (cb) => subscribe("tasks:changed", cb),
     onOpen: (cb) => subscribe("tasks:open", cb),
-    opened: (reqId, error) => ipcRenderer.send("tasks:opened", { reqId, error }),
+    sessions: () => ipcRenderer.invoke("tasks:sessions"),
     onFocus: (cb) => subscribe("tasks:focus", cb),
   },
   issues: {

@@ -88,7 +88,8 @@ export type TaskAction =
   | "seen" | "resend-instructions" | "keep-instructions"
   | "pause" | "resume" | "cancel" | "retry" | "recheck" | "fix" | "accept" | "archive" | "unarchive" | "session" | "wait" | "check" | "origin-seen" | "origin-tell" | "server-start" | "server-stop" | "tidy" | StartHow;
 
-export type TaskOpenRequest = OpenRequest & { reqId: string };
+/** A session that has been opened. */
+export type TaskOpenRequest = OpenRequest & { tabId: string };
 
 export type TasksState = {
   tasks: TaskView[];
@@ -132,6 +133,8 @@ export type AgentCheck = { ok: true; name: string; version: string; resume: bool
 type Deps = {
   dataDir: () => string;
   send: (channel: string, payload: unknown) => boolean;
+  /** Starts the session's process with what `launchFor` says. No window is needed for it. */
+  openSession: (req: OpenRequest) => Promise<{ tabId: string } | { error: string }>;
   writeToCard: (cardId: string, data: string) => boolean;
   /** End a card's terminal with everything that runs in it. */
   closeCard: (cardId: string) => void;
@@ -182,6 +185,7 @@ export type ServiceInfo = { state: ConnectionState; hasKey: boolean; use: MonthU
 
 type PlanWindow = { usedPercent: number; resetsAt?: number };
 
+const OPEN_MS = 45_000;
 /** An error for the log: its words may name folders. */
 const codeOf = (err: unknown): string => String((err as NodeJS.ErrnoException)?.code ?? (err instanceof Error ? err.name : typeof err));
 /** PTY input that a TUI takes as one paste, then submits. */
@@ -436,7 +440,8 @@ export function createTaskService(deps: Deps) {
       return notes.list(d);
     },
   };
-  const opening = new Map<string, (r: { ok: true } | { error: string }) => void>();
+  /** Sessions a window that comes later has not been told of. */
+  const openNow = new Map<string, TaskOpenRequest>();
   const usage = createUsageReader();
 
   const taskDir = (taskId: string): string => {
@@ -500,27 +505,23 @@ export function createTaskService(deps: Deps) {
       deps.team.noteTasks(rootIds.flatMap((id) => engine.get(id) ?? []), (t) => AGENT_NAMES[t.agent]);
       tell(rootIds);
     },
-    open: (req) =>
-      new Promise((resolve) => {
-        const reqId = randomUUID();
-        const timer = setTimeout(() => {
-          opening.delete(reqId);
-          resolve({ error: "The Drift window did not open the session." });
-        }, 45_000);
-        opening.set(reqId, (r) => {
-          clearTimeout(timer);
-          opening.delete(reqId);
-          // The two causes the user can put right are named instead of "could not open".
-          const cause = !existsSync(req.cwd) ? "folder_gone" : !speaksAcp(req.agent) && !deps.agentInstalled(req.agent) ? "no_cli" : "";
-          resolve("error" in r && cause ? { error: cause } : r);
-        });
-        // Opened to work, not only to be looked at: also a conversation that goes on is at something new.
-        if (engine.get(req.taskId)?.session === "starting") activity.renew(req.taskId);
-        const payload: TaskOpenRequest = { ...req, reqId };
-        if (!deps.send("tasks:open", payload)) {
-          opening.get(reqId)?.({ error: "The Drift window is not open." });
-        }
-      }),
+    open: async (req) => {
+      // Opened to work, not only to be looked at: also a conversation that goes on is at something new.
+      if (engine.get(req.taskId)?.session === "starting") activity.renew(req.taskId);
+      let timer: NodeJS.Timeout | undefined;
+      const slow = new Promise<{ error: string }>((r) => { timer = setTimeout(() => r({ error: "The session did not open." }), OPEN_MS); });
+      const r = await Promise.race([deps.openSession(req), slow]).finally(() => clearTimeout(timer));
+      if ("error" in r) {
+        // The two causes the user can put right are named instead of "could not open".
+        const cause = !existsSync(req.cwd) ? "folder_gone" : !speaksAcp(req.agent) && !deps.agentInstalled(req.agent) ? "no_cli" : "";
+        return cause ? { error: cause } : r;
+      }
+      // Whoever shows terminals can show this one now. Nobody has to.
+      const open: TaskOpenRequest = { ...req, tabId: r.tabId };
+      openNow.set(req.cardId, open);
+      deps.send("tasks:open", open);
+      return { ok: true };
+    },
     send: (cardId, text, ids) => {
       // Claude puts back into its line what it was not going to answer: Ctrl+C empties it, or the next words would follow that.
       if (left.delete(cardId)) void deps.writeToCard(cardId, "\x03");
@@ -559,6 +560,7 @@ export function createTaskService(deps: Deps) {
     close: (cardId) => {
       forget(cardId);
       lines.delete(cardId);
+      openNow.delete(cardId);
       deps.closeCard(cardId);
     },
     // Claude says it in a hook (onHook); Codex only in its log.
@@ -1615,6 +1617,7 @@ export function createTaskService(deps: Deps) {
       }),
     };
     ipc.handle("tasks:state", state);
+    ipc.handle("tasks:sessions", (): TaskOpenRequest[] => [...openNow.values()].filter((o) => (engine.taskByCard(o.cardId)?.session ?? "closed") !== "closed"));
     const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
     ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
       const { files: list, takeOver, ...rest } = input ?? {};
@@ -1695,9 +1698,6 @@ export function createTaskService(deps: Deps) {
       return t ? shareText(t) : "";
     });
     ipc.handle("tasks:share", (_e, p: Parameters<typeof share>[0]) => share(p));
-    ipc.on("tasks:opened", (_e, p: { reqId: string; error?: string }) => {
-      opening.get(p?.reqId)?.(p.error ? { error: p.error } : { ok: true });
-    });
   }
 
   /** The same work from another client than the window: what a phone may do is decided in electron/mobile. */

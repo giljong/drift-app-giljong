@@ -26,14 +26,12 @@ export function app(data: string, ran: string[]) {
       else if (line.has(id)) { ran.push(line.get(id)!); line.delete(id); }
       return true;
     },
-    send: (channel: string, p: { cardId: string; reqId: string }) => {
-      if (channel === "tasks:open") {
-        card = p.cardId;
-        const launch = s.launchFor(card);
-        if (launch && "prompt" in launch && launch.prompt) ran.push(launch.prompt);
-        on.get("tasks:opened")!(null, { reqId: p.reqId });
-      }
-      return true;
+    send: () => true,
+    openSession: async (req: { cardId: string }) => {
+      card = req.cardId;
+      const launch = s.launchFor(card);
+      if (launch && "prompt" in launch && launch.prompt) ran.push(launch.prompt);
+      return { tabId: `tab-${card}` };
     },
   } as never);
   const add = (c: string, f: (e: unknown, p: unknown) => unknown): void => void on.set(c, f);

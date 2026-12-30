@@ -18,6 +18,7 @@ const PROCESS_TESTS = [
   "test/env-runner.test.ts",
   "test/git-changes.test.ts",
   "test/git-policy.test.ts",
+  "test/host-core.test.ts",
   "test/next-step-host.test.ts",
   "test/place.test.ts",
   "test/place-edges.test.ts",

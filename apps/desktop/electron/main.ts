@@ -198,6 +198,8 @@ import { ghToken } from "./issues/gh";
 import { registerIssuesIpc } from "./issues/ipc";
 import { createIssuesService, type IssuesService } from "./issues/service";
 import { codexAsks, codexState } from "./tasks/launch";
+import { createSessionOpener, type OpenedSession } from "./tasks/sessions";
+import { scanOsc7 } from "./osc7";
 
 type Backend = LocalPtyBackend | SshPtyBackend;
 
@@ -214,6 +216,8 @@ type Tab = {
   lastCols?: number;
   lastRows?: number;
   oscBuf?: string;
+  /** A task's session goes on without a window: what one that opens later has to be shown. */
+  recent?: string;
   unsub?: () => void;
   unsubExit?: () => void;
 };
@@ -522,6 +526,40 @@ function endProcesses(tab: Tab): void {
   if (process.platform === "win32" && pid) void killTree(pid).then(() => backend?.dispose());
   else void backend?.dispose();
 }
+
+const titleOf = (title: unknown, cwd: string, other = "AI"): string => (typeof title === "string" && title.trim()) || path.basename(cwd) || other;
+
+/** Puts an opened session behind a card. */
+function adoptSession(s: Omit<OpenedSession, "agent"> & { agent?: OpenedSession["agent"] }, task = false): ClaudeSessionRecord {
+  // One session per card: the one before it ends, and says nothing about the task any more.
+  const before = task && claudeSessions.get(s.cardId)?.tabId;
+  if (before) {
+    claudeTabToCard.delete(before);
+    const tab = tabs.get(before);
+    tab?.unsub?.();
+    tab?.unsubExit?.();
+    if (tab) endProcesses(tab);
+    tabs.delete(before);
+  }
+  tabs.set(s.tabId, {
+    ...(task ? { recent: "" } : {}),
+    ...(task && s.agent === "cursor" && process.platform === "win32" ? { cursorTail: "" } : {}),
+    id: s.tabId,
+    title: s.title,
+    backend: s.backend,
+    ready: false,
+    buffer: [],
+    lastCols: s.cols,
+    lastRows: s.rows,
+    lastCwd: s.cwd,
+  });
+  const record: ClaudeSessionRecord = { cardId: s.cardId, tabId: s.tabId, title: s.title, cwd: s.cwd, sessionId: s.sessionId, status: "idle" };
+  claudeSessions.set(s.cardId, record);
+  claudeTabToCard.set(s.tabId, s.cardId);
+  attachBackend(s.tabId, s.backend);
+  return record;
+}
+const taskSessions = createSessionOpener({ host: ensureClaudeHost, service: () => taskService, adopt: (s) => { adoptSession(s, true); } });
 
 /** The engine ends a task's session: the process stops now, the card says so. */
 function closeTaskCard(cardId: string): void {
@@ -1340,11 +1378,11 @@ function createWindow(): void {
   mainWindow.webContents.on("did-start-navigation", (details) => {
     if (!details.isMainFrame || details.isSameDocument) return;
     automationsRendererReady = false;
-    disposeAllTabs();
+    disposeAllTabs(true);
   });
   mainWindow.webContents.on("render-process-gone", (_e, d) => {
     appLog.add("window", `closed unexpectedly: ${d.reason} (${d.exitCode})`);
-    disposeAllTabs();
+    disposeAllTabs(true);
   });
 
   if (process.env.VITE_DEV_SERVER_URL) {
@@ -1364,16 +1402,20 @@ function createWindow(): void {
   mainWindow.on("page-title-updated", (e) => e.preventDefault());
 }
 
-/** Tear down every PTY tab (renderer reload or window close). */
-function disposeAllTabs(): void {
+/** Tear down every PTY tab (renderer reload or window close). `keepTasks`: the window comes back and shows those again. */
+function disposeAllTabs(keepTasks = false): void {
   for (const [tabId, tab] of tabs) {
+    if (keepTasks && tab.recent !== undefined && tab.backend) {
+      tab.ready = false;
+      continue;
+    }
     tab.unsub?.();
     tab.unsubExit?.();
     if (taskService?.isTaskCard(claudeTabToCard.get(tabId) ?? "")) endProcesses(tab);
     else void tab.backend?.dispose();
+    tabs.delete(tabId);
     unregisterClaudeByTab(tabId);
   }
-  tabs.clear();
   remoteMetricsCache.clear();
 }
 
@@ -1428,25 +1470,9 @@ function localShellHasChildren(pid: number): Promise<boolean> {
   });
 }
 
-/** OSC 7: \x1b]7;file://host/path\x07 or ST-terminated. */
 function consumeOsc7(tab: Tab, chunk: string): void {
-  const merged = (tab.oscBuf ?? "") + chunk;
-  tab.oscBuf = merged.length > 4000 ? merged.slice(-2000) : merged;
-  const re = /\x1b\]7;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
-  let match: RegExpExecArray | null;
-  let lastPath: string | null = null;
-  while ((match = re.exec(tab.oscBuf))) {
-    const path = osc7ToPath(match[1] ?? "");
-    if (path) lastPath = path;
-  }
-  // Drop consumed complete sequences; keep a short tail for split packets.
-  const lastBell = Math.max(
-    tab.oscBuf.lastIndexOf("\x07"),
-    tab.oscBuf.lastIndexOf("\x1b\\")
-  );
-  if (lastBell >= 0) {
-    tab.oscBuf = tab.oscBuf.slice(lastBell + 1);
-  }
+  const { rest, path: lastPath } = scanOsc7(tab.oscBuf ?? "", chunk);
+  tab.oscBuf = rest;
   if (lastPath) {
     tab.tellsCwd = true;
     emitTabCwd(tab.id, terminalCwd(lastPath, tab.backend?.target.kind === "local"));
@@ -1482,35 +1508,7 @@ function consumeCodexState(tabId: string, chunk: string): void {
   mainWindow?.webContents.send("claude:hook", { cardId, event: "TerminalState", status, agent: "codex" });
 }
 
-function normalizeFsPath(p: string): string {
-  try {
-    // macOS often reports Hangul as NFD; NFC matches what users expect in the UI.
-    return p.normalize("NFC");
-  } catch {
-    return p;
-  }
-}
-
-function osc7ToPath(uri: string): string | null {
-  const raw = uri.trim();
-  if (!raw) return null;
-  try {
-    if (raw.startsWith("file://")) {
-      const u = new URL(raw);
-      const decoded = decodeURIComponent(u.pathname || "");
-      return decoded ? normalizeFsPath(decoded) : null;
-    }
-  } catch {
-    /* fall through */
-  }
-  const withoutScheme = raw.replace(/^file:\/\//, "");
-  const idx = withoutScheme.indexOf("/");
-  if (idx >= 0) return normalizeFsPath(withoutScheme.slice(idx));
-  return withoutScheme.startsWith("/")
-    ? normalizeFsPath(withoutScheme)
-    : null;
-}
-
+const RECENT_OUTPUT = 256 * 1024;
 function attachBackend(tabId: string, backend: Backend): void {
   const tab = tabs.get(tabId);
   if (!tab) return;
@@ -1532,6 +1530,7 @@ function attachBackend(tabId: string, backend: Backend): void {
     if (tab.cursorTail !== undefined) tab.cursorTail = (tab.cursorTail + data).slice(-8192);
     consumeOsc7(tab, data);
     consumeCodexState(tabId, data);
+    if (tab.recent !== undefined) tab.recent = (tab.recent + data).slice(-RECENT_OUTPUT);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
     if (!tab.ready) {
       tab.buffer.push(data);
@@ -1555,6 +1554,7 @@ function attachBackend(tabId: string, backend: Backend): void {
       `]\x1b[0m\r\n`;
     const cardId = claudeTabToCard.get(tabId);
     if (cardId) taskService?.signal(cardId, { type: "closed", reason: cursorCloseReason(tab.cursorTail ?? "") });
+    if (tab.recent !== undefined) tab.recent += msg;
     if (!tab.ready) {
       tab.buffer.push(msg);
       return;
@@ -2603,76 +2603,39 @@ function registerIpc(): void {
         typeof payload.cardId === "string" && payload.cardId.trim()
           ? payload.cardId.trim()
           : newId();
-      // A task's card gets its brief, tools and flags from the engine, not from the board.
-      const task = taskService?.launchFor(cardId);
-      if (task && "error" in task) return { error: task.error };
-      const asked = task ? task.agent : payload.agent;
-      const agent = isAgentKind(asked) ? asked : undefined;
       const cols = Math.max(2, Math.floor(payload.cols ?? 120));
       const rows = Math.max(1, Math.floor(payload.rows ?? 30));
+      // A task's card gets its brief, tools and flags from the engine, not from the board. One that is open is only shown.
+      const on = claudeSessions.get(cardId);
+      const onTab = on && tabs.get(on.tabId);
+      if (on && onTab?.recent !== undefined && onTab.backend && (taskService?.sessionOf(cardId) ?? "closed") !== "closed") {
+        onTab.ready = false;
+        return { tabId: on.tabId, cardId, sessionId: on.sessionId, title: on.title, cwd: on.cwd };
+      }
+      if (taskService?.isTaskCard(cardId)) {
+        const r = await taskSessions.open({ cardId, cwd: payload.cwd, title: titleOf(payload.title, payload.cwd), sessionId: payload.sessionId, cols, rows });
+        if (r) return "error" in r ? { error: r.error } : { tabId: r.tabId, cardId, sessionId: r.sessionId, title: r.title, cwd: r.cwd };
+      }
+      const agent = isAgentKind(payload.agent) ? payload.agent : undefined;
       // A card of such an agent belongs to a task; without it there is nothing to open, least of all Claude.
-      if (asked && !agent && asked !== "claude" && !task?.acp) return { error: "This card's task is gone." };
-      if (task && !task.wanted()) return { error: "stopped" };
-      const acp = await task?.acp?.(host.getHookPort());
-      const opened = acp ? (acp.ok ? { ...acp, tabId: acp.backend.id, sessionId: "" } : acp) : await host.openSession({
-        ...(task ? { task: { prompt: task.prompt, build: task.build } } : {}),
+      if (payload.agent && !agent && payload.agent !== "claude") return { error: "This card's task is gone." };
+      const opened = await host.openSession({
         cardId,
         cwd: payload.cwd,
-        sessionId: task?.sessionId || payload.sessionId,
+        sessionId: payload.sessionId,
         cols,
         rows,
         initialPrompt:
           typeof payload.initialPrompt === "string" ? payload.initialPrompt : undefined,
-        addDirs: task ? task.addDirs : Array.isArray(payload.addDirs)
+        addDirs: Array.isArray(payload.addDirs)
           ? payload.addDirs.filter((d): d is string => typeof d === "string")
           : undefined,
         agent,
         agentModel: typeof payload.agentModel === "string" ? payload.agentModel : undefined,
       });
       if (!opened.ok) return { error: opened.error };
-      if (task && !task.wanted()) {
-        opened.backend.dispose();
-        return { error: "stopped" };
-      }
-      // One session per card: the one before it ends, and says nothing about the task any more.
-      const before = task && claudeSessions.get(cardId)?.tabId;
-      if (before) {
-        claudeTabToCard.delete(before);
-        const tab = tabs.get(before);
-        tab?.unsub?.();
-        tab?.unsubExit?.();
-        if (tab) endProcesses(tab);
-        tabs.delete(before);
-      }
-      if (task && opened.sessionId) {
-        taskService?.signal(cardId, { type: "session-id", id: opened.sessionId });
-      }
-      const title =
-        (typeof payload.title === "string" && payload.title.trim()) ||
-        path.basename(payload.cwd) ||
-        (agent ? AGENT_LABEL[agent] : "Claude");
-      tabs.set(opened.tabId, {
-        ...(task && agent === "cursor" && process.platform === "win32" ? { cursorTail: "" } : {}),
-        id: opened.tabId,
-        title,
-        backend: opened.backend,
-        ready: false,
-        buffer: [],
-        lastCols: cols,
-        lastRows: rows,
-        lastCwd: path.resolve(payload.cwd),
-      });
-      attachBackend(opened.tabId, opened.backend);
-      const record: ClaudeSessionRecord = {
-        cardId,
-        tabId: opened.tabId,
-        title,
-        cwd: path.resolve(payload.cwd),
-        sessionId: opened.sessionId,
-        status: "idle",
-      };
-      claudeSessions.set(cardId, record);
-      claudeTabToCard.set(opened.tabId, cardId);
+      const title = titleOf(payload.title, payload.cwd, agent ? AGENT_LABEL[agent] : "Claude");
+      const record = adoptSession({ cardId, tabId: opened.tabId, sessionId: opened.sessionId, title, cwd: path.resolve(payload.cwd), cols, rows, backend: opened.backend });
       return {
         tabId: opened.tabId,
         cardId,
@@ -2998,9 +2961,11 @@ function registerIpc(): void {
     const tab = tabs.get(tabId);
     if (!tab) return;
     tab.ready = true;
-    const pending = tab.buffer.splice(0);
+    // What has been read already does not say again that the CLI has ended.
+    const pending = tab.recent === undefined ? tab.buffer.splice(0) : [tab.recent];
+    tab.buffer = [];
     for (const data of pending) {
-      consumeOsc7(tab, data);
+      if (tab.recent === undefined) consumeOsc7(tab, data);
       mainWindow?.webContents.send("term:data", { tabId, data });
     }
     void pollTabCwd(tabId);
@@ -4219,6 +4184,7 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send(channel, payload);
       return true;
     },
+    openSession: async (req) => (await taskSessions.open({ cardId: req.cardId, cwd: req.cwd, title: `${req.taskId} ${req.title}`.slice(0, 60), sessionId: req.sessionId })) ?? { error: "This card's task is gone." },
     writeToCard: (cardId, data) => {
       const tab = tabs.get(claudeSessions.get(cardId)?.tabId ?? "");
       if (!tab?.backend) return false;

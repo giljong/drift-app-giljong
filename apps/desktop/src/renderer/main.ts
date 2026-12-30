@@ -5008,30 +5008,29 @@ issuesSettings = mountIssuesSettings(document.getElementById("settings-issues")!
   pickFolder: () => api.pickDirectory({ title: t("claude.pickCwd") }),
 });
 
-// The engine asks for a session card; prompts and tools stay in the main process.
-api.tasks.onOpen((req) => {
-  void (async () => {
-    const existing = board.findCard(req.cardId);
-    if (existing?.kind === "claude") await closeTab(existing.tabId, { force: true });
-    // The request can overtake the event that draws the task's card.
-    for (let i = 0; i < 20 && !board.findTaskCard(req.taskId); i++) await new Promise((r) => setTimeout(r, 50));
-    const at = board.findTaskCard(req.taskId);
-    const used = board.getCards().filter((c) => c.kind === "claude" && c.minimized && at && Math.abs(c.x - at.x) < 8 && c.y > at.y).length;
-    let failed = "";
-    const card = await openClaudeSession({
-      onError: (e) => { failed = e; },
-      cwd: req.cwd,
-      agent: req.agent === "claude" ? undefined : req.agent,
-      sessionId: req.sessionId || undefined,
-      cardId: req.cardId,
-      title: `${req.taskId} ${req.title}`.slice(0, 60),
-      layout: { ...(at ? { x: at.x, y: at.y + at.h + 8 + used * 44 } : {}), minimized: true },
-      activate: false,
-    });
-    api.tasks.opened(req.reqId, card ? undefined : failed || t("task.reason.open_failed"));
-    board.refreshLinks();
-  })();
-});
+// The engine has opened a session, with or without this window: the board gets a card that shows it.
+async function showTaskSession(req: { cardId: string; tabId: string; taskId: string; title: string; cwd: string; agent: string; sessionId: string }): Promise<void> {
+  const existing = board.findCard(req.cardId);
+  if (existing?.kind === "claude") {
+    if (existing.tabId === req.tabId) return;
+    await closeTab(existing.tabId, { force: true });
+  }
+  // The request can overtake the event that draws the task's card.
+  for (let i = 0; i < 20 && !board.findTaskCard(req.taskId); i++) await new Promise((r) => setTimeout(r, 50));
+  const at = board.findTaskCard(req.taskId);
+  const used = board.getCards().filter((c) => c.kind === "claude" && c.minimized && at && Math.abs(c.x - at.x) < 8 && c.y > at.y).length;
+  await openClaudeSession({
+    cwd: req.cwd,
+    agent: req.agent === "claude" ? undefined : (req.agent as CardAgent),
+    sessionId: req.sessionId || undefined,
+    cardId: req.cardId,
+    title: `${req.taskId} ${req.title}`.slice(0, 60),
+    layout: { ...(at ? { x: at.x, y: at.y + at.h + 8 + used * 44 } : {}), minimized: true },
+    activate: false,
+  });
+  board.refreshLinks();
+}
+api.tasks.onOpen((req) => void showTaskSession(req));
 
 // 팀 서버의 업무: 왼쪽 목록 + 오른쪽 상세 (team-pane.ts). 서버가 없으면 연결 안내만 보인다.
 teamPane = mountTeamPane({
@@ -9561,6 +9560,8 @@ void (async () => {
       () => undefined // the task list could not be read: leave the board alone
     );
     await restoreSavedClaude(savedBoard);
+    // Opened while there was no window, or since this one was loaded anew.
+    for (const s of await api.tasks.sessions().catch(() => [])) if (!board.findCard(s.cardId)) await showTaskSession(s);
     scopeCards = new Set(board.getCards().map((c) => c.id));
     boardRestored = true;
     syncBoardScope();
