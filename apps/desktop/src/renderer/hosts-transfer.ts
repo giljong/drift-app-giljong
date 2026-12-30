@@ -77,7 +77,7 @@ export async function sendProject(api: HostsBridge, host: Host, pick: (title: st
   const plan = await api.planSend(local);
   if ("error" in plan) { failed(plan); return null; }
   const body = plan.kind === "git"
-    ? `<p>${esc(t("hosts.send.git", { branch: plan.branch || "HEAD" }))}</p>${plan.changed ? `<label class="tk-check"><input type="checkbox" data-changes checked /><span>${esc(t("hosts.send.changes", { n: String(plan.changed) }))}</span></label>` : ""}${some(t("hosts.send.ignored"), plan.ignored)}`
+    ? `<p>${esc(t("hosts.send.git", { branch: plan.branch || "HEAD" }))}</p>${plan.changed ? `<label class="tk-check"><input type="checkbox" data-changes checked /><span>${esc(t("hosts.send.changes", { n: String(plan.changed) }))}</span></label>` : ""}${some(t("hosts.send.secrets"), plan.secrets)}${some(t("hosts.send.ignored"), plan.ignored)}`
     : `<p>${esc(t("hosts.send.folder", { n: String(plan.files), size: bytes(plan.bytes) }))}</p>${some(t("hosts.send.secrets"), plan.left.secrets)}${some(t("hosts.send.odd"), plan.left.odd)}${some(t("hosts.send.big"), plan.left.tooBig)}`;
   const s = sheet(t("hosts.send.title", { name: baseName(local), host: host.name }), body, `${cancel()}<button type="button" class="primary" data-go>${esc(t("hosts.send.go"))}</button>`);
   let dir: string | null = null;
@@ -110,7 +110,7 @@ export async function receiveResult(api: HostsBridge, host: Host, taskId: string
   }
   if ("error" in r) return failed(r);
   if (r.kind === "git") {
-    const s = sheet(t("hosts.receive.git", { branch: r.branch }), `<p>${esc(t("hosts.receive.git.body"))}</p>${r.influence.length ? `<div class="sp-note"><b>${esc(t("hosts.receive.influence"))}</b><ul>${r.influence.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}${some(t("hosts.receive.files", { n: "" }).trim(), r.files)}`, `<button type="button" class="primary" data-go>${esc(t("task.close"))}</button>`);
+    const s = sheet(t("hosts.receive.git", { branch: r.branch }), `<p>${esc(t("hosts.receive.git.body"))}</p>${r.influence.length ? `<div class="sp-note"><b>${esc(t("hosts.receive.influence"))}</b><ul>${r.influence.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>` : ""}${some(t("hosts.receive.files", { n: "" }).trim(), r.files)}${some(t("hosts.receive.left"), r.left)}`, `<button type="button" class="primary" data-go>${esc(t("task.close"))}</button>`);
     s.q("[data-go]").addEventListener("click", s.close);
     return s.closed;
   }

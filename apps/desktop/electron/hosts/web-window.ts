@@ -5,7 +5,6 @@
 import { BrowserWindow, session, shell } from "electron";
 
 const isLocal = (url: string): boolean => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) && u.hostname === "localhost"; } catch { return false; } };
-const outside = (url: string): void => { if (/^https?:\/\//.test(url)) void shell.openExternal(url); };
 
 export function createHostWeb() {
   const open = new Map<string, BrowserWindow>();
@@ -22,6 +21,14 @@ export function createHostWeb() {
         w.on("closed", () => { if (open.get(host.id) === w) open.delete(host.id); });
         // Whose page this is stays in sight, whatever the page calls itself.
         w.on("page-title-updated", (e, title) => { e.preventDefault(); w.setTitle(`${host.name} · ${title}`); });
+        // The page comes from the other computer: it opens nothing here by itself, only what was just clicked.
+        let touched = 0;
+        w.webContents.on("input-event", (_e, i) => { if (/^(mouseDown|mouseUp|rawKeyDown|keyDown|gestureTap)$/.test(i.type)) touched = Date.now(); });
+        const outside = (url: string): void => {
+          if (!/^https?:\/\//.test(url) || Date.now() - touched > 1000) return;
+          touched = 0;
+          void shell.openExternal(url);
+        };
         w.webContents.setWindowOpenHandler((d) => {
           if (isLocal(d.url)) void w.loadURL(d.url);
           else outside(d.url);

@@ -74,7 +74,7 @@ export function hostProjects(deps: { dataDir: string; workFolder: string; core: 
         if (!/^refs\/drift\/result\/[\w-]+\/[0-9a-f]{16}$/.test(ref)) return { error: "bad_input" };
         const r = await makeBundle(dir, file, ref, { have: Array.isArray(a.have) ? a.have.map(String) : [], changes: true, message: `Drift: ${String(a.id)}` });
         if ("error" in r) { drop(); return r; }
-        return { kind: "git", branch: r.branch || String(a.id), changes: r.changes, ...deps.transfers.offer(file, drop) };
+        return { kind: "git", branch: r.branch || String(a.id), changes: r.changes, left: r.left.slice(0, 50), ...deps.transfers.offer(file, drop) };
       }
       const base = (a.base && typeof a.base === "object" ? a.base : {}) as Record<string, unknown>;
       const l = listFolder(dir);

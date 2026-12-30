@@ -57,7 +57,17 @@ describe("outbox", () => {
     expect(h.calls.map((c) => c.item.text)).toEqual(["하나", "거절됨", "하나"]);
     // Nobody has said that they still want it: whether it is too old is judged there.
     expect(h.calls[2]!.item).toMatchObject({ id: item.id, at: item.at, seenHost: { hostSeen: 5, ledger: "L" } });
-    expect(h.calls[2]!.item.confirmed).toBeUndefined();
+    expect(stampOf(h.calls[2]!.item).confirmed).toBeUndefined();
+    // Said again while it was still away: that holds for a while, not for the day it comes back.
+    h.calls[2]!.answer({ error: "host_offline" });
+    await h.settle();
+    h.box.retry(item.id);
+    expect(stampOf(h.calls[3]!.item).confirmed).toBe(true);
+    h.calls[3]!.answer({ error: "host_offline" });
+    await vi.advanceTimersByTimeAsync(5 * 24 * 3_600_000);
+    h.box.wake();
+    expect(h.calls[4]!.item.id).toBe(item.id);
+    expect(stampOf(h.calls[4]!.item).confirmed).toBeUndefined();
   });
 
   it("does not take what the task shows for saved: it asks again until the service says so, then goes on", async () => {

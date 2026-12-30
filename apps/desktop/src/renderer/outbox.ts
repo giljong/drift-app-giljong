@@ -28,8 +28,8 @@ export type Unsent<P> = {
   late?: boolean;
   /** What was known of the computer with the tasks when it was written. */
   seenHost?: Pick<RequestStamp, "hostSeen" | "ledger">;
-  /** The user has said since that they still want it. */
-  confirmed?: boolean;
+  /** When the user said again that they still want it. */
+  confirmed?: number;
   /** It may have run, so it can only go out as something new. */
   renew?: boolean;
   payload: P;
@@ -50,7 +50,7 @@ const LATE_MS = 1500;
 const OVER = new Set(["request_expired", "request_conflict"]);
 export const canRetry = (i: Pick<Unsent<unknown>, "error">): boolean => i.error !== "no_task" && !OVER.has(i.error ?? "");
 /** What goes along with this try (src/shared/request-ledger.ts). */
-export const stampOf = (i: Unsent<unknown>, now = Date.now()): RequestStamp => ({ createdAt: i.at, sentAt: now, ...i.seenHost, ...(i.confirmed ? { confirmed: true } : {}) });
+export const stampOf = (i: Unsent<unknown>, now = Date.now()): RequestStamp => ({ createdAt: i.at, sentAt: now, ...i.seenHost, ...(typeof i.confirmed === "number" && now - i.confirmed <= FRESH_MS ? { confirmed: true } : {}) });
 
 export type OutboxDeps<P> = {
   send: (item: Unsent<P>) => Promise<{ ok: true } | { error: string; renew?: true }>;
@@ -103,7 +103,7 @@ export class Outbox<P> {
       if (this.deps.host) item.seenHost = this.deps.host();
       delete item.renew;
       delete item.confirmed;
-    } else item.confirmed = true;
+    } else item.confirmed = this.now();
     this.send(item);
   }
   /** The computer with the tasks can be reached again. What was not taken only for that goes out as it was written: how old it is, is judged there. */

@@ -10,6 +10,7 @@ import { copyFile, mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gitBin } from "../git-bin";
+import { isSecretName } from "./pack";
 import { faultOfName, faultOfNames, influences, type NameFault } from "../../src/shared/received-names";
 
 type Done = { ok: boolean; out: string; err: string };
@@ -31,10 +32,12 @@ export function git(dir: string, args: string[], o: { index?: string; input?: st
     const c = spawn(gitBin(), ["-C", dir, ...SAFE, ...(o.checked ? CHECKED : []), ...args], { env, windowsHide: true, timeout: 10 * 60_000 });
     const out: Buffer[] = [], err: Buffer[] = [];
     let size = 0;
-    c.stdout.on("data", (d: Buffer) => { if ((size += d.length) < 256 * 1024 * 1024) out.push(d); });
+    // A part of a list of names would be judged as if it were all of it.
+    const over = (): boolean => size >= 256 * 1024 * 1024;
+    c.stdout.on("data", (d: Buffer) => { size += d.length; if (over()) c.kill(); else out.push(d); });
     c.stderr.on("data", (d: Buffer) => err.push(d));
     c.on("error", (e) => resolve({ ok: false, out: "", err: e.message }));
-    c.on("close", (code) => resolve({ ok: code === 0, out: Buffer.concat(out).toString("utf8"), err: Buffer.concat(err).toString("utf8").slice(-2000) }));
+    c.on("close", (code) => resolve({ ok: code === 0 && !over(), out: Buffer.concat(out).toString("utf8"), err: Buffer.concat(err).toString("utf8").slice(-2000) }));
     c.stdin.on("error", () => undefined);
     c.stdin.end(o.input ?? "");
   });
@@ -50,8 +53,8 @@ export async function havesOf(dir: string): Promise<string[]> {
   return [...new Set(`${tips.out}\n${line.out}`.split("\n").filter((x) => SHA_RE.test(x)))];
 }
 
-/** A commit of everything in the folder as it is now, ignored files left out. The user's index and branch are not touched. */
-async function withChanges(dir: string, message: string): Promise<{ commit: string; head: string; changed: boolean } | Failed> {
+/** A commit of everything in the folder as it is now. Ignored files are left out, and new ones that look like secrets. The user's index and branch are not touched. */
+async function withChanges(dir: string, message: string): Promise<{ commit: string; head: string; changed: boolean; left: string[] } | Failed> {
   const head = (await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])).out.trim();
   const tmp = await mkdtemp(path.join(os.tmpdir(), "drift-carry-"));
   try {
@@ -62,27 +65,36 @@ async function withChanges(dir: string, message: string): Promise<{ commit: stri
     await copyFile(mine, index).then(async () => { const s = await stat(mine); await utimes(index, s.atime, s.mtime); }).catch(() => undefined);
     const top = (await topOf(dir)) ?? dir;
     const added = await git(top, ["add", "-A"], { index });
+    if (!added.ok) return failed(added);
+    const names = await git(top, head ? ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", head] : ["ls-files", "-z"], { index });
+    if (!names.ok) return failed(names);
+    const left = names.out.split("\0").filter((f) => f && isSecretName(f));
+    if (left.length) {
+      const out = await git(top, ["update-index", "--force-remove", "-z", "--stdin"], { index, input: left.map((f) => `${f}\0`).join("") });
+      if (!out.ok) return failed(out);
+    }
     const tree = (await git(top, ["write-tree"], { index })).out.trim();
-    if (!added.ok || !tree) return failed(added);
-    if (head && (await git(dir, ["rev-parse", "HEAD^{tree}"])).out.trim() === tree) return { commit: head, head, changed: false };
+    if (!tree) return { error: "failed" };
+    if (head && (await git(dir, ["rev-parse", "HEAD^{tree}"])).out.trim() === tree) return { commit: head, head, changed: false, left };
     const made = await git(dir, ["commit-tree", tree, ...(head ? ["-p", head] : []), "-m", message]);
-    return made.ok ? { commit: made.out.trim(), head, changed: true } : failed(made);
+    return made.ok ? { commit: made.out.trim(), head, changed: true, left } : failed(made);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
 }
 
-export type Bundled = { ok: true; branch: string; /** The last commit holds what was not committed. */ changes: boolean; commit: string };
+export type Bundled = { ok: true; branch: string; /** The last commit holds what was not committed. */ changes: boolean; commit: string; /** New files that look like secrets. They stay where they are. */ left: string[] };
 /** `ref`: the one name it holds. `have`: commits the other side has already. */
 export async function makeBundle(dir: string, file: string, ref: string, o: { have?: string[]; changes?: boolean; message?: string } = {}): Promise<Bundled | Failed> {
   if (!(await isRepo(dir))) return { error: "no_git" };
   const branch = (await git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"])).out.trim();
   let commit = (await git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])).out.trim();
   let changes = false;
+  let left: string[] = [];
   if (o.changes) {
     const w = await withChanges(dir, o.message ?? "Drift: changes that were not committed");
     if ("error" in w) return w;
-    ({ commit, changed: changes } = w);
+    ({ commit, changed: changes, left } = w);
   }
   if (!commit) return { error: "nothing_new" };
   const known = (o.have ?? []).filter((x) => SHA_RE.test(x)).slice(0, 500);
@@ -94,7 +106,7 @@ export async function makeBundle(dir: string, file: string, ref: string, o: { ha
     const r = await git(dir, ["bundle", "create", "--quiet", file, ref, ...(here.length ? ["--not", ...here] : [])]);
     if (!r.ok) return failed(r);
     if ((await stat(file)).size > MAX_BUNDLE) { await rm(file, { force: true }); return { error: "too_big" }; }
-    return { ok: true, branch, changes, commit };
+    return { ok: true, branch, changes, commit, left };
   } finally {
     await git(dir, ["update-ref", "-d", ref]);
   }
@@ -110,6 +122,8 @@ async function onlyRef(dir: string, file: string, ref: string): Promise<string |
   return sha;
 }
 
+/** A step up after a name. */
+const climbs = (to: string): boolean => { const steps = to.split("/").filter((p) => p && p !== "."); const first = steps.findIndex((p) => p !== ".."); return first >= 0 && steps.indexOf("..", first) >= 0; };
 export type Received = { ok: true; branch: string; commit: string; files: string[]; influence: string[]; more: number };
 export const resultRef = (taskId: string): string => `refs/drift/result/${taskId.replace(/[^\w-]/g, "-")}/${randomBytes(8).toString("hex")}`;
 /** Letters a branch may have; the name comes from another computer. */
@@ -162,7 +176,9 @@ export async function receiveBundle(repo: string, file: string, ref: string, nam
     for (const l of links) {
       const to = (await git(box, ["cat-file", "blob", l.sha])).out;
       const at = path.posix.normalize(path.posix.join(path.posix.dirname(l.name), to));
-      if (!to || /^([/\\]|[a-z]:)/i.test(to) || at === ".." || at.startsWith("../") || at.split("/").some((p) => faultOfName(p) === "git")) return { error: "bad_link", text: `${l.name} -> ${to.slice(0, 200)}` };
+      // ".." after a name goes up from wherever that name leads, which may be another link: only at the start is it what it says.
+      // Windows reads "\" as a way up as well.
+      if (!to || to.startsWith("/") || /[\\:\0]/.test(to) || climbs(to) || at === ".." || at.startsWith("../") || at.split("/").some((p) => faultOfName(p) === "git")) return { error: "bad_link", text: `${l.name} -> ${to.slice(0, 200)}` };
     }
     const names = async (...which: string[]): Promise<string[]> => (await git(box, ["ls-tree", "-r", "-z", "--name-only", ...which])).out.split("\0").filter(Boolean);
     const all = await names("refs/in");

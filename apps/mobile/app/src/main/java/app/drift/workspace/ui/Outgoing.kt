@@ -23,7 +23,10 @@ enum class SendState { Waiting, Sending, /** The computer has it; the conversati
 data class Outgoing(val id: String, val text: String, val files: List<String> = emptyList(), val mode: String = "auto", val state: SendState = SendState.Waiting, val error: String = "", /** It failed, but the computer may have it all the same. */ val unsure: Boolean = false,
     /** When it was written, and for which computer's list. None: an older computer, or an older app wrote it. */ val made: Stamp? = null,
     /** It may have been done already, so it can only go out as something new. */ val renew: Boolean = false,
-    /** Refused for good: only its words can still be used. */ val over: Boolean = false)
+    /** Refused for good: only its words can still be used. */ val over: Boolean = false,
+    /** When the user said again that they still want it. Holds for ten minutes: it may wait behind another one for days. */ val sure: Long = 0)
+
+private const val SURE_MS = 10 * 60_000L
 
 private val OVER = setOf("request_expired", "request_conflict")
 
@@ -32,7 +35,7 @@ private val OVER = setOf("request_expired", "request_conflict")
  * another. What could not be sent stays, with its id, so that another try is never a second instruction. Nothing goes
  * out by itself once it has failed: by then it may not be what the user wants any more.
  */
-class OutgoingBox(private val scope: CoroutineScope, left: List<Outgoing>, private val keep: (List<Outgoing>) -> Unit, private val why: (Exception) -> String, private val unsure: (Exception) -> Boolean = { false }, private val stamp: () -> Stamp? = { null }, private val send: suspend (Outgoing) -> Unit) {
+class OutgoingBox(private val scope: CoroutineScope, left: List<Outgoing>, private val keep: (List<Outgoing>) -> Unit, private val why: (Exception) -> String, private val unsure: (Exception) -> Boolean = { false }, private val stamp: () -> Stamp? = { null }, private val now: () -> Long = System::currentTimeMillis, private val send: suspend (Outgoing) -> Unit) {
     val items = mutableStateListOf<Outgoing>()
     /** Counts what was answered, one way or the other: a reason to read the task again. */
     var settled by mutableIntStateOf(0)
@@ -54,7 +57,7 @@ class OutgoingBox(private val scope: CoroutineScope, left: List<Outgoing>, priva
     /** The user wants it now, however old it is. */
     fun retry(id: String) = change(id, SendState.Failed) {
         val again = it.copy(state = SendState.Waiting, error = "", unsure = false, renew = false)
-        if (it.over) it else if (it.renew) again.copy(id = UUID.randomUUID().toString(), made = stamp()) else again.copy(made = it.made?.copy(confirmed = true))
+        if (it.over) it else if (it.renew) again.copy(id = UUID.randomUUID().toString(), made = stamp(), sure = 0) else again.copy(sure = now())
     }
 
     /** Takes back what has not gone out. */
@@ -103,7 +106,7 @@ class OutgoingBox(private val scope: CoroutineScope, left: List<Outgoing>, priva
         items[items.indexOf(next)] = out
         scope.launch {
             try {
-                send(out)
+                send(out.copy(made = out.made?.copy(confirmed = out.sure > 0 && now() - out.sure <= SURE_MS)))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

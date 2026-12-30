@@ -1136,7 +1136,7 @@ export type HostsBridge = {
   probe: (id: string) => ReturnType<HostsApi["probe"]>;
   /** `pick`: with a package the user chooses. */
   install: (id: string, pick?: boolean) => ReturnType<HostsApi["install"]>;
-  back: (id: string) => Promise<boolean>;
+  back: (id: string) => Promise<{ ok: true } | { error: string; detail?: string }>;
   removeProgram: (id: string) => Promise<boolean>;
   rename: (id: string, name: string) => Promise<void>;
   forget: (id: string) => Promise<void>;

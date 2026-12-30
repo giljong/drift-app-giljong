@@ -13,7 +13,7 @@ import { applyPack, compare, type Compared } from "./apply";
 import { MAX_BUNDLE, havesOf, isRepo, git, makeBundle, receiveBundle, resultRef, type Received } from "./git-carry";
 import { compareVersions, createInstaller, findPackage, CONNECT, type Probe } from "./install";
 import { createHostLink, type HostLink, type LinkState } from "./link";
-import { listFolder, unpack, writePack, type PackHead } from "./pack";
+import { isSecretName, listFolder, unpack, writePack, type PackHead } from "./pack";
 import { createReach, type SshSetup, type Way } from "./reach";
 
 export type SentProject = { /** Over there. */ dir: string; /** Here. */ local: string; kind: "git" | "folder"; at: number };
@@ -25,8 +25,8 @@ export type HostView = {
   /** Counted from what was last seen. */
   busy: number; need: number; projects: SentProject[];
 };
-export type SendPlan = { kind: "git"; branch: string; changed: number; ignored: string[] } | { kind: "folder"; files: number; bytes: number; left: { secrets: string[]; odd: string[]; tooBig: string[] } } | { error: string };
-export type ReceiveResult = (Received & { kind: "git"; into: string }) | { ok: true; kind: "folder"; staged: string; into: string; files: Compared[]; gone: string[]; left: string[] } | { error: string; text?: string };
+export type SendPlan = { kind: "git"; branch: string; changed: number; ignored: string[]; /** New and not committed, and they look like secrets: they stay here. */ secrets: string[] } | { kind: "folder"; files: number; bytes: number; left: { secrets: string[]; odd: string[]; tooBig: string[] } } | { error: string };
+export type ReceiveResult = (Received & { kind: "git"; into: string; left: string[] }) | { ok: true; kind: "folder"; staged: string; into: string; files: Compared[]; gone: string[]; left: string[] } | { error: string; text?: string };
 
 /** What a connected host has nothing to do with: it is done here, or not at all. */
 const HERE = new Set(["tasks:pick-files", "tasks:open-output", "tasks:save-output"]);
@@ -100,13 +100,15 @@ export function createHostsService(deps: HostsDeps) {
   }
   const writing = new Map<string, NodeJS.Timeout>();
   function seen(id: string, s: TasksState): void {
+    // It comes from another computer: what has another shape is not taken up.
+    if (!Array.isArray(s?.tasks)) return;
     states.set(id, s);
     if (writing.has(id)) return;
     writing.set(id, setTimeout(() => { writing.delete(id); if (find(id) && states.get(id)) try { write(own(id, "seen.json"), JSON.stringify(states.get(id))); } catch { /* only a copy */ } }, 2000));
   }
   function noteChange(id: string, c: TasksChange): void {
     const s = stateOf(id);
-    if (!s) return;
+    if (!s || !Array.isArray(c?.roots) || !c.roots.every((r) => r && Array.isArray(r.tasks))) return;
     const gone = new Set(c.roots.map((r) => r.id));
     seen(id, { ...s, ...c, tasks: [...s.tasks.filter((t) => !gone.has(t.rootId)), ...c.roots.flatMap((r) => r.tasks)], ...{ roots: undefined } } as TasksState);
   }
@@ -286,8 +288,10 @@ export function createHostsService(deps: HostsDeps) {
   async function planSend(local: string): Promise<SendPlan> {
     if (!existsSync(local)) return { error: "no_folder" };
     if (await isRepo(local)) {
-      const [status, branch, ignored] = await Promise.all([git(local, ["status", "--porcelain", "-z"]), git(local, ["symbolic-ref", "--quiet", "--short", "HEAD"]), git(local, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])]);
-      return { kind: "git", branch: branch.out.trim(), changed: status.out.split("\0").filter((l) => /^.. /.test(l)).length, ignored: ignored.out.split("\0").filter((f) => f && !f.endsWith("/")).slice(0, 50) };
+      const [status, branch, ignored] = await Promise.all([git(local, ["status", "--porcelain", "-z", "--no-renames", "-uall"]), git(local, ["symbolic-ref", "--quiet", "--short", "HEAD"]), git(local, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])]);
+      const lines = status.out.split("\0").filter((l) => /^.. /.test(l));
+      const secrets = lines.filter((l) => /^(\?\?|A.)/.test(l)).map((l) => l.slice(3)).filter(isSecretName);
+      return { kind: "git", branch: branch.out.trim(), changed: lines.length - secrets.length, secrets: secrets.slice(0, 50), ignored: ignored.out.split("\0").filter((f) => f && !f.endsWith("/")).slice(0, 50) };
     }
     const l = listFolder(local);
     if (l.more) return { error: "too_many" };
@@ -333,6 +337,7 @@ export function createHostsService(deps: HostsDeps) {
     }
   }
 
+  const leftOf = (o: { left?: unknown }): string[] => (Array.isArray(o.left) ? o.left.map(String).slice(0, 50) : []);
   /** `into`: the folder here, when the project did not come from this computer. */
   async function receive(id: string, taskId: string, into?: string): Promise<ReceiveResult> {
     const h = find(id);
@@ -360,14 +365,14 @@ export function createHostsService(deps: HostsDeps) {
       if (repo) {
         const r = await receiveBundle(local, at, ref, { host: h.name, branch: String(offer.branch ?? taskId) }, own(id, "quarantine"));
         if ("ok" in r && !known) { h.projects.push({ dir: dirs[0] ?? root.projectDir, local, kind: "git", at: Date.now() }); save(); }
-        return "error" in r ? r : { ...r, kind: "git", into: local };
+        return "error" in r ? r : { ...r, kind: "git", into: local, left: leftOf(offer) };
       }
       const key = randomUUID();
       const dir = own(id, "staged", key);
       const r = unpack(at, dir);
       if ("error" in r) return { error: r.error, ...(r.name ? { text: r.name } : {}) };
       staged.set(key, { host: id, into: local, dir, head: r.head, base });
-      return { ok: true, kind: "folder", staged: key, into: local, ...compare(local, r.head, base), left: (offer.left ?? []).map(String).slice(0, 50) };
+      return { ok: true, kind: "folder", staged: key, into: local, ...compare(local, r.head, base), left: leftOf(offer) };
     } catch (err) {
       return { error: codeOf(err) };
     } finally {
@@ -488,14 +493,14 @@ export function createHostsService(deps: HostsDeps) {
     install,
     fingerprint: async (sessionId: string): Promise<{ type: string; sha256: string } | { error: string; detail?: string }> => { const s = sessionOf(sessionId); return s ? reach.fingerprint(s) : { error: "no_session" }; },
     distros: reach.distros,
-    async back(id: string): Promise<boolean> {
+    async back(id: string): Promise<{ ok: true } | { error: string; detail?: string }> {
       const h = find(id);
       const way = h && wayOf(h);
-      if (!way) return false;
+      if (!way) return { error: "not_found" };
       links.get(id)?.close();
-      const ok = await installer.back(way);
+      const r = await installer.back(way);
       connect(id);
-      return ok;
+      return r;
     },
     async removeProgram(id: string): Promise<boolean> {
       const h = find(id);

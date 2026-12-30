@@ -129,6 +129,21 @@ it("F9: 두 기기가 동시에 허용과 거부를 눌러도 하나만 적용�
   await vi.waitFor(() => expect(JSON.stringify(answer)).toContain('"deny"'));
 });
 
+it("이전 형식의 사본을 남기지 못해도 업무를 그대로 열고 손상된 파일로 다루지 않는다", async () => {
+  const dir = path.join(root, "full");
+  const a = app(dir, []);
+  await a.call("tasks:create", { goal: "있던 업무", requestId: "make-1", cwd: project() });
+  a.s.dispose();
+  const file = path.join(dir, "tasks/state.json");
+  const { format: _, ...old } = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  writeFileSync(file, JSON.stringify(old));
+  // Nothing can be written to that name.
+  mkdirSync(path.join(dir, "tasks/state.json.format-0/x"), { recursive: true });
+  const b = app(dir, []);
+  expect((await stateOf(b)).tasks.map((t) => t.goal)).toEqual(["있던 업무"]);
+  expect(readdirSync(path.join(dir, "tasks")).filter((f) => /broken|part/.test(f))).toEqual([]);
+});
+
 it("이전 형식의 파일은 사본을 남기고 올리고, 나중 버전이 쓴 파일은 바꾸지 않고 아무것도 시작하지 않는다", async () => {
   const ran: string[] = [];
   const old = path.join(root, "old");

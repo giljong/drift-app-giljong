@@ -2,7 +2,7 @@
  * Puts files that were received, and checked, into a folder without Git. Each is compared with what was sent and with
  * what lies there now: one that both sides changed is put beside the other, never over it. Nothing is removed.
  */
-import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { besideName, faultOfNames, influences } from "../../src/shared/received-names";
 import { hashFile, type PackHead } from "./pack";
@@ -67,6 +67,8 @@ export function applyPack(root: string, staged: string, head: PackHead, base: Ba
       rmSync(tmp, { force: true });
       steps.push({ tmp, to, name: as, old: f.stand === "changed" });
       copyFileSync(path.join(staged, f.path), tmp);
+      // A file that stays keeps who may read and run it.
+      if (f.stand === "changed") chmodSync(tmp, statSync(to).mode & 0o777);
       if (as === f.path) written.push(as);
       else beside.push({ path: f.path, as });
     }

@@ -128,7 +128,8 @@ class FollowUpTest {
         val sent = mutableListOf<Outgoing>()
         var refuse: LinkError? = LinkError("request_confirm")
         var clock = 1L
-        val box = OutgoingBox(this, emptyList(), { }, { it.message.orEmpty() }, stamp = { Stamp(clock, 7, "L$clock") }) { sent += it; refuse?.let { e -> throw e } }
+        var wall = 1_000L
+        val box = OutgoingBox(this, emptyList(), { }, { it.message.orEmpty() }, stamp = { Stamp(clock, 7, "L$clock") }, now = { wall }) { sent += it; refuse?.let { e -> throw e } }
         box.add("지시", emptyList(), "auto")
         testScheduler.advanceUntilIdle()
         clock = 2
@@ -148,6 +149,17 @@ class FollowUpTest {
         testScheduler.advanceUntilIdle()
         assertEquals(3, sent.size)
         assertEquals("지시", box.take(box.items.single().id)?.text)
+        // Said again, but behind another one that failed: days later that no longer counts.
+        val left = listOf(Outgoing("a", "앞", state = SendState.Failed, made = Stamp(1, 7, "L")), Outgoing("b", "뒤", state = SendState.Failed, made = Stamp(1, 7, "L")))
+        val gone = mutableListOf<Outgoing>()
+        val later = OutgoingBox(this, left, { }, { "" }, now = { wall }) { gone += it }
+        later.retry("b")
+        testScheduler.advanceUntilIdle()
+        assertTrue(gone.isEmpty())
+        wall += 5 * 24 * 3_600_000L
+        later.retry("a")
+        testScheduler.advanceUntilIdle()
+        assertEquals(listOf("a" to true, "b" to false), gone.map { it.id to it.made!!.confirmed })
     }
 
     @Test fun 새업무도작성시각을지니고기록이바뀌면새번호를받는다() {

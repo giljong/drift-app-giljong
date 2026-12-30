@@ -170,7 +170,7 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
       case "package": return install(h, true);
       case "disconnect": return api.disconnect(h.id);
       case "back":
-        if (await sure("back", false)) await during(h.id, t("hosts.checking"), async () => { if (!(await api.back(h.id))) showToast(t("hosts.err.failed"), "error"); probes.set(h.id, await api.probe(h.id)); });
+        if (await sure("back", false)) await during(h.id, t("hosts.checking"), async () => { const r = await api.back(h.id); if ("error" in r) showToast(hostError(r.error), "error"); probes.set(h.id, await api.probe(h.id)); });
         return;
       case "remove":
         if (await sure("remove")) await during(h.id, t("hosts.checking"), async () => { const ok = await api.removeProgram(h.id); showToast(t(ok ? "hosts.removed" : "hosts.err.failed"), ok ? "ok" : "error"); probes.set(h.id, await api.probe(h.id)); });

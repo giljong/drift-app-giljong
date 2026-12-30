@@ -64,6 +64,7 @@ export function createHostLink(deps: {
     set({ is: state.is === "off" ? "connecting" : state.is, tries: state.tries + 1 });
     let words = "";
     let spoke = false;
+    let early: string | null = "";
     let c: ChildProcessWithoutNullStreams;
     try { c = deps.open(); } catch (err) { return ended(null, String((err as Error).message)); }
     child = c;
@@ -77,7 +78,7 @@ export function createHostLink(deps: {
         spoke = true;
         clearTimeout(late);
         const fit = fitOf(mine, theirs);
-        return set({ is: "on", hello: o as unknown as HostHello, level: fit.level, update: fit.update, error: undefined, detail: undefined, tries: 0 });
+        return set({ is: "on", hello: { ...(o as unknown as HostHello), app: String(o.app ?? "").slice(0, 60) }, level: fit.level, update: fit.update, error: undefined, detail: undefined, tries: 0 });
       }
       if (o.t === "refused") { words += ` ${String(o.error)}`; c.kill(); return; }
       if (!spoke) return;
@@ -93,10 +94,12 @@ export function createHostLink(deps: {
     c.stdout.setEncoding("utf8");
     c.stdout.on("data", (d) => {
       // A login script that prints something first is no reason to give up: the host speaks in lines that begin with a brace.
-      if (!spoke) {
-        const at = String(d).search(/^\{"t":/m);
-        if (at < 0) { words = (words + String(d)).slice(-2000); return; }
-        d = String(d).slice(at);
+      if (early !== null) {
+        early += String(d);
+        const at = early.search(/^\{"t":/m);
+        if (at < 0) { words = (words + String(d)).slice(-2000); early = early.slice(-64_000); return; }
+        d = early.slice(at);
+        early = null;
       }
       read(String(d));
     });

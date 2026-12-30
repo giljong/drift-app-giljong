@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { importBundle, makeBundle, receiveBundle, resultRef } from "../electron/hosts/git-carry";
 import { applyPack, compare } from "../electron/hosts/apply";
-import { listFolder, unpack, writePack, type PackHead } from "../electron/hosts/pack";
+import { hashFile, listFolder, unpack, writePack, type PackHead } from "../electron/hosts/pack";
 
 const tmp = (name: string): string => realpathSync(mkdtempSync(path.join(os.tmpdir(), `drift-${name}-`)));
 const put = (root: string, files: Record<string, string>): void => { for (const [f, text] of Object.entries(files)) { mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); writeFileSync(path.join(root, f), text); } };
@@ -151,6 +151,39 @@ it("Git 프로젝트는 커밋하지 않은 변경까지 옮기고, 결과는 �
   expect(readdirSync(w.box)).toEqual([]);
 });
 
+it("커밋하지 않은 새 비밀 파일은 보내지 않고 이름을 알리며, 이 컴퓨터의 상태는 그대로다", async () => {
+  const pc = tmp("pc");
+  git(pc, "init", "-q", "-b", "main");
+  put(pc, { "a.txt": "one\n" });
+  git(pc, "add", "-A"); git(pc, "commit", "-qm", "one");
+  put(pc, { "sub/.env": "SECRET=1", "server.pem": "KEY", ".env.example": "SECRET=", "note.md": "x" });
+  git(pc, "add", "server.pem");
+  const before = git(pc, "status", "--porcelain");
+  const file = path.join(tmp("out"), "b");
+  const sent = await makeBundle(pc, file, "refs/drift/send/x", { changes: true });
+  if (!("ok" in sent)) throw new Error(JSON.stringify(sent));
+  expect(sent.left.sort()).toEqual(["server.pem", "sub/.env"]);
+  expect(git(pc, "show", "--name-only", "--format=", sent.commit).split("\n")).toEqual([".env.example", "note.md"]);
+  expect(git(pc, "status", "--porcelain")).toBe(before);
+});
+
+it.skipIf(process.platform === "win32")("Git이 없는 폴더를 옮겨도 실행 권한이 남고, 덮어쓰는 파일은 이 컴퓨터의 권한을 지킨다", () => {
+  const [from, pc, staged] = [tmp("from"), tmp("pc"), path.join(tmp("staged"), "x")];
+  put(from, { "build.sh": "new", "tool.sh": "x", "a.txt": "x" });
+  for (const f of ["build.sh", "tool.sh"]) chmodSync(path.join(from, f), 0o755);
+  chmodSync(path.join(from, "build.sh"), 0o644);
+  put(pc, { "build.sh": "old" });
+  chmodSync(path.join(pc, "build.sh"), 0o755);
+  const pack = path.join(tmp("pack"), "p");
+  writePack(from, listFolder(from).files, pack);
+  const r = unpack(pack, staged);
+  if (!("ok" in r)) throw new Error(r.error);
+  const names = r.head.files.map((f) => f.path);
+  expect(applyPack(pc, staged, r.head, { "build.sh": hashFile(path.join(pc, "build.sh")) }, { only: names, host: "h", keep: tmp("keep") })).toMatchObject({ ok: true });
+  const runs = (f: string): boolean => (statSync(path.join(pc, f)).mode & 0o100) !== 0;
+  expect(names.map((f) => [f, runs(f)])).toEqual([["a.txt", false], ["build.sh", true], ["tool.sh", true]]);
+});
+
 it("요청하지 않은 ref가 하나라도 있거나 이름이 다르거나 깨진 bundle은 전체를 거절한다", async () => {
   const w = await project();
   git(w.host, "commit", "-qam", "work");
@@ -181,6 +214,8 @@ it("저장소 밖을 가리키는 링크, .git으로 읽히는 이름, 겹치는
   };
   const cases: Array<[string, string]> = [
     [evil("120000", "out", "../../etc/passwd"), "bad_link"], [evil("120000", "out", "/etc/passwd"), "bad_link"], [evil("120000", "up", "../..", true), "bad_link"],
+    // Up again behind a name that is itself a link, and the way Windows reads it.
+    [evil("120000", "x", "a/b/c/l/../../../../out"), "bad_link"], [evil("120000", "x", "..\\..\\out"), "bad_link"],
     [evil("100644", "git~1", "x"), "name_git"], [evil("100644", "con.txt", "x"), "name_reserved"], [evil("100644", "a:b", "x"), "name_characters"],
   ];
   for (const [commit, error] of cases) {

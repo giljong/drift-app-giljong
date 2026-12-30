@@ -218,7 +218,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 done("task/${p.pc.id}/$id")
             } catch (e: LinkError) {
                 if (e.code == "busy" && team != null && !over) { takeOver = true; return@attempt }
-                if (e.renew) { if (given) renewed++ else draft.renew(request, p.link.stamp()) }
+                // Under this number something else was taken: only as a new one can it go out, and the user has been told to look first.
+                if (e.renew || e.code == "request_conflict") { if (given) renewed++ else draft.renew(request, p.link.stamp()) }
                 else draft.tried(request)
                 throw e
             }

@@ -19,6 +19,7 @@ const PIECE = 1024 * 1024;
 const SKIP = new Set(["node_modules", ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", ".gradle", ".next", ".turbo", ".cache", ".DS_Store", "Thumbs.db"]);
 const SECRET_RE = /^(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore)|id_(rsa|dsa|ecdsa|ed25519)|\.netrc|credentials(\.json)?)$/i;
 const TEMPLATE_RE = /^\.env\.(example|sample|template)$/i;
+export const isSecretName = (file: string): boolean => { const name = file.slice(file.lastIndexOf("/") + 1); return SECRET_RE.test(name) && !TEMPLATE_RE.test(name); };
 
 export type Listing = { files: Array<{ path: string; size: number; run?: true }>; /** Left out: they look like secrets. */ secrets: string[]; /** Links and other things that are no plain files. */ odd: string[]; tooBig: string[]; more: boolean };
 /** What would be sent of a folder. Reads names and sizes only. */
@@ -31,7 +32,7 @@ export function listFolder(root: string, limits: PackLimits = PACK_LIMITS): List
       if (SKIP.has(d.name)) continue;
       if (d.isDirectory()) { walk(name); continue; }
       if (!d.isFile()) { out.odd.push(name); continue; }
-      if (SECRET_RE.test(d.name) && !TEMPLATE_RE.test(d.name)) { out.secrets.push(name); continue; }
+      if (isSecretName(d.name)) { out.secrets.push(name); continue; }
       const s = lstatSync(path.join(root, name));
       if (s.size > limits.file) { out.tooBig.push(name); continue; }
       if (out.files.length >= limits.count) { out.more = true; return; }
@@ -100,7 +101,7 @@ export function readPack(from: string, to: string, limits: PackLimits = PACK_LIM
       if ((all += f.size) > limits.all) return { error: "all_too_big" };
       const file = path.join(to, f.path);
       mkdirSync(path.dirname(file), { recursive: true });
-      const out = openSync(file, "wx", 0o600);
+      const out = openSync(file, "wx", f.run === true ? 0o755 : 0o644);
       const hash = createHash("sha256");
       let left = f.size;
       try {

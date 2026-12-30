@@ -69,6 +69,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(SSHD))("SSH로 연�
     send: (channel, payload) => events.push({ channel, payload }), pickFiles: async () => [path.join(dir, "note.txt")], pickPackage: async () => null, saveCopy: async () => true, openFile: async () => true, reveal: () => undefined, showWeb: async () => undefined, notice: () => undefined,
     ssh: { first: ["-F", "/dev/null", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes"] }, waits: [100],
   });
+  const hostPid = (): number => (JSON.parse(readFileSync(path.join(w.home, ".drift-host/data/host.json"), "utf8")) as { pid: number }).pid;
   const of = (): ReturnType<HostsService["view"]>[number] => hosts.view()[0]!;
   const tasks = async (id: string): Promise<TasksState["tasks"]> => ((await hosts.call(id, "tasks:state", [])) as TasksState).tasks;
   async function create(id: string, goal: string, cwd: string): Promise<{ id: string }> {
@@ -138,7 +139,7 @@ describe.skipIf(process.platform === "win32" || !existsSync(SSHD))("SSH로 연�
     git(local, "add", "-A"); git(local, "commit", "-qm", "one");
     writeFileSync(path.join(local, "a.txt"), "two\n");
     writeFileSync(path.join(local, ".env"), "SECRET=1");
-    expect(await hosts.planSend(local)).toEqual({ kind: "git", branch: "main", changed: 1, ignored: [".env"] });
+    expect(await hosts.planSend(local)).toEqual({ kind: "git", branch: "main", changed: 1, ignored: [".env"], secrets: [] });
     const sent = await hosts.sendProject(id, { local, changes: true });
     expect(sent).toEqual({ ok: true, dir: realpathSync(path.join(w.home, "drift/쇼핑몰")) });
     if (!("ok" in sent)) return;
@@ -213,9 +214,21 @@ describe.skipIf(process.platform === "win32" || !existsSync(SSHD))("SSH로 연�
     const versions = async (): Promise<string[]> => { const real = (f: string): string => path.basename(realpathSync(path.join(w.home, ".drift-host", f))); return [real("current"), real("previous")]; };
     expect(await hosts.install(id, next)).toEqual({ ok: true, version: "0.0.2" });
     expect(await versions()).toEqual(["0.0.2", "0.0.1"]);
-    expect(await hosts.back(id)).toBe(true);
+    await expect.poll(() => of().is, wait).toBe("on");
+    // While an AI is at work it stays as it is.
+    rmSync(path.join(w.home, "go"));
+    const more = await create(id, "HOLD 다른 일", w.project);
+    await expect.poll(() => w.given("HOLD 다른"), wait).toBe(1);
+    expect(await hosts.back(id)).toMatchObject({ error: "busy" });
+    w.go();
+    await expect.poll(() => of().is, wait).toBe("on");
+    await expect.poll(async () => (await tasks(id)).find((t) => t.id === more.id)?.status, wait).toBe("done");
+    const pid = hostPid();
+    expect(await hosts.back(id)).toEqual({ ok: true });
     expect(await versions()).toEqual(["0.0.1", "0.0.2"]);
     await expect.poll(() => of().is, wait).toBe("on");
+    // It is the program that runs that has to be the earlier one, not only the link to it.
+    expect(hostPid()).not.toBe(pid);
     expect((await tasks(id)).map((t) => t.id)).toContain(task.id);
   }, 60_000);
 

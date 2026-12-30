@@ -1,12 +1,15 @@
 /** Files on their way over the connection, in pieces. What arrives is counted while it arrives: a stated size proves nothing. */
 import { createHash, randomUUID, type Hash } from "node:crypto";
-import { closeSync, mkdirSync, openSync, readSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync, writeSync } from "node:fs";
 import path from "node:path";
 import { FILE_PIECE } from "../../src/shared/host-protocol";
 
 const MAX_OPEN = 8;
 /** Not taken up again after so long: a connection may have ended in the middle. */
 const STALE_MS = 60 * 60_000;
+/** A file that arrived is copied by the task that uses it. An instruction that has not gone out yet may still name it. */
+const KEEP_MS = 7 * 24 * 60 * 60_000;
+const PART = ".part";
 
 type In = { dir: string; file: string; fd: number; size: number; got: number; hash: Hash; at: number };
 type Out = { fd: number; size: number; at: number; after?: () => void };
@@ -14,8 +17,10 @@ type Out = { fd: number; size: number; at: number; after?: () => void };
 export function createTransfers(root: string, maxFile: number) {
   const incoming = new Map<string, In>();
   const outgoing = new Map<string, Out>();
-  // Left by a run that was cut off: nothing refers to it any more.
-  rmSync(root, { recursive: true, force: true });
+  // Half files of a run that was cut off: nothing refers to them.
+  for (const d of names()) if (d.endsWith(PART)) rmSync(path.join(root, d), { recursive: true, force: true });
+
+  function names(): string[] { try { return readdirSync(root); } catch { return []; } }
 
   function drop(id: string): void {
     const x = incoming.get(id);
@@ -35,6 +40,10 @@ export function createTransfers(root: string, maxFile: number) {
     const old = Date.now() - STALE_MS;
     for (const [id, x] of incoming) if (x.at < old) drop(id);
     for (const [id, x] of outgoing) if (x.at < old) shut(id);
+    for (const d of names()) {
+      const at = path.join(root, d);
+      try { if (!d.endsWith(PART) && Date.now() - statSync(at).mtimeMs > KEEP_MS) rmSync(at, { recursive: true, force: true }); } catch { /* the next time */ }
+    }
   }
 
   return {
@@ -45,7 +54,7 @@ export function createTransfers(root: string, maxFile: number) {
       if (size > maxFile) return { error: "file_too_big" };
       const plain = path.basename(String(name ?? "").replace(/[\\\x00-\x1f]/g, "_")).slice(0, 200);
       const id = randomUUID();
-      const dir = path.join(root, id);
+      const dir = path.join(root, id + PART);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const file = path.join(dir, !plain || plain === "." || plain === ".." ? "file" : plain);
       incoming.set(id, { dir, file, fd: openSync(file, "wx", 0o600), size, got: 0, hash: createHash("sha256"), at: Date.now() });
@@ -74,7 +83,9 @@ export function createTransfers(root: string, maxFile: number) {
       if (x.got !== x.size || x.hash.digest("hex") !== sha256) { drop(id); return { error: "damaged" }; }
       incoming.delete(id);
       closeSync(x.fd);
-      return { path: x.file };
+      const dir = path.join(root, id);
+      renameSync(x.dir, dir);
+      return { path: path.join(dir, path.basename(x.file)) };
     },
     /** `after`: the file was made for this and is not needed any longer. */
     offer(file: string, after?: () => void): { id: string; size: number } | { error: string } {

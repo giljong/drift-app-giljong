@@ -133,6 +133,10 @@ export function compareVersions(a: string, b: string): number {
 const hashOf = (file: string): Promise<string> => new Promise((resolve, reject) => { const h = createHash("sha256"); createReadStream(file).on("data", (d) => h.update(d)).on("error", reject).on("end", () => resolve(h.digest("hex"))); });
 
 export function createInstaller(reach: Reach) {
+  const stop = async (way: Way): Promise<{ error: InstallError; detail?: string } | null> => {
+    const r = await reach.run(way, own("stop"));
+    return r.code === 0 ? null : { error: r.code === 255 ? "unreachable" : /at work/.test(r.err) ? "busy" : "failed", detail: r.err.trim().slice(-400) };
+  };
   return {
     async probe(way: Way): Promise<Probe | { error: LinkError; detail: string }> {
       const r = await reach.run(way, PROBE);
@@ -151,8 +155,8 @@ export function createInstaller(reach: Reach) {
       if (pack.target !== `${there.system}-${there.arch}`) return { error: "bad_package", detail: `${there.system}-${there.arch}` };
       if (there.installed && compareVersions(pack.version, there.installed) < 0) return { error: "newer_installed", detail: there.installed };
       if (there.installed) {
-        const stopped = await reach.run(way, own("stop"));
-        if (stopped.code !== 0) return { error: /at work/.test(stopped.err) ? "busy" : "failed", detail: stopped.err.trim().slice(-400) };
+        const stopped = await stop(way);
+        if (stopped) return stopped;
       }
       const all = statSync(file).size;
       const r = await reach.run(way, PUT, { file, args: [pack.version, await hashOf(file)], ms: 15 * 60_000, sent: (n) => progress?.(n / all) });
@@ -164,11 +168,14 @@ export function createInstaller(reach: Reach) {
       if (there.systemd) await reach.run(way, own("service install"));
       return { ok: true, version: pack.version };
     },
-    back: async (way: Way): Promise<boolean> => {
+    /** Not while an AI is at work over there. What runs goes on being the version it was started as, so it is stopped first. */
+    async back(way: Way): Promise<{ ok: true } | { error: InstallError; detail?: string }> {
+      const stopped = await stop(way);
+      if (stopped) return stopped;
       const r = await reach.run(way, BACK);
-      if (!/^installed$/m.test(r.out)) return false;
-      await reach.run(way, own("service install"));
-      return true;
+      if (!/^installed$/m.test(r.out)) return { error: r.code === 255 ? "unreachable" : "failed", detail: r.err.trim().slice(-400) };
+      if ((await this.probe(way) as Probe).systemd) await reach.run(way, own("service install"));
+      return { ok: true };
     },
     remove: async (way: Way): Promise<boolean> => /^removed$/m.test((await reach.run(way, REMOVE)).out),
   };

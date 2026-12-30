@@ -64,13 +64,14 @@ async function serve(): Promise<void> {
   phone = hostPhone({ dataDir, core, name, app: VERSION, locale, changed: (view) => server?.event("host:mobile-changed", view) });
   const files = hostFiles({ dataDir, core });
   let over = false;
-  const stop = (code = 0): void => {
+  /** `crash`: the next start says so. */
+  const stop = (code = 0, crash = false): void => {
     if (over) return;
     over = true;
     files.dispose();
     phone?.dispose();
     core.dispose();
-    run.stop();
+    if (!crash) run.stop();
     lock.release();
     // Last: who asked for the stop waits for the end of the connection.
     server?.stop();
@@ -110,6 +111,12 @@ async function serve(): Promise<void> {
   await new Promise<void>((resolve, reject) => { listener.once("error", reject); listener.listen(socketPath, resolve); });
   chmodSync(socketPath, 0o600);
   void phone.start();
+  // One forgotten error must not end the work of every AI here. After an exception nothing can be trusted: what is known is written down, and the system starts it again.
+  process.on("unhandledRejection", (err) => console.error("[host] unhandled", err));
+  process.on("uncaughtException", (err) => {
+    console.error("[host] crashed", err);
+    try { stop(1, true); } catch { process.exit(1); }
+  });
   for (const s of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(s, () => stop());
   console.log(`drift-host ${VERSION} ${run.run}${run.before ? ` after ${run.before.ended}` : ""}`);
 }

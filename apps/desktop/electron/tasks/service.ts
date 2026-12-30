@@ -1187,8 +1187,9 @@ export function createTaskService(deps: Deps) {
       if (t?.session === "attention" || (pasted.asked && t?.agent !== "codex")) pasted.maybe = true;
       else pasted.sent = true;
     }
-    // While Codex waits for Drift, its terminal shows no prompt that a key could answer.
-    if (byHand && t?.agent !== "codex" && /[\r\n1-9yn]|^\x1b$/i.test(data) && !data.startsWith("\x1b[")) engine.dropApprovals(cardId);
+    // While Codex waits for Drift, its terminal shows no prompt that a key could answer. What the terminal itself says,
+    // such as its colours when old output is drawn again, is no key.
+    if (byHand && t?.agent !== "codex" && /[\r\n1-9yn]|^\x1b$/i.test(data) && !/^\x1b[[\]P]/.test(data)) engine.dropApprovals(cardId);
   };
 
   /** One MCP message of a task session. Null = nothing to answer. */
@@ -1655,7 +1656,7 @@ export function createTaskService(deps: Deps) {
     });
     ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string } & Asked & { seen?: string }) => askAct(p?.action, String(p?.id ?? ""), p));
     ipc.on("tasks:flush-storage", (e) => e.sender.session.flushStorageData());
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions; stamp?: unknown }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options, { stamp: p?.stamp })));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions; stamp?: unknown; strict?: boolean }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options, { stamp: p?.stamp, strict: p?.strict })));
     ipc.handle("tasks:requests", (_e, p: { ids?: string[]; ledger?: string }) => ({ ...requestsView(), of: requests.status((p?.ids ?? []).map((id) => ({ id })), p?.ledger) }));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {
