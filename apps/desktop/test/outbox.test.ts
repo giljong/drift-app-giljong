@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Outbox, readOutbox, type Unsent, writeOutbox } from "../src/renderer/outbox";
+import { canRetry, Outbox, readOutbox, stampOf, type Unsent, writeOutbox } from "../src/renderer/outbox";
 
-type Reply = { ok: true } | { error: string };
+type Reply = { ok: true } | { error: string; renew?: true };
 
 /** The service's side: takes an id once, answers when the test says so. */
-function world() {
+function world(host?: () => { hostSeen: number; ledger: string }) {
   /** `room`: how many characters can be written down. */
   const disk = { raw: "[]", room: Infinity };
   const taken: string[] = [];
@@ -16,6 +16,7 @@ function world() {
       lose: () => { if (!taken.includes(item.id)) taken.push(item.id); no(new Error("gone")); },
     })),
     changed: () => {},
+    ...(host ? { host } : {}),
     store: (items) => writeOutbox(items, (raw) => { if (raw.length > disk.room) throw new Error("QuotaExceededError"); disk.raw = raw; }),
   });
   const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -194,5 +195,31 @@ describe("outbox", () => {
   it("reads nothing from damaged storage", () => {
     expect(readOutbox("{")).toEqual([]);
     expect(readOutbox('[null,{"id":1}]')).toEqual([]);
+  });
+
+  it("작성 시각과 번호는 다시 보내도 그대로이고, 확인은 사용자가 눌렀을 때만 붙는다. 실행됐을 수 있는 것은 새 번호로 나간다", async () => {
+    vi.setSystemTime(1_000_000);
+    let host = { hostSeen: 7, ledger: "L1" };
+    const h = world(() => host);
+    const item = h.box.add("T1", "하나", [], {});
+    host = { hostSeen: 9, ledger: "L2" };
+    h.calls[0]!.answer({ error: "request_confirm" });
+    await h.settle();
+    vi.setSystemTime(2_000_000);
+    h.box.retry(item.id);
+    expect(h.calls[1]!.item.id).toBe(h.calls[0]!.item.id);
+    expect(stampOf(h.calls[1]!.item)).toEqual({ createdAt: 1_000_000, sentAt: 2_000_000, hostSeen: 7, ledger: "L1", confirmed: true });
+    h.calls[1]!.answer({ error: "request_confirm", renew: true });
+    await h.settle();
+    h.box.retry(item.id);
+    expect(h.calls[2]!.item.id).not.toBe(h.calls[0]!.item.id);
+    expect(stampOf(h.calls[2]!.item)).toEqual({ createdAt: 2_000_000, sentAt: 2_000_000, hostSeen: 9, ledger: "L2" });
+    // For good: only its words can go back to the field.
+    h.calls[2]!.answer({ error: "request_expired" });
+    await h.settle();
+    h.box.retry(item.id);
+    expect(h.calls).toHaveLength(3);
+    expect(canRetry(item)).toBe(false);
+    expect(h.box.take(item.id)?.text).toBe("하나");
   });
 });

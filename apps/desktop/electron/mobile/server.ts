@@ -16,6 +16,7 @@ import {
   COMMANDS, isOwnNetwork, LEVELS, LINK_PORT, LINK_PROTOCOL, mayDo, pairingLink,
   type Alert, type Command, type Level, type MobileLog, type MobileView,
 } from "../../src/shared/mobile";
+import { cleanStamp, KEEP_MS, type RequestStamp } from "../../src/shared/request-ledger";
 import type { SecretStore } from "../secret-store";
 import { fingerprint, makeCertificate } from "./cert";
 import { createPreview } from "./preview";
@@ -28,13 +29,16 @@ const MISSED = 2.5;
 const MAX_BODY = 256 * 1024;
 export const MAX_UPLOAD = 100 * 1024 * 1024;
 const UPLOAD_KEEP_MS = 24 * 3_600_000;
-const REMEMBER = 500;
+/** As long as a phone may still send a command again. Never forgotten by number: another phone's many commands must not push out this one's. */
+const REMEMBER_MS = KEEP_MS;
 /** A page can be used, not only looked at: what is done there is done for real. */
 const PREVIEW_AS: Command = "instruct";
 
 type Device = { id: string; name: string; level: Level; hash: string; pairedAt: number; lastSeen: number };
 type Saved = { on: boolean; port: number; background: boolean; awake: boolean; devices: Device[]; folders: string[]; log: MobileLog[]; alerts: Alert[]; alertN: number; done: Record<string, { at: number; result: unknown }> };
 export type Reply = Record<string, unknown> | { error: string };
+/** Which request of the user's this is, the same for every try. */
+export type PhoneRequest = { requestId: string; stamp?: RequestStamp };
 export type Upload = { name: string; path: string };
 
 export type LinkDeps = {
@@ -50,7 +54,9 @@ export type LinkDeps = {
   file: (q: URLSearchParams) => string | null;
   /** What a new connection starts with; later only the differences are sent. */
   snapshot: () => Snapshot;
-  run: (cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null }) => Promise<Reply>;
+  run: (cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null; request?: PhoneRequest }) => Promise<Reply>;
+  /** What a phone writes down with a request (src/shared/request-ledger.ts). */
+  ledger?: () => { ledger: string; now: number };
   /** An answer with its reason in words, and only with reasons that may be told. */
   said?: (r: Reply) => Reply;
   /** The web page the user connected to a task. */
@@ -235,7 +241,7 @@ export function createLink(deps: LinkDeps) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     const s = { device: d.id, res, rows: new Map<string, string>(), rest: new Map<string, string>(), ...(q.has("here") ? { heard: now() } : {}) };
     streams.add(s);
-    res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now() })}\n\n`);
+    res.write(`event: hello\ndata: ${JSON.stringify({ v: LINK_PROTOCOL, name: deps.hostName, app: deps.appVersion, level: d.level, addresses: deps.addresses().map((a) => `${a}:${saved.port}`), alertN: saved.alertN, now: now(), ...deps.ledger?.() })}\n\n`);
     deliver(s, deps.snapshot());
     // -1: the phone has just been added, old news is not news to it.
     const after = Number(q.get("after") ?? -1);
@@ -329,10 +335,10 @@ export function createLink(deps: LinkDeps) {
       return send(res, 403, { error: "level" });
     }
     const key = `${d.id}:${b.id}`;
-    if (cmd === "instruct") {
-      args.requestId = instructionRequestId(d.id, b.id, args.requestId);
-      if (!args.requestId) return send(res, 400, { error: "bad_request" });
-    }
+    const requestId = instructionRequestId(d.id, b.id, args.requestId);
+    if (!requestId) return send(res, 400, { error: "bad_request" });
+    if (cmd === "instruct") args.requestId = requestId;
+    const stamp = cleanStamp(b.stamp);
     const past = saved.done[key];
     // Started before a restart and never finished: whether it ran is not known, so it is not run again.
     if (past) {
@@ -347,7 +353,7 @@ export function createLink(deps: LinkDeps) {
       delete saved.done[key];
       throw err;
     }
-    const work = deps.run(cmd, args, { device: d.name, level: d.level, uploads: uploads(d) }).catch((err: unknown): Reply => {
+    const work = deps.run(cmd, args, { device: d.name, level: d.level, uploads: uploads(d), request: { requestId, ...(stamp ? { stamp } : {}) } }).catch((err: unknown): Reply => {
       // Its words may name folders of this computer.
       console.error("[mobile] command failed", cmd, err instanceof Error ? err.name : typeof err);
       return { error: "failed" };
@@ -366,8 +372,9 @@ export function createLink(deps: LinkDeps) {
       note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id, 80), !("error" in r));
     });
     if (!later) running.delete(key);
-    const old = Object.entries(saved.done).filter(([k]) => !running.has(k)).sort((a, z) => a[1].at - z[1].at);
-    for (const [k] of old.slice(0, Math.max(0, old.length - REMEMBER))) delete saved.done[k];
+    // Not run, only asked about: with the user's yes the same one may come again.
+    if ("error" in result && /^request_/.test(String(result.error))) delete saved.done[key];
+    for (const [k, v] of Object.entries(saved.done)) if (!running.has(k) && v.result && now() - v.at > REMEMBER_MS) delete saved.done[k];
     trySave();
     if (!later) note(d.name, cmd === "act" ? clean(args.action, 20) : cmd, clean(args.id ?? ("id" in result ? result.id : ""), 80), !("error" in result));
     send(res, 200, result);
@@ -391,7 +398,7 @@ export function createLink(deps: LinkDeps) {
       const was = isOnline(d.id);
       for (const s of streams) if (s.device === d.id && s.heard !== undefined) s.heard = now();
       if (!was) deps.changed();
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, ...deps.ledger?.() });
     }
     if (at === "GET /events") return events(req, res, d, url.searchParams);
     if (at === "POST /cmd") return command(req, res, d);

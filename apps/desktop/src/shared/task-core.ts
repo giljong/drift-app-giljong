@@ -423,6 +423,8 @@ export type TaskMessage = {
   acknowledgedAt?: number;
   /** Sent, but its AI has not been seen to begin with it: otherwise it is said again. */
   open?: true;
+  /** Drift was closed before it was known whether its AI had it. Said along with it when it goes out again. */
+  maybe?: true;
 };
 
 export type TaskEvent = { at: number; type: string; text: string; decisionId?: string };

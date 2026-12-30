@@ -183,3 +183,15 @@ export function timesOf(x: Pick<Task, "activeMs" | "workingSince" | "startedAt" 
   if (x.finishedAt === undefined) add(spentOn(x), now - x.statusAt);
   return { worked, whole, parts };
 }
+
+/**
+ * What a button that stops or accepts a task was pressed for. Sent along with it: when it comes late, and the task has
+ * moved on since, it is not done to something the user has not seen. undefined: the action does not depend on it.
+ */
+export function pressedFor(action: string, t: Task, root: Task): string | undefined {
+  const asked = root.askedAt ?? 0;
+  // Whether it runs, is checked or waits does not matter to one who wants it stopped.
+  if (action === "pause" || action === "cancel") return `${isFinished(t.status) ? t.status : "open"}:${asked}`;
+  if (action === "accept") return [t.status, t.waitingFor ?? "", t.report?.at ?? 0, t.qa.length, asked].join(":");
+  return undefined;
+}

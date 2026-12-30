@@ -6,11 +6,12 @@
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
-import { NO_REPLY, NOT_SAVED, Outbox, readOutbox, type Unsent, writeOutbox } from "./outbox.js";
+import { canRetry, NO_REPLY, NOT_SAVED, Outbox, readOutbox, stampOf, type Unsent, writeOutbox } from "./outbox.js";
 import { bindSend, fieldRoom, growField, sends as sendsKey, sendTiming, SendRequests, submitStart } from "./send-request.js";
 import { askFsText } from "./files-tree.js";
 import "./tasks.css";
-import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
+import type { RequestStamp } from "../shared/request-ledger.js";
+import type { RequestsView, ResourceView, TaskAction, TasksChange, TasksState, TaskView } from "../../electron/tasks/service";
 import { asAsked, type Decision } from "../shared/decisions.js";
 import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
 import { AUTO_PROFILE,
@@ -41,7 +42,7 @@ import { AUTO_PROFILE,
   canTakeOver,
   gitStanding,
 } from "../shared/task-core.js";
-import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../shared/task-standing.js";
+import { crewOf, reviewNow, roundState, runsOf, pressedFor, standingOf, tookOver } from "../shared/task-standing.js";
 import type { TaskBoardFamily } from "./board-pane.js";
 import { attachDrawerResize } from "./drawer-resize.js";
 import { askFsConfirm } from "./files-tree.js";
@@ -604,14 +605,16 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   const failText = (error: string): string =>
     error === "no_folder" ? t("task.new.noFolder") : error === "ai_signed_out" ? t("task.new.signedOut") : error.startsWith("attachment_") ? t(`task.new.${error}`)
       : error === NO_REPLY ? t("task.send.noReply") : error === "no_task" ? t("task.send.noTask") : error === "interrupted" ? t("task.send.interrupted") : error === "save_failed" ? t("task.err.save_failed") : errorLine(error);
+  /** Nothing was done with it yet: whether it still counts is for the user to say. */
+  const asksAgain = (i: Unsent<Sent>): boolean => i.error === "request_confirm" || i.error === "interrupted";
 
   /** Waits no longer than a minute: then it counts as not answered, and the user can go on. The id keeps another try harmless. */
   const answered = <T,>(call: Promise<T>): Promise<T> => {
     let timer = 0;
     return Promise.race([call, new Promise<never>((_ok, no) => { timer = window.setTimeout(() => no(new Error("no reply")), 60_000); })]).finally(() => clearTimeout(timer));
   };
-  async function sendNew(item: Unsent<Sent>, sent: Extract<Sent, { kind: "new" }>): Promise<{ ok: true } | { error: string }> {
-    const input = { ...sent.input, files: item.files, requestId: item.id };
+  async function sendNew(item: Unsent<Sent>, sent: Extract<Sent, { kind: "new" }>): Promise<{ ok: true } | { error: string; renew?: true }> {
+    const input = { ...sent.input, files: item.files, requestId: item.id, stamp: stampOf(item) };
     let r = await answered(api.create(input));
     if ("error" in r && r.error === "busy") {
       if (!(await askFsConfirm({ title: t("team.takeOver"), body: t("team.takeOverBody", { by: r.by ?? "?" }), okLabel: t("team.takeOver"), cancelLabel: t("files.dialogCancel") }))) return { error: declined };
@@ -627,12 +630,12 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (tasks.has(id)) connectChat(item.id, id);
     return { ok: true };
   }
-  async function sendSay(item: Unsent<Sent>, sent: Extract<Sent, { kind: "say" }>): Promise<{ ok: true } | { error: string }> {
+  async function sendSay(item: Unsent<Sent>, sent: Extract<Sent, { kind: "say" }>): Promise<{ ok: true } | { error: string; renew?: true }> {
     const x = tasks.get(item.lane);
     const previous = x && lastInstruction(x)?.id;
     // What was meant for a running task is an ordinary instruction for one that has ended meanwhile.
     const mode = x && x.role === "lead" && !isFinished(x.status) ? sent.mode : "auto";
-    const r = await answered(api.instruct(item.lane, item.text, item.files, item.id, { mode }));
+    const r = await answered(api.instruct(item.lane, item.text, item.files, item.id, { mode }, stampOf(item)));
     marks.get(item.id)?.("reply");
     if ("ok" in r) receipts.set(item.lane, { requestId: item.id, ...(previous ? { previous } : {}) });
     return r;
@@ -645,7 +648,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
   const unsaved = new Set<string>();
   let looseTold = false;
+  /** What was last heard of the computer that does the work: it goes along with what is sent to it. */
+  let host = { hostSeen: 0, ledger: "" };
+  let warned = "";
+  function heardHost(r?: RequestsView): void {
+    if (!r) return;
+    host = { hostSeen: r.now, ledger: r.ledger };
+    if (!r.problem || warned === r.problem) return;
+    warned = r.problem;
+    showToast(t(`task.host.${r.problem}`), "error", { detail: t(`task.host.${r.problem}.why`), ms: 15_000 });
+  }
   const outbox = new Outbox<Sent>({
+    host: () => host,
     send: async (item) => {
       const r = await (item.payload.kind === "new" ? sendNew(item, item.payload) : sendSay(item, item.payload));
       marks.delete(item.id);
@@ -698,8 +712,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     // The task shows the text itself; here stands only that it is not safe yet.
     const said = i.seen && i.payload.kind === "say";
     const state = !i.seen ? t(`task.send.${i.state}`) : i.error === NOT_SAVED ? t("task.send.unsaved") : t("task.send.checking");
-    const why = [failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : "", outbox.isLoose(i.id) ? t("task.send.looseShort") : ""].filter(Boolean).join(" · ");
-    return `<div class="cv-user cv-unsent is-${i.state}">${said ? "" : `<div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div>`}<div class="cv-foot" role="status"><span>${esc([state, why].filter(Boolean).join(" · "))}</span>${failed && i.error !== "no_task" ? button("retry", t("task.act.retry")) : ""}${!i.seen && ((failed && i.error !== NOT_SAVED) || i.state === "waiting") ? button("back", t("task.send.back")) : ""}</div></div>`;
+    const why = [failed && i.error && !(i.seen && i.error === NO_REPLY) ? failText(i.error) : "", failed && i.renew ? t("task.send.renew") : "", failed && (asksAgain(i) || !canRetry(i)) && i.error !== "no_task" ? t("task.send.writtenAt", { time: new Date(i.at).toLocaleString() }) : "", outbox.isLoose(i.id) ? t("task.send.looseShort") : ""].filter(Boolean).join(" · ");
+    return `<div class="cv-user cv-unsent is-${i.state}">${said ? "" : `<div class="cv-bubble md">${renderMarkdown(i.text)}${names}</div>`}<div class="cv-foot" role="status"><span>${esc([state, why].filter(Boolean).join(" · "))}</span>${failed && canRetry(i) ? button("retry", t(asksAgain(i) ? "task.send.now" : "task.act.retry")) : ""}${!i.seen && ((failed && i.error !== NOT_SAVED) || i.state === "waiting") ? button("back", t("task.send.back")) : ""}</div></div>`;
   }
   // The IPC receipt and the task snapshot can arrive in either order.
   let starting: Unsent<Sent> | undefined;
@@ -800,7 +814,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     if (el.dataset.unsentDo === "retry") {
       const item = outbox.open().find(i => i.id === id);
       if (view === "new" && item?.payload.kind === "new" && !item.seen) beginChat(item);
-      return outbox.retry(id);
+      outbox.retry(id);
+      // It goes out under a new number: what was written for after it goes along.
+      const next = drafts.get(`new:${id}`);
+      if (item && item.id !== id && next) {
+        drafts.delete(`new:${id}`);
+        drafts.set(`new:${item.id}`, next);
+      }
+      return;
     }
     const why = outbox.open().find((i) => i.id === id)?.error;
     // Another try is harmless, but written anew it is another instruction.
@@ -1885,7 +1906,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     let success = false;
     try {
       mark("ipc");
-      const result = await api.instruct(id, text, [], requestId, options);
+      const result = await api.instruct(id, text, [], requestId, options, askedNow().stamp);
       mark("reply");
       if ("error" in result) {
         showToast(t("task.act.failed"), "error", { detail: result.error === "not_ready" ? t("task.follow.changed") : errorLine(result.error) });
@@ -2029,9 +2050,13 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     back.querySelector<HTMLElement>("[data-x]")!.focus();
   }
 
+  /** Something that costs the AI's time and is asked for by a button. */
+  const askedNow = (): { requestId: string; stamp: RequestStamp } => ({ requestId: crypto.randomUUID(), stamp: { createdAt: Date.now(), sentAt: Date.now(), ...host } });
   async function act(action: string, id: string): Promise<void> {
     const x = tasks.get(id);
     if (!x) return;
+    // As it stood when the button was pressed, not when the question after it was answered.
+    const seen = pressedFor(action, asTask(x), asTask(tasks.get(x.rootId) ?? x));
     if (action === "board") {
       aside();
       return showOnBoard(id);
@@ -2062,7 +2087,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       const ok = await askFsConfirm({ title: t("task.cancelTitle"), body: t("task.cancelConfirm"), okLabel: t("task.cancelTitle"), cancelLabel: t("files.dialogCancel"), danger: true });
       if (!ok) return;
     }
-    const r = await api.act(action as TaskAction, id);
+    const again = ["retry", "recheck", "fix"].includes(action);
+    const r = await api.act(action as TaskAction, id, { ...(seen === undefined ? {} : { seen }), ...(again ? askedNow() : {}) });
     if ("error" in r) {
       showToast(t("task.act.failed"), "error", { detail: r.error === "other_reason" ? t("task.how.changed") : errorLine(r.error) });
       return;
@@ -2089,7 +2115,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const ok =
       !x.sessions.length ||
       (await askFsConfirm({ title: t("task.act.handoff"), body: t("task.handoff.confirm", { name: p.label }), okLabel: t("task.handoff.ok"), cancelLabel: t("files.dialogCancel") }));
-    const r = ok ? await api.handoff(id, profileId) : null;
+    const r = ok ? await api.handoff(id, profileId, askedNow()) : null;
     if (r && "error" in r) showToast(t("task.act.failed"), "error", { detail: errorLine(r.error) });
     renderDrawer();
   }
@@ -2593,6 +2619,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     twins = null;
     accounts = p.accounts;
     decisions = p.decisions;
+    heardHost(p.requests);
     if (signedOut.join() !== p.signedOut.join() || missing.join() !== p.missing.join()) {
       signedOut = p.signedOut;
       missing = p.missing;
@@ -2733,6 +2760,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     hosts = s.hosts;
     accounts = s.accounts;
     decisions = s.decisions;
+    heardHost(s.requests);
     live.clear();
     for (const [id, l] of Object.entries(s.live)) live.set(id, l);
     if (project && !projectsOf(s.tasks.filter((x) => x.role === "lead") as Task[], ownProjects(s.settings.projects)).some((p) => p.dir === project)) project = "";

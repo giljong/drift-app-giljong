@@ -308,6 +308,27 @@ describe("commands", () => {
     expect(ran).toHaveLength(1);
   });
 
+  it("F6b: 다른 명령이 501건 지나도 첫 명령을 다시 실행하지 않고, 확인을 청한 명령은 같은 번호로 다시 받는다", async () => {
+    let ask = true;
+    link.dispose();
+    link = make({ run: async (cmd, args, from) => {
+      if (args.id === "ask" && ask) return { error: "request_confirm" };
+      ran.push({ cmd, args, device: from.device });
+      return { ok: true, stamp: from.request?.stamp };
+    } });
+    await link.start();
+    const token = await pair("full");
+    const send = (n: number, id = "T-1", more = {}) => call("POST", "/cmd", { token, body: { id: ID(n), cmd: "act", args: { id, action: "retry" }, ...more } });
+    await send(1000);
+    for (let i = 0; i < 501; i += 50) await Promise.all(Array.from({ length: Math.min(50, 501 - i) }, (_, k) => send(2000 + i + k)));
+    expect(ran).toHaveLength(502);
+    expect((await send(1000)).body).toMatchObject({ ok: true });
+    expect(ran).toHaveLength(502);
+    expect((await send(1001, "ask")).body).toEqual({ error: "request_confirm" });
+    ask = false;
+    expect((await send(1001, "ask", { stamp: { createdAt: 1, sentAt: 2, confirmed: true, other: "x" } })).body).toEqual({ ok: true, stamp: { createdAt: 1, sentAt: 2, confirmed: true } });
+  }, 30_000);
+
   it("answers a slow one as still under way, and keeps what came of it", async () => {
     let end!: (r: { error: string }) => void;
     link.dispose();
@@ -420,6 +441,7 @@ describe("new work and project notes from a phone", () => {
       dataDir: () => dir, secrets: { ready: async () => undefined, has: (n: string) => keys.has(n), get: (n: string) => keys.get(n) ?? "", set: async (n: string, v: string) => { keys.set(n, v); return true; } } as never,
       tasks: {
         state: () => state,
+        requests: { view: () => ({ ledger: "L", now: 1 }) },
         onDisk: async (r: unknown) => r, done: async (r: unknown) => r,
         begin: async (input: Record<string, unknown>) => { began.push(input); return { ok: true, id: "T-1" }; },
         memory: { list: (d: string) => notes.filter((n) => n.dir === d).map((n) => ({ id: "n", kind: "rule", text: n.text, at: 1, from: "user" })), add: (d: string, _k: unknown, text: string) => { notes.push({ dir: d, text }); return { ok: true }; }, edit: () => [] },
@@ -443,7 +465,8 @@ describe("new work and project notes from a phone", () => {
     expect(await cmd("create", { goal: "g", folder: opened, options: { qa: "always", worktree: "true", permission: "auto" } })).toMatchObject({ ok: true });
     // Refused, not cut: its end may say what must not be done.
     expect(await cmd("create", { goal: "x".repeat(20_001), folder: opened })).toMatchObject({ error: "too_long" });
-    expect(began).toEqual([{ goal: "g", cwd: opened, policy: { qa: "always" }, worktree: true }]);
+    // With a number of its own, so that a second try makes no second task.
+    expect(began).toEqual([{ goal: "g", requestId: expect.stringMatching(/:command-id-\S+$/), cwd: opened, policy: { qa: "always" }, worktree: true }]);
     // A notice is on the phone's screen for everybody: no folders and passwords of a part's title in it either.
     const heard = await listen(token);
     const bad = { id: "T1.2", rootId: "T1", projectDir: "/a", status: "failed", title: "/Users/hong/secretco/shop password=hunter2 check" } as unknown as TaskView;

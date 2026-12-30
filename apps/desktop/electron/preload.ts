@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { RequestStamp } from "../src/shared/request-ledger";
 import type { Level, MobileView } from "../src/shared/mobile";
 import type { FeedbackView, SupportState } from "./support/service";
 import type { AiTool, ExternalId, Feedback, FeedbackInput, FeedbackState, Health, ToolPathResult } from "../src/shared/support";
@@ -1057,9 +1058,10 @@ export type TasksBridge = {
   aiAccount: (input: import("../src/shared/ai-accounts").AccountRequest) => Promise<import("../src/shared/ai-accounts").AccountReply>;
   onLoginProgress: (cb: (p: import("../src/shared/ai-accounts").LoginProgress) => void) => () => void;
   state: () => Promise<TasksState>;
-  create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string }>;
-  act: (action: TaskAction, id: string) => Promise<{ ok: true } | { error: string }>;
-  instruct: (id: string, text: string, files?: string[], requestId?: string, options?: import("../src/shared/task-core").InstructionOptions) => Promise<{ ok: true } | { error: string }>;
+  create: (input: NewTaskInput) => Promise<{ ok: true; id: string } | { error: string; by?: string; renew?: true }>;
+  /** `asked`: which request this is, and what the user saw when they pressed it (src/shared/task-standing.ts). */
+  act: (action: TaskAction, id: string, asked?: { requestId?: string; stamp?: RequestStamp; seen?: string }) => Promise<{ ok: true } | { error: string }>;
+  instruct: (id: string, text: string, files?: string[], requestId?: string, options?: import("../src/shared/task-core").InstructionOptions, stamp?: RequestStamp) => Promise<{ ok: true } | { error: string; renew?: true }>;
   /** Answer a decision card. Fails with "gone" when it was already settled. */
   /** Has the browser write its storage to disk now. By itself it takes its time, and a crash meanwhile loses it. */
   flushStorage: () => void;
@@ -1072,7 +1074,7 @@ export type TasksBridge = {
   memory: (dir: string) => Promise<MemoryNote[]>;
   editMemory: (dir: string, id: string | null, change: { text?: string; kind?: string; pinned?: boolean }) => Promise<MemoryNote[]>;
   /** Give the task to another profile; it goes on from where it stands. */
-  handoff: (id: string, profileId: string) => Promise<{ ok: true } | { error: string }>;
+  handoff: (id: string, profileId: string, asked?: { requestId?: string; stamp?: RequestStamp }) => Promise<{ ok: true } | { error: string }>;
   /** The web page a task works on; "" takes it away. */
   setPreview: (id: string, url: string) => Promise<{ ok: true } | { error: string }>;
   /** Ports of servers started in the task's folder. */
@@ -1788,8 +1790,8 @@ const api: DesktopApi = {
   tasks: {
     state: () => ipcRenderer.invoke("tasks:state"),
     create: (input) => ipcRenderer.invoke("tasks:create", input),
-    act: (action, id) => ipcRenderer.invoke("tasks:act", { action, id }),
-    instruct: (id, text, files, requestId, options) => ipcRenderer.invoke("tasks:instruct", { id, text, files, requestId, options }),
+    act: (action, id, asked) => ipcRenderer.invoke("tasks:act", { ...asked, action, id }),
+    instruct: (id, text, files, requestId, options, stamp) => ipcRenderer.invoke("tasks:instruct", { id, text, files, requestId, options, stamp }),
     flushStorage: () => ipcRenderer.send("tasks:flush-storage"),
     decide: (id, input) => ipcRenderer.invoke("tasks:decide", { id, ...input }),
     pickFiles: () => ipcRenderer.invoke("tasks:pick-files"),
@@ -1798,7 +1800,7 @@ const api: DesktopApi = {
     versionText: (id, n, name) => ipcRenderer.invoke("tasks:version-text", { id, n, name }),
     memory: (dir) => ipcRenderer.invoke("tasks:memory", dir),
     editMemory: (dir, id, change) => ipcRenderer.invoke("tasks:memory-edit", { dir, id, change }),
-    handoff: (id, profileId) => ipcRenderer.invoke("tasks:handoff", { id, profileId }),
+    handoff: (id, profileId, asked) => ipcRenderer.invoke("tasks:handoff", { ...asked, id, profileId }),
     setPreview: (id, url) => ipcRenderer.invoke("tasks:preview", { id, url }),
     devServers: (id) => ipcRenderer.invoke("tasks:servers", id),
     serverLog: (id) => ipcRenderer.invoke("tasks:server-log", id),

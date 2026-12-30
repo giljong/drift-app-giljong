@@ -52,7 +52,7 @@ window.__scene = { settings: { locale: localStorage.getItem("ui-lang") ?? "ko" }
   "tasks.act": (action, id) => { window.acted = action + " " + id; return { ok: true }; },
   "support.state": () => ({ guide: false }),
   "tasks.state": () => ({
-    settings, tasks, decisions: decisions(), live: {}, services: [],
+    settings, tasks, decisions: decisions(), live: {}, services: [], requests: { ledger: "fixture", now: Date.now() },
     agents: { codex: true, claude: true }, missing: [], signedOut: [], hosts: [], accounts: {},
   }),
 } };

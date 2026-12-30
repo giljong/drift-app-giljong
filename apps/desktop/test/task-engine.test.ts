@@ -1143,6 +1143,20 @@ describe("restart", () => {
     await b.settle();
     expect(b.w.prompts[id]!.join().match(/추가 지시/g)).toHaveLength(1);
   });
+  it("Drift가 전한 말의 결과를 모르면 재개할 때 이미 받았을 수 있다고 알리고, 그 뒤에는 붙이지 않는다", async () => {
+    const a = world();
+    const id = await a.start();
+    await a.work(id);
+    a.e.dispose();
+    a.w.saved.tasks[0]!.outbox.push({ id: "msg", text: "[Drift] 하위 업무 결과", from: "drift", kind: "result", at: 1, sentAt: 2, open: true });
+    const b = world({ state: a.w.saved });
+    expect(b.w.opened).toHaveLength(0);
+    b.e.resume(id);
+    await b.settle();
+    expect(b.w.prompts[id]!.join()).toMatch(/You may have had this already[^\n]*\n\[Drift\] 하위 업무 결과/);
+    await b.work(id);
+    expect(b.t(id).outbox.find((m) => m.id === "msg")).not.toHaveProperty("maybe");
+  });
   /** What is on disk at the moment a CLI is given its words: all that an app which dies right then leaves behind. */
   const dying = () => {
     let state = {} as EngineState;

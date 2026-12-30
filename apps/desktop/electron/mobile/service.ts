@@ -17,7 +17,7 @@ import type { TaskNotice } from "../tasks/engine";
 import type { TaskService, TaskView } from "../tasks/service";
 import type { IssuesService } from "../issues/service";
 import { createPhoneIssues } from "./issues";
-import { createLink, type Reply, type Upload } from "./server";
+import { createLink, type PhoneRequest, type Reply, type Upload } from "./server";
 import { createView, familyReceipt, forPhone, ONLY_HERE, titleForPhone } from "./view";
 
 /** The phone's app has its own words for these. */
@@ -132,10 +132,11 @@ export function createMobileService(deps: MobileDeps) {
   }
 
   const run = async (...a: Parameters<typeof work>): Promise<Reply> => said(await work(...a));
-  async function work(cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null }): Promise<Reply> {
+  async function work(cmd: Command, args: Record<string, unknown>, from: { device: string; level?: Level; uploads: (ids: unknown) => Upload[] | null; request?: PhoneRequest }): Promise<Reply> {
     setLocale(deps.locale());
     const id = str(args.id, 80);
     const files = from.uploads(args.files);
+    const asked = { ...from.request, ...(typeof args.seen === "string" ? { seen: args.seen } : {}) };
     if (cmd === "create" || cmd === "instruct" || cmd === "issue") {
       if (!files) return { error: "attachment_missing" };
     }
@@ -150,11 +151,11 @@ export function createMobileService(deps: MobileDeps) {
         // A new task is not an answer: it needs what `create` needs.
         if (args.option === "start-task" && !mayDo(from.level ?? "view", "create")) return { error: "level" };
         return deps.tasks.done(deps.tasks.decide(str(args.id, 300), { ...(typeof args.option === "string" ? { option: args.option } : {}), ...(str(args.text).trim() ? { text: str(args.text) } : {}) }, from.device) as Reply);
-      case "pause": return ((await deps.tasks.act("pause", id)) ?? { ok: true }) as Reply;
+      case "pause": return ((await deps.tasks.act("pause", id, asked)) ?? { ok: true }) as Reply;
       case "act": {
         const action = str(args.action, 20) as PhoneAction;
         if (!PHONE_ACTIONS.includes(action)) return { error: "unknown_action" };
-        const did = Promise.resolve(deps.tasks.act(action, id)).then((r) => (r ?? { ok: true }) as Reply);
+        const did = Promise.resolve(deps.tasks.act(action, id, asked)).then((r) => (r ?? { ok: true }) as Reply);
         if (action !== "server-start") return did;
         // A server takes its time; the phone sees in the task how that went.
         let timer: NodeJS.Timeout | undefined;
@@ -162,12 +163,12 @@ export function createMobileService(deps: MobileDeps) {
         return Promise.race([did, slow]).finally(() => clearTimeout(timer));
       }
       // The phone lets go of what it sent with the answer: from there on it must be safe on this computer.
-      case "instruct": return deps.tasks.onDisk(deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160), args.options as import("../../src/shared/task-core").InstructionOptions | undefined) as Reply);
+      case "instruct": return deps.tasks.onDisk(deps.tasks.instruct(id, str(args.text, Infinity), files!, str(args.requestId, 160), args.options as import("../../src/shared/task-core").InstructionOptions | undefined, { stamp: from.request?.stamp }) as Reply);
       case "edit": {
         const title = str(args.title, 200);
         return deps.tasks.edit(id, title ? { title } : { mode: str(args.mode, 20) });
       }
-      case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80))) as Reply;
+      case "handoff": return (await deps.tasks.handoff(id, str(args.profileId, 80), from.request)) as Reply;
       case "propose": return deps.tasks.takeProposal(id, str(args.proposalId, 80)) as Reply;
       case "memory": {
         const folder = str(args.folder, 1000);
@@ -210,7 +211,7 @@ export function createMobileService(deps: MobileDeps) {
         if (tooLong(own)) return { error: "too_long" };
         const goal = [req?.goal, own].filter(Boolean).join("\n\n");
         return deps.tasks.onDisk(deps.tasks.begin(
-          { goal, ...(str(args.requestId, 160) ? { requestId: str(args.requestId, 160) } : {}), ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true },
+          { goal, ...(req ? { said: own } : {}), ...(from.request?.stamp ? { stamp: from.request.stamp } : {}), ...(str(args.requestId, 160) || from.request ? { requestId: str(args.requestId, 160) || from.request!.requestId } : {}), ...(folder ? { cwd: folder } : {}), ...(profileId ? { profileId } : {}), ...(req ? { origin: req.origin } : {}), ...(kind ? { kind } : {}), ...(mode ? { mode } : {}), policy, worktree: Boolean(folder) && worktree === true },
           files!, args.takeOver === true
         ));
       }
@@ -228,6 +229,7 @@ export function createMobileService(deps: MobileDeps) {
     hostName: deps.hostName,
     appVersion: deps.appVersion,
     addresses: ownAddresses,
+    ledger: () => { const { ledger, now } = deps.tasks.requests.view(); return { ledger, now }; },
     changed: () => deps.changed(link.view()),
     snapshot: () => {
       setLocale(deps.locale());

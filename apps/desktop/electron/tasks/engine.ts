@@ -120,6 +120,7 @@ import { originNews, type RequestList } from "../../src/shared/task-origin";
 import { handoffNote, type HandoffFacts } from "../../src/shared/task-handoff";
 import { onAccount } from "../../src/shared/account-policy";
 import { identity, nextAllowed, permitted } from "../../src/shared/project-access";
+import { createLedger, type LedgerState, type RequestRow } from "../../src/shared/request-ledger";
 
 export type LaunchSpec = {
   git?: TaskPolicy["git"];
@@ -177,7 +178,13 @@ export type ApprovalAnswer = { allow: boolean; message?: string; pick?: number; 
 
 export type DecisionInputs = { option?: string; text?: string };
 
-export type EngineState = { seq: number; tasks: Task[]; accounts?: Record<string, AccountState> };
+export type EngineState = {
+  seq: number;
+  tasks: Task[];
+  accounts?: Record<string, AccountState>;
+  /** Which requests were taken over. Missing: written by a version without it. */
+  requests?: LedgerState;
+};
 
 export type TaskNotice = "done" | "needsUser" | "failed" | "handoff" | "origin";
 
@@ -377,6 +384,24 @@ export function createTaskEngine(deps: EngineDeps) {
     loaded.tasks.map((t) => [t.id, upgraded(t)])
   );
   const accounts: Record<string, AccountState> = loaded.accounts ?? {};
+  const requests = createLedger(loaded.requests, { now, newId: deps.newId });
+  const knows = (t: Task, id: string): boolean => t.requestId === id || Boolean(t.instructionIds?.includes(id) || t.followUps?.some((f) => f.requestId === id)) || t.activeFollowUp?.requestId === id;
+  // What earlier versions wrote down with the tasks themselves.
+  if (!loaded.requests) for (const t of tasks.values()) {
+    const of = [...(t.requestId ? [["create", t.requestId]] : []), ...[...(t.instructionIds ?? []), ...(t.followUps ?? []).map((f) => f.requestId), t.activeFollowUp?.requestId].filter(Boolean).map((id) => ["instruct", id!])];
+    for (const [kind, id] of of) if (!requests.get(id!)) {
+      requests.note({ id: id!, hash: "", kind: kind!, taskId: t.id, at: t.createdAt });
+      requests.settle(id!, kind === "create" ? { ok: true, id: t.id } : { ok: true });
+    }
+  }
+  // Closed in the middle: what stands with the task was done. Of the rest nobody knows, and it says so.
+  for (const r of requests.state().rows) if (!r.result) {
+    const t = [...tasks.values()].find((x) => knows(x, r.id));
+    if (t) requests.settle(r.id, r.kind === "create" ? { ok: true, id: t.id } : { ok: true }, t.id);
+  }
+  /** Its task still goes on, so it may still be under way. */
+  const stillOpen = (r: RequestRow): boolean => { const t = tasks.get(r.taskId ?? ""); return Boolean(t && !isFinished(t.status)); };
+  requests.prune(stillOpen);
   /** Turns in a row that ended in a passing error, per task. */
   const hiccups = new Map<string, number>();
   /** Tasks whose AI is being replaced right now. */
@@ -448,7 +473,7 @@ export function createTaskEngine(deps: EngineDeps) {
     });
   }
 
-  const state = (): EngineState => ({ seq, tasks: [...tasks.values()], accounts });
+  const state = (): EngineState => ({ seq, tasks: [...tasks.values()], accounts, requests: requests.state() });
 
   function log(t: Task, type: string, text = "", decisionId?: string): void {
     t.activitySeq = (t.activitySeq ?? t.events.length) + 1;
@@ -592,7 +617,7 @@ export function createTaskEngine(deps: EngineDeps) {
       return null;
     }
     return pending
-      .map((m) => (m.from === "user" ? `[User] ${m.text}` : m.text))
+      .map((m) => (m.maybe ? `[You may have had this already. Do not repeat what is done.]\n` : "") + (m.from === "user" ? `[User] ${m.text}` : m.text))
       .join("\n\n---\n\n");
   }
 
@@ -627,6 +652,7 @@ export function createTaskEngine(deps: EngineDeps) {
     for (const m of t.outbox) if (m.open && !but.includes(m)) {
       m.acknowledgedAt = now();
       delete m.open;
+      delete m.maybe;
     }
   }
   /** Those that came to nothing are sent again. */
@@ -4057,6 +4083,7 @@ export function createTaskEngine(deps: EngineDeps) {
       t.uncertainInstructions = open;
       for (const m of unknown) delete m.open;
     }
+    for (const m of t.outbox) if (m.open) m.maybe = true;
     putBack(t);
     if (t.workingSince) {
       t.activeMs += Math.max(0, t.updatedAt - t.workingSince);
@@ -4093,6 +4120,10 @@ export function createTaskEngine(deps: EngineDeps) {
     list: (): Task[] => [...tasks.values()],
     get,
     family,
+    requests,
+    forgetOld: (): number => requests.prune(stillOpen),
+    /** On disk before it returns. */
+    keep: (): boolean => deps.checkpoint?.(state()) !== false,
     create,
     instruct,
     pause: (id: string): Result => pause(id),

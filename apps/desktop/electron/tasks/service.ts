@@ -59,6 +59,9 @@ import type { SavedSession } from "@drift/core";
 import { approvalRisks, type Approval, type Decision } from "../../src/shared/decisions";
 import type { TeamService } from "../team/service";
 import type { DocWindow } from "../doc-window";
+import { openState, withFormat } from "./state-file";
+import { createRequests, hashOfRequest, type Asked } from "./requests";
+import { pressedFor } from "../../src/shared/task-standing";
 import { createTaskFiles, inside, safeName, type IncomingFile } from "./files";
 import { createMemoryStore } from "./memory";
 import { createTaskEngine, type CreateInput, type EngineState, type OpenRequest, type SessionSignal, type TaskNotice } from "./engine";
@@ -106,12 +109,16 @@ export type TasksState = {
   decisions: Decision[];
   /** Task → what its AI was last seen doing. */
   live: Record<string, Live>;
+  requests: RequestsView;
 };
 
-export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[]; missing: string[] };
+/** What a device writes down with a request, so that it is judged rightly when it arrives (src/shared/request-ledger.ts). */
+export type RequestsView = { ledger: string; now: number; /** The tasks are of a later version of Drift, or the clock of this computer looks wrong. */ problem?: "state_newer" | "clock_ahead" };
+
+export type TasksChange = { roots: Array<{ id: string; tasks: TaskView[] }>; accounts: Record<string, AccountState>; decisions: Decision[]; signedOut: string[]; missing: string[]; requests: RequestsView };
 
 /** `cwd` may be left out: the task then gets a folder of its own in the user's documents. */
-export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[]; /** Take a team task over from another person's AI. */ takeOver?: boolean };
+export type NewTaskInput = Omit<CreateInput, "cwd" | "attachments"> & { cwd?: string; files?: string[]; /** Take a team task over from another person's AI. */ takeOver?: boolean; stamp?: import("../../src/shared/request-ledger").RequestStamp };
 
 export type TaskEvidence =
   | { kind: "image"; dataUrl: string; path: string }
@@ -197,25 +204,6 @@ export function createTaskService(deps: Deps) {
     // Flushed before the move: after a power cut the new name must not stand for an empty file.
     writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", flush: true });
     renameSync(tmp, file);
-  }
-
-  function load(): EngineState {
-    const file = stateFile();
-    if (!existsSync(file)) return { seq: 0, tasks: [] };
-    try {
-      const o = JSON.parse(readFileSync(file, "utf8")) as EngineState;
-      if (Array.isArray(o.tasks) && typeof o.seq === "number") return o;
-      throw new Error("unexpected shape");
-    } catch (err) {
-      // Keep the unreadable file: starting empty must not erase the user's tasks.
-      try {
-        renameSync(file, `${file}.broken-${Date.now()}`);
-      } catch {
-        /* leave it */
-      }
-      console.error("[tasks] state could not be read", err);
-      return { seq: 0, tasks: [] };
-    }
   }
 
   let settings: TaskSettings = normalizeSettings({});
@@ -333,7 +321,11 @@ export function createTaskService(deps: Deps) {
   } catch {
     /* first run */
   }
-  const initial = load();
+  const opened = openState(stateFile());
+  const initial = opened.state;
+  /** The file is of a later version of Drift: it is left as it is, and nothing is started. */
+  const newer = Boolean(opened.newer);
+  if (newer) trouble("state", "written by a later version");
   settings = withHomes(settingsFromDisk(saved, initial.tasks));
   const marksFile = path.join(dir(), "read-positions.json");
   let previous: Record<string, string> | undefined;
@@ -346,7 +338,7 @@ export function createTaskService(deps: Deps) {
     try { writeJson(marksFile, positions.snapshot()); }
     catch (err) { console.warn("[tasks] read positions", codeOf(err)); }
   }
-  if (!previous) savePositions();
+  if (!previous && !newer) savePositions();
   function acknowledge(rows: Receipt[]) {
     const changed = new Set<string>();
     for (const row of rows) {
@@ -364,6 +356,7 @@ export function createTaskService(deps: Deps) {
   function saveSoon(): Promise<boolean> {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
+    if (newer) return Promise.resolve(false);
     const what = pending;
     if (!what) return Promise.resolve(true);
     if (writing) {
@@ -375,6 +368,7 @@ export function createTaskService(deps: Deps) {
   /** Until what was just changed is on disk. Only then may the one who sent it be told that it has arrived. */
   async function onDisk<T extends object>(answer: T | Promise<T>): Promise<T | { error: string }> {
     const r = await answer;
+    if (newer) return { error: "state_newer" };
     await Promise.resolve(); // the engine hands its state over at the end of the turn
     // One that is under way began before the change.
     if (writing) await writing;
@@ -391,7 +385,7 @@ export function createTaskService(deps: Deps) {
     const file = stateFile();
     const tmp = `${file}.${process.pid}.${n}.tmp`;
     try {
-      const text = measured("save", () => JSON.stringify(what));
+      const text = measured("save", () => JSON.stringify(withFormat(what)));
       await mkdir(path.dirname(file), { recursive: true });
       await writeFile(tmp, text, { encoding: "utf8", flush: true });
       // Without a pause between the look and the move: `flushSave` may have written something newer meanwhile.
@@ -413,9 +407,9 @@ export function createTaskService(deps: Deps) {
   function flushSave(): void {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = null;
-    if (!pending) return;
+    if (!pending || newer) return;
     try {
-      measured("save", () => writeJson(stateFile(), pending));
+      measured("save", () => writeJson(stateFile(), withFormat(pending!)));
       // Only now: one that is under way must not give way to a write that failed.
       writes++;
       pending = null;
@@ -1307,6 +1301,7 @@ export function createTaskService(deps: Deps) {
       decisions: engine.decisions(),
       signedOut: signedOut(),
       missing: missing(),
+      requests: requestsView(),
     } satisfies TasksChange);
   }
   const signedOut = (): string[] => settings.profiles.filter(isOut).map((p) => p.id);
@@ -1394,22 +1389,18 @@ export function createTaskService(deps: Deps) {
   }
   void noteMains();
 
+  const requests = createRequests({ ledger: engine.requests, prune: engine.forgetOld });
+  const requestsView = (): RequestsView => ({ ledger: engine.requests.id, now: engine.requests.clock(), ...(newer ? { problem: "state_newer" } : engine.requests.clockAhead() ? { problem: "clock_ahead" } : {}) });
+  type NewAsk = Omit<NewTaskInput, "files" | "takeOver"> & Omit<Asked, "requestId"> & { /** What the user wrote, when more has been added to it on the way here. */ said?: string };
   /** The same request again, because its answer was lost or the app was closed: the task it made, not a second one. */
-  const beginning = new Map<string, ReturnType<typeof makeTask>>();
-  function begin(input: Parameters<typeof makeTask>[0], incoming: IncomingFile[], takeOver: boolean): ReturnType<typeof makeTask> {
-    const id = input.requestId;
-    if (id === undefined) return makeTask(input, incoming, takeOver);
-    if (typeof id !== "string" || !/^[\w:-]{1,160}$/.test(id)) return Promise.resolve({ error: "bad_request" });
-    const made = engine.list().find((t) => t.requestId === id);
-    if (made) return Promise.resolve({ ok: true, id: made.id, already: true });
-    const on = beginning.get(id);
-    if (on) return on;
-    const p = makeTask(input, incoming, takeOver).finally(() => beginning.delete(id));
-    beginning.set(id, p);
-    return p;
+  function begin(input: NewAsk, incoming: IncomingFile[], takeOver: boolean): ReturnType<typeof makeTask> {
+    if (newer) return Promise.resolve({ error: "state_newer" });
+    const { stamp, strict, said, ...rest } = input;
+    const what = { goal: said ?? rest.goal, cwd: rest.cwd, team: rest.origin?.team?.taskId };
+    return Promise.resolve(requests.once("create", { requestId: rest.requestId, stamp, strict }, hashOfRequest("create", what, incoming), (taken) => makeTask(rest, incoming, takeOver, taken)));
   }
   /** A new task; one made from a team task first tells the team who takes it. */
-  async function makeTask(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean): Promise<{ ok: true; id: string; /** Made by an earlier try of the same request, as it was sent then. */ already?: true } | { error: string; by?: string }> {
+  async function makeTask(input: Omit<NewTaskInput, "files" | "takeOver">, incoming: IncomingFile[], takeOver: boolean, taken: () => void): Promise<{ ok: true; id: string; /** Made by an earlier try of the same request, as it was sent then. */ already?: true } | { error: string; by?: string }> {
     const wanted = input.profileId ?? settings.roles.lead ?? settings.defaultProfileId;
     const chosen = settings.profiles.find((p) => p.id === wanted);
     const folder = typeof input.cwd === "string" && input.cwd.trim() ? path.resolve(input.cwd.trim()) : "";
@@ -1428,11 +1419,15 @@ export function createTaskService(deps: Deps) {
     // Somebody who has just signed in must not be told otherwise by an old answer.
     if (chosen && isOut(chosen) && !input.hold) return { error: "ai_signed_out" };
     const ref = input.origin?.team;
-    if (!ref) return newTask(input, incoming);
+    if (!ref) {
+      taken();
+      return newTask(input, incoming);
+    }
     const lead = settings.profiles.find((p) => p.id === (input.profileId || settings.roles.lead || settings.defaultProfileId))?.agent;
     const name = lead ? AGENT_NAMES[lead] : "AI";
     const claimed = await deps.team.claim(ref, name, takeOver);
     if ("error" in claimed) return claimed;
+    taken();
     const r = newTask(input, incoming);
     if ("error" in r) deps.team.release(ref, name);
     return r;
@@ -1464,6 +1459,7 @@ export function createTaskService(deps: Deps) {
     accounts: engine.accounts(),
     decisions: engine.decisions(),
     live: activity.live(),
+    requests: requestsView(),
   });
 
   /** Where a task's changes are counted from. */
@@ -1493,18 +1489,46 @@ export function createTaskService(deps: Deps) {
   }
 
   /** More instructions, with files when there are some. */
-  function instruct(id: string, text: string, incoming: IncomingFile[] = [], requestId?: string, options?: import("../../src/shared/task-core").InstructionOptions): { ok: true } | { error: string } {
-    const t = engine.get(id);
-    if (!t) return { error: "not_found" };
-    if (requestId !== undefined && (typeof requestId !== "string" || !/^[\w:-]{1,160}$/.test(requestId))) return { error: "bad_request" };
-    if (requestId && (t.instructionIds?.includes(requestId) || t.followUps?.some(f => f.requestId === requestId) || t.activeFollowUp?.requestId === requestId)) return { ok: true };
-    if (tooLong(text)) return { error: "too_long" };
-    const first = rootOf(t).attachments?.[0];
-    const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
-    if ("error" in added) return added;
-    const r = measured("instruct", () => engine.instruct(id, text, false, added, requestId, options));
-    if ("error" in r) files.detach(added);
-    return r;
+  function instruct(id: string, text: string, incoming: IncomingFile[] = [], requestId?: string, options?: import("../../src/shared/task-core").InstructionOptions, more: Omit<Asked, "requestId"> = {}): { ok: true } | { error: string } {
+    if (newer) return { error: "state_newer" };
+    // Whether it goes in now or later depends on the task, and may be another when it is sent again.
+    const change = options?.mode === "edit" || options?.mode === "cancel" ? { mode: options.mode, on: options.id, revision: options.revision } : {};
+    return requests.once("instruct", { requestId, ...more }, hashOfRequest("instruct", { id, text, ...change }, incoming), (taken): { ok: true } | { error: string } => {
+      const t = engine.get(id);
+      if (!t) return { error: "not_found" };
+      if (tooLong(text)) return { error: "too_long" };
+      const first = rootOf(t).attachments?.[0];
+      const added = files.attach(incoming, first ? path.dirname(first.path) : undefined);
+      if ("error" in added) return added;
+      taken(id);
+      const r = measured("instruct", () => engine.instruct(id, text, false, added, requestId, options));
+      if ("error" in r) files.detach(added);
+      return r;
+    });
+  }
+  /** Gives a task to another AI: that costs a new session, so it is done once for each request. */
+  function handoff(id: string, profileId: string, asked: Asked = {}): { ok: true } | { error: string } {
+    return requests.once("handoff", asked, hashOfRequest("handoff", { id, profileId }), (taken) => {
+      taken(id);
+      return engine.handoff(id, profileId);
+    });
+  }
+  /**
+   * `retry` and `recheck` use the AI again, so each request does it once. `seen`: what the user had before their eyes when
+   * they stopped or accepted it (pressedFor). When that is no longer so, they decide again.
+   */
+  function askAct(action: TaskAction, id: string, asked: Asked & { seen?: unknown } = {}): unknown {
+    if (newer && action !== "seen" && action !== "session") return { error: "state_newer" };
+    if (typeof asked.seen === "string") {
+      const t = engine.get(id);
+      const stand = t && pressedFor(action, t, rootOf(t));
+      if (stand !== undefined && stand !== asked.seen) return { error: "changed" };
+    }
+    if ((action !== "retry" && action !== "recheck" && action !== "fix") || asked.requestId === undefined) return act(action, id);
+    return requests.once(action, asked, hashOfRequest(action, { id }), (taken) => {
+      taken(id);
+      return act(action, id) as { ok: true } | { error: string };
+    });
   }
 
   /** The conversation of a Codex session that never told its id: by its brief, or by the words it was given first. */
@@ -1626,9 +1650,10 @@ export function createTaskService(deps: Deps) {
       memory.add(String(p.dir), p.change?.kind, String(p.change?.text ?? ""), "user");
       return notes.list(String(p.dir));
     });
-    ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string }) => act(p?.action, String(p?.id ?? "")));
+    ipc.handle("tasks:act", (_e, p: { action: TaskAction; id: string } & Asked & { seen?: string }) => askAct(p?.action, String(p?.id ?? ""), p));
     ipc.on("tasks:flush-storage", (e) => e.sender.session.flushStorageData());
-    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options)));
+    ipc.handle("tasks:instruct", (_e, p: { id: string; text: string; files?: string[]; requestId?: string; options?: import("../../src/shared/task-core").InstructionOptions; stamp?: unknown }) => onDisk(instruct(String(p?.id ?? ""), String(p?.text ?? ""), paths(p?.files), p?.requestId, p?.options, { stamp: p?.stamp })));
+    ipc.handle("tasks:requests", (_e, p: { ids?: string[]; ledger?: string }) => ({ ...requestsView(), of: requests.status((p?.ids ?? []).map((id) => ({ id })), p?.ledger) }));
     ipc.handle("tasks:preview", (_e, p: { id: string; url?: string }) => preview(String(p?.id ?? ""), String(p?.url ?? "")));
     ipc.handle("tasks:servers", async (_e, id: string) => {
       const t = engine.get(String(id));
@@ -1636,7 +1661,7 @@ export function createTaskService(deps: Deps) {
     });
     ipc.handle("tasks:server-log", (_e, id: string) => serverLog(String(id)));
     ipc.handle("tasks:resources", resources);
-    ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string }) => engine.handoff(String(p?.id ?? ""), String(p?.profileId ?? "")));
+    ipc.handle("tasks:handoff", (_e, p: { id: string; profileId: string } & Asked) => handoff(String(p?.id ?? ""), String(p?.profileId ?? ""), p));
     ipc.handle("tasks:take-proposal", (_e, p: { id: string; proposalId: string }) =>
       engine.takeProposal(String(p?.id ?? ""), String(p?.proposalId ?? ""))
     );
@@ -1690,12 +1715,13 @@ export function createTaskService(deps: Deps) {
     instruct,
     onDisk,
     done,
-    act,
+    act: askAct,
+    requests: { view: requestsView, status: requests.status },
     edit,
     share,
     shareText: (id: string): string => { const t = engine.get(id); return t ? shareText(t) : ""; },
     decide: engine.decide,
-    handoff: engine.handoff,
+    handoff,
     setOrigin: engine.setOrigin,
     setOriginAccount: engine.setOriginAccount,
     markShared: engine.markShared,

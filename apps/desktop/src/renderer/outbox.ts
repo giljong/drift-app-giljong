@@ -3,6 +3,8 @@
  * what keeps it from getting lost: it is written down before it goes out, stays until its task has it on disk, and is
  * sent again under the same id, which the service takes only once.
  */
+import { FRESH_MS, type RequestStamp } from "../shared/request-ledger.js";
+
 export type UnsentState =
   /** Behind an earlier message of the same lane. */
   | "waiting"
@@ -24,6 +26,12 @@ export type Unsent<P> = {
   seen?: boolean;
   /** It is taking longer than usual until it is safe. */
   late?: boolean;
+  /** What was known of the computer with the tasks when it was written. */
+  seenHost?: Pick<RequestStamp, "hostSeen" | "ledger">;
+  /** The user has said since that they still want it. */
+  confirmed?: boolean;
+  /** It may have run, so it can only go out as something new. */
+  renew?: boolean;
   payload: P;
 };
 
@@ -36,11 +44,16 @@ export const NO_REPLY = "no_reply";
 const AGAIN_MS = 6000;
 /** From here on it is said that something the task shows already is not safe yet. */
 const LATE_MS = 1500;
-/** What was left behind longer ago than this is not sent without asking. */
-const STALE_MS = 10 * 60_000;
+/** Refused for good: only its words can still be used. */
+const OVER = new Set(["request_expired", "request_conflict"]);
+export const canRetry = (i: Pick<Unsent<unknown>, "error">): boolean => i.error !== "no_task" && !OVER.has(i.error ?? "");
+/** What goes along with this try (src/shared/request-ledger.ts). */
+export const stampOf = (i: Unsent<unknown>, now = Date.now()): RequestStamp => ({ createdAt: i.at, sentAt: now, ...i.seenHost, ...(i.confirmed ? { confirmed: true } : {}) });
 
 export type OutboxDeps<P> = {
-  send: (item: Unsent<P>) => Promise<{ ok: true } | { error: string }>;
+  send: (item: Unsent<P>) => Promise<{ ok: true } | { error: string; renew?: true }>;
+  /** What was last heard of the computer with the tasks. */
+  host?: () => Pick<RequestStamp, "hostSeen" | "ledger">;
   changed: (lane: string) => void;
   /** Writes them down. Returns the ids of those that could not be. */
   store: (items: readonly Unsent<P>[]) => ReadonlySet<string>;
@@ -58,7 +71,7 @@ export class Outbox<P> {
   }
 
   add(lane: string, text: string, files: readonly string[], payload: P): Unsent<P> {
-    const item: Unsent<P> = { id: crypto.randomUUID(), lane, text, files: [...files], at: this.now(), state: "waiting", payload };
+    const item: Unsent<P> = { id: crypto.randomUUID(), lane, text, files: [...files], at: this.now(), state: "waiting", ...(this.deps.host ? { seenHost: this.deps.host() } : {}), payload };
     this.items.push(item);
     this.pump(lane);
     this.tell(lane);
@@ -78,9 +91,20 @@ export class Outbox<P> {
     return this.loose.has(id) && this.items.some((i) => i.id === id && i.state !== "accepted");
   }
 
+  /** The user wants it now, however old it is. */
   retry(id: string): void {
     const item = this.items.find((i) => i.id === id);
-    if (item?.state !== "failed") return;
+    if (item?.state !== "failed" || !canRetry(item)) return;
+    if (item.renew) {
+      item.id = crypto.randomUUID();
+      item.at = this.now();
+      if (this.deps.host) item.seenHost = this.deps.host();
+      delete item.renew;
+      delete item.confirmed;
+    } else item.confirmed = true;
+    this.send(item);
+  }
+  private send(item: Unsent<P>): void {
     item.state = "waiting";
     delete item.error;
     this.pump(item.lane);
@@ -115,7 +139,7 @@ export class Outbox<P> {
       // Has it, but perhaps not on disk: only the window may have been closed. To ask is harmless.
       if (known(i)) return { ...item, state: "waiting", seen: true };
       if (i.state === "failed" && error !== NOT_SAVED) return { ...i, seen: false };
-      if (this.now() - i.at > STALE_MS) return { ...item, state: "failed", error: "interrupted", seen: false };
+      if (this.now() - i.at > FRESH_MS) return { ...item, state: "failed", error: "interrupted", seen: false };
       return { ...item, state: "waiting", seen: false };
     });
     this.items = [...back, ...this.items];
@@ -136,7 +160,7 @@ export class Outbox<P> {
     if (this.asking.has(item.id)) return;
     this.asking.set(item.id, setTimeout(() => {
       this.asking.delete(item.id);
-      this.retry(item.id);
+      if (item.state === "failed" && this.items.includes(item)) this.send(item);
     }, ms));
   }
 
@@ -160,7 +184,7 @@ export class Outbox<P> {
   }
 
   private async deliver(item: Unsent<P>): Promise<void> {
-    let r: { ok: true } | { error: string };
+    let r: { ok: true } | { error: string; renew?: true };
     const late = setTimeout(() => {
       item.late = true;
       this.deps.changed(item.lane);
@@ -176,6 +200,7 @@ export class Outbox<P> {
     else {
       item.state = "failed";
       item.error = r.error;
+      if (r.renew) item.renew = true;
       // The task has it, so nobody has to decide anything: it is asked again until it is known to be on disk.
       if (r.error === NOT_SAVED || (item.seen && r.error === NO_REPLY)) this.again(item, AGAIN_MS);
     }
