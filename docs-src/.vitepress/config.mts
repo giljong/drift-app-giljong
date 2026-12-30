@@ -25,6 +25,7 @@ export default defineConfig({
       { text: "자동화", link: "/automations" },
       { text: "팀 수신함", link: "/inbox" },
       { text: "메모", link: "/memo" },
+      { text: "실행 환경", link: "/hosts" },
       { text: "설정과 업데이트", link: "/settings" },
     ],
     socialLinks: [{ icon: "github", link: "https://github.com/doob9p/drift-app" }],

@@ -1,4 +1,15 @@
-# 인수인계 (2026-12-30, 크로스플랫폼 검증)
+# 인수인계 (2026-12-30, 원격 실행 환경)
+
+> **지금 상태.** 브랜치 `test/t5-cross-platform`에서 원격 상시 실행 1~4단계를 구현했다. main에는 병합하지 않았다. 단계별 구현, F1~F20 결과, 5단계 설계는 [REMOTE-EXECUTION.md 12장](REMOTE-EXECUTION.md#구현-상태-2026-12-30), 쓰는 방법은 [docs-src/hosts.md](../../docs-src/hosts.md)에 있다.
+>
+> - **막힌 것: 휴대폰 직접 연결.** 화면 없는 호스트에서 인증서 개인키를 둘 곳(15장 6번)을 사용자가 정해야 켜진다. 그 전에는 `host/phone.ts`의 `noKeyStore`가 저장을 거절한다. 파일 저장소를 임의로 만들지 않는다.
+> - **호스트 프로그램 파일**은 `node scripts/build-host.mjs --package <폴더>`로 그 시스템용을 만든다. Linux용은 GitHub Actions `Linux host`의 산출물에 있다. Desktop 설치 파일에는 넣지 않았다(릴리스 설정 변경은 승인 필요).
+> - **미검증.** 실제 AI, Windows 전체, WSL2 연결(F17), 절전(F18), 실제 재부팅(F10의 일부), arm64 Linux, Android 실제 기기와 모바일 데이터. 0B 실험은 비용 승인 전에는 하지 않는다. `wsl --shutdown`은 쓰지 않는다.
+> - **지킬 것.** 새 요청 경로는 `tasks/requests.ts`를 지난다. 호스트가 받는 채널은 `src/shared/host-protocol.ts`의 목록에만 더한다. `electron/hosts`나 `electron/host`에 오류 코드를 더하면 두 언어의 문구도 더한다(`test/hosts-words.test.ts`가 검사). 업무 세션은 창 없이 열리므로 렌더러에서 세션을 만들지 않는다.
+> - **Android 시험**은 JDK 17이 필요하다. 이 Mac의 기본은 22라서 `JAVA_HOME`을 17로 지정해야 한다.
+> - **눈에 띈 것(고치지 않음).** Git이 아닌 폴더의 가벼운 업무는 검수를 건너뛰며 `변경한 파일이 없다`고 말한다(`src/shared/qa-plan.ts`). 건너뛰는 규칙은 의도한 것이고 문구만 맞지 않다.
+
+아래는 이전 단계의 기록이다.
 
 > **원격 상시 실행(C안) 진행 중.** 설계와 결정은 [REMOTE-EXECUTION.md](REMOTE-EXECUTION.md)에 있다. 1·2단계를 로드맵 6차보다 먼저 한다. 순서는 1-0 → 0A → 1 → 2이고 단계마다 보고한다. 실제 AI 실험과 비용이 드는 작업은 따로 승인받기 전에는 하지 않는다.
 >

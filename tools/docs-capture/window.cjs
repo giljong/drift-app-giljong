@@ -48,8 +48,9 @@ async function run() {
     }
   });
   const read = source => page.executeJavaScript(source);
-  async function until(expression) {
-    for (let i = 0; i < 100; i++) {
+  /** `tries` of 50 ms. Starting waits for a frame, and a busy computer draws a window that is not shown late. */
+  async function until(expression, tries = 100) {
+    for (let i = 0; i < tries; i++) {
       if (await read(expression)) return;
       await delay(50);
     }
@@ -167,7 +168,7 @@ async function run() {
     if (lang === "en") {
       await read("localStorage.setItem('ui-lang', 'en')");
       page.reload();
-      await until("window.review && getComputedStyle(document.querySelector('#app-splash')).visibility === 'hidden' && [...document.querySelectorAll('button')].some(b => b.innerText.includes('첫 메시지 careful'))");
+      await until("window.review && getComputedStyle(document.querySelector('#app-splash')).visibility === 'hidden' && [...document.querySelectorAll('button')].some(b => b.innerText.includes('첫 메시지 careful'))", 400);
       await read("[...document.querySelectorAll('button')].find(b => b.innerText.includes('첫 메시지 careful')).dataset.testRow = ''");
       await click("[data-test-row]");
     }
