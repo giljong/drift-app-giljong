@@ -2,7 +2,8 @@
 
 > **지금 상태.** 브랜치 `test/t5-cross-platform`에서 원격 상시 실행 1~4단계를 구현했다. main에는 병합하지 않았다. 단계별 구현, F1~F20 결과, 5단계 설계는 [REMOTE-EXECUTION.md 12장](REMOTE-EXECUTION.md#구현-상태-2026-12-30), 쓰는 방법은 [docs-src/hosts.md](../../docs-src/hosts.md)에 있다.
 >
-> - **막힌 것: 휴대폰 직접 연결.** 화면 없는 호스트에서 인증서 개인키를 둘 곳(15장 6번)을 사용자가 정해야 켜진다. 그 전에는 `host/phone.ts`의 `noKeyStore`가 저장을 거절한다. 파일 저장소를 임의로 만들지 않는다.
+> - **휴대폰 직접 연결.** 인증서 키를 호스트의 0600 파일에 두기로 조건부 승인받아 구현했다([조건과 구현](REMOTE-EXECUTION.md#휴대폰-키-보관)). 승인은 이 키에만 해당한다. 다른 비밀을 `key-file.ts`에 넣지 않는다.
+> - **다음 할 일: 실제 기기 통합 검증.** 계획과 준비물은 [REMOTE-VALIDATION.md](REMOTE-VALIDATION.md)에 있다. 사용자가 시작을 승인하면 한다.
 > - **호스트 프로그램 파일**은 `node scripts/build-host.mjs --package <폴더>`로 그 시스템용을 만든다. Linux용은 GitHub Actions `Linux host`의 산출물에 있다. Desktop 설치 파일에는 넣지 않았다(릴리스 설정 변경은 승인 필요).
 > - **미검증.** 실제 AI, Windows 전체, WSL2 연결(F17), 절전(F18), 실제 재부팅(F10의 일부), arm64 Linux, Android 실제 기기와 모바일 데이터. 0B 실험은 비용 승인 전에는 하지 않는다. `wsl --shutdown`은 쓰지 않는다.
 > - **지킬 것.** 새 요청 경로는 `tasks/requests.ts`를 지난다. 호스트가 받는 채널은 `src/shared/host-protocol.ts`의 목록에만 더한다. `electron/hosts`나 `electron/host`에 오류 코드를 더하면 두 언어의 문구도 더한다(`test/hosts-words.test.ts`가 검사). 업무 세션은 창 없이 열리므로 렌더러에서 세션을 만들지 않는다.
