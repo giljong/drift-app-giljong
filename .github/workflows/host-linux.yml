@@ -1,0 +1,52 @@
+name: Linux host
+
+# Linux is where the host runs, and where the tests that need an unrestricted Git can run.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["test/t5-cross-platform"]
+    paths: ["apps/desktop/**", "packages/**", "scripts/**", "package-lock.json", ".github/workflows/host-linux.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [unit, process]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      # git-policy.test.ts opens a login shell of zsh.
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - run: npm ci
+      - if: matrix.part == 'unit'
+        run: npm run typecheck
+      - run: npx vitest run --project ${{ matrix.part }}
+        working-directory: apps/desktop
+
+  package:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci
+      - run: node scripts/build-host.mjs --package apps/desktop/out/host
+      - name: The package runs without this checkout, as a service of the user
+        run: bash scripts/check-host-package.sh apps/desktop/out/host/*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: drift-host-linux-x64
+          path: apps/desktop/out/host/*.tar.gz*
+          retention-days: 14

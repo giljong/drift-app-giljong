@@ -1760,6 +1760,7 @@ export function createTaskService(deps: Deps) {
     },
     gitResult: engine.gitResult,
     typed,
+    halfTyped,
     onHook,
     rpc,
     /** What the terminal shows. Codex says there, and only there, that it works. */
