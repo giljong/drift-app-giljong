@@ -84,6 +84,10 @@ import java.util.Date
 @StringRes
 fun errorText(e: Throwable): Int = when (val code = (e as? LinkError)?.code ?: (e as? TeamFailure)?.code ?: "") {
     "offline" -> R.string.err_offline
+    "changed" -> R.string.err_changed
+    "request_confirm" -> if ((e as? LinkError)?.renew == true) R.string.err_request_renew else R.string.err_request_confirm
+    "request_expired" -> R.string.err_request_expired
+    "request_conflict" -> R.string.err_request_conflict
     "no_answer", "unknown_result" -> R.string.err_no_answer
     "gone" -> R.string.err_gone
     "level" -> R.string.err_level

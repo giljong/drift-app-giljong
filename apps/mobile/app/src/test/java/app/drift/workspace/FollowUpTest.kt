@@ -124,6 +124,46 @@ class FollowUpTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun 오래된지시는사용자가다시눌러야가고기록이바뀌면새번호로만간다() = runTest {
+        val sent = mutableListOf<Outgoing>()
+        var refuse: LinkError? = LinkError("request_confirm")
+        var clock = 1L
+        val box = OutgoingBox(this, emptyList(), { }, { it.message.orEmpty() }, stamp = { Stamp(clock, 7, "L$clock") }) { sent += it; refuse?.let { e -> throw e } }
+        box.add("지시", emptyList(), "auto")
+        testScheduler.advanceUntilIdle()
+        clock = 2
+        refuse = LinkError("request_confirm", renew = true)
+        box.retry(box.items.single().id)
+        testScheduler.advanceUntilIdle()
+        assertEquals("다시 눌러도 같은 요청", sent[0].id, sent[1].id)
+        assertEquals(Stamp(1, 7, "L1", confirmed = true), sent[1].made)
+        assertTrue(box.items.single().renew)
+        refuse = LinkError("request_expired")
+        box.retry(box.items.single().id)
+        testScheduler.advanceUntilIdle()
+        assertNotEquals(sent[1].id, sent[2].id)
+        assertEquals(Stamp(2, 7, "L2"), sent[2].made)
+        // Too old for good: only its words are left.
+        box.retry(box.items.single().id)
+        testScheduler.advanceUntilIdle()
+        assertEquals(3, sent.size)
+        assertEquals("지시", box.take(box.items.single().id)?.text)
+    }
+
+    @Test fun 새업무도작성시각을지니고기록이바뀌면새번호를받는다() {
+        val draft = Draft().apply { text = "일" }
+        val id = draft.begin("pc", "/p", "ai", emptyMap(), Stamp(1, 7, "L1"))
+        assertEquals(false, draft.stampOf(id)?.confirmed)
+        draft.tried(id)
+        val again = Draft().apply { text = "일"; restoreAttempt(draft.saveAttempt()) }
+        assertEquals(id, again.begin("pc", "/p", "ai", emptyMap(), Stamp(9, 9, "L9")))
+        assertEquals(Stamp(1, 7, "L1", confirmed = true), again.stampOf(id))
+        again.renew(id, Stamp(9, 9, "L9"))
+        assertNotEquals(id, again.pending!!.id)
+        assertEquals(Stamp(9, 9, "L9"), again.stampOf(again.pending!!.id))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun 보낸지시는바로보이고순서대로가며실패는같은번호로만다시간다() = runTest {
         val kept = mutableListOf<List<Outgoing>>()
         val sent = mutableListOf<String>()

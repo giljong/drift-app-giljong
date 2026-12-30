@@ -14,8 +14,9 @@ import app.drift.workspace.link.sha256
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
@@ -70,7 +71,8 @@ class LinkTest {
         }
         server.start()
     }
-    @After fun down() { scope.cancel(); server.close() }
+    // The app's side first: a connection it opens while the server closes would stay, and the server waits for it.
+    @After fun down() { runBlocking { scope.coroutineContext.job.cancelAndJoin() }; server.close() }
 
     private fun pc(p: String = pin, alertN: Long = -1) = Pc("1", "Desk", listOf("127.0.0.1:${server.port}"), p, "abc.def", alertN = alertN)
     private fun link(p: Pc = pc(), cached: Snapshot = Snapshot(), alerts: MutableList<Alert> = mutableListOf()) = PcLink(p, cached, scope, { _, _ -> }, { _, a -> alerts += a }).also { it.start() }
@@ -128,6 +130,30 @@ class LinkTest {
         val ids = seen.filter { it.first == "/cmd" && it.second.isNotEmpty() }.map { json.parseToJsonElement(it.second).jsonObject["id"]!!.jsonPrimitive.content }
         assertTrue(ids.isNotEmpty())
         assertEquals("one command, one id", 1, ids.toSet().size)
+    }
+
+    @Test fun aRequestSaysWhenItWasMadeAndForWhichList() = runBlocking {
+        events = { sse(HELLO.replace("\"alertN\":7", "\"alertN\":7,\"now\":500,\"ledger\":\"L\""), STATE) }
+        cmd = { n -> MockResponse(body = if (n == 1) """{"error":"request_confirm","renew":true}""" else """{"ok":true}""") }
+        val l = link()
+        l.wait(Conn.Online)
+        val args = mapOf("text" to JsonPrimitive("x"), "requestId" to JsonPrimitive("r-1"))
+        assertTrue(assertThrows(LinkError::class.java) { runBlocking { l.command("instruct", args) } }.renew)
+        l.command("instruct", args)
+        l.command("instruct", args, app.drift.workspace.link.Stamp(5, 6, "old"))
+        val stamps = seen.filter { it.first == "/cmd" }.map { json.parseToJsonElement(it.second).jsonObject["stamp"]!!.jsonObject }
+        assertEquals(listOf("L", "L", "old"), stamps.map { it["ledger"]!!.jsonPrimitive.content })
+        assertEquals("500", stamps[0]["hostSeen"]!!.jsonPrimitive.content)
+        assertEquals("made once, however often it is sent", stamps[0]["createdAt"], stamps[1]["createdAt"])
+        assertEquals("pressed again: still wanted", listOf(null, "true", null), stamps.map { it["confirmed"]?.jsonPrimitive?.content })
+        assertEquals("5", stamps[2]["createdAt"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun anOlderComputerGetsNoStamp() = runBlocking {
+        val l = link()
+        l.wait(Conn.Online)
+        l.command("pause", emptyMap())
+        assertNull(json.parseToJsonElement(seen.first { it.first == "/cmd" }.second).jsonObject["stamp"])
     }
 
     @Test fun aRefusalIsNotRepeated() = runBlocking {

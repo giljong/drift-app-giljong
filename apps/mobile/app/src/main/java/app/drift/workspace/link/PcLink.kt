@@ -14,6 +14,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,7 +40,12 @@ import java.util.concurrent.TimeUnit
 
 /** Why a computer did not do what was asked; `code` is the computer's word, or one of this app. */
 /** [said]: the reason in words, when the computer sent some. */
-class LinkError(val code: String, val said: String = "") : IOException(code)
+/** [renew]: it may have been done before, so it can only go out again as a new request. */
+class LinkError(val code: String, val said: String = "", val renew: Boolean = false) : IOException(code)
+
+/** When a request was made and for which computer's list (apps/desktop/src/shared/request-ledger.ts). The computer judges by it whether it is still wanted. */
+@Serializable
+data class Stamp(val createdAt: Long, val hostSeen: Long, val ledger: String, /** The user has just said again that they want it. */ val confirmed: Boolean = false)
 
 enum class Conn { Connecting, Online, Offline, /** The computer does not know this phone any more. */ Removed, /** One of the two apps is too old. */ Outdated }
 
@@ -52,6 +59,7 @@ internal class Incoming {
         if (h.v != PROTOCOL) throw LinkError("version")
         fresh = true
         return pc.copy(level = h.level, addresses = (h.addresses + pc.addresses).distinct().take(12),
+            ledger = h.ledger, hostSeen = h.now,
             alertN = if (pc.alertN < 0 || pc.alertN > h.alertN) h.alertN else pc.alertN)
     }
 
@@ -65,17 +73,24 @@ internal class Incoming {
 
 /** Retries of a lost reply must carry exactly the same command ID and payload. */
 internal suspend fun deliverCommand(cmd: String, args: Map<String, JsonElement>, kick: () -> Unit,
-    post: suspend (String) -> JsonObject): JsonObject {
+    stamp: Stamp? = null, now: () -> Long = System::currentTimeMillis, post: suspend (String) -> JsonObject): JsonObject {
     val body = buildJsonObject {
         put("id", JsonPrimitive(UUID.randomUUID().toString()))
         put("cmd", JsonPrimitive(cmd))
         put("args", JsonObject(args))
+        if (stamp != null) put("stamp", buildJsonObject {
+            put("createdAt", JsonPrimitive(stamp.createdAt))
+            put("sentAt", JsonPrimitive(now()))
+            put("hostSeen", JsonPrimitive(stamp.hostSeen))
+            put("ledger", JsonPrimitive(stamp.ledger))
+            if (stamp.confirmed) put("confirmed", JsonPrimitive(true))
+        })
     }.toString()
     for (pause in longArrayOf(0, 1500, 4000)) {
         delay(pause)
         try {
             val r = post(body)
-            r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it, r["say"]?.jsonPrimitive?.contentOrNull.orEmpty()) }
+            r["error"]?.jsonPrimitive?.contentOrNull?.let { throw LinkError(it, r["say"]?.jsonPrimitive?.contentOrNull.orEmpty(), r["renew"]?.jsonPrimitive?.booleanOrNull == true) }
             return r
         } catch (e: LinkError) {
             throw e
@@ -278,16 +293,26 @@ class PcLink(
     /** Tells the computer to forget this phone. Without a connection the user removes it there. */
     suspend fun leave() { runCatching { send(http, "leave", body = "{}".toRequestBody(JSON)) { } } }
 
+    /** For a request made now; null for an older computer, which knows of no list. */
+    fun stamp(): Stamp? = pc.ledger.ifEmpty { null }?.let { Stamp(now(), pc.hostSeen, it) }
+    /** Requests with a number of their own that went out: with the same number again they are the same request, and the user has said again that they want it. */
+    private val asked = java.util.concurrent.ConcurrentHashMap<String, Stamp>()
+
     /**
      * Sends one command. When the answer is lost it asks again with the same id, and the computer
      * does not do it twice. A command never waits in the phone for a later connection: by then it
-     * may not be what the user wants any more.
+     * may not be what the user wants any more. `made`: when the request was made, if that was not now.
      */
-    suspend fun command(cmd: String, args: Map<String, JsonElement>): JsonObject {
+    suspend fun command(cmd: String, args: Map<String, JsonElement>, made: Stamp? = null): JsonObject {
         if (_state.value.conn != Conn.Online) throw LinkError("offline")
-        return deliverCommand(cmd, args, ::kick) { body ->
+        val request = (args["requestId"] as? JsonPrimitive)?.contentOrNull
+        val stamp = made ?: request?.let { asked[it]?.copy(confirmed = true) } ?: stamp()
+        if (request != null && stamp != null) asked[request] = stamp
+        val r = deliverCommand(cmd, args, ::kick, stamp, now) { body ->
             send(slow, "cmd", body = body.toRequestBody(JSON)) { json.parseToJsonElement(it.body.string()).jsonObject }
         }
+        if (request != null) asked -= request
+        return r
     }
 
     companion object {

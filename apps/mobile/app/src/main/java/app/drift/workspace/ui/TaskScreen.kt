@@ -173,9 +173,13 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
     var sharing by remember { mutableStateOf<Block?>(null) }
     fun run(cmd: String, vararg args: Pair<String, JsonElement>, after: (kotlinx.serialization.json.JsonObject) -> Unit = {}) {
         busy = true
-        scope.attempt(c, { busy = false }) { after(p.link.command(cmd, mapOf("id" to JsonPrimitive(id), *args))); tries++ }
+        scope.attempt(c, { busy = false; tries++ }) { after(p.link.command(cmd, mapOf("id" to JsonPrimitive(id), *args))) }
     }
-    fun act(a: ActionView) = if (a.id == "pause") run("pause") else run("act", "action" to JsonPrimitive(a.id))
+    fun act(a: ActionView) {
+        // What this screen showed when it was pressed; the computer refuses when it stands otherwise by now.
+        val seen = d.stand[a.id].orEmpty().let { if (it.isEmpty()) emptyArray() else arrayOf<Pair<String, JsonElement>>("seen" to JsonPrimitive(it)) }
+        if (a.id == "pause") run("pause", *seen) else run("act", "action" to JsonPrimitive(a.id), *seen)
+    }
 
     val team = d.sections.filter { it.id in TEAM || it.id == "team-stage" }.sortedBy { it.id != "team-stage" }
     val reviews = d.sections.filter { it.inReview() }
@@ -191,6 +195,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                 p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(words),
                     "requestId" to JsonPrimitive(request), "options" to action.options()))
             } catch (error: app.drift.workspace.link.LinkError) {
+                if (error.renew) sending.renew()
                 if (action.target == null || error.code != "not_ready") throw error
                 change = null
                 say(if (ko) "대기열이 변경되었습니다. 현재 항목을 다시 확인하세요." else "Queue changed. Check the latest entry.")
@@ -248,7 +253,7 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                         Text("${index + 1}. ${item.text}")
                         if (item.attachments > 0) Hint(if (ko) "첨부 ${item.attachments}개 유지" else "${item.attachments} files retained")
                         if (p.pc.level == "full" && d.instructionModes.isNotEmpty()) {
-                            if (!item.editable) Hint(if (ko) "가려진 내용은 PC에서 수정하세요." else "Edit hidden details on the PC.")
+                            if (!item.editable) Hint(if (ko) "가려진 내용은 컴퓨터에서 수정하세요." else "Edit hidden details on the computer.")
                             Row {
                                 if (item.editable) TextButton({ change = Instruction("edit", item) }, enabled = canSend) { Text(if (ko) "수정" else "Edit") }
                                 TextButton({ change = Instruction("cancel", item) }, enabled = canSend) { Text(if (ko) "지시 취소" else "Cancel instruction") }
@@ -268,7 +273,8 @@ fun TaskScreen(p: PcView, id: String, open: (String) -> Unit) {
                     val request = sending.begin(d.retryConditions, emptyList()) ?: return@SoftButton
                     var sent = false
                     scope.attempt(c, { sending.finish(sent) }) {
-                        p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(d.retryConditions), "requestId" to JsonPrimitive(request)))
+                        try { p.link.command("instruct", mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(d.retryConditions), "requestId" to JsonPrimitive(request))) }
+                        catch (error: app.drift.workspace.link.LinkError) { if (error.renew) sending.renew(); throw error }
                         sent = true
                         tries++
                     }
@@ -470,7 +476,7 @@ private fun Unsent(x: Outgoing, box: OutgoingBox, /** Null where nothing can be 
     val state = stringResource(when (x.state) { SendState.Waiting -> R.string.send_waiting; SendState.Sending -> R.string.sending; SendState.Accepted -> R.string.send_accepted; SendState.Failed -> R.string.send_failed })
     Text(listOf(state, x.error).filter { it.isNotEmpty() }.joinToString(" · "), color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
     if (failed || x.state == SendState.Waiting) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (failed) LineButton({ box.retry(x.id) }) { Text(stringResource(R.string.retry)) }
+        if (failed && !x.over) LineButton({ box.retry(x.id) }) { Text(stringResource(if (x.renew) R.string.send_as_new else R.string.retry)) }
         if (back != null) LineButton({ back(x) }) { Text(stringResource(R.string.send_back)) }
     }
 }
@@ -576,7 +582,7 @@ fun SayBar(key: String, hint: String, online: Boolean, attach: Boolean = true, a
             observed = sending.delivered
         }) {
             withContext(NonCancellable) {
-                send(words, extra, request)
+                try { send(words, extra, request) } catch (e: app.drift.workspace.link.LinkError) { if (e.renew) sending.renew(); throw e }
                 sent = true
                 unsent.remove(key)
                 text = ""

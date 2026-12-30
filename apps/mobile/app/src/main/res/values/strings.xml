@@ -23,7 +23,7 @@
     <string name="chat_missing_files">Remove and reattach these unreadable files in the editor: %1$s</string>
     <string name="chat_missing_target">The selected computer, AI or folder is unavailable. Choose again in the editor.</string>
     <string name="send_waiting">Waiting to be sent</string>
-    <string name="send_accepted">Accepted by PC</string>
+    <string name="send_accepted">Accepted by the computer</string>
     <string name="send_failed">Not sent</string>
     <string name="send_back">Back to the field</string>
     <string name="send_back_unsure">The computer may have this already. Sent again from the field, it arrives as a second instruction. Try again sends it only once.</string>
@@ -146,7 +146,7 @@
     <string name="running_some">%1$d of %2$d computers connected · %3$d to decide</string>
     <string name="widget_name">Drift status</string>
     <string name="widget_waiting">To decide</string>
-    <string name="widget_state">in progress · %1$d/%2$d PC</string>
+    <string name="widget_state">in progress · %1$d/%2$d computers</string>
     <string name="no_pc">No computer yet</string>
     <string name="team_intro">Follow the shared tasks of your organisation. Not needed for your own tasks.</string>
     <string name="team_intro_sub">This phone speaks to your organisation\'s own server. What your AIs do stays on your computer until you share it.</string>
@@ -203,6 +203,12 @@
     <string name="run_stopped">stopped</string>
     <string name="err_offline">The computer cannot be reached. Nothing was sent.</string>
     <string name="err_no_answer">The computer did not answer, so it is not known whether this was done. Check the task before you repeat it.</string>
+    <string name="err_changed">The task has changed meanwhile, so this was not done. Look at how it stands and press again.</string>
+    <string name="err_request_confirm">This was written a while ago, so it was not sent right away. If you still want it, try again.</string>
+    <string name="err_request_renew">The computer\'s record of tasks is another one now, so it is not known whether this was done already. Look at the task, then send it as new if you need it.</string>
+    <string name="err_request_expired">This was written more than 30 days ago and cannot be sent any more. Write it again if you need it.</string>
+    <string name="err_request_conflict">Something else was already accepted under the same number, so this was not sent. Look at the task.</string>
+    <string name="send_as_new">Send as new</string>
     <string name="err_gone">This has already been answered or is not open any more.</string>
     <string name="err_level">This phone may not do that. Change it on the computer in Settings › Phone.</string>
     <string name="err_removed">The computer does not know this phone any more. Add it again.</string>

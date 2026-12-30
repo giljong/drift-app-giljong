@@ -62,6 +62,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.File
+import app.drift.workspace.link.Stamp
 import app.drift.workspace.link.json
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -76,7 +77,7 @@ class Draft {
     @Serializable
     data class Attempt(val pc: String, val folder: String, val goal: String, val profile: String,
                        val options: Map<String, String>, val attachments: List<String> = emptyList(),
-                       val id: String = java.util.UUID.randomUUID().toString()) {
+                       val id: String = java.util.UUID.randomUUID().toString(), val made: Stamp? = null, /** It went out before. */ val tried: Boolean = false) {
         fun available(profiles: List<Profile>, folders: List<Folder>) =
             (profile.isEmpty() || profiles.any { it.id == profile && it.ready }) &&
                 (folder.isEmpty() || folders.any { it.path == folder })
@@ -84,13 +85,13 @@ class Draft {
     var pending by mutableStateOf<Attempt?>(null)
         private set
 
-    fun begin(pc: String, folder: String, profile: String, options: Map<String, String>): String {
+    fun begin(pc: String, folder: String, profile: String, options: Map<String, String>, made: Stamp? = null): String {
         val old = pending
         val goal = text.trim()
         val paths = files.map { it.path }
         val attempt = if (old != null && old.pc == pc && old.folder == folder && old.goal == goal)
             old.copy(profile = profile, options = options.toMap(), attachments = paths)
-            else Attempt(pc, folder, goal, profile, options.toMap(), paths)
+            else Attempt(pc, folder, goal, profile, options.toMap(), paths, made = made)
         pending = attempt
         preparing = true
         return attempt.id
@@ -104,6 +105,12 @@ class Draft {
         pending = raw?.let { runCatching { json.decodeFromString<Attempt>(it) }.getOrNull() }
         files = pending?.attachments.orEmpty().map(::File)
     }
+
+    /** When it was written. From the second try on, the user has said again that they want it. */
+    fun stampOf(id: String): Stamp? = pending?.takeIf { it.id == id }?.let { it.made?.copy(confirmed = it.tried) }
+    fun tried(id: String) { pending?.takeIf { it.id == id }?.let { pending = it.copy(tried = true) } }
+    /** It may have been done under its number: the next try is a new request. */
+    fun renew(id: String, made: Stamp?) { pending?.takeIf { it.id == id }?.let { pending = it.copy(id = java.util.UUID.randomUUID().toString(), made = made, tried = false) } }
 
     fun finish(id: String): String {
         if (pending?.id != id) return ""
@@ -149,7 +156,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
     val text = if (!given) draft.text else words
     fun type(s: String) { if (!given) draft.text = s else words = s }
     // The same words for the same place again, because the answer was lost: the computer makes no second task of it.
-    val givenRequest = if (given) rememberSaveable(text, folder, pcId) { java.util.UUID.randomUUID().toString() } else null
+    var renewed by rememberSaveable { mutableStateOf(0) }
+    val givenRequest = if (given) rememberSaveable(text, folder, pcId, renewed) { java.util.UUID.randomUUID().toString() } else null
     var busy by remember { mutableStateOf(false) }
     var takeOver by remember { mutableStateOf(false) }
     val online = p.state.conn == Conn.Online
@@ -174,7 +182,8 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
             folder = destination
             profile = agent
         }
-        val request = givenRequest ?: retry?.id ?: draft.begin(pcId, destination, agent, options)
+        val request = givenRequest ?: retry?.id ?: draft.begin(pcId, destination, agent, options, p.link.stamp())
+        val made = if (given) null else draft.stampOf(request)
         busy = true
         scope.attempt(c, { busy = false }) {
             val args = buildMap<String, JsonElement> {
@@ -189,7 +198,7 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 if (uid.isNotEmpty()) { put("uid", JsonPrimitive(uid)); put("start", JsonPrimitive(true)); put("comments", JsonPrimitive(comments)); put("attach", JsonArray(attach.map(::JsonPrimitive))) }
             }
             try {
-                val r = p.link.command(if (uid.isEmpty()) "create" else "issue", args)
+                val r = p.link.command(if (uid.isEmpty()) "create" else "issue", args, made)
                 val id = (r["id"] as JsonPrimitive).content
                 if (!given && draft.pending?.id != request) return@attempt
                 app.settings { it.copy(lastPc = p.pc.id, lastFolder = folder, lastProfile = profile, lastMode = if (modes.isEmpty()) it.lastMode else chosen["mode"].orEmpty().ifEmpty { "-" }) }
@@ -208,7 +217,10 @@ fun NewTask(app: DriftApp, pcs: List<PcView>, draft: Draft, space: String, team:
                 }
                 done("task/${p.pc.id}/$id")
             } catch (e: LinkError) {
-                if (e.code == "busy" && team != null && !over) takeOver = true else throw e
+                if (e.code == "busy" && team != null && !over) { takeOver = true; return@attempt }
+                if (e.renew) { if (given) renewed++ else draft.renew(request, p.link.stamp()) }
+                else draft.tried(request)
+                throw e
             }
         }
     }

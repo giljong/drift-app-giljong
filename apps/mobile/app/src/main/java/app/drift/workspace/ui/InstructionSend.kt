@@ -57,6 +57,9 @@ class InstructionSend {
         return requestId
     }
 
+    /** What was sent under its number may have been done: the next try is a request of its own. */
+    fun renew() { retries.remove(active) }
+
     fun finish(success: Boolean, clearComposer: Boolean = false) {
         if (success && clearComposer) delivered++
         if (success) retries.remove(active)

@@ -101,6 +101,8 @@ data class TaskDetail(
     /** How it is worked on, and what can be chosen instead. */
     val mode: String = "", val modes: List<Choice> = emptyList(),
     val retryConditions: String = "",
+    /** How it stands for each of these actions; goes back with them, so that an old screen decides nothing. */
+    val stand: Map<String, String> = emptyMap(),
     /** An AI should look (again) at the result; said with the button for it. */
     val review: Review? = null,
     val wait: Wait? = null, val live: String = "", val plan: String = "", val crew: List<Blocker> = emptyList(),
@@ -160,7 +162,8 @@ data class ReportDraft(
 @Serializable
 data class Alert(val n: Long, val at: Long = 0, val kind: String = "", val taskId: String = "", val title: String = "", val text: String = "", val folder: String = "")
 
-@Serializable data class Hello(val v: Int = 0, val name: String = "", val app: String = "", val level: String = "view", val addresses: List<String> = emptyList(), val alertN: Long = 0, val now: Long = 0)
+@Serializable data class Hello(val v: Int = 0, val name: String = "", val app: String = "", val level: String = "view", val addresses: List<String> = emptyList(), val alertN: Long = 0, val now: Long = 0,
+    /** Its list of requests it has taken over; "" from an older computer. */ val ledger: String = "")
 
 /** What the phone last knew about a computer. Kept, so that it can be read without a connection. */
 @Serializable
@@ -206,4 +209,6 @@ data class Pc(
     val alertN: Long = -1,
     /** Folders whose tasks do not notify. */
     val muted: Set<String> = emptySet(),
+    /** Its list of requests, and its clock when it was last heard. */
+    val ledger: String = "", val hostSeen: Long = 0,
 )

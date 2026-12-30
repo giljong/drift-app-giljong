@@ -50,10 +50,10 @@ class DriftApp : Application(), DefaultLifecycleObserver {
     lateinit var team: Team
     val updates by lazy { Updates(this, scope) }
     val outgoing by lazy {
-        OutgoingBoxes(getSharedPreferences("outgoing", MODE_PRIVATE), MainScope(), { getString(R.string.send_interrupted) }, { e -> (e as? LinkError)?.said?.ifEmpty { null } ?: getString(errorText(e)) }, { e -> (e as? LinkError)?.code in setOf("no_answer", "unknown_result", "save_failed") }) { pc, task, x ->
+        OutgoingBoxes(getSharedPreferences("outgoing", MODE_PRIVATE), MainScope(), { getString(R.string.send_interrupted) }, { e -> (e as? LinkError)?.said?.ifEmpty { null } ?: getString(errorText(e)) }, { e -> (e as? LinkError)?.code in setOf("no_answer", "unknown_result", "save_failed") }, { pc -> _links.value.find { it.pc.id == pc }?.stamp() }) { pc, task, x ->
             val link = _links.value.find { it.pc.id == pc } ?: throw LinkError("unknown_device")
             link.command("instruct", mapOf("id" to JsonPrimitive(task), "text" to JsonPrimitive(x.text), "files" to link.uploadAll(x.files.map(::File)),
-                "requestId" to JsonPrimitive(x.id), "options" to Instruction(x.mode).options()))
+                "requestId" to JsonPrimitive(x.id), "options" to Instruction(x.mode).options()), x.made)
         }
     }
     private val _saved = MutableStateFlow(Saved())
