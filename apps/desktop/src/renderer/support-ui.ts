@@ -3,7 +3,7 @@ import type { SupportBridge, TasksBridge, TeamBridge } from "../../electron/prel
 import type { FeedbackView, SupportState } from "../../electron/support/service";
 import type { TasksState } from "../../electron/tasks/service";
 import type { TeamView } from "../../electron/team/service";
-import { EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health, type KnownAgent } from "../shared/support.js";
+import { cliAdviceFor, EXTERNAL, FEEDBACK_KINDS, FEEDBACK_STATES, feedbackText, INSTALL_PAGE, LOGIN_COMMAND, type AiTool, type FeedbackKind, type FeedbackState, type Health, type KnownAgent } from "../shared/support.js";
 import { AUTO_PROFILE, canRunProfile, type AgentProfile, type TaskAgent, type TaskSettings } from "../shared/task-core.js";
 import { askFsConfirm } from "./files-tree.js";
 import { getLocale, t } from "./i18n.js";
@@ -11,6 +11,13 @@ import { icons } from "./icons.js";
 import { agentName, clockTime, esc, shortPath } from "./tasks-format.js";
 import type { TaskSeed } from "./tasks-ui.js";
 import { showToast } from "./toast.js";
+
+function issueText(tool: Pick<AiTool, "issue" | "exitCode"> & { installed?: boolean }): string {
+  if (!tool.issue) return "";
+  const ko = getLocale() === "ko";
+  const stage = tool.installed ? (ko ? "계정 상태를 확인하지 못했습니다. " : "Account check failed. ") : "";
+  return stage + cliAdviceFor(tool.issue, ko) + (tool.exitCode ? ` (${ko ? "종료 코드" : "exit"} ${tool.exitCode})` : "");
+}
 
 export type SupportDeps = {
   api: SupportBridge;
@@ -35,6 +42,22 @@ export type SupportUi = { showHelp: () => void; openGuide: () => void; relabel: 
 
 const pill = (tone: string, text: string): string => `<span class="tk-pill tk-${tone}">${esc(text)}</span>`;
 
+export const toolRow = (x: AiTool): string => {
+  const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";
+  const successor = x.successor ? (getLocale() === "ko"
+    ? "Grok CLI 감지 · 별도 ACP 설정이 필요합니다. Cursor 계정과 세션은 이전되지 않습니다."
+    : "Grok CLI found. Configure ACP separately. Cursor accounts and sessions are not transferred.") : "";
+  const at = x.path && (x.own || state === "blocked") ? shortPath(x.path, 2) : "";
+  const refresh = Boolean(x.issue) || (x.agent === "claude" && x.login === "unknown");
+  return `<li><div class="sp-row">
+    <b>${esc(agentName(x.agent))}</b><small title="${esc(x.path ?? "")}">${esc([x.version, at].filter(Boolean).join(" · "))}</small>
+    ${x.issue ? "" : pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
+    ${successor ? `<small>${esc(successor)} ${esc(x.successor?.version ?? "")}</small>` : ""}
+    ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" ${refresh ? "data-tool-refresh" : `data-login="${x.agent}"`}>${esc(t(refresh ? "task.account.refresh" : "ai.login"))}</button>`}
+    ${x.own ? `<button type="button" class="ghost tk-btn" data-tool-auto="${x.agent}" title="${esc(t("ai.path.auto.hint"))}">${esc(t("ai.path.auto"))}</button>` : ""}
+  </div>${x.issue ? `<p class="sp-tool-issue" role="status">${esc(issueText(x))}</p>` : ""}</li>`;
+};
+
 export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportUi {
   let tools: AiTool[] | null = null;
   // API accounts require the runtime, not a separate subscription login.
@@ -50,11 +73,13 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
       host.textContent = t("ai.checking");
       const current = () => host.isConnected && host.dataset.agent === agent && request === seq;
       try {
-        const list = choose ? (await deps.api.setTool(agent)).tools : await deps.api.tools(again);
+        const selection = choose ? await deps.api.setTool(agent) : undefined;
+        const list = selection?.tools ?? await deps.api.tools(again);
         if (!current()) return;
         const tool = list.find(x => x.agent === agent);
         const ko = getLocale() === "ko";
-        const status = tool?.installed ? (ko ? "버전 확인됨" : "Version checked") : t(tool?.blocked ? "ai.state.blocked" : "ai.state.missing");
+        const status = tool?.issue ? issueText(tool) : tool?.installed ? (ko ? "버전 확인됨" : "Version checked") : t(tool?.blocked ? "ai.state.blocked" : "ai.state.missing");
+        const selectionError = selection?.error ? (issueText(selection) || t("ai.path.bad.detail")) : "";
         const guide = agent === "opencode" && !tool?.installed ? (ko
           ? "모델 목록과 API 연결은 지금 확인할 수 있습니다. 이 경로로 업무를 실행하려면 OpenCode를 설치한 뒤 다시 확인하세요. Claude Code와 Codex는 필요 없습니다."
           : "You can check the API and browse models now. Install OpenCode and check again to run tasks here. Claude Code and Codex are optional.") : "";
@@ -62,6 +87,7 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
           ${tool?.installed ? "" : `<button type="button" class="ghost tk-btn" data-runtime-install>${esc(t("ai.install"))}</button>`}
           <button type="button" class="ghost tk-btn" data-runtime-refresh>${esc(t("ai.check"))}</button>
           <details><summary>${ko ? "고급" : "Advanced"}</summary><button type="button" class="ghost tk-btn" data-runtime-path>${esc(t("ai.path"))}</button></details></div>
+          ${selectionError ? `<p class="sp-tool-issue" role="alert">${esc(ko ? "선택한 파일을 적용하지 못했습니다. " : "Selected file was not applied. ")}${esc(selectionError)}</p>` : ""}
           ${guide ? `<p class="tk-hint">${esc(guide)}</p>` : ""}`;
       } catch { if (current()) host.textContent = t("ai.path.bad"); }
     };
@@ -81,22 +107,8 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     if (s === "refused") showToast(t("keys.refused"), "error", { detail: t(mac ? "keys.refused.mac" : "keys.refused.sub"), ms: 15_000 });
   });
 
-  const toolRow = (x: AiTool): string => {
-    const state = x.installed ? x.login : x.blocked ? "blocked" : "missing";
-    const successor = x.successor ? (getLocale() === "ko"
-      ? "Grok CLI 감지 · 별도 ACP 설정이 필요합니다. Cursor 계정과 세션은 이전되지 않습니다."
-      : "Grok CLI found. Configure ACP separately. Cursor accounts and sessions are not transferred.") : "";
-    const at = x.path && (x.own || state === "blocked") ? shortPath(x.path, 2) : "";
-    return `<li class="sp-row">
-      <b>${esc(agentName(x.agent))}</b><small title="${esc(x.path ?? "")}">${esc([x.version, at].filter(Boolean).join(" · "))}</small>
-      ${pill(state === "in" ? "ok" : state === "out" || state === "blocked" ? "need" : "rest", t(`ai.state.${state}`))}
-      ${successor ? `<small>${esc(successor)} ${esc(x.successor?.version ?? "")}</small>` : ""}
-      ${!x.installed ? `<button type="button" class="ghost tk-btn" data-install="${x.agent}">${esc(t("ai.install"))}</button>${x.own ? "" : `<button type="button" class="ghost tk-btn" data-tool-path="${x.agent}" title="${esc(t("ai.path.hint"))}">${esc(t("ai.path"))}</button>`}` : x.login === "in" ? "" : `<button type="button" class="ghost tk-btn" ${x.agent === "claude" && x.login === "unknown" ? "data-tool-refresh" : `data-login="${x.agent}"`}>${esc(t(x.agent === "claude" && x.login === "unknown" ? "task.account.refresh" : "ai.login"))}</button>`}
-      ${x.own ? `<button type="button" class="ghost tk-btn" data-tool-auto="${x.agent}" title="${esc(t("ai.path.auto.hint"))}">${esc(t("ai.path.auto"))}</button>` : ""}
-    </li>`;
-  };
   const toolList = (): string =>
-    tools ? `<ul class="sp-list">${tools.map(toolRow).join("")}</ul>${tools.some((x) => !x.installed) ? `<p class="tk-hint">${esc(t(/Win/i.test(navigator.platform) ? "ai.missing.hint.win" : "ai.missing.hint"))}</p>` : ""}` : `<p class="tk-hint">${esc(t("ai.checking"))}</p>`;
+    tools ? `<ul class="sp-list">${tools.map(toolRow).join("")}</ul>${tools.some((x) => !x.detected && !x.installed && !x.blocked) ? `<p class="tk-hint">${esc(t(/Win/i.test(navigator.platform) ? "ai.missing.hint.win" : "ai.missing.hint"))}</p>` : ""}` : `<p class="tk-hint">${esc(t("ai.checking"))}</p>`;
 
   /** Buttons of the tool rows, wherever they are shown. */
   function toolClick(e: Event, close: () => void, back: () => void): boolean {
@@ -105,7 +117,8 @@ export function mountSupport(helpHost: HTMLElement, deps: SupportDeps): SupportU
     if (b.hasAttribute("data-tool-refresh")) { void loadTools(); return true; }
     const own = b.dataset.toolPath ?? b.dataset.toolAuto;
     if (own) void deps.api.setTool(own as TaskAgent, Boolean(b.dataset.toolAuto)).then((r) => {
-      if (r.error) showToast(t("ai.path.bad"), "error", { detail: t("ai.path.bad.detail") });
+      if (r.error) showToast(r.issue ? (getLocale() === "ko" ? "선택한 CLI 실행 실패" : "Selected CLI failed to start") : t("ai.path.bad"),
+        "error", { detail: issueText(r) || t("ai.path.bad.detail"), ms: 15000 });
       tools = r.tools;
       paintGuide();
       paintHelp();

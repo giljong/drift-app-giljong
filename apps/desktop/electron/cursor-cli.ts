@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { stripVTControlCharacters } from "node:util";
 import { mapAgentHookToStatus, type ClaudeAgentStatus } from "./claude-hooks";
 
 function file(p: string): boolean {
@@ -52,6 +53,14 @@ export function cursorInstall(env: NodeJS.ProcessEnv, own: string | null, script
   if (successor) return { successor, blocked };
   if (blocked) return { blocked, error: "Cursor CLI 설치 폴더의 읽기 권한을 확인하세요." };
   return { error: "Cursor CLI를 찾지 못했습니다. 설치 위치와 실행 권한을 확인하세요." };
+}
+
+/** Inspect only the final terminal output. Never forward the prompt or stack trace. */
+export function cursorCloseReason(tail: string): "cursor_sqlite_blocked" | "cursor_policy_blocked" | undefined {
+  const text = stripVTControlCharacters(tail).replace(/\s+/g, "");
+  if (!/Error:(?:An)?ApplicationControlpolicyhasblockedthisfile|(?:응용프로그램|애플리케이션|앱)제어정책.{0,40}차단/i.test(text)) return;
+  if (/node_sqlite3\.node/i.test(text)) return "cursor_sqlite_blocked";
+  if (/node-loader:|ERR_DLOPEN_FAILED|\.node\b/i.test(text)) return "cursor_policy_blocked";
 }
 
 export function cursorStatus(event: string, raw: unknown, previous?: ClaudeAgentStatus): ClaudeAgentStatus {

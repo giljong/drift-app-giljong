@@ -137,6 +137,7 @@ import {
   PARENT_SESSION_VARS,
 } from "./claude-host";
 import { AGENT_LABEL, detectAgentCli, findProgram, isAgentKind } from "./agent-cli";
+import { cursorCloseReason } from "./cursor-cli";
 import { ownCliPath } from "./cli-paths";
 import { deleteAgentTranscript, listCodexTranscripts, listGeminiTranscripts } from "./agent-transcripts";
 import { readCodexAccount } from "./codex-account";
@@ -201,6 +202,7 @@ import { codexAsks, codexState } from "./tasks/launch";
 type Backend = LocalPtyBackend | SshPtyBackend;
 
 type Tab = {
+  cursorTail?: string;
   id: string;
   title: string;
   backend: Backend | null;
@@ -1453,7 +1455,7 @@ function consumeOsc7(tab: Tab, chunk: string): void {
   // typed into it as a message any more (the shell would run it).
   if (lastPath) {
     const cardId = claudeTabToCard.get(tab.id);
-    if (cardId) taskService?.signal(cardId, { type: "closed" });
+    if (cardId) taskService?.signal(cardId, { type: "closed", reason: cursorCloseReason(tab.cursorTail ?? "") });
   }
 }
 
@@ -1527,6 +1529,7 @@ function attachBackend(tabId: string, backend: Backend): void {
   };
 
   const unsubData = backend.onData((data) => {
+    if (tab.cursorTail !== undefined) tab.cursorTail = (tab.cursorTail + data).slice(-8192);
     consumeOsc7(tab, data);
     consumeCodexState(tabId, data);
     // Renderer mounts xterm after open returns; buffer early banner/password prompts.
@@ -1551,7 +1554,7 @@ function attachBackend(tabId: string, backend: Backend): void {
       (signal != null ? `, signal ${signal}` : "") +
       `]\x1b[0m\r\n`;
     const cardId = claudeTabToCard.get(tabId);
-    if (cardId) taskService?.signal(cardId, { type: "closed" });
+    if (cardId) taskService?.signal(cardId, { type: "closed", reason: cursorCloseReason(tab.cursorTail ?? "") });
     if (!tab.ready) {
       tab.buffer.push(msg);
       return;
@@ -2649,6 +2652,7 @@ function registerIpc(): void {
         path.basename(payload.cwd) ||
         (agent ? AGENT_LABEL[agent] : "Claude");
       tabs.set(opened.tabId, {
+        ...(task && agent === "cursor" && process.platform === "win32" ? { cursorTail: "" } : {}),
         id: opened.tabId,
         title,
         backend: opened.backend,

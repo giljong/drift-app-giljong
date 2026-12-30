@@ -8,7 +8,7 @@ import { askOf, isPermission, type Decision } from "../../src/shared/decisions";
 import { pageOf } from "../../src/shared/task-env";
 import { AUTO_PROFILE, homeOf, projectOf, isFinished, settingsFor, tooLong, type Task, type TaskOrigin, type TaskPolicy } from "../../src/shared/task-core";
 import { setLocale, t } from "../../src/renderer/i18n.js";
-import { bareReason, decisionTitle, errorLine } from "../../src/renderer/tasks-format.js";
+import { bareReason, decisionTitle, errorWords } from "../../src/renderer/tasks-format.js";
 import { MEMORY_KINDS } from "../../src/shared/memory";
 import { modeOf, TASK_MODES, type TaskMode } from "../../src/shared/task-mode";
 import { WORK_KINDS, type WorkKind } from "../../src/shared/work-kind";
@@ -19,6 +19,9 @@ import type { IssuesService } from "../issues/service";
 import { createPhoneIssues } from "./issues";
 import { createLink, type Reply, type Upload } from "./server";
 import { createView, familyReceipt, forPhone, ONLY_HERE, titleForPhone } from "./view";
+
+/** The phone's app has its own words for these. */
+const PHONE_SAYS = new Set(["no_folder", "ai_signed_out"]);
 
 /**
  * The phone's side of the task service. Every command ends in the same function as a click in the
@@ -123,8 +126,9 @@ export function createMobileService(deps: MobileDeps) {
     // What another service answered is in words already.
     if (!("error" in r) || "say" in r) return r;
     const error = bareReason(String(r.error));
-    const say = errorLine(error);
-    return { ...r, error, ...(say === error ? {} : { say }) };
+    const say = PHONE_SAYS.has(error) ? "" : errorWords(error);
+    deps.tasks.trouble?.("phone", r.error);
+    return { ...r, error, ...(say ? { say } : {}) };
   }
 
   const run = async (...a: Parameters<typeof work>): Promise<Reply> => said(await work(...a));

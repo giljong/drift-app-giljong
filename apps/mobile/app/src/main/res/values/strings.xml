@@ -232,7 +232,7 @@
     <string name="err_conflict">Somebody else changed it first. The newest version is shown now.</string>
     <string name="err_not_found">This is not there any more.</string>
     <string name="err_no_app">No app on this phone opens this file.</string>
-    <string name="err_other">This did not work.</string>
+    <string name="err_other">This did not work. Check the current state of the task and try again. If it stays, look at the task on the computer.</string>
     <string name="group_need">Needs you</string>
     <string name="group_checks">Review needs action</string>
     <string name="tab_review">Review</string>

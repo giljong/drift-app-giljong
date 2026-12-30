@@ -287,7 +287,7 @@ const withoutFolders = (s: string, dirs: string[]): string => {
   return s.replace(/(?:\/(?:Users|home)\/|[A-Za-z]:\\Users\\)[^\s/\\]+/g, "~");
 };
 const withoutCode = (s: string): string => s.replace(/^(```|~~~)[\s\S]*?^\1[^\n]*$/gm, "").replace(/(```|~~~)[\s\S]*$/, "").replace(/^(?: {4}|\t).*$/gm, "");
-const QA_WORDS = { ko: { pass: "통과", fail: "실패", unverified: "확인하지 못함", error: "검수 오류", skipped: "생략" }, en: { pass: "passed", fail: "failed", unverified: "not verified", error: "review error", skipped: "skipped" } };
+const QA_WORDS = { ko: { pass: "통과", fail: "실패", unverified: "확인하지 못함", error: "실행하지 못함", skipped: "생략" }, en: { pass: "passed", fail: "failed", unverified: "not verified", error: "could not run", skipped: "skipped" } };
 const COMMIT_URL = /https?:\/\/[^\s)>\]]+\/(?:commit|pull|merge_requests)\/[\w]+/g;
 
 /**

@@ -171,7 +171,7 @@ const QA_REPORT: ToolDef = {
           ["title", "severity", "steps", "expected", "actual"]
         ),
       },
-      unverified: strs(),
+      unverified: strs("What could not be checked, and why. Trouble of the computer or its tools belongs here, not among the defects: those go to the AI that did the work"),
       evidence: strs("Paths of logs, screenshots, scripts"),
     },
     ["verdict", "summary", "cases"]

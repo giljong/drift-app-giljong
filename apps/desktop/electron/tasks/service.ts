@@ -13,6 +13,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSyn
 import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import path from "node:path";
+import { createLog } from "../support/log";
 import {
   normalizeSettings,
   settingsFromDisk,
@@ -182,12 +183,19 @@ const pasteOf = (text: string): string => `\x1b[200~${text.replace(/\x1b/g, "")}
 export function createTaskService(deps: Deps) {
   const dir = () => path.join(deps.dataDir(), "tasks");
   const stateFile = () => path.join(dir(), "state.json");
+  /** The windows say what went wrong in words; the code itself is only kept here. */
+  const appLog = createLog(() => path.join(deps.dataDir(), "logs"));
+  const trouble = (where: string, err: unknown): void => appLog.add("tasks", `${where}: ${err instanceof Error ? (err.stack ?? err.message) : String(err).split("|")[0]!.slice(0, 200)}`);
+  const noted = (where: string, r: unknown): void => {
+    if (r && typeof r === "object" && "error" in r && r.error) trouble(where, r.error);
+  };
   const settingsFile = () => path.join(dir(), "settings.json");
 
   function writeJson(file: string, value: unknown): void {
     mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value), "utf8");
+    // Flushed before the move: after a power cut the new name must not stand for an empty file.
+    writeFileSync(tmp, JSON.stringify(value), { encoding: "utf8", flush: true });
     renameSync(tmp, file);
   }
 
@@ -385,7 +393,7 @@ export function createTaskService(deps: Deps) {
     try {
       const text = measured("save", () => JSON.stringify(what));
       await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(tmp, text, "utf8");
+      await writeFile(tmp, text, { encoding: "utf8", flush: true });
       // Without a pause between the look and the move: `flushSave` may have written something newer meanwhile.
       if (n !== writes) {
         await rm(tmp, { force: true });
@@ -482,6 +490,7 @@ export function createTaskService(deps: Deps) {
     speaksAcp(engine.taskByCard(cardId)?.agent ?? "claude") ? hasDraft(cardId) : lines.get(cardId)?.open === true;
   const engine = createTaskEngine({
     settings: () => settings,
+    trouble,
     load: () => initial,
     checkpoint: s => {
       pending = s;
@@ -1571,7 +1580,16 @@ export function createTaskService(deps: Deps) {
     return check(settings.profiles.filter(p => installed.has(p.agent)), olderThan);
   }
 
-  function registerIpc(ipc: IpcMain): void {
+  function registerIpc(host: IpcMain): void {
+    const ipc: Pick<IpcMain, "handle" | "on"> = {
+      on: host.on.bind(host),
+      handle: (channel, answer) => host.handle(channel, (...a) => {
+        const r: unknown = answer(...a);
+        if (r instanceof Promise) void r.then((x) => noted(channel, x), (err) => trouble(channel, err));
+        else noted(channel, r);
+        return r;
+      }),
+    };
     ipc.handle("tasks:state", state);
     const paths = (v: unknown): IncomingFile[] => (Array.isArray(v) ? v.map((p) => ({ path: String(p) })) : []);
     ipc.handle("tasks:create", (_e, input: NewTaskInput) => {
@@ -1666,6 +1684,7 @@ export function createTaskService(deps: Deps) {
 
   const client = {
     acknowledge,
+    trouble,
     state,
     begin,
     instruct,

@@ -6,7 +6,7 @@ import type { ActivityLog, Step } from "../shared/activity.js";
 import { movesOf, type Move } from "../shared/collab.js";
 import { isQaRole, type Task, type TaskReport } from "../shared/task-core.js";
 import { t } from "./i18n.js";
-import { eventText, plain } from "./tasks-format.js";
+import { eventText, plain, troubleText } from "./tasks-format.js";
 import { stepItems, type FlowItem } from "./tasks-flow.js";
 
 export type ChatItem = { key: string; at: number } & (
@@ -130,5 +130,5 @@ export function moveText(m: Move, nameOf: (id: string) => string): { title: stri
   const v = { from: nameOf(m.from), to: nameOf(m.to), n: String(m.round ?? "") };
   if (m.kind === "takeover") return { title: t("task.move.takeover", { ...v, from: nameOf(`profile:${a}`), to: nameOf(`profile:${b}`), why: t(`task.handoff.why.${why}`) }), body: "", tone: "rest" };
   const key = m.kind === "verdict" ? `verdict.${m.state}` : m.kind === "question" && m.to === "user" ? "question.user" : m.kind === "answer" && m.auto ? "answer.auto" : m.kind === "answer" && m.from === "user" ? "answer.user" : m.kind;
-  return { title: t(`task.move.${key}`, v), body: m.text, tone: m.kind === "defects" || m.state === "fail" ? "bad" : m.state === "pass" ? "ok" : m.state === "open" ? "need" : m.state === "unclear" ? "need" : m.kind === "review" ? "review" : m.kind === "result" || m.kind === "final" ? "ok" : "work" };
+  return { title: t(`task.move.${key}`, v), body: m.state === "error" && m.text ? troubleText(m.text) : m.text, tone: m.kind === "defects" || m.state === "fail" ? "bad" : m.state === "pass" ? "ok" : m.state === "open" ? "need" : m.state === "unclear" || m.state === "error" ? "need" : m.kind === "review" ? "review" : m.kind === "result" || m.kind === "final" ? "ok" : "work" };
 }

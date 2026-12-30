@@ -16,6 +16,9 @@ import {
   canRunProfile,
   canTakeOver,
   gitStanding,
+  checksOutcome,
+  couldNotRun,
+  fixableOf,
 } from "../../src/shared/task-core";
 import { crewOf, reviewNow, roundState, runsOf, standingOf, tookOver } from "../../src/shared/task-standing";
 import { maskSecrets } from "../../src/shared/task-handoff";
@@ -26,8 +29,8 @@ import { getLocale, t } from "../../src/renderer/i18n.js";
 import { currentLive, receiptText, stepTimes } from "../../src/renderer/follow-up-ui.js";
 import { beforeReview, teamStage, reviewPending, shownState, verifyFailed, type Mark } from "../../src/renderer/tasks-format.js";
 import {
-  agentName, checkLine, clockTime, dayTime, decisionBody, decisionLine, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reviewTiles, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
-  bareReason, foundText, ON_PC, whyText,
+  agentName, checkLine, clockTime, dayTime, decisionBody, decisionLine, decisionNote, decisionTitle, eventText, optionText, plain, reportLine, checksOf, preparing, qaNotes, qaShort, reviewOf, reviewTiles, reasonText, sessionText, shortPath, statusOf, statusText, taskClock, verdictTone, verdictOf, kindVerdictOf, type Tone,
+  bareReason, checksSaid, foundText, foundTitle, ON_PC,
   gitSummary,
   roundStateText, standingText, timeRows, versionLines,
 } from "../../src/renderer/tasks-format.js";
@@ -137,9 +140,9 @@ export function decisionView(d: Decision): DecisionView {
     risks: (d.tool?.risks ?? []).map((r) => t(`task.dec.risk.${r}`)).join(" · "),
     facts,
     consent: d.consent && d.kind === "question" ? t("task.dec.consent") : "",
-    write: d.freeText ? t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change") : "",
+    write: d.freeText ? t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : d.kind === "qa" ? "task.dec.more" : "task.dec.change") : "",
     // What only the AI tool's own terminal can answer is not offered here, it is said.
-    note: d.terminalOnly || d.options.some((o) => o.id === "session") ? t("phone.onlyPc") : "",
+    note: d.terminalOnly || d.options.some((o) => o.id === "session") ? t("phone.onlyPc") : decisionNote(d),
     options: d.options.filter((o) => o.id !== "session" && o.id !== ONLY_HERE).map((o) => ({ id: o.id, label: optionText(d, o), detail: o.detail ?? "", tone: o.tone ?? "", recommended: Boolean(o.recommended) })),
   };
 }
@@ -236,11 +239,12 @@ export function forPhone(s: TasksState): TasksState {
       qa: x.qa.map((r) => ({
         ...r,
         ...(r.verify ? { // What a check printed can name anything of this computer.
-          verify: { status: r.verify.status, steps: r.verify.steps && phoneSteps(r.verify.steps),
+          // Whether they could run is told from what they printed, which stays here.
+          verify: { status: checksOutcome(r.verify) === "error" ? "error" : r.verify.status, ...(r.verify.cause ? { cause: checksOutcome(r.verify) === "fail" && r.verify.cause !== "change" ? "unknown" as const : r.verify.cause } : {}), steps: r.verify.steps && phoneSteps(r.verify.steps),
             summary: r.verify.status === "passed" || r.verify.status === "skipped"
               ? [...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b(?= ✓)/g) ?? [])].join(", ")
               : [[...new Set(r.verify.summary.match(/\b(typecheck|type-check|tsc|lint|test|build)\b/g) ?? [])].join(", "), t(`task.reason.${ON_PC}`)].filter(Boolean).join(" · ") } } : {}),
-        results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && v.verdict === "error" ? { ...v, summary: bareReason(v.summary) } : v])),
+        results: Object.fromEntries(Object.entries(r.results).map(([k, v]) => [k, v && couldNotRun(v) ? { ...v, summary: bareReason(v.summary), defects: [] } : v])),
       })),
     };
   });
@@ -261,8 +265,10 @@ export function forPhone(s: TasksState): TasksState {
       if (d.kind === "account") return { ...d, text: x?.hold?.text ?? t(`task.reason.${ON_PC}`) };
       if (d.kind === "stuck") return { ...d, text: x?.report?.summary ?? bareReason(d.text) };
       if (d.kind !== "qa") return d;
-      const raw = s.tasks.find((k) => k.id === d.taskId)?.qa.at(-1)?.results ?? {};
-      return { ...d, reason: bareReason(d.reason), text: Object.values(raw).reduce((v, r) => (r?.verdict === "error" ? v.split(r.summary).join(whyText(bareReason(r.summary))) : v), d.text) };
+      return { ...d, reason: bareReason(d.reason),
+        // What the checks printed: as short as in the task itself.
+        ...(/^verify_/.test(d.reason) ? { text: x?.qa.at(-1)?.verify?.summary ?? "", trouble: undefined }
+          : d.trouble ? { trouble: [...new Set(d.trouble.map(bareReason))] } : {}) };
     }),
   };
 }
@@ -337,7 +343,8 @@ export function createView(raw: () => TasksState) {
     }
     if (!only && r.verify && r.verify.status !== "skipped") {
       const ok = r.verify.status === "passed";
-      out.push({ t: "rows", items: [{ title: t("task.qa.verify"), sub: r.verify.summary, pill: { text: t(ok ? "task.verdict.pass" : r.verify.status === "failed" ? "task.verdict.fail" : "task.verdict.error"), tone: ok ? "ok" : "bad" } }] });
+      const said = checksSaid(r.verify);
+      out.push({ t: "rows", items: [{ title: t("task.qa.verify"), sub: said.why, pill: { text: said.text, tone: said.tone } }] });
       if (r.verify.detail && !ok) out.push({ t: "code", text: r.verify.detail });
     }
     if (!only && r.verify?.status === "skipped") out.push({ t: "hint", text: [t("task.qa.verify"), t("task.step.skipped"), t("task.step.skip")].join(" · ") });
@@ -350,7 +357,7 @@ export function createView(raw: () => TasksState) {
       if (!res) continue;
       if (res.adjusted) out.push({ t: "hint", text: t(`task.adjusted.${res.adjusted}`) });
       for (const d of res.defects)
-        out.push({ t: "fold", title: `${t("task.sec.defects")}: ${d.title}`, blocks: [{ t: "facts", rows: (["steps", "expected", "actual", "cause", "evidence"] as const).filter((f) => d[f]).map((f) => [t(`task.defect.${f}`), d[f]!]) }] });
+        out.push({ t: "fold", title: `${foundTitle(res)}: ${d.title}`, blocks: [{ t: "facts", rows: (["steps", "expected", "actual", "cause", "evidence"] as const).filter((f) => d[f]).map((f) => [t(`task.defect.${f}`), d[f]!]) }] });
       if (res.cases.length)
         out.push({ t: "fold", title: `${t("task.sec.cases")} ${res.cases.filter((c) => c.result === "pass").length}/${res.cases.length}`, blocks: [{ t: "rows", items: res.cases.map((c) => ({ title: c.name, ...(c.evidence ? { sub: c.evidence } : {}), pill: { text: c.result === "pass" ? "✓" : c.result === "fail" ? "✕" : "?", tone: c.result === "pass" ? "ok" : c.result === "fail" ? "bad" : "need" } })) }] });
       out.push(...listBlock(t("task.sec.unverified"), res.unverified));
@@ -362,7 +369,7 @@ export function createView(raw: () => TasksState) {
   const roundTitle = (x: TaskView, r: QaRound): string => [
     t("task.qa.round", { n: String(r.n) }),
     r.stopped && verifyFailed(r)
-      ? [t("task.qa.verify"), t(r.verify?.status === "failed" ? "task.verdict.fail" : "task.verdict.error")].join(" ")
+      ? [t("task.qa.verify"), checksSaid(r.verify!).text].join(" ")
       : t(`task.verdict.${verdictOf(asTask(x), r)}`),
     roundStateText(roundState(asTask(x), r)),
   ].filter(Boolean).join(" · ");
@@ -378,9 +385,9 @@ export function createView(raw: () => TasksState) {
     } else if (live && x.status === "paused") add("resume", "primary");
     else if (live && x.status === "queued") waitView(asTask(x), s.tasks.map(asTask))?.how.forEach((h, i) => add(h.id, i ? "" : "primary", h.confirm, h.label, h.detail));
     else if (live && x.waitingFor === "decision") {
-      const failed = x.qa.at(-1)?.verdict === "fail";
-      if (failed) add("fix", "primary");
-      add("recheck", failed ? "" : "primary");
+      const fixable = fixableOf(asTask(x));
+      if (fixable) add("fix", "primary");
+      add("recheck", fixable ? "" : "primary");
       add("accept");
     } else if (live && (x.status === "failed" || x.status === "blocked")) {
       add("retry", "primary");
@@ -541,7 +548,7 @@ export function createView(raw: () => TasksState) {
       if (preparing(asTask(x)) && isRoot && !x.checkSteps?.length) add("automatic", t("task.qa.verify"), [{ t: "hint", text: x.qa.length ? t("task.qa.preparing") : beforeReview(x) }]);
       if (isRoot && x.checkSteps?.length && x.status === "checking" && !current?.verify?.steps?.length)
         add("automatic", t("task.qa.verify"), [checkRows(x.checkSteps, true)]);
-      if (uncertain) add("recovery", t("phone.onlyPc"), [{ t: "p", text: ko ? "전달 여부가 불명확한 지시를 PC에서 확인한 뒤 재개하세요." : "Confirm pending instructions on the PC before resuming." }]);
+      if (uncertain) add("recovery", t("phone.onlyPc"), [{ t: "p", text: ko ? "마지막 지시가 AI에 전달됐는지 확인되지 않았습니다. PC에서 고를 때까지 Drift는 지시를 보내거나 세션을 자동으로 시작하지 않습니다. PC에서 터미널은 직접 열 수 있으며, 열어도 대기 중인 지시는 전송되지 않습니다." : "It is not known whether the AI got the last instruction. Until you choose on the PC, Drift sends nothing and starts no session by itself. You can still open the terminal on the PC yourself; that does not send what waits." }]);
       const checks = isRoot && x.doneCriteria?.length ? reviewEvidence(asTask(x)) : null;
       if (checks) {
         const labels = ko ? { pass: "확인됨", fail: "실패", unverified: "미확인" } : { pass: "Verified", fail: "Failed", unverified: "Unverified" };

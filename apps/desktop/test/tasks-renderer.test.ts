@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeLayout, PERSONAL_LAYOUT, DEFAULT_LAYOUT } from "../src/renderer/rail-layout";
 import { setLocale } from "../src/renderer/i18n";
+import { toolRow } from "../src/renderer/support-ui";
 import { envFacts, envHtml, projectEnvProblems } from "../src/renderer/tasks-env";
 import { decisionLine, elapsed, errorLine, esc, statusTone, taskClock, whyText } from "../src/renderer/tasks-format";
 import { tasksEn, tasksKo } from "../src/renderer/tasks-i18n";
@@ -15,6 +16,17 @@ describe("modes", () => {
 });
 
 describe("task text", () => {
+  it("시작 안내와 도움말의 진단은 한 줄 경로 밖에 표시하고 계정 조회 실패 시 다시 확인을 제공한다", () => {
+    setLocale("ko");
+    expect(whyText("cursor_sqlite_blocked")).toMatch(/node_sqlite3\.node.*3077/);
+    for (const installed of [true, false]) {
+      const html = toolRow({ agent: "cursor", installed, login: "unknown", version: "2026.12.23", issue: "policy", exitCode: 1 });
+      expect(html).toMatch(/<\/div><p class="sp-tool-issue" role="status">[^<]*공식 CLI[^<]*3077[^<]*종료 코드 1[^<]*<\/p>/);
+      expect(html).not.toContain("data-login=");
+      expect(html).toContain(installed ? "data-tool-refresh" : "data-install=");
+      expect(html.includes("계정 상태를 확인하지 못했습니다")).toBe(installed);
+    }
+  });
   it("has every string in both languages", () => {
     expect(Object.keys(tasksKo).sort()).toEqual(Object.keys(tasksEn).sort());
   });

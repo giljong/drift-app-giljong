@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { Level, MobileView } from "../src/shared/mobile";
 import type { FeedbackView, SupportState } from "./support/service";
-import type { AiTool, ExternalId, Feedback, FeedbackInput, FeedbackState, Health } from "../src/shared/support";
+import type { AiTool, ExternalId, Feedback, FeedbackInput, FeedbackState, Health, ToolPathResult } from "../src/shared/support";
 import type { PipelineRun, PipelineStageKey } from "./pipelines";
 import type { ClaudeModelCatalog } from "./claude-models";
 import type { MemoryNote } from "../src/shared/memory";
@@ -1127,7 +1127,7 @@ export type SupportBridge = {
   /** The system asks the user for its key store ("waiting"), or did not open it ("refused"). */
   onKeyStore: (cb: (state: "" | "waiting" | "refused") => void) => void;
   /** Opens the file dialog for the program of an AI tool, or goes back to finding it. */
-  setTool: (agent: TaskAgent, clear?: boolean) => Promise<{ tools: AiTool[]; error?: string }>;
+  setTool: (agent: TaskAgent, clear?: boolean) => Promise<ToolPathResult>;
   health: () => Promise<Health>;
   /** The text a report would carry, for the user to read first. */
   diagnostics: () => Promise<string>;

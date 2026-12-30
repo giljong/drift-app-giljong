@@ -10,7 +10,8 @@ import { feedbackText, logLine, readExternalOff } from "../src/shared/support";
 vi.mock("electron", () => ({ app: { getAppPath: () => "/nowhere", getPath: () => "/appdata" } }));
 const { readEdition } = await import("../electron/edition");
 const { createSupport } = await import("../electron/support/service");
-const { loginStatus } = await import("../electron/support/health");
+const health = await import("../electron/support/health");
+const { loginStatus } = health;
 const { createLog } = await import("../electron/support/log");
 const { createTaskService } = await import("../electron/tasks/service");
 
@@ -150,6 +151,18 @@ describe("support service", () => {
       writeFileSync(path.join(dir, "drift", kept), "{}");
       expect(start().ask("state").guide, kept).toBe(false);
     }
+  });
+
+  it("직접 선택한 CLI의 정책 차단 사유와 종료 코드만 전달하고 경로는 저장하지 않는다", async () => {
+    const a = start();
+    picked = path.join(dir, "cursor-agent.exe");
+    const probe = vi.spyOn(health, "answerOf").mockResolvedValueOnce({ code: 1, issue: "policy", text: "비공개 오류 원문" });
+    try {
+      const result = await a.ask("tool-path", { agent: "cursor" });
+      expect(result).toMatchObject({ error: "not_tool", issue: "policy", exitCode: 1 });
+      expect(JSON.stringify(result)).not.toContain("비공개 오류 원문");
+      expect(calls).not.toContain("changed");
+    } finally { probe.mockRestore(); }
   });
 
   it.skipIf(process.platform === "win32")("takes a tool's program from the user, but only one that answers", async () => {

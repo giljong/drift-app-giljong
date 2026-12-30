@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
-  EXTERNAL, feedbackText, readExternalOff,
+  EXTERNAL, feedbackText, readExternalOff, type ToolPathResult,
   type AiTool, type ExternalId, type Feedback, type FeedbackApp, type FeedbackInput, type FeedbackState, type Health, type HealthItem,
 } from "../../src/shared/support";
 import { CLI_AGENTS, type TaskAgent } from "../../src/shared/task-core";
@@ -108,7 +108,7 @@ export function createSupport(deps: SupportDeps) {
   }
 
   /** A program the user names runs once, only to say its version. */
-  async function setTool(agent: TaskAgent, clear: boolean): Promise<{ tools: AiTool[]; error?: string }> {
+  async function setTool(agent: TaskAgent, clear: boolean): Promise<ToolPathResult> {
     if (!(CLI_AGENTS as readonly TaskAgent[]).includes(agent)) return { tools: await tools(), error: "bad_request" };
     const { [agent]: _old, ...rest } = saved.paths ?? {};
     if (clear) save({ paths: rest });
@@ -117,6 +117,9 @@ export function createSupport(deps: SupportDeps) {
       if (!picked) return { tools: await tools() };
       const file = process.platform === "win32" && /\.cmd$/i.test(picked) ? resolveWindowsCli([picked]) : picked;
       const r = file ? await answerOf(file, ["--version"], deps.env()) : null;
+      if (r && r.code !== 0) return {
+        tools: await tools(), error: "not_tool", issue: r.issue ?? "process", ...(r.code ? { exitCode: r.code } : {}),
+      };
       if (!file || r?.code !== 0 || !versionOf(r.text)) return { tools: await tools(), error: "not_tool" };
       save({ paths: { ...rest, [agent]: file } });
     }

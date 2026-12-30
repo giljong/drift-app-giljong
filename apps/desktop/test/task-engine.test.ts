@@ -960,6 +960,15 @@ describe("user control", () => {
     expect(h.w.sent).toHaveLength(0);
   });
 
+  it("세션 종료가 중복돼도 Cursor 모듈 차단 사유를 유지한다", async () => {
+    const h = world();
+    const id = await h.start();
+    await h.work(id);
+    h.e.signal(h.w.cards[id]!, { type: "closed", reason: "cursor_sqlite_blocked" });
+    await h.sig(id, "closed");
+    expect(h.t(id)).toMatchObject({ status: "paused", statusReason: "cursor_sqlite_blocked" });
+  });
+
   it("a closed session pauses the task; resume reopens the same conversation", async () => {
     const h = world();
     const id = await h.start();
@@ -971,6 +980,24 @@ describe("user control", () => {
     await h.settle();
     expect(h.w.opened.at(-1)).toMatchObject({ sessionId: "sid-T1", cardId: h.w.opened[0]!.cardId });
     expect(h.w.prompts[id]!.at(-1)).not.toContain("## Goal"); // no second briefing
+  });
+
+  it("reopens the new Codex branch after a fork reports its own session id", async () => {
+    const h = world({ settings: { defaultProfileId: "codex" } });
+    const id = await h.start();
+    await h.work(id);
+    await h.sig(id, "closed");
+    h.e.resume(id);
+    await h.settle();
+    expect(h.w.opened.at(-1)).toMatchObject({ agent: "codex", sessionId: "sid-T1" });
+    h.e.signal(h.w.cards[id]!, { type: "session-id", id: "fork-id" });
+    await h.sig(id, "working");
+    await h.sig(id, "closed");
+    h.e.resume(id);
+    await h.settle();
+    expect(h.w.opened.at(-1)).toMatchObject({ sessionId: "fork-id" });
+    expect(h.w.prompts[id]!.at(-1)).not.toContain("## Goal");
+    h.e.dispose();
   });
 
   it("continues a conversation that was cut off before the CLI named it", async () => {
@@ -1115,6 +1142,147 @@ describe("restart", () => {
     b.e.resume(id);
     await b.settle();
     expect(b.w.prompts[id]!.join().match(/추가 지시/g)).toHaveLength(1);
+  });
+  /** What is on disk at the moment a CLI is given its words: all that an app which dies right then leaves behind. */
+  const dying = () => {
+    let state = {} as EngineState;
+    return { deps: { checkpoint: (x: EngineState) => { state = structuredClone(x); return true; } }, disk: () => state };
+  };
+  it.each(["입력란", "질문 카드"])("질문에 %s에서 답한 말의 전달 직전에 종료되면 멈춰서 전달 여부를 묻고, 고른 대로 한 번만 보낸다", async (from) => {
+    const d = dying();
+    const a = world({ deps: d.deps });
+    const id = await a.start();
+    await a.work(id);
+    await a.call(id, "task_ask", { to: "user", text: "어느 쪽으로 할까요?" });
+    await a.endTurn(id);
+    expect(a.t(id)).toMatchObject({ status: "waiting", waitingFor: "question" });
+    if (from === "입력란") a.e.instruct(id, "왼쪽으로", false, [], "answer-1");
+    else expect(a.e.decide(a.e.decisions()[0]!.id, { text: "왼쪽으로" })).toEqual({ ok: true });
+    const b = world({ state: d.disk() });
+    expect(b.t(id)).toMatchObject({ status: "paused", statusReason: "restart" });
+    expect(b.t(id).uncertainInstructions).toHaveLength(1);
+    if (from === "입력란") expect(b.e.instruct(id, "왼쪽으로", false, [], "answer-1")).toEqual({ ok: true });
+    expect(b.w.opened).toHaveLength(0);
+    expect(b.e.resume(id)).toHaveProperty("error");
+    expect(b.e.recoverInstructions(id, true)).toEqual({ ok: true });
+    b.e.resume(id);
+    await b.settle();
+    expect(b.w.prompts[id]!.join().match(/왼쪽으로/g)).toHaveLength(1);
+    a.e.dispose(); b.e.dispose();
+  });
+  it("첫 지시를 받은 AI의 턴 시작을 알기 전에 종료되면 전달 여부를 묻고, 턴이 시작된 뒤에는 묻지 않는다", async () => {
+    const d = dying();
+    const a = world({ deps: d.deps });
+    const id = await a.start("결제 고치기");
+    await a.settle();
+    // Also when the window had already said that the session is open.
+    for (const state of [d.disk(), a.w.saved]) {
+      const again = world({ state });
+      expect(again.t(id).status).toBe("paused");
+      expect(again.e.resume(id)).toHaveProperty("error");
+      expect(again.e.recoverInstructions(id, true)).toEqual({ ok: true });
+      again.e.resume(id);
+      await again.settle();
+      expect(again.w.prompts[id]!.join()).toContain("결제 고치기");
+      expect(again.w.prompts[id]!.join()).not.toContain("may have done part of it");
+      again.e.dispose();
+      // Already sent, but its conversation cannot be found: the new one is told to look before it repeats anything.
+      const kept = world({ state });
+      expect(kept.e.recoverInstructions(id, false)).toEqual({ ok: true });
+      kept.e.resume(id);
+      await kept.settle();
+      expect(kept.w.prompts[id]!.join()).toContain("may have done part of it");
+      kept.e.dispose();
+      // It is found: it goes on there, without the task a second time, unless the user wants that.
+      for (const resend of [false, true]) {
+        const found = world({ state });
+        found.w.found = "sid-found";
+        found.e.recoverInstructions(id, resend);
+        found.e.resume(id);
+        await found.settle();
+        expect(found.w.opened[0]!.sessionId).toBe("sid-found");
+        expect(found.w.prompts[id]!.join().includes("결제 고치기")).toBe(resend);
+        found.e.dispose();
+      }
+    }
+    await a.work(id);
+    const c = world({ state: a.w.saved });
+    expect(c.t(id).uncertainInstructions).toBeUndefined();
+    expect(c.e.resume(id)).toEqual({ ok: true });
+    a.e.dispose(); c.e.dispose();
+  });
+  it.each(["새 지시", "취소 뒤 새 지시", "취소 뒤 다시 시도", "다른 AI로 교체"])("전달 여부를 고르기 전에는 %s도 AI를 열지 않고, 고른 뒤에 한 번 전달한다", async (how) => {
+    const d = dying();
+    const a = world({ deps: d.deps });
+    const id = await a.start("결제 고치기");
+    await a.settle();
+    const b = world({ state: d.disk() });
+    if (how.startsWith("취소")) b.e.cancel(id);
+    if (how.endsWith("새 지시")) expect(b.e.instruct(id, "결과를 표로 정리해 줘", false, [], "new-1")).toEqual({ ok: true });
+    else if (how === "취소 뒤 다시 시도") expect(b.e.retry(id)).toEqual({ ok: true });
+    else expect(b.e.handoff(id, b.e.get(id)!.profileId === "codex" ? "claude" : "codex")).toEqual({ ok: true });
+    await b.settle();
+    expect(b.w.opened).toHaveLength(0);
+    expect(b.t(id)).toMatchObject({ status: "paused", uncertainInstructions: ["first"] });
+    expect(b.e.resume(id)).toHaveProperty("error");
+    // It is still asked after one more restart, and what was said is still there.
+    const c = world({ state: structuredClone(b.w.saved) });
+    expect(c.t(id).uncertainInstructions).toEqual(["first"]);
+    c.e.recoverInstructions(id, true);
+    await c.settle();
+    expect(c.w.opened).toHaveLength(0);
+    expect(c.e.resume(id)).toEqual({ ok: true });
+    await c.settle();
+    expect(c.w.opened).toHaveLength(1);
+    expect(c.w.prompts[id]!.join()).toContain("결제 고치기");
+    if (how.endsWith("새 지시")) expect(c.w.prompts[id]!.join().match(/결과를 표로 정리해 줘/g)).toHaveLength(1);
+    a.e.dispose(); b.e.dispose(); c.e.dispose();
+  });
+  it("전달 여부를 고르기 전에 터미널을 직접 열고 써도 미확인 지시와 대기 중인 지시는 전송되지 않는다", async () => {
+    const d = dying();
+    const a = world({ deps: d.deps });
+    const id = await a.start("결제 고치기");
+    await a.settle();
+    const b = world({ state: d.disk() });
+    b.w.found = "sid-found";
+    b.e.instruct(id, "결과를 표로 정리해 줘", false, [], "new-1");
+    expect(await b.e.showSession(id)).toHaveProperty("ok");
+    // It opens the conversation and says nothing in it.
+    expect(b.w.opened).toHaveLength(1);
+    expect(b.w.prompts[id]).toEqual([""]);
+    await b.sig(id, "idle");
+    await b.settle(120_000);
+    // The user types something of their own, and that turn ends.
+    b.e.signal(b.w.cards[id]!, { type: "working", prompt: true });
+    await b.settle();
+    await b.endTurn(id);
+    await b.settle(120_000);
+    expect(b.w.sent).toHaveLength(0);
+    expect(b.w.opened).toHaveLength(1);
+    expect(b.t(id).uncertainInstructions).toEqual(["first"]);
+    // Chosen in the end: what waited is said once.
+    b.e.recoverInstructions(id, false);
+    if (b.t(id).status === "paused") b.e.resume(id);
+    await b.settle();
+    expect(b.w.sent.map((m) => m.text).join().match(/결과를 표로 정리해 줘/g)).toHaveLength(1);
+    a.e.dispose(); b.e.dispose();
+  });
+  it("한도를 기다리던 업무도 전달 여부를 고른 뒤에만 이어 간다", async () => {
+    const a = world();
+    const id = await a.start();
+    await a.work(id);
+    const saved = structuredClone(a.w.saved);
+    saved.tasks[0]!.outbox.push({ id: "msg", text: "추가 지시", from: "user", kind: "instruction", at: 1, sentAt: 2, open: true });
+    Object.assign(saved.tasks[0]!, { status: "waiting", waitingFor: "limit", hold: { text: "limit" } });
+    const b = world({ state: saved });
+    expect(b.e.resume(id)).toHaveProperty("error");
+    await b.settle();
+    expect(b.w.opened).toHaveLength(0);
+    expect(b.e.recoverInstructions(id, true)).toEqual({ ok: true });
+    expect(b.e.resume(id)).toEqual({ ok: true });
+    await b.settle();
+    expect(b.w.prompts[id]!.join().match(/추가 지시/g)).toHaveLength(1);
+    a.e.dispose(); b.e.dispose();
   });
   it("프로젝트 허용이 해제되면 유휴 세션으로 추가 지시를 보내지 않는다", async () => {
     const settings = normalizeSettings({});

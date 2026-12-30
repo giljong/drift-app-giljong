@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { ownCliPath } from "./cli-paths";
@@ -276,6 +276,8 @@ export type AgentCommandInput = {
   approvalHook?: string;
   /** Resume this session when set (only ids the CLI already saved). */
   resumeId?: string;
+  /** Same profile directory the launched Codex will use. */
+  codexHome?: string;
   initialPrompt?: string;
   addDirs?: string[];
   /** Extra CLI arguments (unquoted), e.g. the model or a task's MCP server. */
@@ -303,8 +305,10 @@ export function buildAgentCommand(input: AgentCommandInput): string {
     const hooks = status + (input.approvalHook ? ` -c ${q(input.approvalHook)}` : "");
     // `codex resume` refuses --add-dir and exits; the session keeps what it was started with.
     const addDirs = input.resumeId ? "" : dirs.map((d) => ` --add-dir ${q(d)}`).join("");
+    // Choose once, before sending anything. Never replay a prompt on a PTY error.
+    const fork = input.resumeId && codexWriterBusy(input.resumeId, input.codexHome);
     const head = input.resumeId
-      ? `${cli} resume ${q(input.resumeId)}`
+      ? `${cli} ${fork ? "fork" : "resume"} ${q(input.resumeId)}`
       : cli;
     const promptArg = prompt ? ` ${q(prompt)}` : "";
     return `${head}${hooks}${extra}${addDirs}${promptArg}`;
@@ -393,6 +397,27 @@ export function mergeGeminiHooks(
   if (!changed) return null;
   next.hooks = hooks;
   return next;
+}
+
+/** Codex Desktop can hold a thread open even after its Drift terminal closed.
+ * Windows enforces the byte-range lock even on an empty file. Probe without
+ * creating, acquiring or removing a lock. On Unix reads ignore advisory locks,
+ * so conservatively branch when Codex has left a writer marker. */
+function codexWriterBusy(id: string, home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex")): boolean {
+  if (!isAgentSessionId(id)) return false;
+  const file = path.join(home, "thread-writer-locks", id.toLowerCase() + ".lock");
+  if (process.platform !== "win32") return existsSync(file);
+  try {
+    const fd = openSync(file, "r");
+    try {
+      readSync(fd, Buffer.alloc(1), 0, 1, 0);
+      return false;
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EBUSY";
+  }
 }
 
 /** True when Codex already wrote a rollout for this session id. */

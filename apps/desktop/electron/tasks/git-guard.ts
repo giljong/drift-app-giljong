@@ -41,7 +41,11 @@ if (deny) {
   console.error("Program unavailable.");
   process.exitCode = 127;
 } else {
-  const result = require("node:child_process").spawnSync(bins[bin],args,{stdio:"inherit",env});
+  // Electron has no console to share, so Windows opens one for each program it starts. Nobody looks at it when the
+  // output is captured; typed in a terminal it stays, because an editor or a password prompt may need it.
+  const tty = require("node:tty");
+  const windowsHide = !tty.isatty(1) && !tty.isatty(2);
+  const result = require("node:child_process").spawnSync(bins[bin],args,{stdio:"inherit",env,windowsHide});
   process.exitCode = result.status ?? 1;
   if (result.status === 0 && !args.some(a=>a==="--dry-run" || a==="-n")) record(true);
 }`;

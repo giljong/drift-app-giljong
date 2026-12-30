@@ -1,6 +1,6 @@
 /** Task state → words and colours, shared by cards, list, drawer and the phone (electron/mobile/view.ts). */
 import { askOf, isPermission, type Decision, type DecisionOption } from "../shared/decisions.js";
-import { AGENT_NAMES, isFinished, isQaRole, qaKindOf, type GitStanding, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
+import { AGENT_NAMES, checksOutcome, couldNotRun, isFinished, isQaRole, qaKindOf, roundDefects, type GitStanding, type LocalVerify, type QaReport, type QaRound, type Task, type TaskAgent } from "../shared/task-core.js";
 import { roundState, timesOf, type RoundState, type Standing } from "../shared/task-standing.js";
 import { getLocale, t } from "./i18n.js";
 
@@ -74,7 +74,14 @@ export function sessionText(x: Pick<Task, "status" | "session">): string {
 }
 
 type Said = { text: string; tone: Tone };
-export const verifyFailed = (r: QaRound): boolean => r.verify?.status === "failed" || r.verify?.status === "error";
+/** They did not pass, whether they found something or could not run: `checksOutcome` tells which. */
+export const verifyFailed = (r: QaRound): boolean => ["fail", "error"].includes(checksOutcome(r.verify));
+const checksTone = (o: string): Tone => (o === "pass" ? "ok" : o === "fail" ? "bad" : o === "error" ? "need" : "rest");
+/** The project's own checks of a round: what they came to, and why. */
+export function checksSaid(v: LocalVerify): Said & { why: string } {
+  const o = checksOutcome(v);
+  return { text: t(`task.verdict.${o}`), tone: checksTone(o), why: o === "error" && v.summary ? troubleText(v.summary) : v.summary };
+}
 type Checked = Pick<Task, "status" | "qa" | "qaStale" | "qaLater" | "addenda" | "statusReason" | "requirementRevision" | "checkSteps">;
 
 export function reviewPending(x: Checked): boolean {
@@ -112,7 +119,7 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
   const v = r.verify;
   return [
     ...(checkingNow(x) ? [{ name: t("task.qa.verify"), text: checkStatus(x), tone: "review" as Tone }] : []),
-    ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: `${t(`task.verdict.${v.status === "passed" ? "pass" : v.status === "failed" ? "fail" : "error"}`)}${v.status === "passed" ? "" : `: ${v.summary}`}`, tone: (v.status === "passed" ? "ok" : "bad") as Tone }] : []),
+    ...(v && v.status !== "skipped" ? [{ name: t("task.qa.verify"), text: ((s) => `${s.text}${v.status === "passed" ? "" : `: ${s.why}`}`)(checksSaid(v)), tone: checksSaid(v).tone }] : []),
     ...[...r.carried, ...r.kinds].map((k) => {
       const s = kindVerdictOf(x, r, k);
       return { name: t(`task.role.qa-${k}`), text: t(`task.verdict.${s}`), tone: verdictTone(s) };
@@ -123,7 +130,8 @@ export function checksOf(x: Checked): Array<Said & { name: string }> {
 export function qaNotes(x: Checked): string {
   if (preparing(x) || reviewPending(x)) return "";
   const all = Object.values(x.qa.at(-1)?.results ?? {});
-  const found = all.flatMap((k) => k?.defects ?? []);
+  const last = x.qa.at(-1);
+  const found = last ? roundDefects(last) : [];
   const open = all.reduce((n, k) => n + (k?.unverified.length ?? 0), 0);
   return [
     found.length ? t(found.every((d) => d.severity === "low") ? "task.qa.minor" : "task.qa.found", { n: String(found.length) }) : "",
@@ -143,13 +151,13 @@ export function qaShort(x: Checked): Said | null {
   if (r?.verdict && laterBy(x) && !outdated(x)) return { text: t("task.qa.later", { by: laterBy(x) }), tone: "rest" };
   if (r?.verdict && x.qaStale && !outdated(x)) return { text: t("task.qa.again"), tone: "review" };
   // Nobody reviewed it, and still its own checks have failed.
-  if (r?.verdict === "skipped" && verifyFailed(r) && !outdated(x)) return { text: `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}`, tone: "need" };
+  if (r?.verdict === "skipped" && verifyFailed(r) && !outdated(x)) return { text: `${t("task.qa.verify")} ${checksSaid(r.verify!).text}`, tone: "need" };
   if (!r || r.verdict === "skipped" || outdated(x)) return null;
 
   const v = verdictOf(x, r);
   const bad = verifyFailed(r);
   return {
-    text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${t(`task.verdict.${r.verify!.status === "failed" ? "fail" : "error"}`)}` : "", qaNotes(x)].filter(Boolean).join(" · "),
+    text: [`${t("task.sec.qa")} ${t(`task.verdict.${v}`)}`, bad ? `${t("task.qa.verify")} ${checksSaid(r.verify!).text}` : "", qaNotes(x)].filter(Boolean).join(" · "),
     tone: bad && verdictTone(v) !== "bad" ? "need" : verdictTone(v),
   };
 }
@@ -190,7 +198,8 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
     if (checkingNow(x)) return { text: checkStatus(x), tone: "review" };
     const k = r?.verify?.status;
     if (!k || k === "skipped") return { text: t(k === "skipped" && !stale && !old ? "task.step.skipped" : "task.review.notRun"), tone: "rest" };
-    const s: Said = { text: t(`task.verdict.${k === "passed" ? "pass" : k === "failed" ? "fail" : "error"}`), tone: k === "passed" ? "ok" : "bad" };
+    const { text, tone } = checksSaid(r!.verify!);
+    const s: Said = { text, tone };
     return stale || old ? { text: t("task.review.old", { text: s.text }), tone: "rest" } : s;
   })();
   const ai = ((): Said => {
@@ -209,11 +218,11 @@ export function reviewOf(x: Checked & Pick<Task, "waitingFor" | "report" | "even
   const open = old || running ? [] : [...new Set([...(x.report?.unverified ?? []), ...Object.values(r?.results ?? {}).flatMap((k) => k?.unverified ?? [])])];
   const user: Said = asks ? { text: t("task.review.user.now"), tone: "need" } : open.length ? { text: t("task.review.user.some", { n: String(open.length) }), tone: "rest" } : { text: t(isFinished(x.status) ? "task.review.user.no" : "task.review.user.later"), tone: "rest" };
   const next = asks ? "user" : x.status === "cancelled" ? "" : x.status === "paused" ? (v === "fail" && !old && !stale ? "pausedFail" : "paused") : running ? "running" : x.statusReason === "fixing" ? "fixing" : old ? "again" : later ? "later" : stale ? (v === "skipped" ? "staleSkip" : v === "pass" ? "stalePass" : "staleOther") : v === "pass" && r?.kinds.length ? "pass" : "";
-  const says = next === "stalePass" || next === "staleOther" ? "stale" : next || (r && verdictOf(x, r) === "stopped" ? "stopped" : seen && v && v !== "skipped" ? (v === "fail" ? "fail" : v === "pass" ? "pass" : "unsure") : "none");
+  const says = next === "stalePass" || next === "staleOther" ? "stale" : next || (r && verdictOf(x, r) === "stopped" ? "stopped" : seen && v && v !== "skipped" ? (v === "fail" ? "fail" : v === "pass" ? "pass" : v === "error" ? "error" : "unsure") : "none");
   return {
     title: t(`task.review.title.${says}`),
-    defects: v === "fail" && !old && !stale && !running ? Object.values(r?.results ?? {}).flatMap((k) => (k?.defects ?? []).map((d) => d.title)) : [],
-    tone: ({ user: "need", running: "review", fixing: "review", again: "review", stale: "review", staleSkip: "review", pass: r && verifyFailed(r) ? "bad" : "ok", fail: "bad", pausedFail: "bad", unsure: "need" } as Record<string, Tone>)[says] ?? "rest",
+    defects: v === "fail" && !old && !stale && !running && r ? roundDefects(r).map((d) => d.title) : [],
+    tone: ({ user: "need", running: "review", fixing: "review", again: "review", stale: "review", staleSkip: "review", pass: r && verifyFailed(r) ? checksSaid(r.verify!).tone : "ok", fail: "bad", pausedFail: "bad", unsure: "need", error: "need" } as Record<string, Tone>)[says] ?? "rest",
     rows: [{ name: t("task.review.checks"), ...checks }, { name: t("task.review.ai"), ...ai }, { name: t("task.review.user"), ...user }],
     next: next === "running" && preparing(x) ? t(x.checkSteps?.length ? "task.review.next.checks" : "task.review.next.preparing")
       : next ? t(`task.review.next.${next}`, { by: later }) : v === "skipped" ? t(`task.qaWhy.${r!.reason}`) : "",
@@ -285,20 +294,35 @@ export function bareReason(r: string): string {
   return code && ours(code) ? code : ON_PC;
 }
 
-/** An error code of a button in words; anything else as it came. */
+/** One word, or words joined by "_" or ":": nothing a person wrote. */
+const isCode = (s: string): boolean => /^[a-z][a-z0-9]*([_:][a-z0-9_:]+)?$/.test(s);
+/** An error code of a button in words. A code without any is not shown; the log of the app has it. */
 export function errorLine(error: string): string {
+  return errorWords(error) || (isCode(error.split("|")[0]!.trim()) || /^(\w*Error\b|E[A-Z]{3,}\b)/.test(error) || !error.trim() ? t("task.err.unknown") : error);
+}
+/** "" when there are no words for it. */
+export function errorWords(error: string): string {
   const m = /^dirty:(\d+)$/.exec(error);
   if (m) return t("task.err.dirty", { n: m[1]! });
   if (error.startsWith("place:")) return `${t("task.err.kept")} ${whyText(error)}`;
   const [code = "", ...text] = error.split("|");
-  return known(`task.err.${code}`, { text: text.join("|") }).trim() || known(`task.reason.${code}`) || known(`task.new.${code}`) || error;
+  return known(`task.err.${code}`, { text: text.join("|") }).trim() || known(`task.reason.${code}`) || known(`task.new.${code}`);
 }
 
 /** A recorded reason in words, wherever it is shown. */
 export const whyText = (reason: string, role: Task["role"] = "lead"): string => reasonText({ status: "queued", statusReason: reason, role });
 
 /** What a reviewer found; for one that broke down, why. */
-export const foundText = (r: { verdict: string; summary: string }): string => (r.verdict === "error" ? whyText(r.summary) : r.summary);
+export const foundText = (r: Pick<QaReport, "verdict" | "summary">): string => (couldNotRun(r) ? troubleText(r.summary) : r.summary);
+/** What the list beside a verdict is about: defects of the work, or what kept the reviewer from looking. */
+export const foundTitle = (r: Pick<QaReport, "verdict">): string => t(couldNotRun(r) ? "task.sec.trouble" : "task.sec.defects");
+/** Why a reviewer could not run: a code of ours in words, its own words as they are. */
+export function troubleText(why: string): string {
+  const own = known(`task.trouble.${why}`);
+  if (own) return own;
+  const s = whyText(why);
+  return s === why ? errorLine(why) : s;
+}
 
 /** Why the task is where it is, in words. Codes come from electron/tasks/engine.ts. */
 export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "waitingFor" | "hold"> & Partial<Pick<Task, "report" | "agent">>): string {
@@ -320,13 +344,15 @@ export function reasonText(x: Pick<Task, "status" | "statusReason" | "role" | "w
     if (r.startsWith("worktree")) return code;
     return [known(`task.reason.place.${code.split(" ")[0]}`) || t("task.reason.place.failed"), text.join("|").trim()].filter(Boolean).join("\n");
   }
+  if (r.startsWith("gate: ")) return t("task.reason.gate");
   if (r.startsWith("dependency:")) return t("task.reason.dependency", { id: r.slice(11) });
   if (r.startsWith("attention:")) {
     return t(`task.reason.${askOf(r.slice(10), x.agent)}`);
   }
   const key = `task.reason.${r === "files" && x.role === "lead" ? "filesRoot" : r}`;
   const s = /^[\w]+$/.test(r) ? t(key) : key;
-  return s === key ? r : s;
+  // A code of a button may be the reason as well, and has words that say what to do.
+  return s !== key ? s : /_/.test(r) && isCode(r) ? known(`task.err.${r}`) || t("task.reason.unknown") : r;
 }
 
 export const clockTime = (at: number): string =>
@@ -486,8 +512,12 @@ export function decisionLine(d: Decision): string {
   if (d.kind === "account") return d.resetsAt ? t("task.hold.reset", { time: clockTime(d.resetsAt) }) : t("task.hold.unknown");
   if (d.kind === "origin") return t(`task.origin.${d.reason}`, { by: d.text });
   if (d.kind === "result") return t("task.dec.resultLine");
+  if (d.kind === "qa") return known(`task.reason.${d.reason}`) || whyText(d.reason).split("\n")[0]!;
   return known(`task.reason.${d.reason}`) || (d.said ? d.text : whyText(d.text)).split("\n")[0] || t(`task.status.${d.reason}`);
 }
+
+/** What the user can best do about a review that did not pass. */
+export const decisionNote = (d: Decision): string => (d.advice ? t(`task.dec.advice.${d.advice}`) : "");
 
 /** The longer text below the line; "" when the line says it all. */
 export function decisionBody(d: Decision): string {
@@ -498,8 +528,11 @@ export function decisionBody(d: Decision): string {
     return first === line ? rest.join("\n").trim() : d.said ? d.text : rest.join("\n");
   }
   if (d.kind === "start") return d.text.split("\n").slice(1).join("\n").trim();
-  // What a check says is its own words, unless it could not run: then it is a code.
-  if (d.kind === "qa") return d.text.split("\n").map((l) => known(`task.reason.${l.trim()}`) || l).join("\n");
+  if (d.kind === "qa") {
+    const trouble = [...new Set((d.trouble ?? []).map(troubleText))].join("\n");
+    // Beside findings it has to be told apart from them: it is not what the fix is about.
+    return d.text && trouble ? `${d.text}\n\n${t("task.dec.trouble")}\n${trouble}` : d.text || trouble;
+  }
   return d.kind === "question" || d.kind === "origin" || (d.kind === "approval" && d.tool) ? d.text : "";
 }
 

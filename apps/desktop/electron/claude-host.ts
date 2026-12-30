@@ -27,6 +27,7 @@ import {
 import { ownCliPath } from "./cli-paths";
 import { CURSOR_POLICY_RELAY, cursorFlags, cursorStatus } from "./cursor-cli";
 import { answerOf } from "./support/health";
+import { cliAdviceFor } from "../src/shared/support";
 import { mayAskDrift } from "./codex-hooks";
 import { TASK_MCP, type TaskLaunch } from "./tasks/launch";
 import { isGeminiModel } from "../src/shared/gemini-models";
@@ -1344,13 +1345,14 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
     if (input.agent === "cursor") {
       if (task?.model && /^\s*-/.test(task.model)) return { ok: false, error: "Cursor 모델 이름을 확인하세요." };
       const help = await answerOf(cli.path, ["--help"], localShellEnv());
-      if (help.code !== 0 && /application control policy has blocked/i.test(help.text))
-        return { ok: false, error: "Windows 애플리케이션 제어가 Cursor CLI 모듈을 차단했습니다. / Windows Application Control blocked a Cursor CLI module." };
-      if (help.code !== 0) return { ok: false, error: "Cursor CLI 도움말을 실행할 수 없습니다. 설치와 실행 권한을 확인하세요." };
+      if (help.code !== 0) {
+        const issue = help.issue ?? "process";
+        return { ok: false, error: `Cursor CLI · ${cliAdviceFor(issue, true)} / ${cliAdviceFor(issue, false)}${help.code ? " (" + help.code + ")" : ""}` };
+      }
       const required = ["--plugin-dir", ...(task?.args ?? []), ...(isAgentSessionId(input.sessionId) ? ["--resume"] : []),
         ...(input.addDirs?.some(d => d && existsSync(d)) ? ["--add-dir"] : [])];
       const missing = cursorFlags(help.text, required);
-      if (missing.length) return { ok: false, error: "Cursor CLI 도움말에서 지원을 확인할 수 없습니다. " + missing.join(", ") };
+      if (missing.length) return { ok: false, error: cliAdviceFor("unsupported", true) + " " + missing.join(", ") };
       const dir = path.join(deps.hooksDir(), "cursor", input.cardId.replace(/[^\w-]/g, "_"), task ? "task" : "board");
       const policy = agentHookCommand(process.execPath, relayFile("drift-cursor-policy.cjs", CURSOR_POLICY_RELAY));
       for (const [name, text] of Object.entries(cursorPluginFiles(hookCommand, task ? { name: TASK_MCP, url: task.mcpUrl } : undefined, policy))) {
@@ -1360,10 +1362,11 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       extra.push("--plugin-dir", dir);
     }
     const saved = isAgentSessionId(input.sessionId) ? input.sessionId : "";
+    const codexHome = task?.env.CODEX_HOME || localShellEnv().CODEX_HOME;
     // Codex: only resume ids it has on disk (a card closed before its first
     // prompt never got one). Gemini resolves the id itself.
     const resumeId =
-      saved && (input.agent !== "codex" || hasCodexSession(saved, undefined, task?.env.CODEX_HOME)) ? saved : undefined;
+      saved && (input.agent !== "codex" || hasCodexSession(saved, undefined, codexHome)) ? saved : undefined;
     // The user trusts this hook once, in the review screen of a Codex card. A task takes it only then.
     let approvalHook = input.agent === "codex" ? codexApprovalHook(agentHookCommand(process.execPath, relayFile("drift-codex-approval.cjs", CODEX_APPROVAL_SOURCE))) : "";
     if (approvalHook && task && (!task.approvals || !(await mayAskDrift(cli.path, approvalHook, cwd, { ...localShellEnv(), ...task.env })))) approvalHook = "";
@@ -1375,6 +1378,7 @@ export function createClaudeHost(deps: ClaudeHostDeps) {
       // unattended tasks don't stop at its "review these hooks" screen.
       hookCommand: task ? "" : hookCommand,
       resumeId,
+      codexHome,
       initialPrompt: input.task ? input.task.prompt : resumeId ? undefined : input.initialPrompt,
       extraArgs: [...extra, ...(task?.args ?? [])],
       ...(task ? { multiline: true } : {}),

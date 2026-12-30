@@ -3,7 +3,7 @@ import type { TasksBridge } from "../../electron/preload";
 import type { Decision, DecisionOption } from "../shared/decisions.js";
 import { t } from "./i18n.js";
 import { renderMarkdown } from "./markdown.js";
-import { clockTime, dayTime, decisionBody, decisionLine, decisionTitle, errorLine, esc, optionText } from "./tasks-format.js";
+import { clockTime, dayTime, decisionBody, decisionLine, decisionNote, decisionTitle, errorLine, esc, optionText } from "./tasks-format.js";
 import { growField, sends } from "./send-request.js";
 import { showToast } from "./toast.js";
 
@@ -11,7 +11,10 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
   const long = decisionBody(d);
   const written = d.options.some((x) => x.detail || (x.label && !x.id.startsWith("handoff:")));
   const button = (x: DecisionOption): string =>
-    `<button type="button" class="tk-btn ${x.recommended || x.tone === "primary" ? "primary" : x.tone === "danger" ? "danger" : "ghost"}" data-pick="${esc(x.id)}">${esc(optionText(d, x))}</button>`;
+    `<button type="button" class="tk-btn ${x.recommended || x.tone === "primary" ? "primary" : x.tone === "danger" ? "danger" : "ghost"}" data-pick="${esc(x.id)}"${d.kind === "qa" ? ` title="${esc(t(`task.tip.${x.id}`))}"` : ""}>${esc(optionText(d, x))}</button>`;
+  // A review offers what it found first; words of one's own are the other way, one click away.
+  const more = d.kind === "qa" && d.freeText && !o.below;
+  const writing = drafts.has(d.id);
   const row = (x: DecisionOption): string =>
     `<button type="button" class="tk-opt${x.recommended ? " is-rec" : ""}" data-pick="${esc(x.id)}"><b>${esc(optionText(d, x))}${x.recommended ? `<em>${esc(t("task.dec.recommended"))}</em>` : ""}</b>${x.detail ? `<small>${esc(x.detail)}</small>` : ""}</button>`;
   const fact = (label: string, text?: string): string => (text ? `<dt>${esc(label)}</dt><dd>${esc(text)}</dd>` : "");
@@ -30,9 +33,10 @@ export function decisionHtml(d: Decision, o: { showTask?: boolean; draft?: strin
       ${body}
       ${d.tool?.risks.length ? `<p class="tk-dec-risk">${d.tool.risks.map((r) => esc(t(`task.dec.risk.${r}`))).join(" · ")}</p>` : ""}
       ${facts ? `<dl class="tk-dec-facts">${facts}</dl>` : ""}
-      ${d.options.length ? `<div class="${written ? "tk-opts" : "tk-actions"}">${d.options.map(written ? row : button).join("")}</div>` : ""}
+      ${decisionNote(d) ? `<p class="tk-hint">${esc(decisionNote(d))}</p>` : ""}
+      ${d.options.length ? `<div class="${written ? "tk-opts" : "tk-actions"}">${d.options.map(written ? row : button).join("")}${more ? `<button type="button" class="tk-btn ghost" data-say-open aria-expanded="${writing}" title="${esc(t("task.tip.more"))}">${esc(t("task.dec.more"))}</button>` : ""}</div>` : ""}
       ${d.consent && d.kind === "question" ? `<p class="tk-hint">${esc(t("task.dec.consent"))}</p>` : ""}
-      ${d.freeText && !o.below ? `<form class="tk-dec-say" data-dec-say><textarea rows="1" maxlength="4000" placeholder="${esc(t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change"))}" aria-label="${esc(t("task.dec.write"))}">${esc(o.draft ?? "")}</textarea><button type="submit" class="ghost tk-btn">${esc(t("task.input.send"))}</button></form>` : ""}
+      ${d.freeText && !o.below ? `<form class="tk-dec-say" data-dec-say${more && !writing ? " hidden" : ""}><textarea rows="1" maxlength="4000" placeholder="${esc(t(d.kind === "question" ? "task.dec.write" : d.kind === "approval" ? "task.dec.denyWhy" : "task.dec.change"))}" aria-label="${esc(t("task.dec.write"))}">${esc(o.draft ?? "")}</textarea><button type="submit" class="ghost tk-btn">${esc(t("task.input.send"))}</button></form>` : ""}
     </article>`;
 }
 
@@ -40,15 +44,22 @@ const FIELD_MAX = 200;
 
 /** What is being written stands with the question, wherever its card is shown. */
 const drafts = new Map<string, string>();
+/** Being answered, on whichever of its cards: a second click is no second answer. */
+const underway = new Set<string>();
 
 /** Clicks and answers inside `host`. `onSession` opens the terminal for what only it can answer. */
 export function wireDecisions(host: HTMLElement, api: TasksBridge, deps: { taskOf: (decisionId: string) => string | undefined; onSession: (taskId: string) => void; /** A task the user has just let start. */ onStarted?: (taskId: string) => void }): { draftOf: (id: string) => string } {
   const idOf = (el: Element): string => el.closest<HTMLElement>("[data-decision]")?.dataset.decision ?? "";
 
   async function send(id: string, input: { option?: string; text?: string }): Promise<void> {
+    if (underway.has(id)) return;
+    underway.add(id);
     const card = host.querySelector<HTMLElement>(`[data-decision="${CSS.escape(id)}"]`);
     card?.classList.add("is-busy");
-    const r = await api.decide(id, input);
+    const r = await api.decide(id, input).catch((err: unknown) => {
+      console.error("[tasks] decide", err);
+      return { error: "unknown" };
+    }).finally(() => underway.delete(id));
     if ("ok" in r) {
       drafts.delete(id);
       if (r.unsaved) showToast(t("task.send.unsaved"), "error", { detail: errorLine("save_failed") });
@@ -60,6 +71,17 @@ export function wireDecisions(host: HTMLElement, api: TasksBridge, deps: { taskO
   }
 
   host.addEventListener("click", (e) => {
+    const say = (e.target as HTMLElement).closest<HTMLElement>("[data-say-open]");
+    if (say) {
+      e.stopPropagation();
+      const id = idOf(say);
+      if (!drafts.has(id)) drafts.set(id, "");
+      say.setAttribute("aria-expanded", "true");
+      const form = say.closest("[data-decision]")!.querySelector<HTMLFormElement>("[data-dec-say]")!;
+      form.hidden = false;
+      form.querySelector("textarea")!.focus();
+      return;
+    }
     const el = (e.target as HTMLElement).closest<HTMLElement>("[data-pick]");
     if (!el) return;
     e.stopPropagation();
@@ -69,7 +91,8 @@ export function wireDecisions(host: HTMLElement, api: TasksBridge, deps: { taskO
       if (task) deps.onSession(task);
       return;
     }
-    const text = el.dataset.pick === "deny" ? drafts.get(id) : undefined;
+    // Written beside it: why not, or how to fix it.
+    const text = ["deny", "fix"].includes(el.dataset.pick!) ? drafts.get(id)?.trim() : undefined;
     void send(id, { option: el.dataset.pick!, ...(text ? { text } : {}) });
   });
   host.addEventListener("input", (e) => {

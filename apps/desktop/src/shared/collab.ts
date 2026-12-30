@@ -2,7 +2,7 @@
  * How the AIs of a task work together, worked out from what the engine recorded: who gave what to whom, asked,
  * answered, handed over, checked and sent back. Nothing is guessed: what was not recorded is not here.
  */
-import { isQaRole, qaRole, type QaKind, type Task } from "./task-core";
+import { couldNotRun, isQaRole, qaRole, roundDefects, type QaKind, type Task } from "./task-core";
 import { chainOf } from "./task-views";
 
 export const MOVES = ["request", "delegate", "input", "question", "answer", "message", "result", "review", "verdict", "defects", "takeover", "final"] as const;
@@ -21,7 +21,7 @@ export type Move = {
   to: string;
   text: string;
   /** Verdict, and for a question whether it is still open. */
-  state?: "pass" | "fail" | "open" | "unclear";
+  state?: "pass" | "fail" | "open" | "unclear" | "error";
   /** An answer nobody gave: the AI was free to settle it. */
   auto?: true;
   /** The round of review it belongs to. */
@@ -60,13 +60,16 @@ export function movesOf(root: Task, family: readonly Task[]): Move[] {
       add({ at: r.startedAt, kind: "review", from: root.id, to: x.id, text: "", round: r.n });
       const res = r.results[k];
       const said = root.events.find((e) => e.at >= r.startedAt && e.type.startsWith(`qa:${k}:`)) ?? x.events.find((e) => e.at >= r.startedAt && e.type.startsWith(`qa:${k}:`));
-      if (res) add({ at: said?.at ?? r.finishedAt ?? r.startedAt, kind: "verdict", from: x.id, to: root.id, text: res.verdict === "error" ? "" : res.summary, state: res.verdict === "pass" ? "pass" : res.verdict === "fail" ? "fail" : "unclear", round: r.n });
+      if (res) add({ at: said?.at ?? r.finishedAt ?? r.startedAt, kind: "verdict", from: x.id, to: root.id, text: res.summary, state: couldNotRun(res) ? "error" : res.verdict === "pass" ? "pass" : res.verdict === "fail" ? "fail" : "unclear", round: r.n });
     }
     // Sent back to be fixed, which is not the same as having been found.
     const next = root.qa.find((k) => k.n === r.n + 1)?.startedAt ?? Infinity;
     const back = r.verdict === "fail" && root.outbox?.find((m) => m.kind === "defects" && m.at >= (r.finishedAt ?? r.startedAt) && m.at < next);
     // Each reviewer's own.
-    if (back) for (const [k, v] of Object.entries(r.results)) if (v?.defects.length) add({ at: back.at, kind: "defects", from: who(k as QaKind)?.id ?? "", to: root.id, text: v.defects.map((d) => d.title).join("\n"), round: r.n });
+    if (back) for (const k of r.kinds) {
+      const found = roundDefects(r).filter((d) => d.kind === k);
+      if (found.length) add({ at: back.at, kind: "defects", from: who(k)?.id ?? "", to: root.id, text: found.map((d) => d.title).join("\n"), round: r.n });
+    }
   }
   for (const e of root.events) if (e.type === "status:done") add({ at: e.at, kind: "final", from: root.id, to: "user", text: e.text === "answered" ? "" : (root.finishedAt === e.at ? root.report?.summary : undefined) ?? "" });
   return out.sort((a, b) => a.at - b.at || ORDER[a.kind] - ORDER[b.kind]);

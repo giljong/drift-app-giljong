@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -201,6 +202,48 @@ describe("resumableSessionId", () => {
     expect(resumableSessionId("done", { session_id: SID })).toBeUndefined();
     expect(resumableSessionId("idle", { session_id: SID })).toBeUndefined();
   });
+});
+
+describe("Codex Desktop and Drift sharing a home", () => {
+  const command = (codexHome: string) => buildAgentCommand({
+    agent: "codex", cliPath: "codex", hookCommand: HOOK, codexHome, resumeId: SID,
+    extraArgs: ["-s", "read-only"], initialPrompt: "review once",
+  });
+
+  it("forks a conversation held by another writer, preserving the prompt and permissions", async () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), "drift codex writer-"));
+    const dir = path.join(home, "thread-writer-locks");
+    mkdirSync(dir);
+    const file = path.join(dir, SID + ".lock");
+    try {
+      expect(command(home)).toContain(" resume ");
+      writeFileSync(file, "");
+      const check = () => {
+        const cmd = command(home);
+        expect(cmd).toContain(` fork '${SID}'`);
+        expect(cmd).not.toContain(" resume ");
+        expect(cmd).toContain("read-only");
+        expect(cmd).toContain("hooks.UserPromptSubmit");
+        expect(cmd.match(/review once/g)).toHaveLength(1);
+      };
+      if (process.platform !== "win32") return check();
+      // A real byte-range lock on an empty file, in a different process.
+      const writer = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        "$f=[IO.File]::Open($env:TEST_LOCK,'Open','ReadWrite','ReadWrite'); try { $f.Lock(0,1); [Console]::WriteLine('ready'); [Console]::ReadLine() } finally { $f.Dispose() }"],
+        { windowsHide: true, env: { ...process.env, TEST_LOCK: file } });
+      const closed = once(writer, "close");
+      try {
+        await Promise.race([once(writer.stdout, "data"), closed.then(() => { throw new Error("lock holder exited"); })]);
+        check();
+      } finally {
+        writer.stdin.end("\n");
+        await closed;
+      }
+      expect(command(home)).toContain(" resume ");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15000);
 });
 
 describe("hasCodexSession", () => {

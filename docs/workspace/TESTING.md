@@ -171,7 +171,7 @@ Playwright에서는 `executablePath`에 이 파일을 준다. 폴더는 `DRIFT_R
 
 ## 10. 공통 UI 검증과 UX 검수
 
-첫 전송 변경은 기존 `tasks-composer`와 `outbox` 검사를 우선한다. `npm run test:ui`는 SSH 화면 뒤에 개인 탭의 직접 채팅·빠른 작업·자동 협업·정밀 검수를 실행한다. 생성 응답과 업무 알림의 순서를 바꾸고, 실패 후 같은 번호로 재시도하며, 준비 중 후속 입력과 다른 화면으로 이동을 확인한다. `preparing.png`와 `conversation.png`는 모의 응답을 사용한 실제 렌더러다. cursor 로그는 Chromium이 요청한 커서이며 OS가 그린 포인터 자체는 포함하지 않는다.
+첫 전송 변경은 기존 `tasks-composer`와 `outbox` 검사를 우선한다. `npm run test:ui`는 SSH 화면 뒤에 개인 탭의 직접 채팅·빠른 작업·자동 협업·정밀 검수를 실행한다. 생성 응답과 업무 알림의 순서를 바꾸고, 실패 후 같은 번호로 재시도하며, 준비 중 후속 입력과 다른 화면으로 이동을 확인한다. 긴 첫 지시의 전달 여부가 불명확한 업무를 세 창 크기로 열어, 지시를 끝까지 스크롤하고 두 선택 버튼을 누른다(`doubt-*.png`). 검수 뒤 결정 카드의 버튼 조건, 두 번 누르기, 추가 지시, 모르는 오류의 안내는 한국어와 영어로 확인한다(`review-*.png`). `preparing.png`와 `conversation.png`는 모의 응답을 사용한 실제 렌더러다. cursor 로그는 Chromium이 요청한 커서이며 OS가 그린 포인터 자체는 포함하지 않는다.
 
 OS별 도구를 만들기 전에 기존 공통 구현과 Node.js·Electron·Docker로 가능한 범위를 확인한다. Windows, macOS, Linux에서 Node 22 이상과 루트 의존성을 준비한다. Linux의 Electron에는 그래픽 세션이 필요하다. `npm run verify`는 검사 순서와 DB 미검증 처리를 공유하고 빌드는 `apps/desktop/out/verify`로 보낸다. 기존 Bash 진입점도 같은 JS를 실행한다.
 

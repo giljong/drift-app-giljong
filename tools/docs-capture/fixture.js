@@ -1,9 +1,29 @@
 import { normalizeSettings } from "../../apps/desktop/src/shared/task-core";
+import { decisionsOf } from "../../apps/desktop/src/shared/decisions";
 
 const settings = normalizeSettings({});
-const tasks = [];
+// Kept over a reload: the same task in the other language.
+const tasks = JSON.parse(localStorage.getItem("ui-tasks") ?? "[]");
 let changed;
-window.__scene = { data: {
+const decisions = () => decisionsOf({ tasks, approvals: [], handoverTo: () => [] });
+/** The last task after a review: why it stopped, what the reviewer said and what the checks did. */
+window.review = (statusReason, result, verify = { status: "passed", summary: "ok" }, screen) => {
+  const task = tasks.at(-1);
+  const at = Date.now();
+  Object.assign(task, { status: "waiting", waitingFor: "decision", statusReason, session: "idle", updatedAt: at, report: { outcome: "done", summary: "설정 화면을 고쳤습니다.", changedFiles: ["a.ts"], artifacts: [], checks: [], unverified: [], at },
+    qa: [{ n: task.qa.length + 1, kinds: ["func"], carried: [], reason: "always", files: ["a.ts"], verify, verdict: result?.verdict ?? "unverified", startedAt: at - 1000, finishedAt: at,
+      results: result ? { func: { summary: "일부를 확인하지 못했습니다.", cases: [], defects: [], unverified: [], evidence: [], at, ...result } } : {} }] });
+  // A second reviewer, whatever it came to.
+  if (screen) {
+    task.qa[0].kinds = ["func", "ui"];
+    task.qa[0].results.ui = { cases: [], defects: [], unverified: [], evidence: [], at, ...screen };
+  }
+  delete task.uncertainInstructions;
+  localStorage.setItem("ui-tasks", JSON.stringify(tasks));
+  changed({ roots: [{ id: task.id, tasks: [task] }], accounts: {}, decisions: decisions(), signedOut: [], missing: [] });
+};
+window.decided = [];
+window.__scene = { settings: { locale: localStorage.getItem("ui-lang") ?? "ko" }, data: {
   "tasks.onChanged": cb => { changed = cb; },
   "tasks.usage": () => ({ rows: [] }),
   "tasks.activity": () => ({ steps: [{ kind: "ai", text: "시험 응답입니다.", at: Date.now() }], plan: [], source: "log" }),
@@ -21,13 +41,18 @@ window.__scene = { data: {
         statusAt: now, createdAt: now, updatedAt: now };
       tasks.push(task);
       const notify = () => changed({ roots: [{ id, tasks: [task] }], accounts: {}, decisions: [], signedOut: [], missing: [] });
+      // Stopped before anybody knew whether its AI got the task.
+      window.doubt = goal => { Object.assign(task, { goal, status: "paused", statusReason: "restart", session: "closed", uncertainInstructions: ["first"], updatedAt: Date.now() }); notify(); };
       if (early) notify(); else setTimeout(notify, 100);
       resolve({ ok: true, id });
     };
   }),
+  "tasks.decide": (id, input) => new Promise(resolve => { window.decided.push(input); window.answer = resolve; }),
+  "tasks.memory": () => [],
+  "tasks.act": (action, id) => { window.acted = action + " " + id; return { ok: true }; },
   "support.state": () => ({ guide: false }),
   "tasks.state": () => ({
-    settings, tasks, decisions: [], live: {}, services: [],
+    settings, tasks, decisions: decisions(), live: {}, services: [],
     agents: { codex: true, claude: true }, missing: [], signedOut: [], hosts: [], accounts: {},
   }),
 } };

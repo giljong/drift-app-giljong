@@ -5,12 +5,18 @@ import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { buildAgentCommand, cursorPluginFiles, detectAgentCli, hookSessionId, resumableSessionId } from "../electron/agent-cli";
 import { setCliPaths } from "../electron/cli-paths";
-import { cursorFlags, cursorInstall, cursorStatus, CURSOR_POLICY_RELAY } from "../electron/cursor-cli";
-import { aiTools, loginStatus } from "../electron/support/health";
+import { cursorCloseReason, cursorFlags, cursorInstall, cursorStatus, CURSOR_POLICY_RELAY } from "../electron/cursor-cli";
+import { aiTools, answerOf, loginStatus } from "../electron/support/health";
 import { buildTaskLaunch } from "../electron/tasks/launch";
 import { gitAction, gitDenied } from "../src/shared/git-policy";
 
 describe("Cursor 실행 경계", () => {
+  it("터미널에서 줄이 나뉜 Windows 차단 오류와 단순 모듈 언급을 구분한다", () => {
+    const message = "Error: An Application Control policy has\r\nblocked this file.\r\n";
+    expect(cursorCloseReason(message + "C:\\agent\\node_\x1b[0msqlite3.node")).toBe("cursor_sqlite_blocked");
+    expect(cursorCloseReason(message + "merkle-tree-napi.win32-x64-msvc.node")).toBe("cursor_policy_blocked");
+    expect(cursorCloseReason("node_sqlite3.node 파일 상태를 확인하세요.")).toBeUndefined();
+  });
   it("첫 지시가 옵션처럼 생겨도 승인 우회 옵션으로 전달하지 않는다", () => {
     const command = buildAgentCommand({ agent: "cursor", cliPath: "cursor-agent", hookCommand: "", initialPrompt: "--force" });
     expect(command).toContain(" -- '--force'");
@@ -61,11 +67,82 @@ vi.mock("node:child_process", async importOriginal => ({
 }));
 
 describe("모의 Cursor CLI", () => {
+  it.each(["정책 차단", "시간 초과", "정상 로그아웃"])("계정 조회 결과를 실행 가능 여부와 구분한다 (%s)", async scenario => {
+    vi.useFakeTimers();
+    try {
+      mock.spawn.mockReset().mockImplementation((_file, args) => {
+        const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });
+        queueMicrotask(() => {
+          if (args[0] === "status") {
+            if (scenario === "시간 초과") return;
+            child.stdout.end("Not logged in");
+            if (scenario === "정책 차단") child.stderr.end("An Application Control policy has blocked this file.");
+            child.emit("close", 1);
+          } else {
+            child.stdout.end(args[0] === "--version" ? "2026.12.23-abc" : "--plugin-dir\n  status|whoami [options]");
+            child.emit("close", 0);
+          }
+        });
+        return child;
+      });
+      const pending = aiTools(a => a === "cursor" ? "cursor-agent" : null, () => ({}));
+      await vi.advanceTimersByTimeAsync(12001);
+      const tool = (await pending).find(t => t.agent === "cursor");
+      expect(tool).toMatchObject({ detected: true, installed: true, version: "2026.12.23-abc" });
+      expect(tool?.login).toBe(scenario === "정상 로그아웃" ? "out" : "unknown");
+      expect(tool?.issue).toBe(scenario === "정책 차단" ? "policy" : scenario === "시간 초과" ? "timeout" : undefined);
+      expect(tool?.exitCode).toBe(scenario === "정책 차단" ? 1 : undefined);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([
+    ["policy", "x".repeat(70000) + "Failed to load native binding\nAn Application Control policy has blocked this file."],
+    ["module", "Error: Failed to load native binding"],
+    ["access", "Permission denied"],
+    ["process", "Unexpected error"],
+  ])("탐지 후 실행 실패를 구분하고 원문을 노출하지 않는다 (%s)", async (issue, stderr) => {
+    mock.spawn.mockReset().mockImplementation(() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      queueMicrotask(() => {
+        child.stderr.write(stderr.slice(0, -11));
+        child.stderr.end(stderr.slice(-11));
+        child.emit("close", 1);
+      });
+      return child;
+    });
+    const tools = await aiTools(a => a === "cursor" ? "cursor-agent" : null, () => ({}));
+    const result = tools.find(t => t.agent === "cursor");
+    expect(result).toMatchObject({ detected: true, installed: false, issue, exitCode: 1 });
+    expect(JSON.stringify(result)).not.toContain(stderr);
+    expect(mock.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it("시간이 초과된 프로세스를 종료한다", async () => {
+    const kill = vi.fn();
+    mock.spawn.mockReturnValueOnce(Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), kill }));
+    expect(await answerOf("cursor-agent", ["--version"], {}, 5)).toMatchObject({ issue: "timeout" });
+    expect(kill).toHaveBeenCalledOnce();
+  });
+
+  it("필수 옵션이 없는 버전은 업무 실행 가능으로 표시하지 않는다", async () => {
+    mock.spawn.mockReset().mockImplementation((_file, args) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+      queueMicrotask(() => {
+        child.stdout.end(args[0] === "--version" ? "2026.08.11-abc" : "status");
+        child.emit("close", 0);
+      });
+      return child;
+    });
+    const tools = await aiTools(a => a === "cursor" ? "cursor-agent" : null, () => ({}));
+    expect(tools.find(t => t.agent === "cursor")).toMatchObject({ detected: true, installed: false, issue: "unsupported" });
+    expect(tools.find(t => t.agent === "codex")).toMatchObject({ detected: false, issue: "missing" });
+  });
+
   it.each([true, false])("상태 명령이 도움말에 있을 때만 로그인 상태를 읽는다 (%s)", async supported => {
     mock.spawn.mockReset().mockImplementation((_file, args) => {
       const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
       queueMicrotask(() => {
-        child.stdout.end(args[0] === "--help" ? (supported ? "  status  계정 상태" : "  models") :
+        child.stdout.end(args[0] === "--help" ? "--plugin-dir\n" + (supported ? "  status|whoami [options]  계정 상태" : "  models") :
           args[0] === "--version" ? "Cursor 2026.10.01-abc" : "Logged in");
         child.emit("close", 0);
       });
@@ -122,3 +199,20 @@ describe("모의 Cursor CLI", () => {
     else expect(exit).toHaveBeenCalledWith(2);
   });
 });
+
+it.runIf(process.platform === "win32" && process.env.DRIFT_TEST_REAL_CURSOR === "1")(
+  "실제 Windows용 Cursor CLI를 탐지하고 프로젝트 경로로 계정 상태를 확인한다", async () => {
+    const real = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    mock.spawn.mockReset().mockImplementation(real.spawn);
+    try {
+      const cli = detectAgentCli("cursor", process.env);
+      if (!cli.ok) throw new Error(cli.error);
+      const tools = await aiTools(a => a === "cursor" ? cli.path : null, () => process.env);
+      const tool = tools.find(t => t.agent === "cursor");
+      expect(tool).toMatchObject({ installed: true, detected: true, path: cli.path });
+      expect(tool?.login).not.toBe("unknown");
+      const result = await answerOf(cli.path, ["--workspace", path.resolve("../.."), "status"], process.env);
+      expect(loginStatus("cursor", result)).toBe(tool?.login);
+      console.info("실제 Cursor CLI", tool?.path, tool?.version, tool?.login, result.code);
+    } finally { mock.spawn.mockReset(); }
+  }, 65000);

@@ -128,6 +128,118 @@ async function run() {
     if (mode === "chat") await snapshot("conversation");
     log(mode + " 연결 확인");
   }
+  // A long first instruction in doubt: it can be read to its end, and both answers can be clicked.
+  await read("window.doubt('긴 지시를 확인하고 정리하세요. '.repeat(400) + '끝')");
+  for (const [width, height] of [[1280, 800], [900, 720], [900, 440]]) {
+    win.setContentSize(width, height);
+    await until("innerWidth === " + width + " && innerHeight === " + height + " && document.querySelector('.tk-unsure-text')?.offsetHeight");
+    const r = await read(`(() => {
+      const text = document.querySelector(".tk-unsure-text");
+      text.scrollTop = text.scrollHeight;
+      return { text: text.clientHeight, end: text.scrollTop + text.clientHeight >= text.scrollHeight - 1, scrolled: text.scrollTop > 0,
+        body: document.querySelector("[data-body]").clientHeight };
+    })()`);
+    log("미확인 지시 " + width + "x" + height + " " + JSON.stringify(r));
+    assert.ok(r.end && r.scrolled && r.text >= 40 && r.body >= 40);
+    for (const act of ["keep-instructions", "resend-instructions"]) {
+      await read("window.acted = ''");
+      await click('[data-act="' + act + '"]');
+      await until("window.acted.startsWith('" + act + "')");
+    }
+    await snapshot("doubt-" + width + "x" + height);
+  }
+  // After a review: which buttons there are, what they do, and that both languages fit.
+  const found = { verdict: "unverified", defects: [
+    { title: "터미널을 직접 열 수 있다는 예외가 안내에 없습니다", severity: "medium", steps: "안내를 읽는다", expected: "예외를 적는다", actual: "적혀 있지 않다" },
+    { title: "실패 알림에 내부 코드가 보입니다", severity: "low", steps: "재개를 누른다", expected: "이해할 수 있는 안내", actual: "not_ready" }] };
+  const labels = () => read("[...document.querySelectorAll('[data-body] .tk-dec-qa .tk-actions button')].map(b => b.innerText.trim())");
+  const review = async (...args) => {
+    await read("window.review(" + args.map(a => JSON.stringify(a)).join(",") + ")");
+    await until("document.querySelector('[data-body] .tk-dec-qa')");
+    await delay(100);
+  };
+  const words = {
+    ko: { fix: "지적 사항 수정 후 재검수", recheck: "AI에게 재검수 맡기기", accept: "이대로 완료", more: "추가 지시 입력" },
+    en: { fix: "Fix findings and review again", recheck: "Have AI review again", accept: "Accept as is", more: "Add instructions" },
+  };
+  for (const lang of ["ko", "en"]) {
+    const w = words[lang];
+    if (lang === "en") {
+      await read("localStorage.setItem('ui-lang', 'en')");
+      page.reload();
+      await until("window.review && getComputedStyle(document.querySelector('#app-splash')).visibility === 'hidden' && [...document.querySelectorAll('button')].some(b => b.innerText.includes('첫 메시지 careful'))");
+      await read("[...document.querySelectorAll('button')].find(b => b.innerText.includes('첫 메시지 careful')).dataset.testRow = ''");
+      await click("[data-test-row]");
+    }
+    for (const [width, height] of [[1280, 800], [900, 720]]) {
+      win.setContentSize(width, height);
+      await until("innerWidth === " + width + " && innerHeight === " + height);
+      await review("qa_unverified", found);
+      assert.deepEqual(await labels(), [w.fix, w.recheck, w.accept, w.more]);
+      assert.equal(await read("document.querySelector('[data-body] .tk-dec-qa .primary').dataset.pick"), "fix");
+      assert.equal(await read("document.querySelector('[data-body] .tk-dec-qa [data-dec-say]').offsetHeight"), 0);
+      // Nothing is cut off or runs out of the card.
+      assert.ok(await read("[...document.querySelectorAll('[data-body] .tk-dec-qa button, [data-body] .tk-dec-qa p')].filter(b => b.offsetWidth).every(b => { const r = b.getBoundingClientRect(), c = b.closest('.tk-dec').getBoundingClientRect(); return b.scrollWidth <= b.clientWidth + 1 && r.right <= c.right && r.left >= c.left; })"));
+      await read("document.querySelector('[data-body] .tk-dec-qa').scrollIntoView({ block: 'nearest' })");
+      await snapshot("review-fix-" + lang + "-" + width + "x" + height);
+      await review("qa_error", { verdict: "error", summary: "브라우저를 열 수 없습니다" });
+      assert.deepEqual(await labels(), [w.recheck, w.accept, w.more]);
+      await snapshot("review-env-" + lang + "-" + width + "x" + height);
+      // A code of Drift's is said in words.
+      await review("qa_error", { verdict: "error", summary: "git_policy" });
+      const said = await read("document.querySelector('[data-body] .tk-dec-qa').innerText");
+      assert.ok(!said.includes("git_policy") && said.includes(lang === "ko" ? "AI 실행 차단" : "Block AI execution"), said);
+      await snapshot("review-code-" + lang + "-" + width + "x" + height);
+    }
+    // The reason has words of its own, on the card and under Review.
+    await review("qa_error", { verdict: "error", summary: "not_usable" });
+    const why = lang === "ko" ? "선택한 AI를 사용할 수 없습니다." : "The chosen AI cannot be used.";
+    assert.ok((await read("document.querySelector('[data-body] .tk-dec-qa').innerText")).includes(why));
+    await snapshot("review-unusable-" + lang);
+    await click("[data-head] [data-tab=qa]");
+    await until("document.querySelector('[data-body] .tk-round')");
+    assert.ok((await read("document.querySelector('[data-body]').innerText")).includes(why));
+    await snapshot("review-unusable-tab-" + lang);
+    await click("[data-head] [data-tab=chat]");
+    // One found something, the other could not run: only the first is a defect, here and under Review.
+    await review("qa_partial", found, { status: "passed", summary: "ok" }, { verdict: "error", summary: "session_closed", defects: [{ title: "Chrome missing", severity: "high", steps: "", expected: "", actual: "" }] });
+    assert.deepEqual(await labels(), [w.fix, w.recheck, w.accept, w.more]);
+    await snapshot("review-partial-" + lang);
+    await click("[data-head] [data-tab=qa]");
+    await until("document.querySelector('[data-body] .tk-round')");
+    const tab = await read("document.querySelector('[data-body]').innerText");
+    const [defects, trouble] = lang === "ko" ? ["결함", "실행을 막은 문제(작업물 결함 아님)"] : ["Defects", "What kept it from running (not a defect of the work)"];
+    assert.ok(tab.split("\n").filter(l => l.trim() === defects).length === 1 && tab.includes(trouble) && !tab.includes("session_closed"), tab);
+    await snapshot("review-tab-" + lang);
+    await click("[data-head] [data-tab=chat]");
+    await review("qa_unverified", found);
+    // Pressed twice before there is an answer: asked once.
+    await click("[data-body] .tk-dec-qa [data-pick=fix]");
+    await read("document.querySelector('[data-body] .tk-dec-qa [data-pick=fix]').click()");
+    assert.deepEqual(await read("window.decided.splice(0)"), [{ option: "fix" }]);
+    await read("window.answer({ error: 'brand_new_code' })");
+    await until("!document.querySelector('[data-body] .tk-dec-qa.is-busy')");
+    await delay(200);
+    assert.equal(await read("document.body.innerText.includes('brand_new_code')"), false);
+    assert.ok(await read("document.body.innerText.includes(" + JSON.stringify(lang === "ko" ? "요청을 처리하지 못했습니다. 업무의 현재 상태를" : "Check the current state of the task and try again") + ")"));
+    await snapshot("review-error-" + lang);
+    for (const pick of ["recheck", "accept"]) {
+      await click("[data-body] .tk-dec-qa [data-pick=" + pick + "]");
+      assert.deepEqual(await read("window.decided.splice(0)"), [{ option: pick }]);
+      await read("window.answer({ error: 'gone' })");
+      await until("!document.querySelector('[data-body] .tk-dec-qa.is-busy')");
+    }
+    await click("[data-body] .tk-dec-qa [data-say-open]");
+    assert.equal(await read("document.activeElement.matches('[data-body] .tk-dec-qa textarea')"), true);
+    await send("Input.insertText", { text: "문구만 바꿔 주세요" });
+    await snapshot("review-more-" + lang);
+    await click("[data-body] .tk-dec-qa [data-dec-say] button");
+    assert.deepEqual(await read("window.decided.splice(0)"), [{ text: "문구만 바꿔 주세요" }]);
+    await read("window.answer({ ok: true })");
+    log("검수 결정 " + lang + " 확인");
+  }
+  win.setContentSize(900, 720);
+  await until("innerHeight === 720");
   await click("[data-new-chat]");
   await click("[data-goal]");
   await send("Input.insertText", { text: "화면 이동 확인" });

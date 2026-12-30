@@ -14,6 +14,9 @@ import type { ResourceView, TaskAction, TasksChange, TasksState, TaskView } from
 import { asAsked, type Decision } from "../shared/decisions.js";
 import { WORK_KINDS, type WorkKind } from "../shared/work-kind.js";
 import { AUTO_PROFILE,
+  FIRST_WORDS,
+  fixableOf,
+  roundDefects,
   accountKey,
   accountUse,
   isFinished,
@@ -47,7 +50,7 @@ import { conditionHtml } from "./review-evidence.js";
 import { retryConditions } from "../shared/review-evidence.js";
 import { icons } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, errorLine, esc, foundText, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, reviewTiles, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
+import { beforeReview, teamStage, agentName, clockTime, dayTime, decisionLine, elapsed, checksSaid, errorLine, verifyFailed, esc, foundText, foundTitle, kindVerdictOf, plain, checkingNow, qaShort, reasonText, reviewOf, reviewTiles, sessionText, shortPath, statusOf, statusText, statusTone, roundStateText, standingText, taskClock, timeRows, verdictOf, verdictTone, versionLines } from "./tasks-format.js";
 import { ago, eventText, gitOpen, gitSummary } from "./tasks-format.js";
 import { capGit, GIT_LEVELS, looserGit, type GitLevel } from "../shared/git-policy.js";
 import { decisionHtml, wireDecisions } from "./tasks-decisions.js";
@@ -1309,8 +1312,8 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
             ? btn("session", "primary")
             : x.waitingFor === "decision"
               ? [
-                  x.qa.at(-1)?.verdict === "fail" ? btn("fix", "primary") : "",
-                  btn("recheck", x.qa.at(-1)?.verdict === "fail" ? "ghost" : "primary"),
+                  fixableOf(asTask(x)) ? btn("fix", "primary") : "",
+                  btn("recheck", fixableOf(asTask(x)) ? "ghost" : "primary"),
                   btn("accept"),
                 ].join("")
               : x.status === "failed" || x.status === "blocked"
@@ -1350,14 +1353,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const h = x.handoffs.at(-1);
     const handoff = !h ? "" : !h.delivered ? t("task.handoff.pending") : h.workStartedAt ?
       (ko ? "인계 전달 후 작업 시작" : "Handoff delivered and work started") : (ko ? "전달됨 · 작업 재개 미확인" : "Delivered · restart unconfirmed");
-    const rows = (x.id === x.rootId ? family(x.id) : [x]).filter(v => v.status === "paused" && v.uncertainInstructions?.length);
+    const rows = (x.id === x.rootId ? family(x.id) : [x]).filter(v => !isFinished(v.status) && v.uncertainInstructions?.length);
     if (!rows.length && (!handoff || isFinished(x.status))) return "";
-    return `<div class="tk-hint">
+    return `<div class="tk-hint tk-unsure">
       ${esc(handoff)}
-      ${rows.map(v => `<details open><summary>${esc(v.id)} · ${ko ? "전달 여부를 확인하고 재개하세요" : "Check delivery before resuming"}</summary>
-        ${v.outbox.filter(m => v.uncertainInstructions?.includes(m.id)).map(m => `<p>${esc(m.text)}</p>`).join("")}
-        <button class="ghost tk-btn" type="button" data-act="keep-instructions" data-for="${esc(v.id)}">${ko ? "이미 전달됨" : "Already sent"}</button>
-        <button class="ghost tk-btn" type="button" data-act="resend-instructions" data-for="${esc(v.id)}">${ko ? "재개할 때 다시 보내기" : "Resend on resume"}</button></details>`).join("")}</div>`;
+      ${rows.map(v => `<section><b>${esc(v.id)} · ${ko ? "전달 여부를 확인하고 재개하세요" : "Check delivery before resuming"}</b>
+        <p>${ko ? "고를 때까지 Drift는 AI에 지시를 보내거나 세션을 자동으로 시작하지 않습니다. 새 지시는 대기합니다. 터미널은 직접 열 수 있으며, 열어도 대기 중인 지시는 전송되지 않습니다." : "Until you choose, Drift sends the AI nothing and starts no session by itself. New instructions wait. You can still open the terminal yourself; that does not send what waits."}</p>
+        <div class="tk-unsure-text" tabindex="0" role="region" data-keep-scroll="unsure:${esc(v.id)}" aria-label="${ko ? "전달 여부를 모르는 지시" : "Instructions in doubt"}">${v.uncertainInstructions?.includes(FIRST_WORDS) ? `<p>${esc(v.goal)}</p>` : ""}${v.outbox.filter(m => v.uncertainInstructions?.includes(m.id)).map(m => `<p>${esc(m.text)}</p>`).join("")}</div>
+        <div class="tk-actions"><button class="ghost tk-btn" type="button" data-act="keep-instructions" data-for="${esc(v.id)}">${ko ? "이미 전달됨" : "Already sent"}</button>
+        <button class="ghost tk-btn" type="button" data-act="resend-instructions" data-for="${esc(v.id)}">${ko ? "재개할 때 다시 보내기" : "Resend on resume"}</button></div></section>`).join("")}</div>`;
   }
   function workersHtml(x: TaskView): string {
     if (!x.handoffs.length) return "";
@@ -1401,7 +1405,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
           <div class="tk-qa-head"><b>${esc(t(`task.role.qa-${k}`))}</b>${tone(t(`task.verdict.${v}`), verdictTone(v))}</div>
           ${res.adjusted ? `<p class="tk-hint">${esc(t(`task.adjusted.${res.adjusted}`))}</p>` : ""}
           <p>${esc(foundText(res))}</p>
-          ${res.defects.length ? `<h4>${esc(t("task.sec.defects"))}</h4>${res.defects
+          ${res.defects.length ? `<h4>${esc(foundTitle(res))}</h4>${res.defects
             .map(
               (x) => `<details class="tk-defect" data-key="def:${esc(root.id)}:${r.n}:${k}:${esc(x.title)}"${toggled.get(`def:${root.id}:${r.n}:${k}:${x.title}`) ?? latest ? " open" : ""}><summary><i class="tk-sev tk-sev-${x.severity}"></i>${esc(x.title)}</summary><dl>${(["steps", "expected", "actual", "cause", "evidence"] as const)
                 .filter((f) => x[f])
@@ -1419,15 +1423,15 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const said = roundStateText(state);
     const next = root.qa.find((k) => k.n === r.n + 1);
     const lines = versionLines(r);
-    const found = Object.values(r.results).flatMap((k) => (k?.defects ?? []).map((d) => d.title));
+    const found = roundDefects(r).map((d) => d.title);
     return `
       <details class="tk-round is-${state}" data-key="${esc(key)}" data-default="${latest}"${(toggled.get(key) ?? latest) ? " open" : ""}>
         <summary>${esc(t("task.qa.round", { n: String(r.n) }))}${tone(t(`task.verdict.${verdict}`), verdictTone(verdict))}<small>${esc([t(`task.qaWhy.${tookOver(r) ? "kept" : r.reason}`), ...(r.kinds.length ? (r.risks ?? []) : []).map((k) => t(`task.risk.${k}`))].join(" · "))}</small>${said ? `<em class="tk-was">${esc(said)}</em>` : ""}${latest ? "" : `<time>${esc(clockTime(r.finishedAt ?? r.startedAt))}</time>${found.length ? `<p>${esc(found.slice(0, 2).join(", "))}</p>` : ""}`}</summary>
         ${lines.length ? `<p class="tk-version">${icons.gitBranch(11)} ${esc(t("task.qa.of"))}: ${lines.map((l) => `<span>${esc(l)}</span>`).join("")} <time>${esc(clockTime(r.startedAt))}</time></p>` : ""}
         ${r.left?.length ? `<p class="tk-hint tk-warn">${esc(t("task.qa.left", { list: r.left.slice(0, 6).join(", ") }))}</p>` : ""}
         ${next?.verdict && !next.stopped && next.verdict !== "skipped" && r.verdict && r.verdict !== "skipped" ? `<p class="tk-hint">${esc(t(tookOver(next) ? "task.qa.keptBy" : "task.qa.after", { n: String(next.n) }))}</p>` : ""}
-        ${r.verify ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(t("task.step." + r.verify.status), r.verify.status === "passed" ? "ok" : r.verify.status === "skipped" ? "rest" : "bad")}</div>
-          <p>${esc(r.verify.summary)}</p>${stepsHtml(r.verify.steps)}
+        ${r.verify ? `<div class="tk-qa"><div class="tk-qa-head"><b>${esc(t("task.qa.verify"))}</b>${tone(checksSaid(r.verify).text, checksSaid(r.verify).tone)}</div>
+          <p>${esc(checksSaid(r.verify).why)}</p>${stepsHtml(r.verify.steps)}
           ${r.verify.detail && r.verify.status !== "passed" ? `<pre>${esc(r.verify.detail)}</pre>` : ""}
           ${!r.verify.steps?.length && r.verify.status !== "passed" ? `<p>${esc(t(r.verify.status === "skipped" ? "task.step.skip" : r.verify.cause === "timeout" ? "task.step.late" : "task.step.retry"))}</p>` : ""}</div>` : ""}
         ${kinds.map(kind).join("")}
@@ -1768,7 +1772,9 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     }
     const anew = reset || drawnFor !== x.id;
     const top = anew ? 0 : bodyEl.scrollTop;
+    const read = new Map([...d("[data-head]").querySelectorAll<HTMLElement>("[data-keep-scroll]")].map((el) => [el.dataset.keepScroll, el.scrollTop]));
     d("[data-head]").innerHTML = headHtml(x);
+    for (const el of d("[data-head]").querySelectorAll<HTMLElement>("[data-keep-scroll]")) el.scrollTop = read.get(el.dataset.keepScroll) ?? 0;
     if (anew) loadTab(x, true);
     bodyEl.dataset.task = x.id;
     bodyEl.classList.remove("is-form");
@@ -2531,7 +2537,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       <div class="task-card-foot">
         ${plan ? `<small>${esc(plan)}</small>` : ""}
         ${kids.length ? `<span class="tk-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${p.total}" aria-valuenow="${p.done}"><i style="width:${Math.round((p.done / p.total) * 100)}%"></i></span><small>${p.done}/${p.total}</small>` : ""}
-        ${last?.verify && (last.verify.status === "failed" || last.verify.status === "error") ? `<span class="tk-mini tk-bad" title="${esc(last.verify.summary)}">${esc(t("task.qa.verify"))} ✕</span>` : ""}
+        ${last?.verify && verifyFailed(last) ? ((s) => `<span class="tk-mini tk-${s.tone}" title="${esc(`${s.text}: ${s.why}`)}">${esc(t("task.qa.verify"))} ${s.tone === "bad" ? "✕" : "?"}</span>`)(checksSaid(last.verify)) : ""}
         ${old ? `<span class="tk-mini tk-${old.tone}">${esc(old.text)}</span>` : last && last.verdict !== "skipped" ? [...last.carried, ...last.kinds].map((k) => { const v = last.carried.includes(k) ? "pass" : kindVerdictOf(asTask(x), last, k); return `<span class="tk-mini tk-${verdictTone(v)}" title="${esc(t(`task.verdict.${v}`))}">${esc(t(`task.role.qa-${k}`))} ${v === "pass" ? "✓" : v === "fail" ? "✕" : v === "running" ? "…" : v === "stopped" ? "–" : "?"}</span>`; }).join("") : ""}
         ${x.sessions.length ? `<button type="button" class="ghost tk-btn" data-session>${esc(t("task.act.session"))}</button>` : ""}
       </div>`;

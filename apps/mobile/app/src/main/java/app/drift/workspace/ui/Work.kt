@@ -345,6 +345,11 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it ar
     val draft = "say/${p.pc.id}/decision-${d.id}"
     var words by rememberSaveable(d.id) { mutableStateOf(unsent[draft]?.first.orEmpty()) }
     KeepUnsent(draft) { words to emptyList() }
+    // After a review its findings come first; words of one's own are one tap away, as in the window.
+    var writing by rememberSaveable(d.id) { mutableStateOf(d.kind != "qa" || words.isNotBlank()) }
+    var focusNow by remember(d.id) { mutableStateOf(false) }
+    val field = remember(d.id) { FocusRequester() }
+    LaunchedEffect(focusNow) { if (focusNow) field.requestFocus() }
     // To start a task needs what a new task needs; the other answers do not.
     val may = p.state.conn == Conn.Online && p.pc.level != "view" && (d.kind != "start" || p.pc.level == "full") && !busy
     fun answer(option: String?) {
@@ -380,7 +385,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it ar
                 if (o.detail.isNotEmpty()) Hint(o.detail)
             }
         }
-        if (d.write.isNotEmpty() && !below) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth(), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
+        if (d.write.isNotEmpty() && !below && writing) OutlinedTextField(words, { words = it.take(4000) }, Modifier.fillMaxWidth().focusRequester(field), enabled = may, label = { Text(d.write) }, trailingIcon = { MicButton { words = joinText(words, it) } }, maxLines = 6)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val main = d.options.find { it.tone == "primary" } ?: d.options.find { it.recommended }
             if (!told) for (o in d.options) {
@@ -390,6 +395,7 @@ fun DecisionCard(p: PcView, d: Decision, where: String = "", /** Words for it ar
                 else if (o.tone == "danger") LineButton({ answer(o.id) }, m, enabled = may) { Text(o.label, color = if (may) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline) }
                 else SoftButton({ answer(o.id) }, m, enabled = may) { text() }
             }
+            if (d.write.isNotEmpty() && !below && !writing) SoftButton({ writing = true; focusNow = true }, enabled = may) { Text(d.write) }
             if (words.isNotBlank() && d.kind != "approval") MainButton({ answer(null) }, enabled = may) { Text(stringResource(R.string.send)) }
         }
         if (d.note.isNotEmpty()) Hint(d.note)

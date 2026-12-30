@@ -4,7 +4,7 @@
  * with its task: once the task has moved on, its id is no longer in the list and
  * answering it (from another device, or twice) does nothing.
  */
-import { isFinished, isQaRole, needsUser, roundDefects, type Task, type TaskQuestion } from "./task-core";
+import { checksOutcome, couldNotRun, fixableOf, isFinished, isQaRole, needsUser, qaAdvice, roundDefects, roundTrouble, type QaAdvice, type Task, type TaskQuestion } from "./task-core";
 
 /** Short, and another one for another text. */
 const textMark = (s: string): string => {
@@ -52,11 +52,15 @@ export type Decision = {
   at: number;
   /** AI or service text; a client has its own words for `reason`. */
   text: string;
+  /** Why reviewers could not run, as recorded: may be codes, so a client says them in its own words. */
+  trouble?: string[];
   /** `text` is what an AI reported, not a reason of Drift's. */
   said?: true;
   /** Code for the client's wording, e.g. `qa_fail`, `limit`. */
   reason: string;
   background?: string;
+  /** A review that did not pass: what is best done about it. */
+  advice?: QaAdvice;
   options: DecisionOption[];
   /** Why the recommended option. */
   why?: string;
@@ -232,18 +236,26 @@ export function decisionsOf({ tasks, approvals, handoverTo }: DecisionInput): De
     }
     if (t.status === "waiting" && t.waitingFor === "decision") {
       const last = t.qa.at(-1);
-      const failed = last?.verdict === "fail";
       const shown = t.statusReason === "result";
-      const defects = last ? roundDefects(last) : [];
+      const fixable = shown ? "" : fixableOf(t);
+      // Stopped before a review of its own: what the one before found is not why.
+      const reviewed = /^qa_/.test(t.statusReason ?? "");
+      const defects = last && reviewed ? roundDefects(last) : [];
+      const checks = /^verify_/.test(t.statusReason ?? "") ? last?.verify : undefined;
+      const stopped = checksOutcome(checks) === "error";
+      const why = checks ? (stopped ? "" : checks.summary) : reviewed ? Object.values(last?.results ?? {}).filter((r) => !couldNotRun(r)).map((r) => r!.summary).join("\n") : "";
+      const trouble = last && reviewed ? roundTrouble(last) : stopped && checks!.summary ? [checks!.summary] : [];
       add({
         // The reason tells two of them apart; one in free words does so without being readable.
         id: `${t.id}:${shown ? "result" : "qa"}:${last?.n ?? 0}:${/^\w*$/.test(t.statusReason ?? "") ? (t.statusReason ?? "") : textMark(t.statusReason!)}`,
         kind: shown ? "result" : "qa",
         reason: t.statusReason ?? "decision",
-        text: shown ? (t.report?.summary ?? "") : defects.length ? defects.map((d) => d.title).join("\n") : Object.values(last?.results ?? {}).map((r) => r!.summary).join("\n"),
+        text: shown ? (t.report?.summary ?? "") : defects.length ? defects.map((d) => d.title).join("\n") : why,
+        ...(trouble.length ? { trouble } : {}),
+        ...(shown ? {} : { advice: qaAdvice(t) }),
         options: shown
           ? [opt("accept", { tone: "primary" })]
-          : [...(failed ? [opt("fix", { recommended: true })] : []), opt("recheck", failed ? {} : { recommended: true }), opt("accept")],
+          : [...(fixable ? [opt("fix", { recommended: true })] : []), opt("recheck", fixable ? {} : { recommended: true }), opt("accept")],
         evidence: last ? [...new Set(Object.values(last.results).flatMap((r) => r!.evidence))].slice(0, 12) : [],
         // Words instead of a button = "change this": a normal instruction.
         freeText: true,

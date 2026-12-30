@@ -15,8 +15,21 @@ export const readExternalOff = (v: unknown): ExternalId[] => EXTERNAL.filter((x)
 // ── state of this computer ──────────────────────────────────────────────
 
 export type LoginState = "in" | "out" | "unknown";
+const cliAdvice = {
+  missing: ["CLI를 찾지 못했습니다. 공식 설치 경로나 직접 지정한 파일을 확인하세요.", "CLI not found. Check the installation or selected path."],
+  access: ["실행 권한이 없습니다. 설치 폴더의 읽기 및 실행 권한을 확인하세요.", "Access denied. Check read and execute permissions."],
+  policy: ["Windows 앱 제어가 실행을 차단했습니다. 공식 CLI를 업데이트하고 계속되면 관리자에게 코드 무결성 이벤트 3077 확인을 요청하세요.", "Windows Application Control blocked execution. Update the official CLI or ask your administrator to check Code Integrity event 3077."],
+  module: ["내부 모듈을 불러오지 못했습니다. 공식 CLI를 다시 설치하세요.", "Module loading failed. Reinstall the official CLI."],
+  unsupported: ["이 CLI 버전은 필요한 옵션을 지원하지 않습니다. 호환 버전으로 업데이트하세요.", "Required options are unavailable. Update to a compatible CLI."],
+  process: ["CLI 프로세스 오류입니다. 터미널에서 버전과 도움말을 확인하세요.", "CLI process failed. Check version and help in a terminal."],
+  timeout: ["CLI 응답 시간이 초과됐습니다. 잠시 후 다시 확인하세요.", "CLI timed out. Retry in a moment."],
+};
+export type CliIssue = keyof typeof cliAdvice;
+export type ToolPathResult = { tools: AiTool[]; error?: string; issue?: CliIssue; exitCode?: number };
+export const cliAdviceFor = (issue: CliIssue, ko: boolean) => cliAdvice[issue][ko ? 0 : 1]!;
 /** `blocked`: it is there but cannot be started, for example because the organisation does not allow it. */
 export type AiTool = { agent: KnownAgent; installed: boolean; blocked?: boolean; version: string; login: LoginState; path?: string; /** The user said where it is. */ own?: boolean;
+  detected?: boolean; issue?: CliIssue; exitCode?: number;
   successor?: { path: string; version: string };
 };
 export type HealthItem = { id: "git" | "folder" | "secrets" | "team" | "updates"; ok: boolean; detail: string };
