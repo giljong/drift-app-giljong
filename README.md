@@ -24,9 +24,7 @@
 
 AI는 선택한 실행 환경에서 내 계정으로 실행됩니다. Drift에 회원가입할 필요는 없습니다.
 
-> **개발자 인수인계**
->
-> 원격 실행과 세션 복구 개선은 `main`에 있습니다. 아래 배포 파일인 `beta.10`에는 이 기능이 없습니다. [Windows 소스 실행](#windows에서-빠르게-실행하기) → [WSL2·SSH 연결](docs-src/hosts.md) → [검증 결과와 남은 작업](docs/workspace/HANDOVER.md) 순서로 확인하세요.
+> **처음 써보시나요?** [Windows에서 실행](#windows에서-빠르게-실행하기)한 뒤 [첫 업무 맡기기](#첫-업무-맡기기)를 따라 해 보세요. 이 PC에서 시작하면 WSL2나 별도 서버가 필요 없습니다.
 
 이 저장소는 [doob9p/drift-app](https://github.com/doob9p/drift-app)의 Fork입니다. 원본 Drift의 보드와 터미널 위에 업무 관리, AI 협업, 휴대폰 앱, 팀 협업을 더했습니다. 원본과 별개의 앱이며 지금은 **베타**입니다.
 
@@ -61,7 +59,19 @@ npm.cmd run build
 
 준비, 업데이트, 오류 해결은 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md)에 있습니다.
 
+## 첫 업무 맡기기
+
+1. 시작 안내에서 **혼자 쓰기**를 고르고 Claude Code나 Codex 중 하나에 로그인했는지 확인합니다.
+2. 작은 예제 프로젝트나 복사본을 엽니다. 실행 환경은 기본값인 **이 컴퓨터**로 둡니다.
+3. **새 채팅**에서 아래 요청을 보내 보세요. AI 사용량은 로그인한 계정에 청구될 수 있습니다.
+
+   > 이 프로젝트가 무슨 일을 하는지 세 줄로 설명해 줘. 처음 읽으면 좋은 파일 세 개와 그 이유도 알려 줘. 파일은 수정하지 마.
+
+4. 답변과 작업 기록을 확인합니다. 이어서 같은 채팅에서 궁금한 파일을 하나 골라 더 물어보세요.
+
 ## 실행 환경 선택하기
+
+WSL2와 SSH는 선택 사항입니다. 이 기능을 쓰려면 위의 Windows 실행 절차로 `main`을 받으세요. `beta.10` 배포 파일에는 포함되어 있지 않습니다.
 
 | 원하는 작업 | 선택 | Drift 종료 후 |
 | --- | --- | --- |
@@ -177,8 +187,7 @@ beta.8 이하의 Mac과 Android 앱은 새 파일을 받아 기존 앱 위에 �
 | [기능 지원표](docs/workspace/FEATURES.md) | PC와 Android에서 되는 것 |
 | [외부 업무 연동](docs/workspace/INTEGRATIONS.md) | 서비스별 연결과 권한 |
 | [Android 앱](apps/mobile/README.md) · [협업 서버](apps/server/README.md) | 연결, 설치와 운영 |
-| [실행 환경](docs-src/hosts.md) · [설계](docs/workspace/REMOTE-EXECUTION.md) · [통합 검증](docs/workspace/REMOTE-VALIDATION.md) | WSL2와 SSH, 파일 수신, 휴대폰 직접 연결 |
-| [인수인계](docs/workspace/HANDOVER.md) · [원본 반영 기록](docs/workspace/UPSTREAM.md) | 개발 상태, 원본에서 가져온 변경 |
+| [실행 환경](docs-src/hosts.md) | WSL2와 SSH, 파일 수신, 휴대폰 직접 연결 |
 
 ## 개발
 
@@ -191,7 +200,7 @@ npm ci
 npm run dev
 ```
 
-- `npm run dev`는 원본 Drift와 같은 데이터 폴더를 씁니다. 원본을 쓰는 PC에서는 [데이터를 나눠 실행](docs/workspace/HANDOVER.md#실행)하세요.
+- `npm run dev`는 원본 Drift와 같은 데이터 폴더를 씁니다. Windows에서 원본도 사용한다면 [별도 데이터 폴더로 실행](docs/workspace/INSTALL-WINDOWS.md#3-실행)하세요.
 - C++ 도구가 없는 Windows에서는 `npm ci` 대신 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md#2-내려받기와-설치)대로 설치합니다.
 - 검사는 `./scripts/verify.sh`(타입 검사, 테스트, 빌드)로 실행합니다.
 - 베타를 만들고 게시하는 방법은 [베타 안내](docs/workspace/BETA.md#빌드하는-방법-배포-담당자)에 있습니다. `npm run release`와 `v*` 태그는 원본의 배포용이므로 쓰지 않습니다.
