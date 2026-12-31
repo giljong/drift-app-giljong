@@ -9,8 +9,9 @@ import { ago } from "./tasks-format.js";
 /** So many chats of a project stand there at first. */
 export const FEW = 6;
 
-export type Chat = { x: TaskView; tone: Tone; status: string; /** An AI is at it now. */ on: boolean; /** Its state, when that is worth a word: what is done is not. */ said: string; /** What it waits for or does. */ line: string; at: number };
+export type Chat = { owner?: string; environment?: string; x: TaskView; tone: Tone; status: string; /** An AI is at it now. */ on: boolean; /** Its state, when that is worth a word: what is done is not. */ said: string; /** What it waits for or does. */ line: string; at: number };
 export type SidebarInput = {
+  owner?: string;
   projects: ProjectView[];
   chats: (dir: string) => Chat[];
   name: (dir: string) => string;
@@ -28,12 +29,13 @@ export type SidebarInput = {
 };
 
 function chatHtml(c: Chat, open: boolean, tag = ""): string {
-  return `<div class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}"><span><b>${esc(c.x.title)}</b>${tag || c.said || c.line ? `<small>${[esc(tag), c.said ? `<em class="tk-tone-${c.tone}">${esc(c.said)}</em>` : "", esc(c.line)].filter(Boolean).join(" · ")}</small>` : `<span class="ib-sr">${esc(c.status)}</span>`}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
+  tag = [c.environment, tag].filter(Boolean).join(" · ");
+  return `<div data-owner="${esc(c.owner ?? "")}" class="ch-row${open ? " on" : ""}"><button type="button" data-open="${esc(c.x.id)}"${open ? ` aria-current="true"` : ""} title="${esc(`${c.x.title}\n${c.status}`)}"><span><b>${esc(c.x.title)}</b>${tag || c.said || c.line ? `<small>${[esc(tag), c.said ? `<em class="tk-tone-${c.tone}">${esc(c.said)}</em>` : "", esc(c.line)].filter(Boolean).join(" · ")}</small>` : `<span class="ib-sr">${esc(c.status)}</span>`}</span><time>${esc(ago(c.at))}</time></button><button type="button" class="icon ghost" data-chat-menu="${esc(c.x.id)}" aria-haspopup="menu" title="${esc(t("task.chat.menu"))}" aria-label="${esc(`${c.x.title}: ${t("task.chat.menu")}`)}">${icons.more(14)}</button></div>`;
 }
 
 export function sidebarHtml(s: SidebarInput): string {
   const words = s.find.toLowerCase().split(/\s+/).filter(Boolean);
-  const isOpen = (c: Chat): boolean => c.x.id === s.open;
+  const isOpen = (c: Chat): boolean => c.x.id === s.open && c.owner === s.owner;
   if (words.length) {
     const hits = s.projects.flatMap((p) => s.chats(p.dir).filter((c) => { const all = `${s.name(p.dir)} ${s.words(c.x)}`.toLowerCase(); return words.every((w) => all.includes(w)); }).map((c) => ({ c, p }))).sort((a, b) => b.c.at - a.c.at);
     return hits.length ? `<h3 class="tk-group">${esc(t("task.chat.found"))}<span>${hits.length}</span></h3>${hits.slice(0, 60).map(({ c, p }) => chatHtml(c, isOpen(c), [s.name(p.dir), c.x.archived ? t("task.list.archived") : ""].filter(Boolean).join(" · "))).join("")}` : `<p class="tk-hint ch-none">${esc(t("task.chat.notFound"))}</p>`;

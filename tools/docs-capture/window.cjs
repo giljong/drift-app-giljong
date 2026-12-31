@@ -54,6 +54,7 @@ async function run() {
       if (await read(expression)) return;
       await delay(50);
     }
+    if (process.env.UI_WORKSPACE) log(await read("JSON.stringify([window.transfers,document.body.innerText.slice(0,950)])"));
     throw new Error("화면 상태 대기 실패 " + expression);
   }
   async function click(selector) {
@@ -104,6 +105,57 @@ async function run() {
   await snapshot("closed");
   await click('[data-mode-btn="personal"]');
   await until("document.querySelector('[data-new-chat]')?.offsetWidth");
+  if (process.env.UI_WORKSPACE) {
+    await click("[data-new-chat]");
+    await click("[data-goal]");
+    await send("Input.insertText", { text: "Local chat" });
+    await click("[data-start]");
+    await until("!!window.finish");
+    await read("window.finish(false,true); window.addEnvironment()");
+    await until("document.querySelector('#tasks-list-host [data-new-in]')?.offsetWidth");
+    await click("#tasks-list-host [data-new-in]");
+    const form = "#task-stage ";
+    await until("document.querySelector('#task-stage [data-target]')?.offsetWidth");
+    await read("const pick = document.querySelector('#task-stage [data-target]'); pick.value = 'lab'; pick.dispatchEvent(new Event('change',{bubbles:true}))");
+    await click(form + "[data-goal]");
+    await send("Input.insertText", { text: "Remote chat" });
+    assert.equal(await read("document.querySelector('#task-stage [data-auto-result]').checked && document.querySelector('#task-stage [data-share-memory]').checked"), true);
+    await snapshot("destination");
+    await click(form + "[data-start]");
+    await until("document.querySelector('.ho-sheet [data-no]')");
+    await click(".ho-sheet [data-no]");
+    await until("!document.querySelector('#task-stage .nw').inert");
+    assert.equal(await read("document.querySelector('#task-stage [data-goal]').value"), "Remote chat");
+    assert.deepEqual(await read("window.transfers"), []);
+    await click(form + "[data-start]");
+    await until("document.querySelector('.ho-sheet [data-go]')");
+    assert.equal(await read("document.querySelector('.ho-sheet [data-remember]').checked"), true);
+    await click(".ho-sheet [data-go]");
+    const tree = ".tk-env:not(.hidden) ";
+    await until("document.querySelectorAll('.tk-env:not(.hidden) [data-open=T1]').length === 2");
+    assert.equal(await read("document.querySelectorAll('.tk-env:not(.hidden) [data-project]').length"), 1);
+    await snapshot("workspace");
+    await click(tree + '[data-owner=""] [data-open=T1]');
+    await until("document.querySelector('#task-stage [data-body]')?.innerText.includes('Local chat') && document.querySelector('#task-stage').offsetWidth");
+    await click(tree + '[data-owner=lab] [data-open=T1]');
+    await until("document.querySelector('.task-stage[data-env=lab] [data-body]')?.innerText.includes('Remote chat')");
+    await read("window.setLabOnline(false); window.completeRemote(); window.completeRemote()");
+    assert.equal(await read("window.transfers.length"), 1);
+    await read("window.setLabOnline(true); window.completeRemote()");
+    await until("window.transfers.length >= 2");
+    assert.deepEqual(await read("window.transfers"), [["lab", "/demo", true], ["lab", "T1", "/home/demo/copy"]]);
+    await click(tree + "[data-new-in]");
+    await until("document.querySelector('#task-stage [data-target]')?.value === 'lab'");
+    await until("document.querySelector('#task-stage [data-trusted]')?.checked");
+    await click(form + "[data-goal]");
+    await send("Input.insertText", { text: "Follow up" });
+    await click(form + "[data-start]");
+    await until("window.transfers.length >= 3");
+    assert.deepEqual(await read("window.transfers[2]"), ["lab", "/demo", true]);
+    assert.equal(await read("!!document.querySelector('.ho-sheet [data-go]')"), false);
+    assert.deepEqual(errors, []);
+    return;
+  }
   for (const mode of ["chat", "quick", "team", "careful"]) {
     await click("[data-new-chat]");
     await click("[data-how]");

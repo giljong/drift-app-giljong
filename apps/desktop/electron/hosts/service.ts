@@ -10,15 +10,16 @@ import type { SavedSession } from "@drift/core";
 import type { TasksChange, TasksState } from "../tasks/service";
 import { FILE_PIECE, TASK_CHANNELS, type HostHello } from "../../src/shared/host-protocol";
 import { applyPack, compare, type Compared } from "./apply";
-import { MAX_BUNDLE, havesOf, isRepo, git, makeBundle, receiveBundle, resultRef, type Received } from "./git-carry";
+import { MAX_BUNDLE, syncGit, topOf, havesOf, isRepo, git, makeBundle, receiveBundle, resultRef, type Received } from "./git-carry";
 import { compareVersions, createInstaller, findPackage, CONNECT, type Probe } from "./install";
 import { createHostLink, type HostLink, type LinkState } from "./link";
 import { isSecretName, listFolder, unpack, writePack, type PackHead } from "./pack";
 import { createReach, keepWslWorking, type SshSetup, type Way } from "./reach";
 
-export type SentProject = { /** Over there. */ dir: string; /** Here. */ local: string; kind: "git" | "folder"; at: number };
+export type SentProject = { snapshot?: { commit: string; branch: string }; /** Over there. */ dir: string; /** Here. */ local: string; kind: "git" | "folder"; at: number };
 type Kept = { id: string; name: string; kind: "ssh" | "wsl"; sessionId?: string; distro?: string; fingerprint?: string; hostId?: string; seenAt?: number; off?: true; projects: SentProject[] };
 export type HostView = {
+  hostId?: string;
   id: string; name: string; kind: "ssh" | "wsl"; address: string; sessionId?: string; fingerprint?: string;
   is: LinkState["is"]; error?: string; detail?: string; tries: number; seenAt?: number;
   app?: string; stays?: HostHello["stays"]; before?: HostHello["before"]; level?: "all" | "basic"; update?: "host" | "desktop";
@@ -26,7 +27,7 @@ export type HostView = {
   busy: number; need: number; projects: SentProject[];
 };
 export type SendPlan = { kind: "git"; branch: string; changed: number; ignored: string[]; /** New and not committed, and they look like secrets: they stay here. */ secrets: string[] } | { kind: "folder"; files: number; bytes: number; left: { secrets: string[]; odd: string[]; tooBig: string[] } } | { error: string };
-export type ReceiveResult = (Received & { kind: "git"; into: string; left: string[] }) | { ok: true; kind: "folder"; staged: string; into: string; files: Compared[]; gone: string[]; left: string[] } | { error: string; text?: string };
+export type ReceiveResult = (Received & { kind: "git"; synced?: number | null; into: string; left: string[] }) | { ok: true; kind: "folder"; staged: string; into: string; files: Compared[]; gone: string[]; left: string[] } | { error: string; text?: string };
 
 /** What a connected host has nothing to do with: it is done here, or not at all. */
 const HERE = new Set(["tasks:pick-files", "tasks:open-output", "tasks:save-output"]);
@@ -74,7 +75,7 @@ export function createHostsService(deps: HostsDeps) {
   const links = new Map<string, HostLink>();
   const states = new Map<string, TasksState | null>();
   const forwards = new Map<string, { host: string; port: number; here: number; close: () => void }>();
-  const staged = new Map<string, { host: string; into: string; dir: string; head: PackHead; base: Record<string, string> }>();
+  const staged = new Map<string, { host: string; source?: string; into: string; dir: string; head: PackHead; base: Record<string, string> }>();
 
   function write(to: string, text: string): void {
     mkdirSync(path.dirname(to), { recursive: true, mode: 0o700 });
@@ -122,7 +123,7 @@ export function createHostsService(deps: HostsDeps) {
       return {
         id: h.id, name: h.name, kind: h.kind, address: h.kind === "wsl" ? h.distro! : session ? `${session.user}@${session.host}` : "", ...(h.sessionId ? { sessionId: h.sessionId } : {}), ...(h.fingerprint ? { fingerprint: h.fingerprint } : {}),
         is: link?.is ?? "off", error: h.kind === "ssh" && !session ? "no_session" : link?.error, detail: link?.detail, tries: link?.tries ?? 0, seenAt: link?.seenAt ?? h.seenAt,
-        app: link?.hello?.app, stays: link?.hello?.stays, before: link?.hello?.before, level: link?.level,
+        hostId: h.hostId, app: link?.hello?.app, stays: link?.hello?.stays, before: link?.hello?.before, level: link?.level,
         // The same form of talking does not mean the same program.
         update: link?.update ?? (link?.hello && compareVersions(link.hello.app, deps.app) < 0 ? "host" : undefined),
         busy: roots.filter((t) => ["running", "delegated", "checking"].includes(t.status)).length, need: roots.filter((t) => NEED.has(t.status) && t.status !== "done").length, projects: h.projects,
@@ -168,7 +169,7 @@ export function createHostsService(deps: HostsDeps) {
   async function arrived(h: Kept, s: LinkState): Promise<void> {
     const id = s.hello!.host.id;
     // The same address, another data folder: what was known of the tasks is of somebody else's.
-    if (h.hostId && h.hostId !== id) { states.set(h.id, null); rmSync(own(h.id, "seen.json"), { force: true }); }
+    if (h.hostId && h.hostId !== id) { h.projects = []; states.set(h.id, null); rmSync(own(h.id, "seen.json"), { force: true }); }
     h.hostId = id;
     h.seenAt = Date.now();
     save();
@@ -290,6 +291,7 @@ export function createHostsService(deps: HostsDeps) {
     if (!existsSync(local)) return { error: "no_folder" };
     if (await isRepo(local)) {
       const [status, branch, ignored] = await Promise.all([git(local, ["status", "--porcelain", "-z", "--no-renames", "-uall"]), git(local, ["symbolic-ref", "--quiet", "--short", "HEAD"]), git(local, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"])]);
+      if (!status.ok || !ignored.ok) return { error: "failed" };
       const lines = status.out.split("\0").filter((l) => /^.. /.test(l));
       const secrets = lines.filter((l) => /^(\?\?|A.)/.test(l)).map((l) => l.slice(3)).filter(isSecretName);
       return { kind: "git", branch: branch.out.trim(), changed: lines.length - secrets.length, secrets: secrets.slice(0, 50), ignored: ignored.out.split("\0").filter((f) => f && !f.endsWith("/")).slice(0, 50) };
@@ -300,34 +302,41 @@ export function createHostsService(deps: HostsDeps) {
     if (bytes > MAX_BUNDLE) return { error: "too_big" };
     return { kind: "folder", files: l.files.length, bytes, left: { secrets: l.secrets.slice(0, 50), odd: l.odd.slice(0, 50), tooBig: l.tooBig.slice(0, 50) } };
   }
-  async function sendProject(id: string, o: { local: string; changes?: boolean }): Promise<{ ok: true; dir: string } | { error: string; text?: string }> {
+  async function sendProject(id: string, o: { local: string; changes?: boolean; hostId?: string }): Promise<{ ok: true; dir: string } | { error: string; text?: string }> {
     const h = find(id);
     if (!h) return { error: "not_found" };
     const link = linkOf(h);
     if (link.state().is !== "on") return { error: "host_offline" };
+    const matches = () => !o.hostId || (find(id) === h && o.hostId === h.hostId && link.state().is === "on");
+    if (!matches()) return { error: "host_offline" };
     const plan = await planSend(o.local);
     if ("error" in plan) return plan;
     const at = path.join(tmp(id), "send");
     mkdirSync(path.dirname(at), { recursive: true, mode: 0o700 });
     try {
       let more: Record<string, unknown>;
+      let snapshot: SentProject['snapshot'];
       let base: Record<string, string> | undefined;
       if (plan.kind === "git") {
+        if (o.hostId && path.resolve((await topOf(o.local)) ?? ".") !== path.resolve(o.local)) return { error: "repo_root" };
         const ref = `refs/drift/send/${randomBytes(8).toString("hex")}`;
         const b = await makeBundle(o.local, at, ref, { changes: o.changes === true });
         if ("error" in b) return b;
+        if (o.changes && !b.left.length) snapshot = { commit: b.commit, branch: b.branch };
         more = { ref, branch: b.branch, changes: b.changes };
       } else {
         const l = listFolder(o.local);
         base = Object.fromEntries(writePack(o.local, l.files, at).files.map((f) => [f.path, f.sha]));
         more = {};
       }
+      if (!matches()) return { error: "host_offline" };
       const up = await upload(link, at);
       if ("error" in up) return up;
       const r = (await link.call("host:project-import", { file: up.path, kind: plan.kind, name: path.basename(o.local), ...more })) as { ok: true; dir: string } | { error: string; text?: string };
       if ("error" in r) return r;
+      if (!matches()) return { error: "host_offline" };
       if (base) write(baseFile(h, r.dir), JSON.stringify(base));
-      h.projects = [...h.projects.filter((p) => p.dir !== r.dir), { dir: r.dir, local: o.local, kind: plan.kind, at: Date.now() }];
+      h.projects = [...h.projects.filter((p) => p.dir !== r.dir), { dir: r.dir, local: o.local, kind: plan.kind, snapshot, at: Date.now() }];
       save();
       tell();
       return { ok: true, dir: r.dir };
@@ -340,7 +349,7 @@ export function createHostsService(deps: HostsDeps) {
 
   const leftOf = (o: { left?: unknown }): string[] => (Array.isArray(o.left) ? o.left.map(String).slice(0, 50) : []);
   /** `into`: the folder here, when the project did not come from this computer. */
-  async function receive(id: string, taskId: string, into?: string): Promise<ReceiveResult> {
+  async function receive(id: string, taskId: string, into?: string, expected?: { hostId: string; dir: string; local: string; request: string; sync?: boolean }): Promise<ReceiveResult> {
     const h = find(id);
     const task = stateOf(id)?.tasks.find((t) => t.id === taskId);
     if (!h || !task) return { error: "not_found" };
@@ -350,6 +359,8 @@ export function createHostsService(deps: HostsDeps) {
     // For a task that works in a copy of the project, the project is what was sent.
     const dirs = [root.project, root.main, root.home, root.projectDir].filter((d): d is string => Boolean(d));
     const known = h.projects.find((p) => dirs.includes(p.dir) && existsSync(p.local));
+    if (expected && (into || !known || expected.hostId !== h.hostId || expected.dir !== known.dir || expected.local !== known.local ||
+      root.requestId !== expected.request || root.id !== taskId || root.status !== "done" || ![root.home, root.projectDir].includes(expected.dir))) return { error: "no_local" };
     const local = into ?? known?.local;
     if (!local) return { error: "no_local" };
     const repo = await isRepo(local);
@@ -364,15 +375,22 @@ export function createHostsService(deps: HostsDeps) {
       const got = await download(link, offer, at);
       if ("error" in got) return got;
       if (repo) {
-        const r = await receiveBundle(local, at, ref, { host: h.name, branch: String(offer.branch ?? taskId) }, own(id, "quarantine"));
+        const branch = expected ? taskId : String(offer.branch ?? taskId);
+        const r = await receiveBundle(local, at, ref, { host: h.name, branch }, own(id, "quarantine"));
         if ("ok" in r && !known) { h.projects.push({ dir: dirs[0] ?? root.projectDir, local, kind: "git", at: Date.now() }); save(); }
-        return "error" in r ? r : { ...r, kind: "git", into: local, left: leftOf(offer) };
+        if ("error" in r) return r;
+        const left = leftOf(offer);
+        if (!expected?.sync) return { ...r, kind: "git", into: local, left };
+        const base = known?.snapshot;
+        const synced = base && !left.length && h.hostId === expected.hostId && find(id) === h
+          ? await syncGit(local, base.commit, r.commit, base.branch).catch(() => null) : null;
+        return { ...r, kind: "git", into: local, left, synced };
       }
       const key = randomUUID();
       const dir = own(id, "staged", key);
       const r = unpack(at, dir);
       if ("error" in r) return { error: r.error, ...(r.name ? { text: r.name } : {}) };
-      staged.set(key, { host: id, into: local, dir, head: r.head, base });
+      staged.set(key, { host: id, source: known?.dir, into: local, dir, head: r.head, base });
       return { ok: true, kind: "folder", staged: key, into: local, ...compare(local, r.head, base), left: leftOf(offer) };
     } catch (err) {
       return { error: codeOf(err) };
@@ -388,7 +406,7 @@ export function createHostsService(deps: HostsDeps) {
     try {
       if (!only) return { ok: true, written: [], beside: [], kept: "" };
       const r = applyPack(s.into, s.dir, s.head, s.base, { only, host: h?.name ?? "host", keep, there: listFolder(s.into).files.map((f) => f.path) });
-      const known = h?.projects.find((p) => p.local === s.into && p.kind === "folder");
+      const known = h?.projects.find((p) => p.dir === s.source && p.local === s.into && p.kind === "folder");
       if ("ok" in r && h && known) {
         // From now on these are what both sides have.
         const next = { ...s.base };
@@ -590,8 +608,8 @@ export function createHostsService(deps: HostsDeps) {
     ipc.handle("hosts:call", (_e, id, channel, args) => call(s(id), s(channel), Array.isArray(args) ? args : []).then((value) => ({ value }), (err: unknown) => ({ error: err instanceof Error ? err.message : "failed" })));
     ipc.handle("hosts:bring", (_e, id, files) => bring(s(id), Array.isArray(files) ? files.map(s) : []));
     ipc.handle("hosts:plan-send", (_e, local) => planSend(s(local)));
-    ipc.handle("hosts:send-project", (_e, id, o) => sendProject(s(id), { local: s((o as { local?: unknown })?.local), changes: (o as { changes?: unknown })?.changes === true }));
-    ipc.handle("hosts:receive", (_e, id, taskId, into) => receive(s(id), s(taskId), into ? s(into) : undefined));
+    ipc.handle("hosts:send-project", (_e, id, o) => sendProject(s(id), { local: s((o as { local?: unknown })?.local), hostId: s((o as { hostId?: unknown })?.hostId), changes: (o as { changes?: unknown })?.changes === true }));
+    ipc.handle("hosts:receive", (_e, id, taskId, into, expected) => receive(s(id), s(taskId), into ? s(into) : undefined, expected));
     ipc.handle("hosts:take-files", (_e, key, only) => takeFiles(s(key), Array.isArray(only) ? only.map(s) : null));
     ipc.handle("hosts:open", async (_e, id, url) => {
       const r = await api.open(s(id), s(url));

@@ -1143,9 +1143,9 @@ export type HostsBridge = {
   connect: (id: string) => Promise<void>;
   disconnect: (id: string) => Promise<void>;
   planSend: (local: string) => ReturnType<HostsApi["planSend"]>;
-  sendProject: (id: string, o: { local: string; changes: boolean }) => ReturnType<HostsApi["sendProject"]>;
+  sendProject: (id: string, o: { local: string; changes: boolean; hostId?: string }) => ReturnType<HostsApi["sendProject"]>;
   /** `into`: the folder here, when it is not known where the project came from. */
-  receive: (id: string, taskId: string, into?: string) => ReturnType<HostsApi["receive"]>;
+  receive: (id: string, taskId: string, into?: string, expected?: Parameters<HostsApi["receive"]>[3]) => ReturnType<HostsApi["receive"]>;
   /** null: none of them. */
   takeFiles: (key: string, only: string[] | null) => Promise<ReturnType<HostsApi["takeFiles"]>>;
   /** Files of this computer for a task over there. */
@@ -1398,7 +1398,7 @@ const hostsBridge: HostsBridge = {
   disconnect: (id) => ipcRenderer.invoke("hosts:disconnect", id),
   planSend: (local) => ipcRenderer.invoke("hosts:plan-send", local),
   sendProject: (id, o) => ipcRenderer.invoke("hosts:send-project", id, o),
-  receive: (id, taskId, into) => ipcRenderer.invoke("hosts:receive", id, taskId, into),
+  receive: (id, taskId, into, expected) => ipcRenderer.invoke("hosts:receive", id, taskId, into, expected),
   takeFiles: (key, only) => ipcRenderer.invoke("hosts:take-files", key, only),
   bring: (id, files) => ipcRenderer.invoke("hosts:bring", id, files),
   openWeb: (id, url) => ipcRenderer.invoke("hosts:open", id, url),

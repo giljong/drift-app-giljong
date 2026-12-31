@@ -7,7 +7,7 @@ import { icons } from "./icons.js";
 import { esc } from "./tasks-format.js";
 import { showToast } from "./toast.js";
 
-type Host = { id: string; name: string };
+type Host = { id: string; name: string; hostId?: string };
 const baseName = (p: string): string => p.split(/[\\/]/).filter(Boolean).at(-1) ?? p;
 
 /** A dialog that is closed by one of its buttons, by Escape, or by `close`. `done` runs once. */
@@ -71,30 +71,49 @@ export function pickHostFolder(api: HostsBridge, host: Host): Promise<string | n
 }
 
 /** The folder over there, once it has arrived. */
-export async function sendProject(api: HostsBridge, host: Host, pick: (title: string) => Promise<string | null>): Promise<string | null> {
+export async function sendProject(api: HostsBridge, host: Host, pick: (title: string) => Promise<string | null>, launch?: { attachments: number; trustKey: string; memory: boolean; sync: boolean; valid: () => boolean }): Promise<string | null> {
   const local = await pick(t("hosts.send"));
   if (!local) return null;
   const plan = await api.planSend(local);
   if ("error" in plan) { failed(plan); return null; }
-  const body = plan.kind === "git"
+  const canRemember = launch?.sync && launch.memory && !launch.attachments && (plan.kind === "git"
+    ? !plan.secrets.length : !plan.left.secrets.length && !plan.left.odd.length && !plan.left.tooBig.length);
+  if (canRemember && launch.valid() && localStorage.getItem(launch.trustKey) === "1") {
+    const r = await api.sendProject(host.id, { local, hostId: host.hostId, changes: true });
+    if ("error" in r) { failed(r); return null; }
+    return r.dir;
+  }
+  let body = plan.kind === "git"
     ? `<p>${esc(t("hosts.send.git", { branch: plan.branch || "HEAD" }))}</p>${plan.changed ? `<label class="tk-check"><input type="checkbox" data-changes checked /><span>${esc(t("hosts.send.changes", { n: String(plan.changed) }))}</span></label>` : ""}${some(t("hosts.send.secrets"), plan.secrets)}${some(t("hosts.send.ignored"), plan.ignored)}`
     : `<p>${esc(t("hosts.send.folder", { n: String(plan.files), size: bytes(plan.bytes) }))}</p>${some(t("hosts.send.secrets"), plan.left.secrets)}${some(t("hosts.send.odd"), plan.left.odd)}${some(t("hosts.send.big"), plan.left.tooBig)}`;
-  const s = sheet(t("hosts.send.title", { name: baseName(local), host: host.name }), body, `${cancel()}<button type="button" class="primary" data-go>${esc(t("hosts.send.go"))}</button>`);
+  if (launch) {
+    body += `<p>${esc(t("hosts.copyProject", { name: host.name }))}</p>`;
+    if (launch.attachments) body += `<p>${esc(t("hosts.copyFiles", { n: String(launch.attachments) }))}</p>`;
+    if (launch.memory) body += `<p>${esc(t("hosts.shareNotes"))}</p>`;
+    if (launch.sync) body += `<p>${esc(t("hosts.autoResult"))}</p>`;
+    if (canRemember) body += `<label class="tk-check"><input type="checkbox" data-remember ${localStorage.getItem(launch.trustKey) === "0" ? "" : "checked"} /><span>${esc(t("hosts.remember"))}</span></label>`;
+  }
+  const s = sheet(t("hosts.send.title", { name: baseName(local), host: host.name }), body, `${cancel()}<button type="button" class="primary" data-go>${esc(t(launch ? "hosts.startCopy" : "hosts.send.go"))}</button>`);
   let dir: string | null = null;
   s.el.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (b?.matches("[data-no]")) return s.close();
     if (!b?.matches("[data-go]")) return;
+    if (launch && !launch.valid()) { failed({ error: "host_offline" }); return s.close(); }
+    const changes = s.el.querySelector<HTMLInputElement>("[data-changes]")?.checked ?? !!launch;
+    const remember = canRemember && changes && s.el.querySelector<HTMLInputElement>("[data-remember]")?.checked;
     b.disabled = true;
     b.textContent = t("hosts.sending");
-    void api.sendProject(host.id, { local, changes: s.el.querySelector<HTMLInputElement>("[data-changes]")?.checked ?? false }).then((r) => {
+    void api.sendProject(host.id, { local, changes, hostId: launch ? host.hostId : undefined }).then((r) => {
       if ("error" in r) failed(r);
       else {
+        if (!s.el.isConnected) return;
         dir = r.dir;
-        showToast(t("hosts.sent", { name: baseName(local), host: host.name }), "ok", { detail: r.dir });
+        if (canRemember && launch.valid()) localStorage.setItem(launch.trustKey, remember ? "1" : "0");
+        if (!launch) showToast(t("hosts.sent", { name: baseName(local), host: host.name }), "ok", { detail: r.dir });
       }
       s.close();
-    });
+    }).catch(() => { failed({ error: "failed" }); s.close(); });
   });
   await s.closed;
   return dir;

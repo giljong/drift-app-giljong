@@ -4990,6 +4990,7 @@ tasksUi = mountTasksUi({
     else void ensureClaudeThen(() => openClaudeSession({ cwd: dir }));
   },
   onChange: () => {
+    hostsUi?.localChanged();
     showProjects();
     syncBoardScope();
     board.refreshLinks();
@@ -5002,7 +5003,7 @@ tasksUi = mountTasksUi({
     ...(codexUsage?.windows ?? []).map((w) => ({ label: "Codex", left: 100 - w.usedPercent })),
   ],
 });
-const projectsNow = () => (workMode === "team" ? teamPane?.projects() : (hostsUi?.current() ?? tasksUi)?.projects()) ?? null;
+const projectsNow = () => (workMode === "team" ? teamPane?.projects() : (hostsUi?.projects() ?? tasksUi?.projects())) ?? null;
 projectSwitch = mountProjectSwitch(document.getElementById("project-switch")!, projectsNow);
 // Of your own projects the list on the left shows more, chats included.
 projectDock = mountProjectDock(document.getElementById("project-dock")!, () => (workMode === "team" ? projectsNow() : null));

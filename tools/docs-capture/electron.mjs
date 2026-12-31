@@ -28,7 +28,7 @@ try {
     build: { target: "chrome130", outDir: path.join(root, "dist"), minify: false },
   });
   console.log("렌더러 빌드 완료", root);
-  const env = { UI_OUTPUT: artifacts, HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
+  const env = { UI_OUTPUT: artifacts, UI_WORKSPACE: process.argv.includes("--workspace") ? "1" : "", HOME: root, USERPROFILE: root, APPDATA: root, LOCALAPPDATA: root,
     TMPDIR: root, TEMP: root, TMP: root, XDG_CONFIG_HOME: root, XDG_CACHE_HOME: root };
   for (const key of ["SystemRoot", "WINDIR", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "LANG"]) {
     if (process.env[key]) env[key] = process.env[key];

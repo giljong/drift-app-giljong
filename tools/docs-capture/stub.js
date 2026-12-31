@@ -78,6 +78,7 @@ function make(path) {
       if (full in data) {
         const v = data[full];
         if (full === "platform") return v;
+        if (full === "hosts.tasks") return v;
         return typeof v === "function" ? async (...a) => v(...a) : async () => v;
       }
       return make(full);

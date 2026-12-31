@@ -7,6 +7,7 @@ import type { SavedSession } from "@drift/core";
 import type { HostsBridge } from "../../electron/preload";
 import type { HostView } from "../../electron/hosts/service";
 import "./hosts.css";
+import { createWorkspace } from "./workspace-controller.js";
 import { hostError } from "./hosts-format.js";
 import { mountHostSettings } from "./hosts-settings.js";
 import { openHostTerminal } from "./hosts-terminal.js";
@@ -59,6 +60,7 @@ export function mountHosts(deps: HostsUiDeps) {
   });
   const find = (id: string): HostView | undefined => all.find((h) => h.id === id);
 
+  const workspace = createWorkspace(api, () => all, () => chosen, (id) => id ? places.get(id)?.ui : deps.local() ?? undefined, choose);
   function placeOf(id: string): Place {
     const have = places.get(id);
     if (have) return have;
@@ -103,7 +105,7 @@ export function mountHosts(deps: HostsUiDeps) {
       showSessionCard: terminal,
       retireSession: nothing, endSession: nothing, settleSession: nothing,
       board: { addTask: () => ({ id: "" }), refreshTask: nothing, findTaskCard: () => undefined, focusCard: nothing, removeCard: nothing, findCard: () => undefined },
-      onChange: () => deps.onChange(),
+      onChange: () => { workspace.refresh(id); deps.onChange(); },
       onProject: () => deps.onChange(),
       sessions: () => [],
       openSession: () => shell(id),
@@ -112,6 +114,7 @@ export function mountHosts(deps: HostsUiDeps) {
     });
     const place = { ui, list, stage, viewBar, viewStage };
     places.set(id, place);
+    workspace.attach(id, ui);
     return place;
   }
   function shell(id: string): void {
@@ -127,7 +130,7 @@ export function mountHosts(deps: HostsUiDeps) {
 
   function choose(id: string): void {
     const next = find(id) ? id : "";
-    if (next === chosen && (!next || places.has(next))) return void draw();
+    if (next === chosen && (!next || places.has(next))) return;
     chosen = next;
     try { localStorage.setItem(CHOSEN, chosen); } catch { /* no storage */ }
     draw();
@@ -171,6 +174,7 @@ export function mountHosts(deps: HostsUiDeps) {
     const el = e.target as HTMLSelectElement;
     if (!el.matches("[data-host-pick]")) return;
     el.blur();
+    workspace.prefer("", el.value);
     choose(el.value);
   });
   deps.bar.addEventListener("click", (e) => {
@@ -197,7 +201,7 @@ export function mountHosts(deps: HostsUiDeps) {
       for (const el of [p.list, p.stage, p.viewStage]) el.classList.toggle("is-away", away);
     }
     deps.listHost.classList.toggle("hidden", Boolean(h));
-    if (active && h) deps.stageHost.classList.add("hidden");
+    if (active) deps.stageHost.classList.toggle("hidden", Boolean(h));
     if (h) { if (active) places.get(h.id)!.ui.setActive(true); }
     else deps.local()?.setActive(active);
   }
@@ -209,8 +213,19 @@ export function mountHosts(deps: HostsUiDeps) {
       p.ui.setActive(false);
       for (const el of [p.list, p.stage, p.viewBar, p.viewStage]) el.remove();
       places.delete(id);
+      workspace.detach(id);
       for (const k of Object.keys(localStorage)) if (k.startsWith(prefix(id))) localStorage.removeItem(k);
     }
+    const local = deps.local();
+    if (local) {
+      if (all.length) workspace.attach("", local);
+      else { local.workspace(null).refresh(); workspace.detach(""); }
+    }
+    for (const h of all) {
+      placeOf(h.id);
+      workspace.checkResults(h.id);
+    }
+    if (all.length && (!chosen || find(chosen))) workspace.refresh();
     deps.onNeed(all.reduce((n, h) => n + h.need, 0));
     settings.take(all);
     if (chosen && !find(chosen)) choose("");
@@ -239,6 +254,8 @@ export function mountHosts(deps: HostsUiDeps) {
 
   return {
     ready,
+    projects: () => all.length ? workspace.projects : deps.local()?.projects(),
+    localChanged() { if (all.length && chosen) workspace.refresh(); },
     /** The tasks are on screen, or not any more. */
     setActive(on: boolean): void { active = on; draw(); },
     /** The other computer whose tasks are shown; null = this one's. */

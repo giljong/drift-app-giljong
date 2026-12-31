@@ -57,5 +57,45 @@ window.__scene = { settings: { locale: localStorage.getItem("ui-lang") ?? "ko" }
     agents: { codex: true, claude: true }, missing: [], signedOut: [], hosts: [], accounts: {},
   }),
 } };
+// Inject a second task engine only for the workspace scenario. Both engines own a T1.
+let environments = [], takeHosts, notifyRemote;
+const remote = { ...window.__scene.data["tasks.state"](), settings: normalizeSettings({}), tasks: [] };
+const host = { id: "lab", hostId: "lab-uuid", name: "Linux", is: "on", level: "all", kind: "wsl", projects: [], need: 0 };
+window.addEnvironment = () => { environments = [host]; takeHosts(environments); };
+window.transfers = [];
+window.setLabOnline = on => { host.is = on ? "on" : "off"; takeHosts(environments); };
+const remoteApi = {
+  state: async () => remote,
+  onChanged: cb => { notifyRemote = cb; },
+  onFocus() {}, onLive() {}, flushStorage() {}, sessions: async () => [], memory: async () => [], usage: async () => ({ rows: [] }),
+  activity: async () => ({ steps: [], plan: [], source: "log" }),
+  saveSettings: async next => (remote.settings = next),
+  create: async input => {
+    const task = { ...tasks[0], ...input, projectDir: input.cwd, title: input.goal };
+    remote.tasks.push(task);
+    const emit = () => notifyRemote({ roots: [{ id: task.id, tasks: [task] }], accounts: {}, decisions: [], signedOut: [], missing: [] });
+    window.completeRemote = () => { task.status = "done"; task.session = "idle"; emit(); };
+    setTimeout(emit, 60);
+    return { ok: true, id: task.id };
+  },
+};
+Object.assign(window.__scene.data, {
+  "hosts.view": () => environments,
+  "hosts.onChanged": cb => { takeHosts = cb; },
+  "hosts.tasks": () => remoteApi,
+  "hosts.planSend": () => ({ kind: "git", branch: "main", changed: 1, secrets: [], ignored: [] }),
+  "hosts.sendProject": (id, o) => {
+    window.transfers.push([id, o.local, o.changes]);
+    const dir = host.projects.length ? "/home/demo/copy2" : "/home/demo/copy";
+    host.projects.push({ local: o.local, dir, kind: "git", at: Date.now() });
+    takeHosts(environments);
+    return { ok: true, dir };
+  },
+  "hosts.receive": (id, task, into, expected) => {
+    if (!expected.sync || host.is !== "on") throw Error("Unexpected sync");
+    window.transfers.push([id, task, expected.dir]);
+    return { ok: true, kind: "git", synced: 1, branch: "drift/lab/main" };
+  },
+});
 await import("./stub.js");
 await import("../../apps/desktop/src/renderer/main.ts");

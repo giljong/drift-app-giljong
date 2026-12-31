@@ -47,3 +47,10 @@
 .ho-term .sp-note.hidden { display: none; }
 .ho-term-view { min-height: 0; grid-row: 3; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: #0c0e12; }
 .ho-term.is-mine .ho-term-view { overflow: hidden; border-color: var(--accent); }
+
+.ho-default { display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 7px 8px; font-size: var(--fs-ui); color: var(--text-2); }
+.ho-default label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+.ho-default input { accent-color: var(--accent); }
+[data-run-at] .tk-hint { margin: 4px 8px; }
+.nw-under [data-run-at] .tk-chip-select { display: flex; max-width: 100%; box-sizing: border-box; cursor: pointer; }
+[data-run-at] .tk-chip-select span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

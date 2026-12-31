@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import os from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { importBundle, makeBundle, receiveBundle, resultRef } from "../electron/hosts/git-carry";
+import { syncGit, importBundle, makeBundle, receiveBundle, resultRef } from "../electron/hosts/git-carry";
 import { applyPack, compare } from "../electron/hosts/apply";
 import { hashFile, listFolder, unpack, writePack, type PackHead } from "../electron/hosts/pack";
 
@@ -272,3 +272,39 @@ it.skipIf(process.platform === "win32")("훅·필터·서브모듈이 든 커밋
   expect(await w.take(w.back(ref), ref)).toMatchObject({ ok: true, influence: [".gitattributes", ".gitmodules", ".husky/pre-commit", "package.json"] });
   expect(existsSync(ran)).toBe(false);
 });
+
+it("syncs the sent dirty snapshot, keeps staging and refuses concurrent changes, deletes and startup files", async () => {
+  const repo = tmp("sync");
+  try {
+    git(repo, "init", "-b", "main");
+    git(repo, "config", "core.autocrlf", "false");
+    put(repo, { "a.txt": "one\n", "b.txt": "original" });
+    git(repo, "add", ".");
+    git(repo, "commit", "-m", "base");
+    put(repo, { "a.txt": "draft\n" });
+    const bundle = async () => {
+      const b = await makeBundle(repo, path.join(repo, ".git", "carry.bundle"), resultRef("T1"), { changes: true });
+      if ("error" in b) throw Error(b.error);
+      return b.commit;
+    };
+    const sent = await bundle();
+    put(repo, { "a.txt": "result\n", "new.txt": "new" });
+    const result = await bundle();
+    rmSync(path.join(repo, "new.txt"));
+    put(repo, { "a.txt": "mine\n", "b.txt": "staged" });
+    git(repo, "add", "b.txt");
+    const sync = () => syncGit(repo, sent, result, "main");
+    expect(await sync()).toBeNull();
+    expect(existsSync(path.join(repo, "new.txt"))).toBe(false);
+    rmSync(path.join(repo, "a.txt"));
+    expect(await sync()).toBeNull();
+    put(repo, { "a.txt": "draft\n" });
+    expect(await syncGit(repo, sent, result, "other")).toBeNull();
+    expect(await sync()).toBe(2);
+    expect(readFileSync(path.join(repo, "a.txt"), "utf8")).toBe("result\n");
+    expect(git(repo, "diff", "--cached", "--name-only")).toBe("b.txt");
+    put(repo, { "package.json": "{}" });
+    expect(await syncGit(repo, result, await bundle(), "main")).toBeNull();
+    expect(await syncGit(repo, result, sent, "main")).toBeNull();
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+}, 30000);

@@ -3,6 +3,8 @@
  * cards on the board, and the detail drawer. All state comes from the main
  * process (electron/tasks); this file only draws it and passes on user actions.
  */
+import type { Workspace, Surface, Launch } from "./workspace.js";
+import { portableSettings } from "./workspace.js";
 import { localServer } from "../shared/preview.js";
 import { currentLive, currentSteps, lastInstruction, queueHtml, receiptText, stepsHtml, stepTimes, type Receipt } from "./follow-up-ui.js";
 import { reviewPending, shownState } from "./tasks-format.js";
@@ -79,7 +81,7 @@ import { loadModels, modelsOf } from "./ai-models.js";
 import { mountChat } from "./tasks-chat-view.js";
 import { collabHtml, drawLinks, movesHtml, type CollabDeps } from "./tasks-collab.js";
 import { askMode, keepForMode, settingsHtml, settingsSummary, type ChatSettings } from "./tasks-composer.js";
-import { askMenu, sidebarHtml, type Chat, type MenuItem } from "./tasks-sidebar.js";
+import { askMenu, sidebarHtml, type Chat, type SidebarInput, type MenuItem } from "./tasks-sidebar.js";
 import { showToast } from "./toast.js";
 
 const FOLDER_KEY = "drift.tasks.folder";
@@ -101,6 +103,7 @@ type Tab = (typeof TABS)[number];
 export type TaskSeed = { goal: string; cwd?: string; origin?: TaskOrigin; files?: Array<{ name: string; path: string }> };
 
 export type TasksUi = {
+  workspace: (bridge: Workspace | null) => Surface;
   setActive: (on: boolean) => void;
   open: (taskId: string) => void;
   close: () => void;
@@ -176,6 +179,8 @@ export type TasksUiDeps = {
 };
 
 export function mountTasksUi(deps: TasksUiDeps): TasksUi {
+  let bridge: Workspace | null = null;
+  let preparing = false;
   const api = deps.remote?.api ?? window.cursorTerm.tasks;
   const localStorage = deps.remote?.store ?? globalThis.localStorage;
   /** On this computer only: its board and its Git window. */
@@ -334,6 +339,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     </form>
     <div class="nw-under">
       <button type="button" class="tk-chip" data-folder></button>
+      <div data-run-at class="hidden"></div>
       <button type="button" class="tk-chip" data-settings aria-expanded="false"></button>
     </div>
     <section class="nw-set hidden" data-options>
@@ -357,7 +363,31 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   /** The project whose settings this chat starts from, also when it was only chosen as its folder. */
   const ownDefaults = (): string => { const dir = cwdNow(); return dir && allProjects().some((p) => p.dir === dir) ? dir : project; };
 
+  let lastTarget = "";
+  const target = () => !deps.remote && !origin && bridge ? bridge.destination(cwdNow()) : "";
+  function renderDestination(): void {
+    const el = q("[data-run-at]");
+    const options = bridge?.options() ?? [];
+    const show = !deps.remote && !origin && options.length > 0;
+    el.classList.toggle("hidden", !show);
+    const id = target();
+    if (id !== lastTarget) { picker.reset(); lastTarget = id; }
+    if (!show) { delete el.dataset.key; el.innerHTML = ""; return; }
+    const h = options.find((x) => x.id === id);
+    const opt = (key: string, label: string, disabled = false) => `<option value="${esc(key)}"${id === key ? " selected" : ""}${disabled ? " disabled" : ""}>${esc(label)}</option>`;
+    const html = `<label class="tk-chip tk-chip-select">${icons.terminal(16)}<small>${esc(t("hosts.where"))}</small><span>${esc(h?.name ?? t("hosts.here"))}</span>${icons.chevronDown(14)}
+      <select data-target aria-label="${esc(t("hosts.scope"))}">${opt("", t("hosts.here"))}${options.map((x) => opt(x.id, x.name + " · " + t("hosts.is." + x.is), x.is !== "on" || x.level !== "all")).join("")}</select></label>
+      ${cwdNow() && (id || bridge!.destination("")) ? `<div class="ho-default"><label><input type="checkbox" data-default ${bridge!.destination("") === id ? "checked" : ""} /> ${esc(t("hosts.default"))}</label></div>` : ""}
+      ${h && cwdNow() ? `<p class="tk-hint">${esc(t("hosts.copyProject", { name: h.name }))}</p>
+      <div class="ho-default"><label><input type="checkbox" data-share-memory ${bridge!.enabled(id, cwdNow(), "memory") ? "checked" : ""} /> ${esc(t("hosts.shareNotes"))}</label>
+      ${bridge!.trusted(id, cwdNow()) ? `<label><input type="checkbox" data-trusted checked /> ${esc(t("hosts.remember"))}</label>` : ""}
+      <label><input type="checkbox" data-auto-result ${bridge!.enabled(id, cwdNow(), "result") ? "checked" : ""} /> ${esc(t("hosts.autoResult"))}</label></div>` : ""}`;
+    const key = JSON.stringify([cwdNow(), id, html]);
+    if (el.dataset.key !== key) { el.dataset.key = key; el.innerHTML = html; }
+  }
+
   function renderComposer(): void {
+    renderDestination();
     const how = modeNow();
     q("[data-nw-title]").textContent = t("task.chat.ask");
     const work = q("[data-how]");
@@ -401,17 +431,22 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       o.innerHTML = `${icons.inbox(12)}<span>${esc(origin.kind === "ext" ? `${t("ext.title")}: ${origin.title}` : t("task.new.fromTeam", { title: origin.title }))}</span><button type="button" class="icon ghost" data-drop-origin title="${esc(t("task.new.dropTeam"))}" aria-label="${esc(t("task.new.dropTeam"))}">${icons.close(11)}</button>`;
     }
     if (!settings) return;
-    const effective = settingsFor(settings, cwd);
+    const remote = target() ? bridge?.runtime(target()) : undefined;
+    const baseSettings = remote?.settings;
+    const effective = baseSettings ? settingsFor({ ...baseSettings, projects: { [cwd]: portableSettings(settings.projects[cwd] ?? {}, baseSettings) } }, cwd) : settingsFor(settings, cwd);
+    const usable = remote?.canRun ?? canRun;
+    const out = remote?.signedOut ?? signedOut;
+    const available = remote?.services ?? services;
     const base = effective.roles.lead ?? effective.defaultProfileId;
-    picker.render({ settings: effective, base, auto: { value: AUTO_PROFILE, name: t("task.set.autoPick") }, use: useText, models: modelsOf,
-      can: (p) => canRun(p) && permitted(effective, cwd, p), out: (p) => signedOut.includes(p.id) });
+    picker.render({ settings: effective, base, auto: { value: AUTO_PROFILE, name: t("task.set.autoPick") }, use: remote?.useText ?? useText, models: modelsOf,
+      can: (p) => usable(p) && permitted(effective, cwd, p), out: (p) => out.includes(p.id) });
     const p = modePolicy(how, effective!.policy);
     const ko = getLocale() === "ko";
     const selected = effective.profiles.find(x => x.id === leadEl.value);
     const strategy = policy.handoff ?? p.handoff;
     // Another account of the same service may take over also where work is not handed to another AI.
-    const next = policy.handoff !== "ask" && selected && nextAllowed(effective, cwd, selected, accounts, Date.now(),
-      x => canRun(x) && !signedOut.includes(x.id) && (!x.connection || (services[x.connection]?.state === "ready" && !services[x.connection]?.overLimit)), new Set(), true, strategy);
+    const next = policy.handoff !== "ask" && selected && nextAllowed(effective, cwd, selected, remote?.accounts ?? accounts, Date.now(),
+      x => usable(x) && !out.includes(x.id) && (!x.connection || (available[x.connection]?.state === "ready" && !available[x.connection]?.overLimit)), new Set(), true, strategy);
     const fallback = strategy === "auto" && !selected ? (ko ? "배정 후 허용 목록 확인" : "Check allowed alternatives after assignment")
       : (ko ? "넘겨받을 수 있는 AI가 없어 초기화까지 기다립니다" : "no other AI may take over, so it waits for the reset");
     const hint = next ? [`${ko ? "이어서 작업할 계정이나 AI: " : "goes on with "}${profileName(effective, next.profile)}`, useText(next.profile)].filter(Boolean).join(" · ") : fallback;
@@ -442,6 +477,26 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   composerEl.addEventListener("change", (e) => {
     const el = e.target as HTMLInputElement | HTMLSelectElement;
     const name = el.dataset.opt as keyof TaskPolicy | undefined;
+    if (el.matches("[data-target]")) {
+      bridge?.prefer(cwdNow(), el.value);
+      renderComposer();
+      return;
+    }
+    if (el.matches("[data-default]")) {
+      bridge?.prefer(cwdNow(), target());
+      bridge?.prefer("", (el as HTMLInputElement).checked ? target() : "");
+      renderComposer();
+      return;
+    }
+    if (el.matches("[data-share-memory],[data-auto-result]")) {
+      bridge?.enable(target(), cwdNow(), el.matches("[data-share-memory]") ? "memory" : "result", (el as HTMLInputElement).checked);
+      return;
+    }
+    if (el.matches("[data-trusted]")) {
+      bridge?.revoke(target(), cwdNow());
+      renderComposer();
+      return;
+    }
     if (el === leadEl) { renderComposer(); return; }
     if (name) {
       policy = { ...policy, [name]: el.value };
@@ -575,9 +630,29 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const doneCriteria = criteria.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const message = modeNow() === "chat" && doneCriteria.length
       ? [goal, t("task.sec.done"), ...doneCriteria].join("\n") : goal;
-    if (!goal) return;
+    if (!goal || preparing) return;
     const cwd = cwdNow();
     const input = { goal: message, doneCriteria, mode: modeNow(), ...(cwd ? { cwd } : {}), ...(project && cwd !== project && !allProjects().some((p) => p.dir === cwd) ? { project } : {}), ...(kind ? { kind } : {}), profileId: leadEl.value || undefined, ...(picker.model ? { model: picker.model } : {}), policy, origin, worktree: Boolean(cwd) && (worktree ?? settings?.projects[cwd]?.worktree ?? false) };
+    if (target() && bridge) {
+      const from = project;
+      const before = goalEl.value;
+      const selected = files;
+      preparing = composerEl.inert = true;
+      startEl.textContent = t("hosts.pending");
+      const option = (key: string) => composerEl.querySelector<HTMLInputElement>(key)?.checked ?? false;
+      void bridge.launch(target(), { text: goal, criteria, input, files: [...files] }, option("[data-auto-result]"), option("[data-share-memory]")).then((ok) => {
+        if (ok && from === project && goalEl.value === before && files === selected) {
+          goals.delete(from);
+          clearComposer();
+          leavePlace();
+          delete q("[data-run-at]").dataset.key;
+        }
+      }).catch((err: unknown) => showToast(t("task.act.failed"), "error", { detail: err instanceof Error ? err.message : "" })).finally(() => {
+        preparing = composerEl.inert = false;
+        renderComposer();
+      });
+      return;
+    }
     const back: Composed = { project, criteria, files, ...(origin ? { origin } : {}), policy, worktree, kind, mode, picked, other };
     // Chats do not wait for each other: each has a lane of its own.
     const item = outbox.add(`new:${crypto.randomUUID()}`, goal, files.map((f) => f.path), { kind: "new", input, back });
@@ -882,6 +957,18 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
   }
   let listDrawn = "";
   let listAt = "";
+  function snapshot(includeArchived: boolean): ReturnType<Surface["snapshot"]> {
+    const projects = allProjects();
+    const put = includeArchived ? roots().filter((x) => x.archived) : [];
+    for (const dir of new Set(put.map(projectOf))) if (!projects.some((p) => p.dir === dir)) projects.push({ dir, roots: [], lastAt: 0 });
+    const byPath = new Map(projects.map((p) => [p.dir, p]));
+    return {
+      projects, name: projectName,
+      chats: (dir) => [...(byPath.get(dir)?.roots as TaskView[] ?? []), ...put.filter((r) => projectOf(r) === dir)].map(chatRow),
+      words: (x) => family(x.id).map((k) => `${k.id} ${k.title} ${k.goal} ${k.addenda.map((a) => a.text).join(" ")} ${k.report?.summary ?? ""}`).join(" "),
+    };
+  }
+
   function renderList(): void {
     twins = null;
     const all = allProjects();
@@ -891,16 +978,14 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       keepList();
     }
     const at = tasks.get(sel ?? "");
-    // Chats that were put away are found again, also where they are all there is of a project.
-    const put = roots().filter((r) => r.archived);
-    if (showArchived || find.trim()) for (const dir of new Set(put.map((r) => projectOf(r)))) if (!all.some((p) => p.dir === dir)) all.push({ dir, roots: [], lastAt: 0 });
-    const html = sidebarHtml({
-      projects: [...all].sort((a, b) => order.indexOf(a.dir) - order.indexOf(b.dir)),
-      chats: (dir) => [...(all.find((p) => p.dir === dir)!.roots as TaskView[]), ...put.filter((r) => projectOf(r) === dir)].map(chatRow),
-      name: projectName, current: project, open: drawerOpen && view === "task" && at ? at.rootId : null, writing: drawerOpen && view === "new",
+    const list: SidebarInput = {
+      ...snapshot(showArchived || Boolean(find.trim())),
+      current: project, open: drawerOpen && view === "task" && at ? at.rootId : null, writing: drawerOpen && view === "new",
       closed: folded, all: unfolded, archived: showArchived, find,
-      words: (x) => family(x.id).map((k) => `${k.id} ${k.title} ${k.goal} ${k.addenda.map((a) => a.text).join(" ")} ${k.report?.summary ?? ""}`).join(" "),
-    });
+    };
+    const tree = bridge && active ? bridge.merge(list) : list;
+    tree.projects.sort((a, b) => order.indexOf(a.dir) - order.indexOf(b.dir));
+    const html = sidebarHtml(tree);
     const host = l("[data-list]");
     host.setAttribute("aria-label", t("space.dock"));
     if (html !== listDrawn) {
@@ -917,7 +1002,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     listAt = now;
     l("[data-new-chat]").classList.toggle("on", drawerOpen && view === "new");
     l("[data-overview]").classList.toggle("on", !drawerOpen || !wide);
-    const old = roots().filter((r) => r.archived).length;
+    const old = bridge && active ? bridge.archived() : roots().filter((r) => r.archived).length;
     const a = l("[data-archived]");
     a.classList.toggle("hidden", !old);
     a.setAttribute("aria-pressed", String(showArchived));
@@ -1051,6 +1136,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button");
     if (!el) return;
     const dir = el.closest<HTMLElement>("[data-project]")?.dataset.project ?? "";
+    if (bridge?.route(el, dir, project)) return;
     if (el.dataset.open) {
       const root = tasks.get(el.dataset.open);
       if (!root) return;
@@ -1093,7 +1179,7 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
       { id: "new", label: t("task.chat.new") }, { id: "terminal", label: t("task.chat.terminal") }, { id: "git", label: t("task.act.git") }, "-", { id: "settings", label: t("project.settings") },
     ]));
     if (!what) return;
-    if (what === "new") return write(dir);
+    if (what === "new") { deps.show(); return write(dir); }
     if (dir !== project) pickProject(dir, true);
     if (what === "settings") return setUp(dir);
     if (what === "git") return deps.openGit(dir);
@@ -2856,12 +2942,41 @@ export function mountTasksUi(deps: TasksUiDeps): TasksUi {
     goalEl.scrollTop = 0;
   }
 
+  const surface: Surface = {
+    snapshot, roots, write,
+    runtime: () => ({ settings, accounts, services, signedOut, canRun, useText }),
+    refresh() {
+      if (!active) return;
+      renderList();
+      if (view === "new" && !preparing) renderComposer();
+    },
+    chat(id, menu) {
+      const root = tasks.get(id);
+      if (!root) return;
+      if (menu) return void chatMenu(id, menu);
+      pickProject(projectOf(root), true);
+      open(id, true);
+    },
+    menu: (dir, at) => void projectMenu(dir, at),
+    enqueue(job: Launch) {
+      const { input, text, files, criteria } = job;
+      const dir = input.cwd ?? "";
+      pickProject(dir, true);
+      const back: Composed = { project: dir, files, criteria, policy: input.policy ?? {}, worktree: input.worktree ?? null, kind: input.kind ?? "", mode: input.mode ?? null, picked: null, other: null };
+      const item = outbox.add(`new:${crypto.randomUUID()}`, text, files.map((f) => f.path), { kind: "new", input, back });
+      wide = true;
+      beginChat(item);
+      return item.id;
+    },
+  };
   return {
+    workspace(next) { bridge = next; return surface; },
     setActive(on) {
       active = on;
       views.setActive(on);
       place();
       if (!active) return;
+      if (bridge) renderList();
       renderComposer();
       void api.state().then((s) => {
         agents = s.agents;

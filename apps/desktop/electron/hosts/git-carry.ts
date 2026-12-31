@@ -6,7 +6,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFile, mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rm, stat, utimes } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { gitBin } from "../git-bin";
@@ -125,6 +125,45 @@ async function onlyRef(dir: string, file: string, ref: string): Promise<string |
 /** A step up after a name. */
 const climbs = (to: string): boolean => { const steps = to.split("/").filter((p) => p && p !== "."); const first = steps.findIndex((p) => p !== ".."); return first >= 0 && steps.indexOf("..", first) >= 0; };
 export type Received = { ok: true; branch: string; commit: string; files: string[]; influence: string[]; more: number };
+
+/** Compare with the exact tree sent, including local edits. --index checks whole
+ * files against that tree, using a disposable index so staging stays untouched. */
+export async function syncGit(repo: string, sent: string, result: string, branch: string): Promise<number | null> {
+  if (!SHA_RE.test(sent) || !SHA_RE.test(result) || !branch || path.resolve(await topOf(repo) ?? ".") !== path.resolve(repo)) return null;
+  const diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color"];
+  const raw = await git(repo, [...diff, "--raw", "-z", sent, result, "--"]);
+  if (!raw.ok || raw.out.includes("\ufffd")) return null;
+  const fields = raw.out.split("\0");
+  if (fields.pop() !== "" || fields.length % 2 || fields.length > 1000) return null;
+  const names: string[] = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const name = fields[i + 1]!;
+    const mode = fields[i]!;
+    // No deletion, link, submodule or mode changes. Missing locally is an edit too.
+    if (!/^:(?:000000 100644|100644 100644|100755 100755) [a-f0-9]+ [a-f0-9]+ [AM]$/.test(mode)
+      || faultOfName(name) || isSecretName(name) || influences([name, name.toLowerCase()]).length) return null;
+    const file = await lstat(path.join(repo, name)).catch(() => null);
+    if (mode.endsWith(" A") ? file !== null : !file?.isFile()) return null;
+    names.push(name);
+  }
+  if (!names.length) return 0;
+  if (faultOfNames(names)) return null;
+  const tmp = await mkdtemp(path.join(os.tmpdir(), "drift-sync-"));
+  try {
+    const index = path.join(tmp, "index");
+    const patch = path.join(tmp, "changes");
+    if (!(await git(repo, ["read-tree", sent], { index })).ok) return null;
+    if (!(await git(repo, [...diff, "--src-prefix=a/", "--dst-prefix=b/", "--binary", "--full-index", "--output=" + patch, sent, result, "--"])).ok) return null;
+    if ((await git(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"])).out.trim() !== branch) return null;
+    // Populate stat data in the temporary index. Unrelated local changes may return status 1.
+    await git(repo, ["update-index", "--ignore-missing", "--refresh"], { index });
+    const apply = ["apply", "--index", "--whitespace=nowarn"];
+    const r = await git(repo, [...apply, patch], { index });
+    return r.ok ? names.length : null;
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
 export const resultRef = (taskId: string): string => `refs/drift/result/${taskId.replace(/[^\w-]/g, "-")}/${randomBytes(8).toString("hex")}`;
 /** Letters a branch may have; the name comes from another computer. */
 export const branchPart = (s: string): string => s.normalize("NFC").replace(/[^\p{L}\p{N}._/-]+/gu, "-").replace(/\.{2,}/g, ".").replace(/\/{2,}/g, "/").replace(/(^|\/)[.-]+/g, "$1").replace(/(\.lock|[./-])+(?=\/|$)/g, "").slice(0, 80) || "result";
