@@ -323,7 +323,15 @@ export function createHostsService(deps: HostsDeps) {
         const b = await makeBundle(o.local, at, ref, { changes: o.changes === true });
         if ("error" in b) return b;
         if (o.changes && !b.left.length) snapshot = { commit: b.commit, branch: b.branch };
-        more = { ref, branch: b.branch, changes: b.changes };
+        // Same source and destination only. A replacement clone at the same path
+        // must not inherit the earlier repository's trust.
+        let workspace: string | undefined;
+        if (o.hostId) {
+          const meta = statSync(path.join(o.local, ".git"), { bigint: true });
+          workspace = createHash("sha256").update(JSON.stringify([deps.me.id, h.id, o.hostId, path.resolve(o.local),
+            String(meta.dev), String(meta.ino), String(meta.birthtimeNs)])).digest("hex");
+        }
+        more = { ref, branch: b.branch, changes: b.changes, workspace };
       } else {
         const l = listFolder(o.local);
         base = Object.fromEntries(writePack(o.local, l.files, at).files.map((f) => [f.path, f.sha]));
@@ -357,8 +365,9 @@ export function createHostsService(deps: HostsDeps) {
     if (link.state().is !== "on") return { error: "host_offline" };
     const root = stateOf(id)!.tasks.find((t) => t.id === task.rootId) ?? task;
     // For a task that works in a copy of the project, the project is what was sent.
-    const dirs = [root.project, root.main, root.home, root.projectDir].filter((d): d is string => Boolean(d));
-    const known = h.projects.find((p) => dirs.includes(p.dir) && existsSync(p.local));
+    // Linked worktrees share root.main, but each chat has its own sent snapshot.
+    const dirs = [root.home, root.projectDir, root.project, root.main].filter((d): d is string => Boolean(d));
+    const known = dirs.map(dir => h.projects.find(p => p.dir === dir)).find(p => p && existsSync(p.local));
     if (expected && (into || !known || expected.hostId !== h.hostId || expected.dir !== known.dir || expected.local !== known.local ||
       root.requestId !== expected.request || root.id !== taskId || root.status !== "done" || ![root.home, root.projectDir].includes(expected.dir))) return { error: "no_local" };
     const local = into ?? known?.local;

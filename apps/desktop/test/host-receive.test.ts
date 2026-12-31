@@ -1,3 +1,4 @@
+import { hostProjects } from "../electron/host/projects";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -308,3 +309,43 @@ it("syncs the sent dirty snapshot, keeps staging and refuses concurrent changes,
     expect(await syncGit(repo, result, sent, "main")).toBeNull();
   } finally { rmSync(repo, { recursive: true, force: true }); }
 }, 30000);
+
+it("new chats share the project repository across restarts but keep separate worktrees and edits", async () => {
+  const root = tmp("chat");
+  const pc = path.join(root, "pc");
+  const workFolder = path.join(root, "work");
+  const dataDir = path.join(root, "data");
+  let seq = 0;
+  async function send(workspace: string) {
+    const route = hostProjects({ workFolder, dataDir, core: {} as never, transfers: {} as never });
+    const incoming = path.join(dataDir, "incoming", String(++seq));
+    mkdirSync(incoming, { recursive: true });
+    const file = path.join(incoming, "send");
+    const ref = "refs/drift/send/0123456789abcdef";
+    const b = await makeBundle(pc, file, ref, { changes: true });
+    if ("error" in b) throw Error(b.error);
+    const result = await route["host:project-import"]!({ file, name: "demo", workspace, kind: "git", ref, ...b }, { id: "pc", name: "pc" }) as { dir: string };
+    expect(result).toHaveProperty("dir");
+    return result.dir;
+  }
+  const common = (d: string) => git(d, "rev-parse", "--path-format=absolute", "--git-common-dir");
+  try {
+    mkdirSync(pc);
+    git(pc, "init", "-q", "-b", "main");
+    put(pc, { "a.txt": "committed" });
+    git(pc, "add", "."); git(pc, "commit", "-qm", "init");
+    const first = await send("a".repeat(64));
+    put(first, { "a.txt": "busy" });
+    put(pc, { "a.txt": "new draft", "note.txt": "new" });
+    const next = await send("a".repeat(64));
+    expect(next).not.toBe(first);
+    expect(common(next)).toBe(common(first));
+    expect(git(next, "branch", "--show-current")).not.toBe("main");
+    expect(git(next, "status", "--porcelain")).toBe("M a.txt\n?? note.txt");
+    expect(readFileSync(path.join(next, "a.txt"), "utf8")).toBe("new draft");
+    expect(readFileSync(path.join(first, "a.txt"), "utf8")).toBe("busy");
+    expect(common(await send("b".repeat(64)))).not.toBe(common(first));
+    rmSync(path.join(first, ".git", "drift-workspace"));
+    expect(common(await send("a".repeat(64)))).not.toBe(common(first));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);

@@ -245,6 +245,30 @@ export async function receiveBundle(repo: string, file: string, ref: string, nam
   }
 }
 
+/** Add a new chat to a host repository without checking out or resetting any
+ * existing branch. The bundle's optional transport commit stays unstaged. */
+export async function importChat(root: string, dir: string, file: string, ref: string, changes: boolean): Promise<{ ok: true } | Failed> {
+  if (!/^refs\/drift\/send\/[a-f0-9]{16}$/.test(ref)) return { error: "unexpected_refs" };
+  const commit = await onlyRef(root, file, ref);
+  if (typeof commit !== "string") return commit;
+  const got = await git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", file, ref]);
+  if (!got.ok) return failed(got, "damaged");
+  const parent = changes ? (await git(root, ["rev-parse", "--verify", "--quiet", commit + "^"])).out.trim() : "";
+  const branch = "drift-chat-" + randomBytes(10).toString("hex");
+  const added = await git(root, ["worktree", "add", "--quiet", "-b", branch, dir, parent || commit]);
+  if (!added.ok) return failed(added);
+  if (!changes) return { ok: true };
+  const put = parent
+    ? await git(dir, ["read-tree", "-m", "-u", parent, commit])
+    : await git(dir, ["update-ref", "-d", "refs/heads/" + branch, commit]);
+  const reset = put.ok ? await git(dir, parent ? ["reset", "--quiet"] : ["rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "."]) : put;
+  if (reset.ok) return { ok: true };
+  // Only this just-created worktree and its unique, still unmodified ref.
+  await git(root, ["worktree", "remove", "--force", dir]);
+  await git(root, ["update-ref", "-d", "refs/heads/" + branch, parent || commit]);
+  return failed(reset);
+}
+
 /** On the host: a new folder out of a bundle. `changes`: its last commit was made only to carry them, and is undone into the folder. */
 export async function importBundle(dir: string, file: string, ref: string, o: { branch: string; changes: boolean }): Promise<{ ok: true } | Failed> {
   const init = await git(dir, ["init", "--quiet", "--template=", "."]);
