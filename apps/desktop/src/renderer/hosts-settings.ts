@@ -50,7 +50,8 @@ export function mountHostSettings(host: HTMLElement, deps: HostSettingsDeps) {
     if (h.error && h.is !== "on") notes.push(hostError(h.error));
     if (h.level === "basic") notes.push(t("hosts.basic"));
     if (h.update) notes.push(t(`hosts.update.${h.update}`, { app: h.app ?? "" }));
-    if (h.is === "on" && h.stays === "no") notes.push(t("hosts.stays.no"));
+    if (h.kind === "wsl") notes.push(t("hosts.wsl.work"));
+    else if (h.is === "on" && h.stays === "no") notes.push(t("hosts.stays.no"));
     if (wanting.has(h.id)) notes.push(hostError("no_package", { detail: wanting.get(h.id) }));
     const known = p && !("error" in p) ? p : null;
     const installed = known ? known.installed : (h.app ?? null);

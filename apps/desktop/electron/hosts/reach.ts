@@ -14,6 +14,34 @@ export type Way = { kind: "ssh"; session: SavedSession; /** The file with the on
 export type SshSetup = { bin?: string; /** Before everything else, so that it wins. */ first?: string[] };
 export type Ran = { code: number | null; out: string; err: string };
 
+// A systemd unit alone does not keep a WSL distro alive. Leave one independent
+// foreground command there while the host is busy. "status" never starts a host.
+// Check twice before leaving to cover a final queued request or a review handoff.
+export const WAIT_FOR_WSL_WORK = `
+cd "$HOME/.drift-host/current" || exit 1
+if command -v flock >/dev/null; then
+  exec 9<./drift-host
+  flock -n 9 || exit 0
+fi
+idle=0
+while [ "$idle" -lt 2 ]; do
+  if ./drift-host status | grep -Eq '"busy":[1-9]'; then
+    idle=0
+    sleep 10
+  else
+    idle=$((idle+1))
+    [ "$idle" -ge 2 ] || sleep 2
+  fi
+done
+`;
+
+export function keepWslWorking(distro: string): void {
+  const child = spawn("wsl.exe", ["-d", distro, "--exec", "sh", "-c", WAIT_FOR_WSL_WORK],
+    { detached: true, windowsHide: true, stdio: "ignore" });
+  child.on("error", (err) => console.warn("WSL background work unavailable", err));
+  child.unref();
+}
+
 const slash = (p: string): string => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 const expand = (p: string): string => (/^~[\\/]/.test(p) ? path.join(os.homedir(), p.slice(2)) : p);
 /** For the shell at the other end, whichever it is: fish and sh read this the same way. */

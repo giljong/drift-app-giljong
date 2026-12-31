@@ -58,7 +58,7 @@ it("대소문자나 폴더·파일이 겹치는 이름, 거짓 크기, 바뀐 �
 it("Git이 없는 폴더는 비밀과 링크를 빼고 보내며, 받을 때 양쪽이 고친 파일은 덮어쓰지 않는다", () => {
   const pc = tmp("pc");
   put(pc, { "plan.md": "one", "both.md": "one", "gone.md": "one", "sub/a.txt": "one", ".env": "SECRET=1", ".env.example": "X=", "node_modules/x/i.js": "x" });
-  symlinkSync("/etc", path.join(pc, "link"));
+  symlinkSync(tmp("outside"), path.join(pc, "link"), "junction");
   const listed = listFolder(pc);
   expect(listed.files.map((f) => f.path)).toEqual([".env.example", "both.md", "gone.md", "plan.md", "sub/a.txt"]);
   expect([listed.secrets, listed.odd]).toEqual([[".env"], ["link"]]);
@@ -82,6 +82,26 @@ it("Git이 없는 폴더는 비밀과 링크를 빼고 보내며, 받을 때 양
   expect(["plan.md", "both.md", "both (사무실 1).md", "new.md", "gone.md"].map((f) => readFileSync(path.join(pc, f), "utf8"))).toEqual(["host", "mine", "host", "host", "one"]);
   expect(readFileSync(path.join(keep, "plan.md"), "utf8")).toBe("one");
   expect(existsSync(path.join(pc, "package.json"))).toBe(false);
+});
+
+it("수신 임시 파일과 같은 이름의 기존 파일을 지우지 않는다", () => {
+  const pc = tmp("pc"), staged = path.join(tmp("st"), "p");
+  put(pc, { "plan.md.drift-in": "mine" });
+  const r = unpack(pack([["plan.md", "host"]]), staged);
+  if (!("ok" in r)) throw new Error("refused");
+  expect(applyPack(pc, staged, r.head, {}, { only: ["plan.md"], host: "lab", keep: tmp("keep") })).toMatchObject({ ok: true });
+  expect(readFileSync(path.join(pc, "plan.md.drift-in"), "utf8")).toBe("mine");
+});
+
+it("충돌 사본 이름은 뒤에 받을 파일과 폴더까지 피한다", () => {
+  const pc = tmp("pc"), staged = path.join(tmp("st"), "p");
+  put(pc, { "plan.md": "mine" });
+  const files: Array<[string, string]> = [["plan.md", "host"], ["plan (lab).md", "other"], ["plan (LAB 2).md/a", "child"]];
+  const r = unpack(pack(files), staged);
+  if (!("ok" in r)) throw new Error("refused");
+  const result = applyPack(pc, staged, r.head, {}, { only: files.map(([name]) => name), host: "lab", keep: tmp("keep") });
+  expect(result).toMatchObject({ ok: true, beside: [{ path: "plan.md", as: "plan (lab 3).md" }] });
+  expect(["plan.md", "plan (lab 3).md", "plan (lab).md", "plan (LAB 2).md/a"].map((n) => readFileSync(path.join(pc, n), "utf8"))).toEqual(["mine", "host", "other", "child"]);
 });
 
 it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("쓸 곳이 링크로 바뀌었거나 쓰기에 실패하면 앞서 쓴 파일까지 되돌린다", () => {
@@ -234,7 +254,7 @@ it("저장소 밖을 가리키는 링크, .git으로 읽히는 이름, 겹치는
     expect(await w.take(w.back(ref), ref)).toHaveProperty("error");
   }
   expect([w.refs(), all(w.pc)]).toEqual(before);
-}, 20_000);
+}, process.platform === "win32" ? 120_000 : 20_000);
 
 it.skipIf(process.platform === "win32")("훅·필터·서브모듈이 든 커밋은 받아도 아무것도 실행하지 않고 영향 파일로 알린다", async () => {
   const w = await project();

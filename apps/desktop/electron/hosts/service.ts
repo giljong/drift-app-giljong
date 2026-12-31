@@ -14,7 +14,7 @@ import { MAX_BUNDLE, havesOf, isRepo, git, makeBundle, receiveBundle, resultRef,
 import { compareVersions, createInstaller, findPackage, CONNECT, type Probe } from "./install";
 import { createHostLink, type HostLink, type LinkState } from "./link";
 import { isSecretName, listFolder, unpack, writePack, type PackHead } from "./pack";
-import { createReach, type SshSetup, type Way } from "./reach";
+import { createReach, keepWslWorking, type SshSetup, type Way } from "./reach";
 
 export type SentProject = { /** Over there. */ dir: string; /** Here. */ local: string; kind: "git" | "folder"; at: number };
 type Kept = { id: string; name: string; kind: "ssh" | "wsl"; sessionId?: string; distro?: string; fingerprint?: string; hostId?: string; seenAt?: number; off?: true; projects: SentProject[] };
@@ -445,12 +445,18 @@ export function createHostsService(deps: HostsDeps) {
     if (h.off) { delete h.off; save(); }
     linkOf(h).connect();
   }
+  function leave(id: string): void {
+    const link = links.get(id);
+    const h = find(id);
+    if (h?.kind === "wsl" && h.distro && link?.state().is === "on") keepWslWorking(h.distro);
+    link?.close();
+  }
   function disconnect(id: string): void {
     const h = find(id);
     if (!h) return;
     h.off = true;
     save();
-    links.get(id)?.close();
+    leave(id);
   }
   const probe = async (id: string): Promise<(Probe & { package: string | null; app: string }) | { error: string; detail?: string }> => {
     const h = find(id);
@@ -514,7 +520,7 @@ export function createHostsService(deps: HostsDeps) {
     /** From this list only. The host and its work go on. */
     forget(id: string): void {
       if (!find(id)) return;
-      links.get(id)?.close();
+      leave(id);
       links.delete(id);
       drop(id);
       kept = kept.filter((h) => h.id !== id);
@@ -554,7 +560,7 @@ export function createHostsService(deps: HostsDeps) {
     /** After sleep a connection may be dead without knowing. */
     wake(): void { for (const [id, l] of links) if (!find(id)?.off && l.state().is === "lost") l.connect(); },
     dispose(): void {
-      for (const l of links.values()) l.close();
+      for (const id of links.keys()) leave(id);
       for (const id of kept.map((h) => h.id)) { drop(id); rmSync(own(id, "tmp"), { recursive: true, force: true }); rmSync(own(id, "staged"), { recursive: true, force: true }); }
       for (const [id, t] of writing) { clearTimeout(t); if (states.get(id)) try { write(own(id, "seen.json"), JSON.stringify(states.get(id))); } catch { /* only a copy */ } }
       writing.clear();

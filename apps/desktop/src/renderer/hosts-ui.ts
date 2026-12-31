@@ -145,7 +145,7 @@ export function mountHosts(deps: HostsUiDeps) {
       return `<div class="sp-note ho-away" role="status">${lines.map((l, i) => (i ? `<p>${esc(l)}</p>` : `<b>${esc(h.is === "connecting" && !h.error ? t("hosts.is.connecting") : l)}</b>`)).join("")}<div class="sp-actions">${h.is === "connecting" ? "" : b("connect", t(h.is === "off" ? "hosts.connect" : "hosts.again"), "primary")}${b("manage", t("hosts.manage"))}</div></div>`;
     }
     if (h.level === "basic") return `<div class="sp-note ho-away" role="status"><b>${esc(t("hosts.basic"))}</b><div class="sp-actions">${b("manage", t("hosts.manage"), "primary")}</div></div>`;
-    const more = h.before && h.before.ended !== "stopped" && !told.has(`${h.id}:${h.before.at}`) ? t(`hosts.before.${h.before.ended}`, { time: dayTime(h.before.at) }) : h.stays === "no" ? t("hosts.stays.no") : h.update ? t(`hosts.update.${h.update}`, { app: h.app ?? "" }) : "";
+    const more = h.before && h.before.ended !== "stopped" && !told.has(`${h.id}:${h.before.at}`) ? t(`hosts.before.${h.before.ended}`, { time: dayTime(h.before.at) }) : h.kind !== "wsl" && h.stays === "no" ? t("hosts.stays.no") : h.update ? t(`hosts.update.${h.update}`, { app: h.app ?? "" }) : "";
     return more ? `<div class="sp-note" role="status"><p>${esc(more)}</p><div class="sp-actions">${h.before && h.before.ended !== "stopped" && !told.has(`${h.id}:${h.before.at}`) ? b("told", t("task.close")) : b("manage", t("hosts.manage"))}</div></div>` : "";
   }
   /** That it had stopped was read already. */

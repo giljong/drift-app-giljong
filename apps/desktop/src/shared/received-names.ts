@@ -7,6 +7,7 @@ export type NameFault = "empty" | "outside" | "git" | "characters" | "reserved" 
 const DEVICE_RE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i;
 /** As a file system that ignores case, invisible characters and the way accents are written sees it. */
 const plain = (s: string): string => s.normalize("NFKC").replace(/\p{Cf}/gu, "").toLowerCase();
+export { plain as receivedNameKey };
 
 export function faultOfName(name: string): NameFault | null {
   if (!name) return "empty";

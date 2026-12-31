@@ -2,9 +2,10 @@
  * Puts files that were received, and checked, into a folder without Git. Each is compared with what was sent and with
  * what lies there now: one that both sides changed is put beside the other, never over it. Nothing is removed.
  */
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { chmodSync, constants, copyFileSync, lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
-import { besideName, faultOfNames, influences } from "../../src/shared/received-names";
+import { besideName, faultOfNames, influences, receivedNameKey } from "../../src/shared/received-names";
 import { hashFile, type PackHead } from "./pack";
 
 export type FileStand = "new" | "changed" | "both" | "same";
@@ -53,6 +54,13 @@ export function applyPack(root: string, staged: string, head: PackHead, base: Ba
   const chosen = head.files.filter((f) => o.only.includes(f.path));
   const clash = faultOfNames(chosen.map((f) => f.path), o.there);
   if (clash) return { error: "name", name: clash.name };
+  // Reserve the whole selection before naming any conflict copies, including future directories.
+  const reserved = new Set<string>();
+  for (const name of [...(o.there ?? []), ...chosen.map((f) => f.path)]) {
+    for (let n = name; n !== "." && !reserved.has(receivedNameKey(n)); n = path.posix.dirname(n)) {
+      reserved.add(receivedNameKey(n));
+    }
+  }
   const steps: Array<{ tmp: string; to: string; name: string; old: boolean }> = [];
   const beside: Array<{ path: string; as: string }> = [];
   const written: string[] = [];
@@ -60,13 +68,14 @@ export function applyPack(root: string, staged: string, head: PackHead, base: Ba
   try {
     for (const f of compare(root, { ...head, files: chosen }, base).files) {
       if (f.stand === "same") continue;
-      const as = f.stand === "both" ? besideName(f.path, o.host, (n) => existsSync(path.join(root, n)) || steps.some((s) => s.name === n)) : f.path;
+      const as = f.stand === "both" ? besideName(f.path, o.host, (n) => reserved.has(receivedNameKey(n)) || !!lstatSync(path.join(root, n), { throwIfNoEntry: false })) : f.path;
+      reserved.add(receivedNameKey(as));
       const to = safeParent(root, as);
       if (!to) { for (const s of steps) rmSync(s.tmp, { force: true }); return { error: "outside", name: f.path }; }
-      const tmp = `${to}.drift-in`;
-      rmSync(tmp, { force: true });
+      const tmp = path.join(path.dirname(to), `.drift-in-${randomUUID()}`);
+      // Only clean up files we successfully created ourselves.
+      copyFileSync(path.join(staged, f.path), tmp, constants.COPYFILE_EXCL);
       steps.push({ tmp, to, name: as, old: f.stand === "changed" });
-      copyFileSync(path.join(staged, f.path), tmp);
       // A file that stays keeps who may read and run it.
       if (f.stand === "changed") chmodSync(tmp, statSync(to).mode & 0o777);
       if (as === f.path) written.push(as);

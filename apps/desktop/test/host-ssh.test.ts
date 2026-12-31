@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SavedSession } from "@drift/core";
 import { compareVersions, readProbe } from "../electron/hosts/install";
-import { distrosIn, sshArgs } from "../electron/hosts/reach";
+import { distrosIn, sshArgs, WAIT_FOR_WSL_WORK } from "../electron/hosts/reach";
 import { createHostsService, type HostsService } from "../electron/hosts/service";
 import type { TasksState } from "../electron/tasks/service";
 import { hostWorld, type HostWorld } from "./helpers/host-world";
@@ -30,6 +30,24 @@ it("점검 결과를 읽어 설치할 수 없는 컴퓨터와 관리자가 할 �
   for (const [more, no] of [[{ uid: "0" }, "root"], [{ arch: "armv7l" }, "system"], [{ libc: "" }, "libc"], [{ libc: "glibc 2.17" }, "libc"], [{ free: "1000" }, "space"], [{ tar: "" }, "tar"]] as const) expect(readProbe(out(more))).toMatchObject({ no });
   // Cut off in the middle.
   expect(readProbe("system=Linux\nhome=/home/kim")).toBeNull();
+});
+
+it.skipIf(process.platform !== "linux")("WSL은 업무와 검수 사이에 대기하고 연속으로 할 일이 없을 때 종료한다", () => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "drift-wait-"));
+  const dir = path.join(home, ".drift-host/current");
+  mkdirSync(dir, { recursive: true });
+  try {
+    writeFileSync(path.join(dir, "drift-host"), `#!/bin/sh
+[ "$1" = status ] || exit 1
+echo status >> calls
+case $(wc -l < calls) in
+  1|3) echo '{"busy":1}' ;;
+  *) echo '{"busy":0}' ;;
+esac
+`, { mode: 0o700 });
+    execFileSync("sh", ["-c", "sleep() { :; }\n" + WAIT_FOR_WSL_WORK], { env: { ...process.env, HOME: home }, timeout: 3000 });
+    expect(readFileSync(path.join(dir, "calls"), "utf8")).toBe("status\n".repeat(5));
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
 it("WSL 목록은 UTF-16으로 읽고 Docker의 배포판은 빼며, SSH에는 이 컴퓨터의 키와 화면을 빌려주지 않는다", () => {
