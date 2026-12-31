@@ -1,1 +1,0 @@
-import{_ as e,o,c as r,a2 as t}from"./chunks/framework.BOaevqqA.js";const u=JSON.parse('{"title":"보드와 셸","description":"","frontmatter":{},"headers":[],"relativePath":"board.md","filePath":"board.md"}'),i={name:"board.md"};function l(s,a,n,d,h,c){return o(),r("div",null,[...a[0]||(a[0]=[t("",17)])])}const b=e(i,[["render",l]]);export{u as __pageData,b as default};

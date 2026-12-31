@@ -932,7 +932,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | 1. 장부와 세션 | 끝남 | `src/shared/request-ledger.ts`, `electron/tasks/{requests,sessions,terminals,state-file}.ts` | Windows에서 카드 복원과 앱 종료 |
 | 2. 호스트 | 끝남 | `electron/host/*`, `src/shared/{host-protocol,terminal-lease}.ts`, `scripts/build-host.mjs` | 실제 AI 업무, 실제 재부팅, arm64 |
-| 3. 프로젝트와 화면 | SSH는 끝남 | `electron/hosts/*`, `src/renderer/hosts-*.ts`, `src/shared/received-names.ts` | WSL2 연결은 코드만 있고 돌려 보지 않았다(F17). 절전(F18) |
+| 3. 프로젝트와 화면 | SSH와 WSL2 구현 | `electron/hosts/*`, `src/renderer/hosts-*.ts`, `src/shared/received-names.ts` | WSL2 단독 유휴 조건(F17), 절전(F18) |
 | 4. 휴대폰 | 끝남 | `electron/host/{phone,key-file}.ts`, `electron/mobile/*`, `apps/mobile` | 실제 기기와 모바일 데이터 |
 | 5. 확장 | 설계만 | 없음 | - |
 
@@ -944,7 +944,7 @@ flowchart LR
 | F9 | 통과 | `task-requests` |
 | F12, F13 | 통과 | `host-process`, `terminal-lease` |
 | F14~F16 | 통과 | `host-receive`, `host-ssh` |
-| F17, F18 | **미검증.** 이 Mac에 WSL2가 없고, 절전은 사람이 직접 해야 한다 | - |
+| F17, F18 | 12월 31일 Windows에서 F17 일부 확인. 강제 중단 후 일시정지와 Desktop 정상 종료 뒤 모의 업무 완료를 확인했다. 단독 유휴 조건과 F18은 미확인 | [검증 범위](HANDOVER.md#검증-범위) |
 | F19, F20 | 통과. 실제 키 파일을 쓴다 | `host-phone` |
 
 - 호스트 프로그램 파일(`drift-host-<버전>-linux-x64.tar.gz`)은 Desktop 설치 파일에 들어 있지 않다. 릴리스 설정을 바꾸지 않기 위해서다. 사용자가 CI 산출물을 받아 고른다.
@@ -1039,14 +1039,14 @@ flowchart LR
 | F15c | 깨진 객체, 저장소 밖을 가리키는 링크, `.git`으로 해석되는 이름 | 전체 거절. 사용자 저장소의 ref와 객체가 그대로 |
 | F15d | 훅·필터·서브모듈을 쓰는 커밋 | 받기는 되지만 실행된 명령 없음. 영향 파일로 표시 |
 | F16 | 받는 중 끊김, 디스크 부족. PC와 호스트가 같은 파일을 수정 | 반쪽 적용 없음. 덮어쓰지 않음 |
-| F17 | 업무 중 **시험용 배포판만** 종료: `wsl --terminate Drift-Test`. 이어서 Desktop만 종료하고 유휴 시간 경과 | 중단이 정확히 표시됨. `계속됩니다`를 쓰지 않음. `docker-desktop` 등 다른 배포판의 상태가 앞뒤로 같음 |
+| F17 | 격리된 시험용 배포판만 강제 종료한다. 별도 시험에서 업무 중 Desktop만 정상 종료하고 유휴 시간 이상 기다린다 | 강제 종료 시 재연결하면 일시정지된다. 정상 종료 시 실행 중인 업무가 완료되고 유지용 연결이 끝난다. 다른 배포판 상태는 그대로다 |
 | F18 | PC 절전과 복귀(VM·WSL2, 사람이 직접) | 절전 시간 표시. 지시가 다시 나가지 않음. 시간 제한이 한꺼번에 터지지 않음 |
 | F19 | Desktop이 꺼진 상태에서 휴대폰의 응답을 버리고 재전송 | 받은 횟수 1 |
 | F20 | 공인 주소만 있는 호스트에서 휴대폰 연결 켜기 | 듣는 포트 없음. 이유 표시 |
 
 F1~F7과 F9는 엔진·서비스 시험으로, F8과 F10~F16은 프로세스 시험으로 자동화한다. F10의 재부팅, F17, F18은 자동 검사에 넣지 않고 단계 완료 때 한 번 확인해 결과를 적는다.
 
-**F17의 안전 규칙.** `wsl --shutdown`은 쓰지 않는다. 모든 배포판과 `docker-desktop`이 함께 꺼져 사용자의 컨테이너가 멈춘다. 시험용 배포판은 `Drift-Test`라는 이름으로 따로 만들고, 종료 명령 전에 이름이 정확히 같은지와 그 안에서 시험용 업무만 도는지 확인한다. 전체 종료의 결과는 배포판 하나의 종료와 같다고 보며 직접 시험하지 않는다 [추론].
+**F17의 안전 규칙.** `wsl --shutdown`은 모든 배포판과 Docker를 중단하므로 쓰지 않는다. 격리된 시험용 배포판을 별도로 준비하고 종료 전에 배포판 이름과 실행 중인 작업을 확인한다. 기존 `Drift-Test`는 실제 업무용으로 전환했으므로 시험에서 제외한다.
 
 ## 13. 기존 로드맵과의 관계
 

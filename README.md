@@ -22,7 +22,11 @@
 
 **Drift Workspace**는 내 컴퓨터에 설치된 Claude Code, Codex 같은 AI 도구에 일을 맡기는 작업실입니다. 프로젝트마다 채팅을 열어 지시하면, Drift가 필요한 만큼 일을 나누고 다른 AI에게 검수시킨 뒤 결과를 정리합니다. 터미널과 문서를 자유롭게 펼치는 보드도 함께 쓸 수 있습니다.
 
-AI는 내 PC에서, 내 계정으로 실행됩니다. Drift에 회원가입할 필요는 없습니다.
+AI는 선택한 실행 환경에서 내 계정으로 실행됩니다. Drift에 회원가입할 필요는 없습니다.
+
+> **개발자 인수인계**
+>
+> 원격 실행과 세션 복구 개선은 `main`에 있습니다. 아래 배포 파일인 `beta.10`에는 이 기능이 없습니다. [Windows 소스 실행](#windows에서-빠르게-실행하기) → [WSL2·SSH 연결](docs-src/hosts.md) → [검증 결과와 남은 작업](docs/workspace/HANDOVER.md) 순서로 확인하세요.
 
 이 저장소는 [doob9p/drift-app](https://github.com/doob9p/drift-app)의 Fork입니다. 원본 Drift의 보드와 터미널 위에 업무 관리, AI 협업, 휴대폰 앱, 팀 협업을 더했습니다. 원본과 별개의 앱이며 지금은 **베타**입니다.
 
@@ -31,7 +35,7 @@ AI는 내 PC에서, 내 계정으로 실행됩니다. Drift에 회원가입할 �
 | 환경 | 방법 | 상태 |
 | --- | --- | --- |
 | **macOS** (Apple Silicon, 13 이상) | [DMG 받기](https://github.com/giljong/drift-app-giljong/releases/download/workspace-0.40.2-beta.10/Drift-Workspace-0.40.2-beta.10-mac-arm64.dmg) · [설치 방법](docs/workspace/INSTALL.md#mac) | 지원 |
-| **Windows** (x64) | [저장소를 받아 소스로 실행](docs/workspace/INSTALL-WINDOWS.md) | 설치 파일 없음. beta.10은 Windows에서 확인하지 못함 |
+| **Windows** (x64) | [저장소를 받아 소스로 실행](docs/workspace/INSTALL-WINDOWS.md) | `main`에서 Windows 빌드와 WSL2 연결 확인 |
 | **Android** (10 이상) | [APK 받기](https://github.com/giljong/drift-app-giljong/releases/download/workspace-0.40.2-beta.10/Drift-Mobile-1.0.0-beta.10.apk) · [설치 방법](docs/workspace/INSTALL.md#android) | 지원. PC의 Drift가 필요 |
 | Intel Mac, Linux | 제공하는 파일 없음 | 확인하지 않아 지원하지 않음 |
 | iPhone, iPad | 앱 없음 | 지원하지 않음 |
@@ -43,11 +47,11 @@ AI 도구가 하나 이상 필요합니다. [Claude Code](https://code.claude.co
 
 ### Windows에서 빠르게 실행하기
 
-Git과 Node.js 22.13 이상이 있으면 PowerShell에서 실행합니다. C++ 빌드 도구는 필요 없습니다.
+최신 개발 버전을 새 폴더에 받습니다. Git과 Node.js 22.13 이상이 있으면 PowerShell에서 실행합니다. C++ 빌드 도구는 필요 없습니다.
 
 ```powershell
 cd $HOME
-git clone --branch workspace-0.40.2-beta.10 https://github.com/giljong/drift-app-giljong.git drift-workspace
+git clone --branch main https://github.com/giljong/drift-app-giljong.git drift-workspace
 cd drift-workspace
 npm.cmd ci --ignore-scripts
 npx.cmd install-electron
@@ -56,6 +60,18 @@ npm.cmd run build
 ```
 
 준비, 업데이트, 오류 해결은 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md)에 있습니다.
+
+## 실행 환경 선택하기
+
+| 원하는 작업 | 선택 | Drift 종료 후 |
+| --- | --- | --- |
+| 기존 PC에서 바로 작업 | 이 컴퓨터 | 로컬 업무는 중단됩니다 |
+| Windows에서 Linux 도구 사용 | WSL2 배포판 | 정상 종료 시 실행 중인 업무를 유지합니다. PC 절전·종료와 WSL 종료에 영향을 받습니다 |
+| PC를 꺼도 업무 계속 | 별도 Linux 서버로 SSH 연결 | 서버와 호스트 서비스가 계속 실행돼야 합니다 |
+
+**설정 → 실행 환경**에서 등록한 뒤 업무 목록 위에서 환경을 선택하세요. WSL2는 SSH가 필요 없습니다. Linux용 호스트 패키지와 해당 환경의 AI 로그인이 필요합니다. [패키지 준비와 연결 방법](docs-src/hosts.md#준비)을 참고하세요.
+
+**프로젝트 보내기**는 복사본을 만듭니다. 기존 업무는 원래 환경에 남습니다. **결과 가져오기**는 Git 프로젝트라면 별도 브랜치를 만들고, 일반 폴더라면 선택한 파일만 반영합니다.
 
 ## 할 수 있는 일
 
@@ -82,7 +98,7 @@ npm.cmd run build
 
 - **AI 도구:** Claude Code, Codex, Gemini CLI, Cursor CLI, OpenCode, 그 밖의 ACP 에이전트. 도구마다 모델과 역할을 정합니다.
 - **작업 폴더:** 같은 저장소의 일이 겹치면 Git worktree로 나눠 진행합니다.
-- **실행 위치:** 이 PC, SSH로 연결한 컴퓨터, Docker.
+- **실행 위치:** 이 PC, WSL2, SSH로 연결한 Linux 호스트. 기존 Docker 실행은 ACP 에이전트용입니다.
 - **개발 서버:** 업무마다 켜고 끄며, 앱 안에서 웹 화면을 확인합니다.
 
 ### 휴대폰
@@ -103,7 +119,7 @@ npm.cmd run build
 
 ### 혼자 또는 팀으로
 
-- **개인 모드:** 서버 없이 바로 씁니다. 업무와 대화는 내 PC에 저장됩니다.
+- **개인 모드:** 서버 없이 바로 씁니다. 업무와 대화는 실행한 환경에 저장됩니다.
 - **협업 모드:** 팀이 직접 운영하는 [서버](apps/server/README.md)에 연결해 업무, 메시지, 결과물을 공유합니다. 내가 공유한 것만 서버로 가고, AI와의 대화나 폴더 경로는 보내지 않습니다.
 
 ### 원본 Drift의 보드
@@ -137,7 +153,7 @@ npm.cmd run build
 | --- | --- |
 | macOS | beta.9부터 앱의 새 버전 알림에서 `업데이트` |
 | Android | beta.9부터 `설정 → 앱 업데이트` |
-| Windows (소스 실행) | 자동 업데이트 없음. [Git 태그로 업데이트](docs/workspace/INSTALL-WINDOWS.md#6-새-버전으로-업데이트) |
+| Windows (소스 실행) | 자동 업데이트 없음. [main 또는 배포 태그로 업데이트](docs/workspace/INSTALL-WINDOWS.md#6-새-버전으로-업데이트) |
 
 beta.8 이하의 Mac과 Android 앱은 새 파일을 받아 기존 앱 위에 설치합니다. 앱을 먼저 지우지 마세요. **beta.9에는 외부 업무 읽기의 보안 결함이 있으니 beta.10 이상을 쓰세요.**
 
@@ -161,6 +177,7 @@ beta.8 이하의 Mac과 Android 앱은 새 파일을 받아 기존 앱 위에 �
 | [기능 지원표](docs/workspace/FEATURES.md) | PC와 Android에서 되는 것 |
 | [외부 업무 연동](docs/workspace/INTEGRATIONS.md) | 서비스별 연결과 권한 |
 | [Android 앱](apps/mobile/README.md) · [협업 서버](apps/server/README.md) | 연결, 설치와 운영 |
+| [실행 환경](docs-src/hosts.md) · [설계](docs/workspace/REMOTE-EXECUTION.md) · [통합 검증](docs/workspace/REMOTE-VALIDATION.md) | WSL2와 SSH, 파일 수신, 휴대폰 직접 연결 |
 | [인수인계](docs/workspace/HANDOVER.md) · [원본 반영 기록](docs/workspace/UPSTREAM.md) | 개발 상태, 원본에서 가져온 변경 |
 
 ## 개발
@@ -178,7 +195,7 @@ npm run dev
 - C++ 도구가 없는 Windows에서는 `npm ci` 대신 [Windows 가이드](docs/workspace/INSTALL-WINDOWS.md#2-내려받기와-설치)대로 설치합니다.
 - 검사는 `./scripts/verify.sh`(타입 검사, 테스트, 빌드)로 실행합니다.
 - 베타를 만들고 게시하는 방법은 [베타 안내](docs/workspace/BETA.md#빌드하는-방법-배포-담당자)에 있습니다. `npm run release`와 `v*` 태그는 원본의 배포용이므로 쓰지 않습니다.
-- `docs/guide/`와 `docs/index.html`은 원본 Drift의 가이드와 소개 페이지입니다. 가이드는 `docs-src/`를 고쳐 다시 만듭니다.
+- 가이드는 `docs-src/`에서 수정합니다. 저장소 루트에서 `npm ci --prefix docs-src`와 `npm run build --prefix docs-src`를 실행하고 `docs/guide/` 결과를 함께 커밋합니다.
 
 ## 출처와 라이선스
 

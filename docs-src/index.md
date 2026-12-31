@@ -1,17 +1,17 @@
 # 시작하기
 
-Drift는 터미널, Claude Code 세션, PDF, 웹 페이지를 카드로 펼쳐 두는 데스크톱 앱입니다.
+Drift Workspace에서 프로젝트별로 AI에 업무를 맡기고 검수 결과를 확인합니다. 보드에는 터미널, AI 세션과 문서를 카드로 펼칠 수 있습니다.
 
 ## 설치
 
-[Releases](https://github.com/doob9p/drift-app/releases/latest)에서 받습니다.
+- [Windows에서 main 소스로 실행하기](https://github.com/giljong/drift-app-giljong/blob/main/docs/workspace/INSTALL-WINDOWS.md)
+- [macOS와 Android 배포 파일](https://github.com/giljong/drift-app-giljong/releases)
 
-| 플랫폼 | 파일 |
-| --- | --- |
-| macOS (Apple Silicon) | `Drift-*-mac-arm64.dmg` |
-| Windows x64 | `Drift-*-win-x64.exe` |
+## 첫 업무 맡기기
 
-서명되지 않은 빌드라 macOS Gatekeeper나 Windows SmartScreen 안내가 보일 수 있습니다. 시스템 설정에서 허용하면 실행됩니다.
+1. 업무를 맡길 컴퓨터에서 Claude Code 또는 Codex에 로그인합니다.
+2. 이 컴퓨터에서 작업한다면 프로젝트 폴더를 고릅니다. Windows의 Linux 배포판이나 외부 서버에서 작업하려면 먼저 [WSL2 또는 SSH 실행 환경](/hosts)을 연결합니다.
+3. **새 채팅**에서 작업할 내용과 완료 기준을 적습니다. 승인이 필요한 명령과 검수 결과를 확인합니다.
 
 ## 첫 카드 만들기
 

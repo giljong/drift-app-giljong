@@ -1,1 +1,0 @@
-import{_ as t,o,c as r,a2 as e}from"./chunks/framework.BOaevqqA.js";const p=JSON.parse('{"title":"자동화","description":"","frontmatter":{},"headers":[],"relativePath":"automations.md","filePath":"automations.md"}'),n={name:"automations.md"};function s(i,a,l,d,c,g){return o(),r("div",null,[...a[0]||(a[0]=[e("",15)])])}const u=t(n,[["render",s]]);export{p as __pageData,u as default};

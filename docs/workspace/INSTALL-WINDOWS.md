@@ -2,7 +2,7 @@
 
 Windows용 설치 파일은 아직 없습니다. 코드 서명을 준비한 뒤 제공할 예정입니다. 그때까지는 저장소를 내려받아 직접 실행합니다.
 
-> **beta.10은 Windows에서 실행해 보지 않았습니다.** 초기 버전은 Windows 11에서 개발하고 확인했지만, 그 뒤로는 macOS에서만 확인했습니다. 이 순서는 beta.10의 소스와 당시 기록을 바탕으로 썼고, [macOS에서 대신 확인한 것](#확인한-것과-확인하지-못한-것)이 있습니다. 막히는 곳이 있으면 [Issues](https://github.com/giljong/drift-app-giljong/issues)에 알려 주세요.
+> **개발자용 최신 코드**는 `main`에서 받습니다. WSL2와 SSH 호스트 기능은 `workspace-0.40.2-beta.10`에 없습니다. 배포판을 재현하려는 경우에만 아래 복제 명령의 `main`을 해당 태그로 바꾸세요.
 
 모든 명령은 **PowerShell**에서 한 묶음씩 복사해 실행합니다. 관리자 권한으로 열 필요는 없습니다.
 
@@ -39,11 +39,11 @@ npm.cmd --version
 
 ```powershell
 cd $HOME
-git clone --branch workspace-0.40.2-beta.10 https://github.com/giljong/drift-app-giljong.git drift-workspace
+git clone --branch main https://github.com/giljong/drift-app-giljong.git drift-workspace
 cd drift-workspace
 ```
 
-`detached HEAD` 안내가 나오는 것은 정상입니다. 배포한 버전에 고정되어 있다는 뜻입니다.
+태그를 지정한 경우에만 `detached HEAD` 안내가 나옵니다.
 
 ```powershell
 npm.cmd ci --ignore-scripts
@@ -70,6 +70,8 @@ cd "$HOME\drift-workspace"
 - **앱 안의 자동 업데이트는 동작하지 않습니다.** [6번](#6-새-버전으로-업데이트)대로 업데이트합니다.
 
 ## 4. AI 도구 연결
+
+**WSL2 또는 SSH를 쓸 경우** [실행 환경 가이드](../../docs-src/hosts.md)를 따라 Linux 쪽에 AI 도구를 설치하고 로그인하세요. 호스트 패키지를 준비한 뒤 **설정 → 실행 환경 → 확인하고 추가**를 누릅니다. 아래 PowerShell 설치 절차는 Windows에서 직접 업무를 실행할 때 사용합니다.
 
 하나 이상 필요합니다. Drift는 AI 도구의 로그인 정보를 받지 않습니다. 로그인은 각 도구에서 직접 합니다.
 
@@ -111,6 +113,25 @@ Gemini CLI, Cursor CLI, OpenCode와 ACP 에이전트도 연결할 수 있지만 
 
 ## 6. 새 버전으로 업데이트
 
+### main 개발 버전
+
+Drift를 완전히 종료하고 `git status --short`로 작업 내용을 확인하세요. 아래 명령은 두 JS 파일의 변경이 빌드 결과뿐인 경우에 사용합니다. 직접 수정한 내용이 있으면 먼저 보관하세요.
+
+```powershell
+cd "$HOME\drift-workspace"
+git status --short
+git restore --worktree -- apps/desktop/dist-electron/main.js apps/desktop/dist-electron/preload.js
+git switch main
+git pull --ff-only origin main
+npm.cmd ci --ignore-scripts
+npx.cmd install-electron
+npm.cmd run build
+```
+
+오류가 나면 그 단계에서 멈춥니다. 성공하면 [3번](#3-실행)으로 다시 실행하세요. 호스트도 변경됐다면 진행 중인 업무가 끝난 뒤 같은 소스에서 만든 패키지로 업데이트합니다.
+
+### 배포 태그
+
 진행 중인 업무를 마치고 Drift를 완전히 종료한 뒤 배포된 버전을 확인합니다.
 
 ```powershell
@@ -134,7 +155,7 @@ npm.cmd run build
 
 - `git restore`는 빌드하면서 바뀐 파일만 되돌립니다. 사용자 데이터는 건드리지 않습니다.
 - 빌드를 건너뛰면 옛 화면이 나올 수 있습니다. 버전을 바꾸면 항상 빌드까지 하세요.
-- `main` 브랜치에는 아직 배포하지 않은 변경이 들어올 수 있으니 `workspace-` 태그를 쓰세요.
+- 배포된 버전만 사용하려면 `workspace-` 태그를 쓰세요.
 - beta.9에는 외부 업무 읽기의 보안 결함이 있습니다. beta.10 이상을 쓰세요.
 
 ## 데이터는 어디에 있나
@@ -190,7 +211,9 @@ Copy-Item "$env:APPDATA\Drift Workspace" "$env:APPDATA\Drift Workspace backup $(
 
 ## 확인한 것과 확인하지 못한 것
 
-2026-12-28, beta.10 기준입니다.
+2026-12-31에 Windows에서 `main`에 반영한 소스(`98874f1`)로 빌드하고 WSL2 연결과 모의 업무를 확인했습니다. [검증 범위](HANDOVER.md)를 참고하세요.
+
+아래 표는 2026-12-28의 beta.10 기록입니다.
 
 | | |
 | --- | --- |

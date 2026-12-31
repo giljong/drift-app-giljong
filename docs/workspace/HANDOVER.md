@@ -1,6 +1,38 @@
-# 인수인계 (2026-12-30, 원격 실행 환경)
+# 인수인계 (2026-12-31, Windows와 Linux 호스트)
 
-> **지금 상태.** 브랜치 `test/t5-cross-platform`에서 원격 상시 실행 1~4단계를 구현했다. main에는 병합하지 않았다. 단계별 구현, F1~F20 결과, 5단계 설계는 [REMOTE-EXECUTION.md 12장](REMOTE-EXECUTION.md#구현-상태-2026-12-30), 쓰는 방법은 [docs-src/hosts.md](../../docs-src/hosts.md)에 있다.
+**시작점은 `main`이다.** `test/t5-cross-platform`의 17개 커밋(`a1eb726..98874f1`)을 병합했다. 원격 실행 1~4단계, Codex 세션 충돌 처리, 지시 중복 방지, 검수 복구, 휴대폰 직접 연결이 포함된다. 5단계는 설계만 있다. 앱 버전은 0.40.2이며 배포 태그와 설치 파일은 갱신하지 않았다.
+
+## 새 개발자가 확인할 순서
+
+1. [Windows 소스 실행](INSTALL-WINDOWS.md) 또는 [macOS 개발 환경](#7-macos-설정-실행-빌드)을 준비한다. 기존 사용자의 프로필이나 AI 인증 파일은 복사하지 않는다.
+2. [실행 환경 가이드](../../docs-src/hosts.md)에서 호스트 패키지를 준비한다. Windows에서 WSL2를 쓰면 별도 SSH 서버가 필요 없다. GitHub Actions의 `Linux host`는 현재 작업 브랜치에 푸시할 때만 자동 실행된다. `main`에서는 **Run workflow**로 실행하거나 Linux에서 직접 빌드한다.
+3. **설정 → 실행 환경 → 상태 확인**에서 연결과 AI 로그인 상태를 구분한다. 기존 로컬 업무는 **이 컴퓨터**에 남는다. 테스트용 프로젝트를 보내고 Git 결과는 별도 브랜치에서, 일반 파일은 충돌 사본과 함께 확인한다.
+4. [검증 환경](TESTING.md)과 [실제 기기 검증 계획](REMOTE-VALIDATION.md)을 읽고 후속 검증을 진행한다. 시험 배포판은 따로 준비한다. **`Drift-Test`는 이미 실제 업무용으로 등록한 이름이므로 종료하거나 초기화하지 않는다.**
+
+### Windows에서 빠르게 검사하기
+
+의존성을 설치한 뒤 저장소 루트의 PowerShell에서 실행한다. 검증 빌드는 `apps/desktop/out/verify`에 출력된다. 일반 빌드가 바꾸는 추적 파일 `apps/desktop/dist-electron/*.js`는 기능 변경에 넣지 않는다.
+
+```powershell
+npm.cmd run typecheck
+npm.cmd run test:unit -w @drift/desktop
+Push-Location apps/desktop
+try { ..\..\node_modules\.bin\vitest.cmd run --project process host-receive host-ssh --testTimeout=90000 } finally { Pop-Location }
+$env:DRIFT_VERIFY_BUILD = "1"
+try { npm.cmd run build } finally { Remove-Item Env:DRIFT_VERIFY_BUILD }
+```
+
+Windows에서 여러 Git 프로세스를 띄우는 시험 두 건이 Vitest 기본 5초를 넘겼다. 위 명령은 이 두 파일을 검사할 때만 시험당 제한을 90초로 둔다. 저장소의 기본 설정은 그대로다.
+
+### 검증 범위
+
+- Windows에서 타입 검사, 단위 시험 1,336개(9개 제외), 검증 빌드와 모의 UI 시험이 통과했다. 수정 전 전체 프로세스 시험에서 실패한 링크 권한과 Git 시간 제한을 보완했다. 위 명령으로 파일 수신 27개와 호스트 3개가 통과했고 10개가 제외됐다. Windows 전체 프로세스 시험은 수정 후 다시 돌리지 않았다.
+- WSL2 Ubuntu 24.04 x64에서 수정 후 수신·호스트 시험 34개가 통과했다. SSH 서버가 필요한 6개는 제외했다. 실제 Desktop은 호스트에 연결했고 Claude Code와 Codex를 감지했다. 로그인과 실제 AI 업무는 별도 확인이 필요하다.
+- 모의 업무에서 요청 재전송, 강제 중단 후 일시정지, Git 브랜치 수신, 일반 파일 충돌 처리를 확인했다. 별도 Electron 프로필 종료 약 155초 뒤 업무가 완료됐고 유지 프로세스가 종료됐다. 다른 빌드도 배포판을 사용해 완전한 유휴 조건은 미확인이다.
+
+## 2026-12-30 구현 기록
+
+> 단계별 구현, F1~F20 결과, 5단계 설계는 [REMOTE-EXECUTION.md 12장](REMOTE-EXECUTION.md#구현-상태-2026-12-30)에 있다. 아래는 당시 검증 기록이다.
 >
 > - **휴대폰 직접 연결.** 인증서 키를 호스트의 0600 파일에 두기로 조건부 승인받아 구현했다([조건과 구현](REMOTE-EXECUTION.md#휴대폰-키-보관)). 승인은 이 키에만 해당한다. 다른 비밀을 `key-file.ts`에 넣지 않는다.
 > - **다음 할 일: 실제 기기 통합 검증.** 계획과 준비물은 [REMOTE-VALIDATION.md](REMOTE-VALIDATION.md)에 있다. 사용자가 시작을 승인하면 한다.
